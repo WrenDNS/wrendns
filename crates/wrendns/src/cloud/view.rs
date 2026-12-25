@@ -454,6 +454,8 @@ impl Builder<'_> {
             dns64_exclude: _,
             upstreams: _,
             color: _,
+            // What a linked computer at home shows.
+            display_name: _,
         } = g;
         let me = [name.as_str()];
         // `null` is every list and stays so, also when some of them are left out.
@@ -643,6 +645,7 @@ impl Builder<'_> {
                 kind: _,
                 location: _,
                 owner: _,
+                fixed: _,
             } = c;
             let Some(id) = id.as_deref() else { continue };
             let mut keys: Vec<ViewKey> = self

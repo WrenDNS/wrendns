@@ -59,6 +59,10 @@ pub struct Config {
     /// the router's WAN address, written through a DNS provider. Shared by the cluster, admin only,
     /// empty by default; the first entry waits for every member's build to know the table.
     pub dynamic_dns: Vec<crate::dynamic_dns::DynamicDnsConfig>,
+    /// REQ: DSC-917 (T36.10f, ADR-1097, ADR-1231) - the local names an admin chose to publish in a public
+    /// zone, one entry each, written through a DNS provider. Shared by the cluster, admin only,
+    /// empty by default; the first entry waits for every member's build to know the table.
+    pub public_name: Vec<crate::public_name::PublicNameConfig>,
     /// REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS
     /// shell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for
     /// every member's build to announce the `companions` feature (CLU-010).
@@ -226,6 +230,7 @@ impl Default for Config {
             location: Vec::new(),
             dns_provider: Vec::new(),
             dynamic_dns: Vec::new(),
+            public_name: Vec::new(),
             companion: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),
@@ -1019,6 +1024,10 @@ pub struct GroupConfig {
     /// Color for this group in charts and chips (`#rrggbb`); one is picked when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<SafeString>,
+    /// REQ: API-908 (T42.5, ADR-1123) - what a linked computer in this group shows as its group (at most
+    /// 64 characters). Unset: it shows none. The group's own name never leaves the node this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<SafeString>,
     /// REQ: FLT-012 (T7.9) — services this group blocks (`tiktok`, `fortnite`, ...: see
     /// `wrendns services list`), on top of its lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2027,6 +2036,12 @@ pub struct ClientConfig {
     /// show it hashed, as they show names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SafeString>,
+    /// REQ: API-908 (T42.5, ADR-1223) - the addresses in `match` that always belong to this one computer, for
+    /// example by a DHCP reservation: `["192.168.1.20"]`. A linked computer is shown its own data only
+    /// when the device is known by a MAC, a client ID or an address marked here; an address that may
+    /// pass to another computer would show that one's. A network cannot be marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<SafeString>,
 }
 
 /// REQ: DSC-919 (T31.10a) - the most bytes a device's `owner` may hold.
@@ -2131,6 +2146,11 @@ pub struct ClientsConfig {
     pub mdns: bool,
     /// The mDNS port (5353; shared with avahi or the OS responder).
     pub mdns_port: u16,
+    /// REQ: API-908 (T42.5, ADR-1123) - the addresses your devices should use for DNS, as a linked computer
+    /// is told them (at most 16, addresses only). Add a router that forwards to WrenDNS here if the
+    /// devices are given its address. Empty (the default): every member's plain DNS listeners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolvers: Vec<IpAddr>,
 }
 
 impl Default for ClientsConfig {
@@ -2142,6 +2162,7 @@ impl Default for ClientsConfig {
             infrastructure: Vec::new(),
             mdns: false,
             mdns_port: 5353,
+            resolvers: Vec::new(),
         }
     }
 }

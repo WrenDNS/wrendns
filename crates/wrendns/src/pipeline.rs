@@ -287,6 +287,9 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-023 (T22.1) — the device names answered in DNS, built off the query path by
     /// `device_dns::run`; empty while `[local] device_domain` is unset.
     pub(crate) device_names: arc_swap::ArcSwap<crate::device_dns::DeviceNames>,
+    /// REQ: DSC-917 (T36.10f) - the public names of the configured entries with the addresses last written,
+    /// for `device_dns::run`; never read on the query path.
+    pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
     /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
     /// the query path by `cloud::hosted_names::run`; one branch while there is none.
     pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
@@ -427,6 +430,7 @@ impl Pipeline {
             mdns_names: Arc::default(),
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
+            published_names: arc_swap::ArcSwap::default(),
             hosted_names: crate::cloud::hosted_names::HostedNames::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),
@@ -769,6 +773,17 @@ impl Pipeline {
         };
         let ident = self.identify_who(&st.policy.clients, who);
         oc.client_ref = ident.client.map_or(0, |c| u32::from(c) + 1);
+        // REQ: API-908 (T42.5) - plain DNS has no client ID and stops at the first test.
+        if let Some(id) = &who.client_id
+            && ident.source == wrendns_policy::IdSource::ClientId
+        {
+            use wrendns_telemetry::event::{ATTEMPTS_BY_ID, ATTEMPTS_ID_IN_PATH};
+            oc.id_marks = if id.in_path() {
+                ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH
+            } else {
+                ATTEMPTS_BY_ID
+            };
+        }
         oc.group = st
             .policy
             .clients
@@ -978,7 +993,10 @@ impl Pipeline {
         }) {
             return Some(len);
         }
-        let exists = q.qname == z.apex || z.data.has_below(&q.qname);
+        // REQ: DSC-917 (T36.10f) - a published name exists, whatever the type asked for.
+        let exists = q.qname == z.apex
+            || z.data.has_below(&q.qname)
+            || devices.is_some_and(|(d, _)| d.published.holds(&q.qname, q.qtype).0);
         let rc = if exists {
             rcode::NOERROR
         } else {
@@ -2268,6 +2286,8 @@ pub(crate) struct Outcome {
     /// REQ: OBS-902 (ADR-1122 section 1) — the answer is rebuilt for another name (safe search, a
     /// name rewrite): the query that resolves the target records no address.
     pub(crate) no_answer: bool,
+    /// REQ: API-908 (T42.5) - `ATTEMPTS_BY_ID` and `ATTEMPTS_ID_IN_PATH` for the event; 0 without a client ID.
+    pub(crate) id_marks: u8,
 }
 
 /// REQ: OBS-902 — `Outcome::answer_at` for a DNS64-synthesized answer, whose recorded address is
@@ -2406,11 +2426,12 @@ impl Pipeline {
             upstream: oc.upstream,
             // REQ: CLD-901 (spec/14 §12.2) — the row says the address is the relay's claim.
             // (arithmetic, not a branch: this runs for every UDP query too)
-            attempts: if RELAYED {
-                wrendns_telemetry::event::ATTEMPTS_RELAYED
-            } else {
-                0
-            },
+            attempts: oc.id_marks
+                | if RELAYED {
+                    wrendns_telemetry::event::ATTEMPTS_RELAYED
+                } else {
+                    0
+                },
             t_total_us: micros(start.elapsed()),
             t_upstream_us: micros(t_upstream),
             resp_size: resp.map_or(0, |r| u16::try_from(r.len()).unwrap_or(u16::MAX)),
@@ -2515,6 +2536,7 @@ impl Handler {
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let resp = self
             .0
@@ -7028,6 +7050,7 @@ value = "10.50.5.100"
                 answer_at: 0,
                 synth: [0; 4],
                 no_answer: false,
+                id_marks: 0,
             };
             let req = raw.unwrap_or(&buf[..len]);
             let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
@@ -7649,6 +7672,7 @@ mod relayed_tests {
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
         (oc.status, oc.client_ref, oc.group)

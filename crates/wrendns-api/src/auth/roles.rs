@@ -759,7 +759,9 @@ pub const fn object_kind_of(kind: ManagedKind) -> ObjectKind {
         | ManagedKind::Assistant => ObjectKind::Tuning,
         ManagedKind::Cache => ObjectKind::Cache,
         // REQ: DSC-915 (T36.10e) - dynamic DNS writes through a provider: the same permission.
-        ManagedKind::DnsProvider | ManagedKind::DynamicDns => ObjectKind::DnsProviders,
+        ManagedKind::DnsProvider | ManagedKind::DynamicDns | ManagedKind::PublicName => {
+            ObjectKind::DnsProviders
+        },
         ManagedKind::DhcpPool | ManagedKind::DhcpReservation => ObjectKind::Dhcp,
         ManagedKind::Router => ObjectKind::Routers,
         ManagedKind::OidcProvider => ObjectKind::OidcProviders,
@@ -790,6 +792,7 @@ pub const fn is_admin_only_managed_kind(kind: ManagedKind) -> bool {
             | ManagedKind::TelemetryDnstap
             | ManagedKind::DnsProvider
             | ManagedKind::DynamicDns
+            | ManagedKind::PublicName
             | ManagedKind::DhcpPool
             | ManagedKind::DhcpReservation
             | ManagedKind::Router
@@ -873,7 +876,7 @@ pub fn config_entry_object_kind(kind: &str) -> Option<ObjectKind> {
         "kubernetes_map" => Some(ObjectKind::Kubernetes),
         "slo" | "probe" | "upstream_check" | "dnssec" | "filter" => Some(ObjectKind::Tuning),
         "cache" => Some(ObjectKind::Cache),
-        "dns_provider" | "dynamic_dns" => Some(ObjectKind::DnsProviders),
+        "dns_provider" | "dynamic_dns" | "public_name" => Some(ObjectKind::DnsProviders),
         "dhcp_pool" | "dhcp_reservation" => Some(ObjectKind::Dhcp),
         "router" => Some(ObjectKind::Routers),
         "oidc_provider" => Some(ObjectKind::OidcProviders),
@@ -1031,7 +1034,7 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             // Metadata reads on admin-only kinds (writes remain strictly AdminOnly).
             "/api/v1/secrets" => RoutePerm::Exact(ObjectKind::Secrets, Verb::Read),
             "/api/v1/routers" => RoutePerm::Exact(ObjectKind::Routers, Verb::Read),
-            "/api/v1/dns-providers" | "/api/v1/dynamic-dns" => {
+            "/api/v1/dns-providers" | "/api/v1/dynamic-dns" | "/api/v1/public-names" => {
                 RoutePerm::Exact(ObjectKind::DnsProviders, Verb::Read)
             }
             "/api/v1/companions" => RoutePerm::Exact(ObjectKind::Companions, Verb::Read),

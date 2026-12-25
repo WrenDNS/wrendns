@@ -403,6 +403,14 @@
         "timeout_ms": 2000
       }
     },
+    "public_name": {
+      "description": "REQ: DSC-917 (T36.10f, ADR-1097, ADR-1231) - the local names an admin chose to publish in a public\nzone, one entry each, written through a DNS provider. Shared by the cluster, admin only,\nempty by default; the first entry waits for every member's build to know the table.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PublicNameConfig"
+      }
+    },
     "ratelimit": {
       "description": "Per-client query rate limits (DNS-014).",
       "$ref": "#/$defs/RateLimitConfig",
@@ -1679,6 +1687,14 @@
       "description": "A known device (FLT-006).",
       "type": "object",
       "properties": {
+        "fixed": {
+          "description": "REQ: API-908 (T42.5, ADR-1223) - the addresses in `match` that always belong to this one computer, for\nexample by a DHCP reservation: `[\"192.168.1.20\"]`. A linked computer is shown its own data only\nwhen the device is known by a MAC, a client ID or an address marked here; an address that may\npass to another computer would show that one's. A network cannot be marked.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
         "groups": {
           "description": "Groups it belongs to, highest priority first.\nEmpty (the default): the group of the device's network (`[[group]] networks`), else\n`default` (ADR-050).",
           "type": "array",
@@ -1779,6 +1795,14 @@
           "description": "Read the kernel neighbor table (ARP/NDP) to recognize clients by MAC. Needs host\nnetworking to see real devices (inside a bridge network only the gateway shows up).",
           "type": "boolean",
           "default": true
+        },
+        "resolvers": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - the addresses your devices should use for DNS, as a linked computer\nis told them (at most 16, addresses only). Add a router that forwards to WrenDNS here if the\ndevices are given its address. Empty (the default): every member's plain DNS listeners.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
         },
         "trust_edns_mac_from": {
           "description": "Forwarders whose EDNS MAC option (dnsmasq `add-mac`) is trusted. Empty = ignore the\noption: any client could send it and claim another device's identity.",
@@ -3303,7 +3327,7 @@
           "minimum": 0
         },
         "name": {
-          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside a location's own names, which this node answers itself.",
+          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside the names of a private location.",
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
@@ -3893,6 +3917,14 @@
           "items": {
             "$ref": "#/$defs/DeviceClass"
           }
+        },
+        "display_name": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - what a linked computer in this group shows as its group (at most\n64 characters). Unset: it shows none. The group's own name never leaves the node this way.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "dns64": {
           "description": "REQ: DNS-016 (T7.21) — DNS64 (RFC 6147): IPv6-only devices behind NAT64 get AAAA\nanswers made from A records when a name has no AAAA.",
@@ -5265,6 +5297,103 @@
         }
       },
       "additionalProperties": false
+    },
+    "PublicNameConfig": {
+      "description": "A local name published in a public zone.",
+      "type": "object",
+      "properties": {
+        "address4": {
+          "description": "The IPv4 address the admin confirmed. Needed with `record`; with `device` it is the one address\nto publish, and without it the device's only public one is.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "address6": {
+          "description": "The IPv6 address the admin confirmed, as `address4`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv6"
+        },
+        "debounce_secs": {
+          "description": "Seconds a new address must stand before it is written (30 to 3600; default 120).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 120,
+          "minimum": 0
+        },
+        "device": {
+          "description": "The `[[client]]` whose address is published, as the routers report it. Set this or `record`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "enabled": {
+          "description": "Off: nothing is written, and the record already published stays until an admin removes it.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv4": {
+          "description": "Publish an IPv4 address as an A record. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "ipv6": {
+          "description": "Publish an IPv6 address as an AAAA record. On by default.",
+          "type": "boolean",
+          "default": true
+        },
+        "mac": {
+          "description": "With `device`: the MAC address the admin confirmed. When the device no longer has it, nothing\nmore is published until an admin confirms the device again.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_interval_secs": {
+          "description": "The least seconds between two writes of one record (60 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The public name, inside the provider's zone and outside a private location's names: lowercase,\nno trailing dot. Anyone can look it up.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "provider": {
+          "description": "The `[[dns_provider]]` that writes the record (not a `delegated` one).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "record": {
+          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this or `device`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ttl": {
+          "description": "The record's TTL in seconds (30 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider"
+      ]
     },
     "QlogConfig": {
       "description": "Query-log store (`spec/06` §4).",

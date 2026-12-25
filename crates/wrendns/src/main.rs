@@ -114,6 +114,7 @@ mod import;
 mod key_gate;
 mod kubernetes;
 mod legacy;
+mod link_seen;
 mod lists;
 #[cfg(test)]
 mod located_rows_tests;

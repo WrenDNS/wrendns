@@ -221,6 +221,12 @@ features! {
     /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
     /// condition: older members reject unknown `AlertWhen` variants.
     CmdbCompanion: "cmdb_companion", "the cmdb_companion alert rule condition";
+    /// REQ: DSC-917, CLU-010 (T36.10f, ADR-1231) - the `[[public_name]]` table and its forwarded actions: an
+    /// older member refuses the unknown table and does not know the actions.
+    PublicNames: "public_names", "published names";
+    /// REQ: API-908, CLU-010 (T42.5, ADR-1223) - `fixed` on `[[client]]`, `display_name` on `[[group]]` and
+    /// `resolvers` in `[clients]`: an older member refuses a configuration that has one of them.
+    DeviceLinkSettings: "device_link_settings", "the settings of device links";
     /// REQ: CLD-922, CLU-010 (T36.16b, ADR-1176) — `[cloud.sync]`: the section refuses unknown fields, so
     /// an older member refuses the whole shared configuration. The switch and the ticked lists wait
     /// until every member announces this.
@@ -405,6 +411,8 @@ mod tests {
                 "edns_options".to_owned(),
                 "shared_cookie_secret".to_owned(),
                 "cmdb_companion".to_owned(),
+                "public_names".to_owned(),
+                "device_link_settings".to_owned(),
                 "cloud_sync".to_owned()
             ]
         );

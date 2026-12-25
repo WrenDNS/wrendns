@@ -80,6 +80,12 @@ impl RuleKind {
 /// the upstream event), so the top bit is free and the row keeps its width.
 pub const ATTEMPTS_RELAYED: u8 = 0x80;
 
+/// REQ: API-908 (T42.5) - the bits of [`QueryEvent::attempts`] that say the client was identified by its client
+/// ID, and that this ID came in a DoH path. For the sinks of this process: the query log keeps neither.
+pub const ATTEMPTS_BY_ID: u8 = 0x40;
+pub const ATTEMPTS_ID_IN_PATH: u8 = 0x20;
+const ATTEMPTS_MARKS: u8 = ATTEMPTS_RELAYED | ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH;
+
 /// One client transaction (`spec/06` §1). The qname travels next to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryEvent {
@@ -118,9 +124,24 @@ impl QueryEvent {
         self.attempts & ATTEMPTS_RELAYED != 0
     }
 
-    /// The upstream attempts made, without the relayed mark.
+    /// The upstream attempts made, without the marks.
     pub const fn attempts_made(&self) -> u8 {
-        self.attempts & !ATTEMPTS_RELAYED
+        self.attempts & !ATTEMPTS_MARKS
+    }
+
+    /// REQ: API-908 - the client was identified by its client ID.
+    pub const fn by_id(&self) -> bool {
+        self.attempts & ATTEMPTS_BY_ID != 0
+    }
+
+    /// REQ: API-908 - and the ID came in a DoH path.
+    pub const fn id_in_path(&self) -> bool {
+        self.attempts & ATTEMPTS_ID_IN_PATH != 0
+    }
+
+    /// What the query log keeps of `attempts`: how a device was identified is not part of it.
+    pub const fn attempts_logged(&self) -> u8 {
+        self.attempts & !(ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH)
     }
 }
 

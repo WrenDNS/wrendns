@@ -1039,6 +1039,9 @@ A **device link** lets the Wren app in one profile on one computer read that com
 - **Managed links:** a child's profile, and every profile on a computer that a child uses. The computer cannot end such a link by itself. You may let its user stop the app's DNS part; this is off by default.
 - **Remove** is the normal way to end a link: the app deletes what it holds and says so. WrenDNS completes the removal after 14 days if the app does not answer. **Revoke** is for a lost or stolen computer: the token ends within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.
 - The device shows what to look at: a call from an address that is not the computer's, a second install with the same token, a managed profile that is silent for 24 hours while the computer makes DNS queries (at privacy level 0 only), a link not seen for 90 days, and a link whose administrator is disabled or gone.
+- **One computer, or many?** The app shows a computer its own data only when WrenDNS can tell that computer's queries from others': the device is matched by a MAC address, a client ID or device key, or an address marked as **fixed to this computer** (`fixed = ["192.168.1.20"]` in its `[[client]]`, or the box under **Links**). Mark an address only if it always belongs to that computer, for example by a DHCP reservation: otherwise the app shows the queries of whoever has the address now. A network is never enough.
+- `GET /api/v1/self` gives the app the state of its link, whether its call came from an address of its computer, and whether the computer used WrenDNS in the last 15 to 20 minutes, in steps of 5 minutes and without a time. It names no other device and no list. A token may read 12 times a minute.
+- The app shows the device's name, the profile's name and, if you set one, the group's **name on linked computers** (`display_name` in `[[group]]`). Under **Clients → DNS servers for your devices** (`resolvers` in `[clients]`) you say which DNS servers the devices should use, for example a router that forwards to WrenDNS; by default it is every node.
 - A device has at most 8 links, unused codes included, and 5 unused codes. In a cluster, the first link waits until every node runs a version that knows device links. Links are not configuration: they work the same when the configuration comes from GitOps, and removing the device ends them.
 - **Two installs** means that two installs of the app used one token, so the token may have been copied. If you know why (the app was installed again), clear the finding; if not, revoke the link.
 - **Conflicts:** if a primary was lost before a link's change reached the others, the device shows that change and waits for you. A link that an administrator ended goes on working until you choose **End it now**.
@@ -1422,7 +1425,30 @@ provider = "main"          # a [[dns_provider]] whose zone holds the name
 - **In a cluster** the primary writes, and the job moves with it after a failover. A primary that has lost touch with the cluster writes nothing. A new primary never takes over a record that the ledger it inherited does not vouch for: an admin adopts it. The first entry waits until every member's build knows the table (409 `upgrade_required`).
 - **Failures** are the health reason `dynamic_dns_not_written` (or the provider's own), and no DNS answer changes.
 - **Who.** Admins only for every write; never an agent token. Everyone who may read the configuration sees the state; an address that was not published is shown to admins only. Agents read it with `get_dynamic_dns_status`.
-- **The name** can't be inside a location's own names (`home.example.net` and below, for a location `home` under `example.net`), because WrenDNS answers those itself.
+- **The name** can't be inside a private location's names. The address last published is answered at home too, from the ownership ledger, so a name inside a shared location's own names works there as well.
+
+### Published names
+
+An admin can publish a chosen local name in public DNS, one name at a time (DSC-917, ADR-1097, ADR-1231). **A published name and its address are visible to everyone on the internet.** It opens nothing in a firewall. It is off until an admin adds a name: **Network, Locations, Published names**, or in the file:
+
+```toml
+[[public_name]]
+name = "nas.example.net"       # public: anyone can look it up
+provider = "main"              # a [[dns_provider]] whose zone holds the name
+device = "nas"                 # a [[client]]; its address is followed
+mac = "02:00:00:00:00:01"      # the device you mean, as confirmed by you
+# address6 = "..."             # needed when the device has several public addresses
+```
+
+or, for a record, `record = "nas.lan"` with `address6` (or `ipv4 = true` and `address4`) instead of `device` and `mac`.
+
+- **What can be published.** A device you configured, at the address your router reports for it, or an A or AAAA record you configured. A name that only a router, DHCP or mDNS gave is never published.
+- **What you confirm.** Saving the entry writes down the device's MAC address or the record's address. A new address that the router reports for that device is followed after the debounce. When someone changes the device's MAC or the record, or removes them, nothing more is written, the old record stays, and the card says that an admin has to confirm. **Change or confirm**, **Check**, **Save** confirms what the check showed; when it changed again before the save, the save is refused and you check again.
+- **What is never published.** A private, carrier-grade NAT, link-local, loopback, documentation or other reserved address, and any IPv6 address outside global unicast. Nothing of a private location: not its names, not its devices, not an address in its networks. The save is refused with the reason, and the check runs again before every write.
+- **Several addresses.** A device often has several IPv6 addresses. WrenDNS does not choose: the save is refused and lists them, and you put one in **Only this IPv6 address**. Pick one that stays, not a temporary privacy address. When that address is gone, nothing else is published in its place.
+- **Nothing is deleted by itself.** To take a name away: turn it off, then **Remove the record**.
+- **At home** the published address is answered for the name too. A record or zone of yours for the same name, and a device's own local name, win.
+- **Timing, dry run, your other records, the cluster, failures and who may do it** are as for dynamic DNS above. The health reason is `public_name_not_written`; agents read the state with `get_public_name_status` and can change nothing.
 
 ### Local zones
 A zone makes WrenDNS the authority for a whole domain: names in it are answered from it, and names it doesn't have get NXDOMAIN (instead of going to the upstreams, as names not in `[[record]]` do).

@@ -164,6 +164,7 @@ fn cld_922_a_view_holds_nothing_of_the_home() {
         match = ["192.168.7.20", "02:00:00:aa:bb:cc"]
         groups = ["kids"]
         owner = "Anna"
+        fixed = ["192.168.7.20"]
         [[list]]
         name = "ads"
         url = "https://lists.example.org/ads.txt"
@@ -178,6 +179,7 @@ fn cld_922_a_view_holds_nothing_of_the_home() {
         networks = ["192.168.7.0/24"]
         router_names = ["annas-router-name"]
         color = "#112233"
+        display_name = "Smiths little ones"
         block_mode = "custom_ip"
         block_ips = ["192.168.7.2"]
         block_answer_ips = ["192.168.7.0/24"]
@@ -220,6 +222,7 @@ fn cld_922_a_view_holds_nothing_of_the_home() {
         "secretup",
         "annas-router",
         "#112233",
+        "Smiths",
         "allowed.example",
         "play.example",
         "printer",

@@ -1673,6 +1673,34 @@ pub struct DynamicDnsEntry {
     pub records: Vec<DynamicDnsRecord>,
 }
 
+/// REQ: DSC-917 (T36.10f) - the local names published in a public zone (`GET /api/v1/public-names`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNameList {
+    pub items: Vec<PublicNameEntry>,
+    /// Why nothing is published now, as in [`DynamicDnsList`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// REQ: DSC-917 (T36.10f) - one published name.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNameEntry {
+    /// The public name.
+    pub name: String,
+    /// `file` (read-only here) or `api`.
+    pub source: String,
+    /// The settings in effect: the `[[public_name]]` fields as JSON.
+    #[schema(value_type = Object)]
+    pub definition: serde_json::Value,
+    /// The provider only computes changes until its first successful test.
+    pub provider_dry_run: bool,
+    /// One for each address family that is on. Empty when the state could not be read. The state
+    /// `confirm` means that the device or record changed since an admin saved the entry.
+    pub records: Vec<DynamicDnsRecord>,
+}
+
 /// REQ: DSC-915 (T36.10e) - one public address record and where it stands.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1687,8 +1715,8 @@ pub struct DynamicDnsRecord {
     /// Why, in a sentence. It never holds the address or a credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The WAN address the router reports now. Only an admin sees it: it may be one that is not
-    /// published.
+    /// The address the router or the entry's source gives now. Only an admin sees it: it may be one that
+    /// is not published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_address: Option<String>,
     /// The address this node last saw written, since it started.
@@ -1855,6 +1883,9 @@ pub struct ClientInfo {
     /// IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by.
     #[serde(rename = "match")]
     pub matches: Vec<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
     /// Highest priority first.
     pub groups: Vec<String>,
     /// `file` (defined in the config files: read-only here) or `api` (named in the UI or
@@ -2115,6 +2146,11 @@ pub struct ClientInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Alex Example")]
     pub owner: Option<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP
+    /// reservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["192.168.1.42"]))]
+    pub fixed: Option<Vec<String>>,
 }
 
 /// What a device change did, or would do with `dryRun=true` (AGT-002).

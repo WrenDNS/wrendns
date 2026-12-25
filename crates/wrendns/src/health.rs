@@ -385,6 +385,25 @@ pub(crate) fn dynamic_dns_reasons(failures: &[(String, String)]) -> Vec<HealthRe
         .collect()
 }
 
+/// REQ: DSC-917, CLU-004 (T36.10f) - a published name whose record the node could not write, or that an admin
+/// has to confirm again: the same.
+pub(crate) fn public_name_reasons(failures: &[(String, String)]) -> Vec<HealthReason> {
+    failures
+        .iter()
+        .map(|(name, why)| {
+            reason(
+                DEGRADED,
+                "public_name_not_written",
+                format!(
+                    "the published name `{name}` is not up to date: {}. DNS answers are unaffected",
+                    why.trim_end().trim_end_matches('.')
+                ),
+                "#/locations",
+            )
+        })
+        .collect()
+}
+
 /// REQ: CLD-904 (T36.10b step b5, ADR-1115) - a delegated DNS provider whose CNAME was checked on this
 /// node and is not verified: degraded and nothing more, DNS answers are unaffected. `failures` are
 /// the entry names with the record and the reason.

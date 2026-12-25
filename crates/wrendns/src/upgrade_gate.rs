@@ -121,6 +121,35 @@ pub(crate) fn enforce_rpz(
     enforce(cluster, Feature::RpzLists)
 }
 
+/// REQ: API-908, CLU-010 (T42.5) - `Ok` unless `after` sets a device link's setting anew (`fixed`,
+/// `display_name`, `resolvers`) while a member's build does not know it. Taking one away never waits.
+pub(crate) fn enforce_device_link_settings(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new_fixed = after.client.iter().any(|c| {
+        !c.fixed.is_empty()
+            && !before
+                .client
+                .iter()
+                .any(|b| b.id == c.id && b.fixed == c.fixed)
+    });
+    let new_name = after.group.iter().any(|g| {
+        g.display_name.is_some()
+            && !before
+                .group
+                .iter()
+                .any(|b| b.name == g.name && b.display_name == g.display_name)
+    });
+    let new_resolvers =
+        !after.clients.resolvers.is_empty() && after.clients.resolvers != before.clients.resolvers;
+    if new_fixed || new_name || new_resolvers {
+        return enforce(cluster, Feature::DeviceLinkSettings);
+    }
+    Ok(())
+}
+
 /// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) - `Ok` unless `after` adds or changes an upstream with
 /// `local_root` while a member's build does not know the field. An upstream only this node keeps
 /// (`node_only`) is not shared, so it waits for no one; turning it off never does.
@@ -329,6 +358,24 @@ pub(crate) fn enforce_dynamic_dns(
     enforce(cluster, Feature::DynamicDns)
 }
 
+/// REQ: DSC-917, CLU-010 (T36.10f) - whether a configuration uses `[[public_name]]`, which an older replica
+/// refuses to read.
+pub(crate) fn uses_public_names(cfg: &wrendns_config::Config) -> bool {
+    !cfg.public_name.is_empty()
+}
+
+/// REQ: DSC-917, CLU-010 (T36.10f) - the gate for the first published name, as above.
+pub(crate) fn enforce_public_names(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_public_names(after) || uses_public_names(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::PublicNames)
+}
+
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
@@ -533,7 +580,7 @@ pub(crate) fn enforce_cmdb_companion(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 8] = [
+pub(crate) const HOLDABLE: [Feature; 9] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
@@ -541,6 +588,7 @@ pub(crate) const HOLDABLE: [Feature; 8] = [
     Feature::Companions,
     Feature::DynamicDns,
     Feature::CloudHomeAddresses,
+    Feature::PublicNames,
     Feature::CloudSync,
 ];
 
@@ -555,6 +603,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::CloudSync => uses_cloud_sync(cfg),
         Feature::Companions => uses_companions(cfg),
         Feature::DynamicDns => uses_dynamic_dns(cfg),
+        Feature::PublicNames => uses_public_names(cfg),
         _ => false,
     }
 }
@@ -567,16 +616,20 @@ pub(crate) fn features_used(cfg: &wrendns_config::Config) -> Vec<Feature> {
 /// Takes the entries of `f` out of `cfg`.
 pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
     match f {
-        // A dynamic DNS entry names a location and a provider: it goes when either table does.
+        // A dynamic DNS entry names a location and a provider: it goes when either table does. So does a
+        // published name (REQ: DSC-917): without the locations nobody knows which names are private.
         Feature::Locations => {
             strip_locations(cfg);
             cfg.dynamic_dns.clear();
+            cfg.public_name.clear();
         }
         Feature::DnsProviders => {
             cfg.dns_provider.clear();
             cfg.dynamic_dns.clear();
+            cfg.public_name.clear();
         }
         Feature::DynamicDns => cfg.dynamic_dns.clear(),
+        Feature::PublicNames => cfg.public_name.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
         Feature::Cloud => cfg.cloud = wrendns_config::CloudConfig::default(),
         Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
@@ -587,8 +640,8 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16, dynamic DNS 32, the home address 64, the policy sync 256; 128 is for published names). The
-/// set is this process's own and is never stored or sent.
+/// companions 16, dynamic DNS 32, the home address 64, published names 128, the policy sync
+/// 256). The set is this process's own and is never stored or sent.
 const fn bit(f: Feature) -> u16 {
     match f {
         Feature::Locations => 1,
@@ -598,6 +651,7 @@ const fn bit(f: Feature) -> u16 {
         Feature::Companions => 16,
         Feature::DynamicDns => 32,
         Feature::CloudHomeAddresses => 64,
+        Feature::PublicNames => 128,
         Feature::CloudSync => 256,
         _ => 0,
     }
@@ -846,6 +900,10 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
     }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));
+    }
+    if !cfg.public_name.is_empty() {
+        let names: Vec<&str> = cfg.public_name.iter().map(|d| d.name.as_str()).collect();
+        parts.push(format!("published names: {}", names.join(", ")));
     }
     if !cfg.dynamic_dns.is_empty() {
         let names: Vec<&str> = cfg

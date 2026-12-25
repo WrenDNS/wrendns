@@ -122,6 +122,12 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     {
         out.push(Feature::DynamicDns);
     }
+    if v.get("public_name")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
+    {
+        out.push(Feature::PublicNames);
+    }
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }

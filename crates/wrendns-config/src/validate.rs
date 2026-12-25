@@ -67,6 +67,9 @@ pub(crate) fn validate(
     for (path, msg) in crate::dynamic_dns::problems(cfg) {
         r.err(path, msg);
     }
+    for (path, msg) in crate::public_name::problems(cfg) {
+        r.err(path, msg);
+    }
     for (path, msg) in crate::companion::problems(cfg) {
         r.err(path, msg);
     }
@@ -2841,6 +2844,19 @@ pub(crate) fn router_label_ok(label: &str) -> bool {
 }
 
 impl MatchKey {
+    /// The address, when the key is one: an address, or a network of one address.
+    #[must_use]
+    pub fn one_address(&self) -> Option<std::net::IpAddr> {
+        match self {
+            Self::Ip(ip) => Some(*ip),
+            Self::Cidr(c) => {
+                let whole = if c.addr.is_ipv4() { 32 } else { 128 };
+                (c.prefix == whole).then_some(c.addr)
+            }
+            _ => None,
+        }
+    }
+
     /// Parses `192.168.1.20`, `10.0.5.0/24`, `aa:bb:cc:dd:ee:ff` (or `-` separated), or
     /// `id:<client-id>` (1–63 of `a-z0-9-`, the DoH path / SNI label form).
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -3337,6 +3353,17 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
         {
             r.err(format!("{p}.color"), "must be a color like #3b82f6");
         }
+        // REQ: API-908 (T42.5) - this one is shown on other people's screens.
+        if let Some(d) = &g.display_name {
+            let bad =
+                |c: char| c.is_control() || wrendns_observation::safe_string::is_hidden_format(c);
+            if d.trim().is_empty() || d.chars().count() > 64 || d.chars().any(bad) {
+                r.err(
+                    format!("{p}.display_name"),
+                    "1 to 64 characters, without control, hidden or text-direction characters",
+                );
+            }
+        }
         for (j, n) in g.networks.iter().enumerate() {
             if let Some(other) = networks.insert(n.to_string(), g.name.as_str()) {
                 r.err(
@@ -3436,6 +3463,28 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 }
             }
         }
+        // REQ: API-908 (T42.5, ADR-1223) - only one address can be one computer's.
+        for (j, f) in c.fixed.iter().enumerate() {
+            let one = MatchKey::parse(f)
+                .ok()
+                .filter(|k| k.one_address().is_some());
+            let known = |k: &MatchKey| {
+                c.match_keys
+                    .iter()
+                    .any(|m| MatchKey::parse(m).is_ok_and(|m| m.one_address() == k.one_address()))
+            };
+            if one.is_none() {
+                r.err(
+                    format!("{p}.fixed[{j}]"),
+                    format!("`{f}` is not one address: only an address can be fixed to a computer"),
+                );
+            } else if !one.as_ref().is_some_and(known) {
+                r.err(
+                    format!("{p}.fixed[{j}]"),
+                    format!("`{f}` is not in this device's `match`"),
+                );
+            }
+        }
         for (j, g) in c.groups.iter().enumerate() {
             if !groups.contains(g.as_str()) {
                 r.err(format!("{p}.groups[{j}]"), format!("unknown group `{g}`"));
@@ -3453,6 +3502,24 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
     }
     if cfg.clients.neighbor_refresh_secs < 5 {
         r.err("clients.neighbor_refresh_secs", "must be at least 5");
+    }
+    // REQ: API-908 (T42.5) - what a linked computer is told to use.
+    let resolvers = &cfg.clients.resolvers;
+    if resolvers.len() > 16 {
+        r.err("clients.resolvers", "at most 16");
+    }
+    for (i, a) in resolvers.iter().enumerate() {
+        if a.is_unspecified() || a.is_loopback() || a.is_multicast() {
+            r.err(
+                format!("clients.resolvers[{i}]"),
+                format!("`{a}` is not an address that another computer can ask"),
+            );
+        } else if resolvers[..i].contains(a) {
+            r.err(
+                format!("clients.resolvers[{i}]"),
+                format!("`{a}` is listed twice"),
+            );
+        }
     }
 }
 

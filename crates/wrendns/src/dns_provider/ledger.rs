@@ -3,8 +3,8 @@
 //! node made itself, or an admin adopted. The node changes or deletes only those.
 //!
 //! The ledger is a node-managed kind (`dns_ledger`) in `state.db`: it survives a restart, and the
-//! primary's rows ride the signed manifest's node-managed blob (names and times only, never a value
-//! or a credential), so a replica promoted to primary seeds its own from the blob it inherited and
+//! primary's rows ride the signed manifest's node-managed blob (names, times and published addresses,
+//! never another value or a credential), so a replica promoted to primary seeds its own from the blob it inherited and
 //! does not lose track of what is owned. An older build skips the kind. Only the primary writes
 //! (the engine runs there; a replica forwards an Adopt to it).
 
@@ -51,12 +51,26 @@ pub(crate) struct Owned {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) change_id: Option<String>,
     /// REQ: CLD-919, DSC-915 (ADR-1230 point 5) - a digest of the values the node last wrote (or an admin
-    /// last adopted), never the values. When the record set at the provider no longer matches it,
+    /// last adopted). When the record set at the provider no longer matches it,
     /// someone else changed the record, and the node refuses to touch it until an admin adopts it
     /// again. A row from before the field has none, and vouches for nothing until the record reads
     /// back as the node would write it, or an admin adopts it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wrote: Option<String>,
+    /// REQ: DSC-917 (ADR-1231 point 8) - for an A or AAAA record set, the addresses `wrote` is the digest
+    /// of: public already, and every full member answers a published name with them at home. Empty
+    /// for any other type (a TXT challenge is never kept).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) addresses: Vec<String>,
+}
+
+/// What [`Owned::addresses`] keeps of a record set's values.
+pub(crate) fn addresses_of(rtype: RecordType, values: &[String]) -> Vec<String> {
+    if matches!(rtype, RecordType::A | RecordType::Aaaa) {
+        values.to_vec()
+    } else {
+        Vec::new()
+    }
 }
 
 /// The digest of a record set's values (sorted, as [`super::RecordSet`] keeps them).

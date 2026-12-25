@@ -8,19 +8,10 @@
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import PublicRecords from './PublicRecords.svelte';
 
   let { location }: { location: string } = $props();
   type Def = { name: string; provider: string; router?: string; wan?: string; enabled: boolean; ipv4: boolean; ipv6: boolean; ttl: number; debounce_secs: number; min_interval_secs: number };
-  const LABEL: Record<string, [string, string]> = {
-    off: ['off', 'info'],
-    waiting: ['waiting', 'info'],
-    published: ['published', 'ok'],
-    dry_run: ['dry run', 'warn'],
-    refused: ['not published', 'warn'],
-    no_read: ['no address', 'warn'],
-    not_owned: ['needs an admin', 'warn'],
-    failed: ['failed', 'bad'],
-  };
   const admin = $derived(can('admin'));
   let list = $state<S['DynamicDnsList'] | null>(null);
   let error = $state<unknown>(null);
@@ -124,26 +115,12 @@
   {#if list.blocked}<p class="notice warn small" role="status" data-testid="ddns-blocked">Nothing is published now: {list.blocked}</p>{/if}
   {#if entry && def}
     <p class="small"><code>{def.name}</code> through {def.provider}{#if entry.providerDryRun} <span class="badge warn">provider in dry run</span>{/if}</p>
-    <ul class="small" data-testid="ddns-records">
-      {#each entry.records as r (r.recordType)}
-        {@const [text, tone] = LABEL[r.state] ?? [r.state, 'info']}
-        <li>
-          {r.recordType} <span class="badge {tone}">{text}</span>
-          {#if r.publishedAddress}<span class="mono">{r.publishedAddress}</span>{#if r.publishedAt}, {new Date(r.publishedAt * 1000).toLocaleString()}{/if}{/if}
-          {#if r.currentAddress && r.currentAddress !== r.publishedAddress}<span class="muted">router says <span class="mono">{r.currentAddress}</span></span>{/if}
-          {#if r.reason}<br /><span class="muted">{r.reason}</span>{/if}
-        </li>
-      {/each}
-    </ul>
+    <PublicRecords records={entry.records} testid="ddns-records" from="router says" />
   {:else}
     <p class="empty small" data-testid="ddns-none">Off: no public name follows this location's WAN address.</p>
   {/if}
   {#if done}
-    <ul class="notice small" role="status" data-testid="ddns-done">
-      {#each done.records as c (c.recordType)}
-        <li>{done.dryRun ? 'Dry run, nothing sent: ' : ''}{c.recordType} {c.action}{c.old?.length ? ` ${c.old.join(', ')}` : ''}{c.new?.length ? ` → ${c.new.join(', ')}` : ''}{c.reason ? `: ${c.reason}` : ''}</li>
-      {/each}
-    </ul>
+    <PublicRecords {done} testid="ddns-done" />
   {/if}
   {#if admin && asking}
     <p class="notice warn small" data-testid="ddns-ask">
