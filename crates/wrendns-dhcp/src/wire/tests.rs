@@ -17,6 +17,8 @@ fn cfg() -> ReplyConfig {
         search: vec!["lan".into(), "home.arpa".into()],
         lease_secs: 3600,
         boot: None,
+        t1_secs: 1800,
+        t2_secs: 3150,
     }
 }
 
@@ -102,12 +104,12 @@ fn ops_008_reply_options() {
     assert_eq!(
         opts[&58],
         1800u32.to_be_bytes().to_vec(),
-        "T1 is 0.5 of the lease"
+        "T1 is the decided one"
     );
     assert_eq!(
         opts[&59],
         3150u32.to_be_bytes().to_vec(),
-        "T2 is 0.875 of the lease"
+        "T2 is the decided one"
     );
     assert!(b.len() >= MIN_REPLY_LEN);
     // Round trip of the request side.

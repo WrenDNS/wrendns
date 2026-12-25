@@ -39,6 +39,8 @@ fuzz_target!(|data: &[u8]| {
                 http_client: n % 2 == 0,
             }),
         },
+        t1_secs: u32::try_from(n).unwrap_or(0),
+        t2_secs: u32::MAX,
     };
     for t in [MessageType::Offer, MessageType::Ack, MessageType::Nak] {
         let reply = Reply {

@@ -170,7 +170,7 @@
   type Boot = NonNullable<PoolEntry['pool']['boot']>[number];
   const bootText = (b?: Boot) => (b ? (b.url ?? `${b.server ?? ''} ${b.file ?? ''}`.trim()) : '');
   const bootEntries = (): Boot[] =>
-    BOOT.flatMap(([client]) => {
+    BOOT.flatMap(([client]): Boot[] => {
       const v = f[`boot-${client}`]?.trim();
       if (!v) return [];
       if (v.includes('://')) return [{ client, url: v }];

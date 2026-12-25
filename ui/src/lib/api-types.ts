@@ -11353,6 +11353,23 @@ export interface components {
             remove: string;
             witnessJoin: string;
         };
+        /** @description What one kind of network boot client is told: `server` and `file`, or `url`. */
+        DhcpBootBody: {
+            /**
+             * @description `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most
+             *     once in a pool.
+             */
+            client: string;
+            /** @description The file name on `server`, at most 127 characters. */
+            file?: string | null;
+            /** @description The TFTP server's IPv4 address, with `file`. */
+            server?: string | null;
+            /**
+             * @description The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255
+             *     characters, with no user name or password.
+             */
+            url?: string | null;
+        };
         /** @description Result of `POST /api/v1/dhcp/check`. */
         DhcpCheckResponse: {
             /** @description Deterministic locally administered probe MAC used (`aa:bb:cc:dd:ee:ff`). */
@@ -11620,6 +11637,11 @@ export interface components {
          *     comes from the path). Addresses are IPv4 strings; times are seconds.
          */
         DhcpPoolBody: {
+            /**
+             * @description REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are
+             *     sent. A device that does not ask to boot gets the same reply with and without entries.
+             */
+            boot?: components["schemas"]["DhcpBootBody"][];
             /** @description DNS servers (option 6); empty: the serving nodes' own addresses. */
             dns?: string[];
             /** @description The domain name (option 15). */

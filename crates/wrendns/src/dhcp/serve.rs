@@ -270,7 +270,7 @@ pub(crate) fn reply_config_for(
     pool_cfg: &DhcpPoolConfig,
     pool_def: &PoolDef,
     server_ip: Ipv4Addr,
-    lease_secs: u32,
+    (lease_secs, t1_secs, t2_secs): (u32, u32, u32),
 ) -> ReplyConfig {
     let mask = if (1..=32).contains(&pool_def.prefix) {
         Ipv4Addr::from(u32::MAX << (32 - u32::from(pool_def.prefix)))
@@ -291,6 +291,8 @@ pub(crate) fn reply_config_for(
             .collect(),
         lease_secs,
         boot: boot_for(&pool_cfg.boot, pkt),
+        t1_secs,
+        t2_secs,
     }
 }
 
@@ -413,30 +415,39 @@ pub(crate) fn evaluate_listen_only(
     })
 }
 
-fn decision_to_reply(decision: &LeaseDecision, is_ask: bool) -> (Option<Reply>, u32, bool, bool) {
+/// The reply for a decision, its `(lease, T1, T2)` in seconds, whether it was a renewal during a
+/// wait, and whether the client was left without an answer.
+fn decision_to_reply(
+    decision: &LeaseDecision,
+    is_ask: bool,
+) -> (Option<Reply>, (u32, u32, u32), bool, bool) {
     match *decision {
         LeaseDecision::Offer {
-            addr, lease_secs, ..
+            addr,
+            lease_secs,
+            t1_secs,
+            t2_secs,
         } => (
             Some(Reply {
                 msg_type: MessageType::Offer,
                 yiaddr: addr,
             }),
-            lease_secs,
+            (lease_secs, t1_secs, t2_secs),
             false,
             false,
         ),
         LeaseDecision::Ack {
             addr,
             lease_secs,
+            t1_secs,
+            t2_secs,
             renewed_in_wait,
-            ..
         } => (
             Some(Reply {
                 msg_type: MessageType::Ack,
                 yiaddr: addr,
             }),
-            lease_secs,
+            (lease_secs, t1_secs, t2_secs),
             renewed_in_wait,
             false,
         ),
@@ -445,7 +456,7 @@ fn decision_to_reply(decision: &LeaseDecision, is_ask: bool) -> (Option<Reply>, 
                 msg_type: MessageType::Nak,
                 yiaddr: Ipv4Addr::UNSPECIFIED,
             }),
-            0,
+            (0, 0, 0),
             false,
             false,
         ),
@@ -454,13 +465,13 @@ fn decision_to_reply(decision: &LeaseDecision, is_ask: bool) -> (Option<Reply>, 
                 msg_type: MessageType::Ack,
                 yiaddr: Ipv4Addr::UNSPECIFIED,
             }),
-            0,
+            (0, 0, 0),
             false,
             false,
         ),
         LeaseDecision::Silent { reason } => (
             None,
-            0,
+            (0, 0, 0),
             false,
             is_ask && reason != "other-server-selected" && reason != "not-active",
         ),
@@ -542,10 +553,10 @@ where
             decision,
             LeaseDecision::Offer { .. } | LeaseDecision::Ack { .. }
         );
-    let (reply_opt, lease_secs, renewed_in_wait, unanswered) = decision_to_reply(&decision, is_ask);
+    let (reply_opt, timers, renewed_in_wait, unanswered) = decision_to_reply(&decision, is_ask);
 
     let built = reply_opt.map(|reply| {
-        let rc = reply_config_for(pkt, pool_cfg, pool, server_ip, lease_secs);
+        let rc = reply_config_for(pkt, pool_cfg, pool, server_ip, timers);
         let built = build_reply(&rc, pkt, &reply);
         if built.boot_left_out {
             super::metrics::record_boot_left_out();
@@ -1115,6 +1126,81 @@ mod tests {
             );
         }
         assert!(compared > 1_000, "{compared}");
+    }
+
+    /// The four-byte value of option `code` in a reply.
+    fn option_u32(reply: &[u8], code: u8) -> Option<u32> {
+        let mut rest = reply.get(240..)?;
+        while let [c, len, tail @ ..] = rest {
+            if *c == 255 {
+                break;
+            }
+            let v = tail.get(..usize::from(*len))?;
+            if *c == code {
+                return Some(u32::from_be_bytes(v.try_into().ok()?));
+            }
+            rest = tail.get(usize::from(*len)..)?;
+        }
+        None
+    }
+
+    /// REQ: OPS-008 - a pool's `t1_secs` and `t2_secs` reach the client in options 58 and 59 with
+    /// the first full lease. The first grant (15 minutes, rule 4) and a pool without them keep one
+    /// half and seven eighths of the time granted.
+    #[test]
+    fn ops_008_configured_t1_t2_reach_the_client() {
+        for (t1, t2, want) in [
+            (Some(3_600), Some(7_200), (3_600, 7_200)),
+            (Some(3_600), None, (3_600, 75_600)),
+            (None, Some(80_000), (43_200, 80_000)),
+            (None, None, (43_200, 75_600)),
+        ] {
+            let mut cfg = sample_dhcp_cfg();
+            cfg.pool[0].t1_secs = t1;
+            cfg.pool[0].t2_secs = t2;
+            let pools = pool_defs(&cfg);
+            let server_ip = Ipv4Addr::new(192, 0, 2, 2);
+            let now = BootMs::new(1_000_000);
+            let mut node = fresh_node(now);
+            let mut book = LeaseBook::default();
+            let mut gate = WriteGate::default();
+            let mac = [0x02, 0, 0, 0, 0, 0x31];
+            let mut ask = |frame: &Packet, at: BootMs| {
+                let out = serve_at(
+                    &mut node,
+                    &mut book,
+                    &mut gate,
+                    &pools[0],
+                    &cfg.pool[0],
+                    server_ip,
+                    frame,
+                    at,
+                );
+                out.immediate_reply.or(out.queued_reply).unwrap().payload
+            };
+            let unset = Ipv4Addr::UNSPECIFIED;
+            let offer = ask(&pkt(MessageType::Discover, mac, unset, None, None), now);
+            let addr = Ipv4Addr::new(offer[16], offer[17], offer[18], offer[19]);
+            let sel = pkt(
+                MessageType::Request,
+                mac,
+                unset,
+                Some(addr),
+                Some(server_ip),
+            );
+            let ack = ask(&sel, now);
+            let renew = pkt(MessageType::Request, mac, addr, None, None);
+            let renewed = ask(&renew, now.plus(450_000));
+            for (reply, times) in [
+                (&offer, (900, 450, 784)),
+                (&ack, (900, 450, 784)),
+                (&renewed, (86_400, want.0, want.1)),
+            ] {
+                let got = [51, 58, 59].map(|code| option_u32(reply, code));
+                let times = [times.0, times.1, times.2].map(Some);
+                assert_eq!(got, times, "t1 {t1:?}, t2 {t2:?}");
+            }
+        }
     }
 
     /// non-holder is ignored (rule 9).
