@@ -7531,7 +7531,10 @@ test('clu_004 primary unreachable shows on the cluster page', async () => {
   };
   await page.route('**/api/v1/cluster', (route) => route.fulfill({ json: view }));
   // Leave the page first: a hash-only goto to the page already shown keeps its old data until the next poll.
+  // Wait until Alerts is shown: the app reads the address when it gets to the event, so on a busy machine
+  // two quick gotos look like none, and the page stays with the real answer.
   await page.goto('/#/alerts');
+  await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
   await page.goto('/#/cluster?tab=nodes');
   const rows = page.getByTestId('cluster-node');
   await expect(rows).toHaveCount(3);
