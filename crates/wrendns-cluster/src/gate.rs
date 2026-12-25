@@ -95,6 +95,8 @@ pub enum Feature {
     /// REQ: OPS-906, CLU-010 (T52.2; ADR-1210) — `boot` on `[[dhcp.pool]]`: an older replica refuses
     /// the whole pool entry if it holds a boot entry.
     DhcpBoot,
+    /// REQ: OPS-907, CLU-010 (T52.3; ADR-1210) — `vendor` on `[[dhcp.pool]]`, for the same reason.
+    DhcpVendor,
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
     /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
     /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
@@ -163,6 +165,13 @@ pub enum Feature {
     /// REQ: DSC-915, CLU-010 (T36.10e, ADR-1230) - the `[[dynamic_dns]]` table and its forwarded actions:
     /// an older member refuses the unknown shared section.
     DynamicDns,
+    /// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) — `local_root` in a `recursive://` upstream's
+    /// options: older members refuse the unknown field, and with it the upstreams section.
+    LocalRoot,
+    /// REQ: CLD-927, CLU-010 (T36.7a, ADR-1180 point 8) - `home_addresses` in `[cloud]`: the section
+    /// refuses unknown fields, so an older member refuses the whole shared configuration. The first
+    /// address waits until every member announces this.
+    CloudHomeAddresses,
     /// REQ: DSC-917, CLU-010 (T36.10f, ADR-1231) - the `[[public_name]]` table and its forwarded actions, as
     /// above.
     PublicNames,
@@ -170,7 +179,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 39] = [
+    pub const ALL: [Feature; 42] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -193,6 +202,7 @@ impl Feature {
         Self::DhcpReplication,
         Self::DhcpRelay,
         Self::DhcpBoot,
+        Self::DhcpVendor,
         Self::Cloud,
         Self::Companions,
         Self::CustomRoles,
@@ -209,6 +219,8 @@ impl Feature {
         Self::DeviceKeys,
         Self::DeviceLinks,
         Self::DynamicDns,
+        Self::LocalRoot,
+        Self::CloudHomeAddresses,
         Self::PublicNames,
     ];
 
@@ -237,6 +249,7 @@ impl Feature {
             Self::DhcpReplication => "dhcp_replication",
             Self::DhcpRelay => "dhcp_relay",
             Self::DhcpBoot => "dhcp_boot",
+            Self::DhcpVendor => "dhcp_vendor",
             Self::Cloud => "cloud",
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
@@ -253,6 +266,8 @@ impl Feature {
             Self::DeviceKeys => "device_keys",
             Self::DeviceLinks => "device_links",
             Self::DynamicDns => "dynamic_dns",
+            Self::LocalRoot => "local_root",
+            Self::CloudHomeAddresses => "cloud_home_addresses",
             Self::PublicNames => "public_names",
         }
     }
@@ -284,6 +299,7 @@ impl Feature {
             Self::DhcpReplication => "DHCP lease replication",
             Self::DhcpRelay => "relayed DHCP pools",
             Self::DhcpBoot => "DHCP boot options",
+            Self::DhcpVendor => "DHCP vendor options",
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
             Self::CustomRoles => "custom roles",
@@ -308,6 +324,8 @@ impl Feature {
             Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
             Self::DeviceLinks => "device links",
             Self::DynamicDns => "dynamic DNS",
+            Self::LocalRoot => "the local copy of the root zone",
+            Self::CloudHomeAddresses => "the home address of the DNS site",
             Self::PublicNames => "published names",
         }
     }
@@ -323,7 +341,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 39] = [
+const ANNOUNCED: [Feature; 42] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -346,6 +364,7 @@ const ANNOUNCED: [Feature; 39] = [
     Feature::DhcpReplication,
     Feature::DhcpRelay,
     Feature::DhcpBoot,
+    Feature::DhcpVendor,
     Feature::Cloud,
     Feature::Companions,
     Feature::CustomRoles,
@@ -362,6 +381,8 @@ const ANNOUNCED: [Feature; 39] = [
     Feature::DeviceKeys,
     Feature::DeviceLinks,
     Feature::DynamicDns,
+    Feature::LocalRoot,
+    Feature::CloudHomeAddresses,
     Feature::PublicNames,
 ];
 
@@ -512,6 +533,7 @@ mod tests {
                 "dhcp_replication".to_owned(),
                 "dhcp_relay".to_owned(),
                 "dhcp_boot".to_owned(),
+                "dhcp_vendor".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),
@@ -528,6 +550,8 @@ mod tests {
                 "device_keys".to_owned(),
                 "device_links".to_owned(),
                 "dynamic_dns".to_owned(),
+                "local_root".to_owned(),
+                "cloud_home_addresses".to_owned(),
                 "public_names".to_owned()
             ]
         );
@@ -718,6 +742,23 @@ mod tests {
         );
         let r = check_members(&[], &["pi-c".to_owned()], Feature::Cloud).unwrap_err();
         assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: CLD-927, CLU-010 — this build announces `cloud_home_addresses`, and a member that knows the
+    // rest of `[cloud]` but not this blocks the gate.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_home_addresses() {
+        assert!(knows(&own_features(), Feature::CloudHomeAddresses));
+        let old = feats(&[Feature::Cloud]);
+        let r = check(
+            [("pi-b", "1.6.0", old.as_slice())],
+            Feature::CloudHomeAddresses,
+        )
+        .unwrap_err();
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know the home address of the DNS site; upgrade it first"
+        );
     }
 
     // REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — this build announces `custom_roles`,

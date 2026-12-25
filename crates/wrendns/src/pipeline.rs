@@ -312,6 +312,9 @@ pub(crate) struct Pipeline {
     /// REQ: DSC-917 (T36.10f) - the public names of the configured entries with the addresses last written,
     /// for `device_dns::run`; never read on the query path.
     pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
+    /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
+    /// the query path by `cloud::hosted_names::run`; one branch while there is none.
+    pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
     /// REQ: CLU-002 (ADR-125) — the names other nodes' routers and mDNS know (after this
     /// node's own).
     pub(crate) peer_names: arc_swap::ArcSwap<crate::devices::Names>,
@@ -448,6 +451,7 @@ impl Pipeline {
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
             published_names: arc_swap::ArcSwap::default(),
+            hosted_names: crate::cloud::hosted_names::HostedNames::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),
             flights: Singleflight::new(),
@@ -530,6 +534,9 @@ impl Pipeline {
 
     pub(crate) fn set_dnssec(&self, cfg: &wrendns_config::Config) {
         use wrendns_config::DnssecMode;
+        // REQ: DNS-909 — the root zone copy is checked against these with validation off too.
+        self.rollover
+            .use_file(cfg.dnssec.trust_anchors_file.as_deref());
         let permissive = match cfg.dnssec.mode {
             DnssecMode::Off => {
                 self.rollover.set_mode(wrendns_upstream::rfc5011::Mode::Off);
@@ -575,6 +582,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
+        let hosted = self.hosted_names.site();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -583,6 +591,7 @@ impl Pipeline {
             pause: &self.pause,
             schedules: &schedules,
             devices: Some(&devices),
+            hosted: hosted.as_deref(),
         };
         f(&st)
     }
@@ -597,6 +606,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
+        let hosted = self.hosted_names.site();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -605,6 +615,7 @@ impl Pipeline {
             pause: &self.pause,
             schedules: &schedules,
             devices: Some(&devices),
+            hosted: hosted.as_deref(),
         };
         crate::explain::explain(&st, req, source)
     }
@@ -819,6 +830,16 @@ impl Pipeline {
             Ok(special) => special,
             Err(early) => return early,
         };
+        // REQ: CLD-927 (ADR-1180 point 8) — the DNS site at home, never for a relayed query. Before the
+        // rule for a key sent in clear: that is how a phone's DoT asks, and the site is no secret.
+        if !RELAYED
+            && let Some(len) = self.hosted_names.answer(&q, who.peer, meta.gated, out, || {
+                response_edns(&q, self.settings.edns_payload, None)
+            })
+        {
+            oc.status = Status::Local;
+            return Response::Ready(self.finish(&q, out, len, meta.transport));
+        }
         // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear (DoT, DoQ) is treated as leaked:
         // public answers only, so no local, device, zone or inventory record is answered.
         if !public_only(meta)
@@ -7215,6 +7236,64 @@ mod key_gate_tests {
             }
         }
         assert_eq!(answered, 60);
+    }
+
+    // REQ: CLD-927 (T36.7a AC 7 and 8) — the DNS site at home: before a block list with its suffix, on a
+    // gated DoT listener only for a client at home, and never for a relayed query.
+    #[tokio::test]
+    async fn cld_927_the_dns_site_is_answered_at_home_only() {
+        use wrendns_net::RelayedMeta;
+        const INSIDE: &str = "192.168.1.9:4000";
+        let (p, _) = node().await;
+        super::tests::install_filter(
+            &p,
+            "||wrendns.net^\n",
+            wrendns_filter::matcher::Lookup::Indexed,
+        );
+        let home = "192.0.2.10";
+        let phone = format!("{KEY}.example-dns.wrendns.net");
+        let query = a_query(&phone);
+        let addressed = |out: &[u8]| {
+            let ip: std::net::Ipv4Addr = home.parse().unwrap();
+            out.windows(4).any(|w| w == ip.octets())
+        };
+        let ask = |m: &RequestMeta| {
+            let mut out = [0u8; 4096];
+            match Handler(Arc::clone(&p)).handle(&query, m, &mut out) {
+                Response::Ready(n) => addressed(&out[..n]),
+                _ => false,
+            }
+        };
+        let plain = meta(INSIDE, Transport::Udp, None, false);
+        assert!(!ask(&plain), "no site, no answer");
+        p.hosted_names.set(crate::cloud::hosted_names::tests::fixed(
+            home,
+            "192.168.0.0/16",
+        ));
+        assert!(ask(&plain));
+        assert!(ask(&meta(INSIDE, Transport::Dot, Some(KEY), false)));
+        // Gated: at home it is answered, also with the key in clear; from outside it is not.
+        assert!(ask(&meta(INSIDE, Transport::Dot, Some(KEY), true)));
+        let away = "198.51.100.77:4000";
+        assert!(!ask(&meta(away, Transport::Dot, Some(KEY), true)));
+        for transport in [Transport::Dot, Transport::Doh] {
+            let m = RelayedMeta::new(meta(INSIDE, transport, Some(KEY), true));
+            let mut out = [0u8; 4096];
+            let n = match Handler(Arc::clone(&p)).handle_relayed(&query, &m, &mut out) {
+                Response::Ready(n) => n,
+                _ => 0,
+            };
+            assert!(!addressed(&out[..n]), "{transport:?}");
+        }
+        // Another name of the suffix is blocked as the list says.
+        let mut out = [0u8; 4096];
+        let other = a_query("other.wrendns.net");
+        let Response::Ready(n) = Handler(Arc::clone(&p)).handle(&other, &plain, &mut out) else {
+            panic!("blocked at once");
+        };
+        assert!(!addressed(&out[..n]));
+        p.hosted_names.set(None);
+        assert!(!ask(&plain));
     }
 
     /// A key in clear (DoT, DoQ) gets public answers only: a local record is not answered and the

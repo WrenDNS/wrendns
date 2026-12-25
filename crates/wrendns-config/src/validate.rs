@@ -145,6 +145,31 @@ pub fn cloud_lan_network_ok(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// REQ: CLD-927 (ADR-1180 point 8) — validates `[cloud] home_addresses`: at most one address of each
+/// family, each one that a device can reach. The error names the entry.
+pub fn cloud_home_addresses_ok(list: &[String]) -> Result<(), (usize, String)> {
+    use std::net::IpAddr;
+    let mut seen = [false; 2];
+    for (i, raw) in list.iter().enumerate() {
+        let ip: IpAddr = (raw.trim().parse()).map_err(|_| (i, "not an IP address".to_owned()))?;
+        let unreachable = ip.is_loopback()
+            || ip.is_unspecified()
+            || ip.is_multicast()
+            || match ip {
+                IpAddr::V4(a) => a.is_link_local() || a.is_broadcast(),
+                IpAddr::V6(a) => a.segments()[0] & 0xffc0 == 0xfe80 || a.to_ipv4_mapped().is_some(),
+            };
+        if unreachable {
+            return Err((i, "not an address that a device can reach".to_owned()));
+        }
+        let family = usize::from(ip.is_ipv6());
+        if std::mem::replace(&mut seen[family], true) {
+            return Err((i, "at most one IPv4 and one IPv6 address".to_owned()));
+        }
+    }
+    Ok(())
+}
+
 // REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2) — `[cloud] lan_networks`: up to 64 CIDRs,
 // each matching the tunnel relay prefix floor (IPv4 /8..=32, IPv6 /32..=128).
 fn cloud(cfg: &Config, r: &mut Report<'_>) {
@@ -159,6 +184,9 @@ fn cloud(cfg: &Config, r: &mut Report<'_>) {
         if let Err(why) = cloud_lan_network_ok(entry) {
             r.err(format!("cloud.lan_networks[{i}]"), why);
         }
+    }
+    if let Err((i, why)) = cloud_home_addresses_ok(&cfg.cloud.home_addresses) {
+        r.err(format!("cloud.home_addresses[{i}]"), why);
     }
 }
 
@@ -4249,6 +4277,34 @@ mod tests {
             assert!(
                 e.iter().any(|m| m.contains("provider.issuer")),
                 "{shown}: {e:?}"
+            );
+        }
+    }
+
+    // REQ: CLD-927 (ADR-1180 point 8) — one address of each family, and only one that a device can reach.
+    #[test]
+    fn cld_927_home_addresses_are_checked() {
+        let load = |list: &str| {
+            let toml = format!("[cloud]\nhome_addresses = [{list}]\n");
+            crate::Loader::new().toml_str("t", toml).load()
+        };
+        for ok in ["", "\"192.0.2.10\"", "\"2001:db8::10\", \"192.0.2.10\""] {
+            assert!(load(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "\"nas\"",
+            "\"192.0.2.10/24\"",
+            "\"127.0.0.1\"",
+            "\"0.0.0.0\"",
+            "\"169.254.1.1\"",
+            "\"fe80::1\"",
+            "\"::ffff:192.0.2.1\"",
+            "\"192.0.2.10\", \"192.0.2.11\"",
+        ] {
+            let e = load(bad).unwrap_err();
+            assert!(
+                format!("{e:?}").contains("cloud.home_addresses"),
+                "{bad}: {e:?}"
             );
         }
     }

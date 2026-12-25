@@ -433,6 +433,15 @@ pub(crate) fn anchor_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthRe
         .collect()
 }
 
+/// REQ: DNS-909 (T40.8) - the local copy of the root zone is missing, expired or not refreshed:
+/// degraded, DNS unaffected (the root servers are asked). `items` are `RootZone::reasons`.
+pub(crate) fn root_copy_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthReason> {
+    items
+        .into_iter()
+        .map(|(code, text)| reason(DEGRADED, code, text, "#/upstreams"))
+        .collect()
+}
+
 /// REQ: CLD-912 (T36.18, ADR-1062 point 2) — an expired platform key manifest
 /// (`platform_keys_expired`) or stale platform freshness (`platform_stale`): degraded, DNS
 /// unaffected. Never raised on an unlinked offline node on first boot.
@@ -1206,6 +1215,7 @@ mod tests {
             route_problem: None,
             source: None,
             source_problem: None,
+            root_copy: None,
         }
     }
 

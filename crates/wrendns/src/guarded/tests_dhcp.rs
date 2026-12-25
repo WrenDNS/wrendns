@@ -172,6 +172,7 @@ fn dhcp_config() -> Arc<Config> {
                 listen_only_min_secs: 600,
                 relay_agents: Vec::new(),
                 boot: Vec::new(),
+                vendor: Vec::new(),
             }],
             reservation: Vec::new(),
         },

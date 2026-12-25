@@ -54,7 +54,8 @@ pub use companion::{
     ParsedUpstream, companion_widened,
 };
 pub use dhcp::{
-    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac,
+    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, DhcpSubOption,
+    DhcpVendorEntry, normalize_mac,
 };
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,
@@ -74,8 +75,8 @@ pub use schema::*;
 pub use types::{ByteSize, Cidr, SafeString, SourceSpec, parse_rfc3339, parse_source};
 pub use validate::{
     MAX_COMPANION_ORIGINS, MAX_LISTS, MAX_PUBLIC_URL, MatchKey, UPSTREAM_SCHEMES, addrs_clash,
-    check_companion_origins, check_public_url, cloud_lan_network_ok, dnstap_address_ok,
-    network_dns_target, normalize_companion_origin, otlp_errors, probe_target,
+    check_companion_origins, check_public_url, cloud_home_addresses_ok, cloud_lan_network_ok,
+    dnstap_address_ok, network_dns_target, normalize_companion_origin, otlp_errors, probe_target,
     provider_errors as oidc_provider_errors, sink_errors, valid_list_name,
 };
 

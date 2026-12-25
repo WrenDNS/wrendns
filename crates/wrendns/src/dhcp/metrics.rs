@@ -60,6 +60,14 @@ pub(crate) fn record_boot_left_out() {
     BOOT_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
 }
 
+/// REQ: OPS-907 (T52.3) - the same for vendor options.
+static VENDOR_LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// Increments `wrendns_dhcp_vendor_left_out_total` by 1.
+pub(crate) fn record_vendor_left_out() {
+    VENDOR_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Increments `wrendns_dhcp_discover_dropped_total` by 1.
 pub(crate) fn record_discover_dropped() {
     DISCOVER_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -81,13 +89,8 @@ pub(crate) fn is_serving_held_back(pool: &str) -> bool {
     held_back_slot().load().contains(pool)
 }
 
-/// Renders the DHCP metrics into `/metrics`.
-pub(crate) fn render(w: &mut PromWriter) {
-    let status = crate::api_backend::dhcp_handle().status();
-    if status.pools.is_empty() {
-        return;
-    }
-
+/// Replies whose boot or vendor options did not fit (OPS-906, OPS-907).
+fn render_left_out(w: &mut PromWriter) {
     w.family(
         "wrendns_dhcp_boot_left_out_total",
         "counter",
@@ -98,6 +101,26 @@ pub(crate) fn render(w: &mut PromWriter) {
         &[],
         BOOT_LEFT_OUT.load(Ordering::Relaxed),
     );
+    w.family(
+        "wrendns_dhcp_vendor_left_out_total",
+        "counter",
+        "Replies sent without the vendor options of the pool, because they did not fit.",
+    );
+    w.sample(
+        "wrendns_dhcp_vendor_left_out_total",
+        &[],
+        VENDOR_LEFT_OUT.load(Ordering::Relaxed),
+    );
+}
+
+/// Renders the DHCP metrics into `/metrics`.
+pub(crate) fn render(w: &mut PromWriter) {
+    let status = crate::api_backend::dhcp_handle().status();
+    if status.pools.is_empty() {
+        return;
+    }
+
+    render_left_out(w);
 
     w.family(
         "wrendns_dhcp_other_server_seen",

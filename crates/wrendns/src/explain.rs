@@ -195,6 +195,8 @@ pub(crate) struct State<'a> {
     pub(crate) schedules: &'a ScheduleNow,
     /// REQ: DNS-023 — the device names answered in DNS (`None`: off).
     pub(crate) devices: Option<&'a crate::device_dns::DeviceNames>,
+    /// REQ: CLD-927 — the names of this node's DNS site at home (`None`: none).
+    pub(crate) hosted: Option<&'a crate::cloud::hosted_names::Site>,
 }
 
 /// Explains `req` against `st`, reading list sources through `source(list name)`.
@@ -304,6 +306,7 @@ pub(crate) fn explain(
         req.client,
         clients.group_names(ident),
         st.devices,
+        st.hosted,
     ) {
         Ok(special) => special,
         Err((outcome, summary)) => {
@@ -726,6 +729,7 @@ pub(crate) fn answered_early(
     client: IpAddr,
     groups: &[Box<str>],
     devices: Option<&crate::device_dns::DeviceNames>,
+    hosted: Option<&crate::cloud::hosted_names::Site>,
 ) -> Result<Option<Special>, (Outcome, String)> {
     if !wrendns_policy::is_allowed(&policy.allowed, client) {
         return Err((
@@ -764,6 +768,13 @@ pub(crate) fn answered_early(
             "resolver.arpa is answered here and never forwarded: no data (RFC 9462)"
         }
         _ => {
+            // REQ: CLD-927 — the DNS site at home, before anything else that is local.
+            if hosted.is_some_and(|h| h.covers(&q.qname, client)) {
+                return Err((
+                    Outcome::Local,
+                    "a name of this node's DNS site in WrenDNS Cloud: answered with the home address, never filtered".into(),
+                ));
+            }
             // Local records are authoritative.
             let mut out = [0u8; 4096];
             if policy.local.answer(q, &mut out, None).is_some() {

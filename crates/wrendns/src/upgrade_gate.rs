@@ -115,6 +115,25 @@ pub(crate) fn enforce_rpz(
     enforce(cluster, Feature::RpzLists)
 }
 
+/// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) - `Ok` unless `after` adds or changes an upstream with
+/// `local_root` while a member's build does not know the field. An upstream only this node keeps
+/// (`node_only`) is not shared, so it waits for no one; turning it off never does.
+pub(crate) fn enforce_local_root(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .upstream
+        .iter()
+        .filter(|u| u.recursive.local_root && !u.node_only)
+        .any(|u| !before.upstream.contains(u));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::LocalRoot)
+}
+
 /// REQ: CLU-010, OPS-008 (T51.8) - whether a configuration holds any relayed DHCP pool
 /// (`[[dhcp.pool]]` with non-empty `relay_agents`), which an older replica refuses to parse
 /// (`deny_unknown_fields`).
@@ -164,6 +183,23 @@ pub(crate) fn enforce_dhcp_boot(
         return Ok(());
     }
     enforce(cluster, Feature::DhcpBoot)
+}
+
+/// REQ: CLU-010, OPS-907 (T52.3) - the same for vendor entries and `dhcp_vendor`.
+pub(crate) fn enforce_dhcp_vendor(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new = after
+        .dhcp
+        .pool
+        .iter()
+        .any(|p| !p.vendor.is_empty() && !before.dhcp.pool.contains(p));
+    if !new {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpVendor)
 }
 
 /// REQ: DSC-908 (T36.10a) - the gate for the first location: `Ok` unless `after` starts using
@@ -270,7 +306,13 @@ pub(crate) fn enforce_public_names(
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
-    !cfg.cloud.lan_networks.is_empty()
+    !cfg.cloud.is_default()
+}
+
+/// REQ: CLD-927 (ADR-1180 point 8) — whether a configuration names the home address of the DNS site,
+/// which a build that knows only the rest of `[cloud]` refuses.
+pub(crate) fn uses_home_addresses(cfg: &wrendns_config::Config) -> bool {
+    !cfg.cloud.home_addresses.is_empty()
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the gate for the first `[cloud]` setting: `Ok` unless
@@ -281,10 +323,13 @@ pub(crate) fn enforce_cloud(
     before: &wrendns_config::Config,
     after: &wrendns_config::Config,
 ) -> Result<(), String> {
-    if !uses_cloud(after) || uses_cloud(before) {
-        return Ok(());
+    if uses_cloud(after) && !uses_cloud(before) {
+        enforce(cluster, Feature::Cloud)?;
     }
-    enforce(cluster, Feature::Cloud)
+    if uses_home_addresses(after) && !uses_home_addresses(before) {
+        enforce(cluster, Feature::CloudHomeAddresses)?;
+    }
+    Ok(())
 }
 
 /// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) - whether a configuration uses `[[companion]]`,
@@ -431,15 +476,16 @@ pub(crate) fn enforce_network_alert_rules(
 }
 
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
-/// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
+/// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 7] = [
+pub(crate) const HOLDABLE: [Feature; 8] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
     Feature::Cloud,
     Feature::Companions,
     Feature::DynamicDns,
+    Feature::CloudHomeAddresses,
     Feature::PublicNames,
 ];
 
@@ -450,6 +496,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::DnsProviders => uses_dns_providers(cfg),
         Feature::DnsProviderDelegation => uses_dns_delegation(cfg),
         Feature::Cloud => uses_cloud(cfg),
+        Feature::CloudHomeAddresses => uses_home_addresses(cfg),
         Feature::Companions => uses_companions(cfg),
         Feature::DynamicDns => uses_dynamic_dns(cfg),
         Feature::PublicNames => uses_public_names(cfg),
@@ -480,14 +527,16 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
         Feature::DynamicDns => cfg.dynamic_dns.clear(),
         Feature::PublicNames => cfg.public_name.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
-        Feature::Cloud => cfg.cloud.lan_networks.clear(),
+        Feature::Cloud => cfg.cloud = wrendns_config::CloudConfig::default(),
+        Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
         Feature::Companions => cfg.companion.clear(),
         _ => {}
     }
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16, dynamic DNS 32, published names 64).
+/// companions 16, dynamic DNS 32, the home address 64, published
+/// names 128).
 const fn bit(f: Feature) -> u8 {
     match f {
         Feature::Locations => 1,
@@ -496,7 +545,8 @@ const fn bit(f: Feature) -> u8 {
         Feature::Cloud => 8,
         Feature::Companions => 16,
         Feature::DynamicDns => 32,
-        Feature::PublicNames => 64,
+        Feature::CloudHomeAddresses => 64,
+        Feature::PublicNames => 128,
         _ => 0,
     }
 }
@@ -733,6 +783,12 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
             cfg.cloud.lan_networks.join(", ")
         ));
     }
+    if !cfg.cloud.home_addresses.is_empty() {
+        parts.push(format!(
+            "home addresses: {}",
+            cfg.cloud.home_addresses.join(", ")
+        ));
+    }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));
     }
@@ -844,6 +900,22 @@ async fn release_loop_inner(
                 HOLD.resume();
                 wait = next_wait(wait, false);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOLDABLE, bit};
+
+    // REQ: CLU-010 — two features with one bit would be held back and let through together.
+    #[test]
+    fn clu_010_every_holdable_feature_has_its_own_bit() {
+        let mut seen = 0;
+        for f in HOLDABLE {
+            assert_eq!(bit(f).count_ones(), 1, "{f:?}");
+            assert_eq!(seen & bit(f), 0, "{f:?} shares its bit");
+            seen |= bit(f);
         }
     }
 }

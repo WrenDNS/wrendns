@@ -1030,6 +1030,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exchange a one-time code for a link token (the app on the computer).
+         * @description API-909, API-907. HTTPS only. The link then waits for an administrator, who types the fingerprint of
+         *     the install into the device's page. While it waits and the code lives, the same code and `installId`
+         *     give a fresh token and end the earlier one, so a lost answer costs nothing. Every other code gets the
+         *     same 401. After more than 10 failures from one address in 15 minutes a wrong code gets 429; a right
+         *     one still works. Audited as `device.link.open`.
+         */
+        post: operations["exchange_link_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -1924,6 +1948,157 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clients/{id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Device links.
+         * @description API-909. The links of a configured device, and what an administrator should look at. A link that
+         *     waits for its confirmation never shows its fingerprint: it is typed from the computer's screen.
+         *     Viewers and agents (`config:read`) get no claimed account, host name or address.
+         */
+        get: operations["list_device_links"];
+        put?: never;
+        /**
+         * Link a computer's profile to a device (admin).
+         * @description API-909. Makes a link and its one-time code. Give `linkString` to the person at the computer, who
+         *     pastes it into the Wren app; then confirm the link here with the fingerprint that the app shows. A
+         *     device's first link needs the answers `sharedUse` and `childUse`. The code works once and for 15
+         *     minutes unless `expiresInMinutes` says otherwise. A device has at most 8 links, unused codes included, and 5 unused codes.
+         *     Needs a signed-in admin session. Audited as `device.link.create`.
+         */
+        post: operations["create_device_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the answers about a computer (admin).
+         * @description API-909. `sharedUse` hides the names in the read of every profile; `childUse` makes every link of the
+         *     computer managed. `sharedUse: false` is refused while the device has two or more links. Needs a
+         *     signed-in admin session. Audited as `device.link.answers`.
+         */
+        patch: operations["patch_device_answers"];
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a link at once (admin).
+         * @description API-909. For a lost or stolen computer, a link you don't recognise, or to complete a removal. Its token
+         *     ends within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.
+         *     It can't be taken back. Needs a signed-in admin session. Audited as `device.link.revoke`.
+         */
+        delete: operations["revoke_device_link"];
+        options?: never;
+        head?: never;
+        /**
+         * Let the person stop the app's DNS part, or no longer (admin).
+         * @description API-909. Only on a managed link, off by default. The app learns it at its next read. Nothing on the
+         *     node changes, and the finding about 24 hours of silence stays. Needs a signed-in admin session.
+         *     Audited as `device.link.update` with the old and the new value.
+         */
+        patch: operations["patch_device_link"];
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/clear-installs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear the finding of two installs (admin).
+         * @description API-909. Two installs of the app used this link's token. If you know why, clear it, and the computer's
+         *     reports are taken again; if not, revoke the link. Needs a signed-in admin session. Audited as
+         *     `device.link.installs.clear`.
+         */
+        post: operations["clear_device_link_installs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a link that waits (admin).
+         * @description API-909. Type the fingerprint that the app shows on the computer you made the link for. If the app
+         *     there shows none, someone else used the code: revoke the link. A link that nobody confirms ends 24
+         *     hours after the code was used. Needs a signed-in admin session. Audited as `device.link.confirm`.
+         */
+        post: operations["confirm_device_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/conflict": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Settle a change under Conflicts (admin).
+         * @description CLU-901. An earlier primary made or ended a link, and the current one never saw it. `apply: true` does
+         *     it now; `apply: false` drops it. Needs a signed-in admin session. Audited.
+         */
+        post: operations["settle_device_link_conflict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a link: the normal way to end one (admin).
+         * @description API-909. The app deletes what it holds, ends the link and says so on its screen. The node completes
+         *     the removal after 14 days, or at once with `DELETE`. Needs a signed-in admin session. Audited as
+         *     `device.link.remove`.
+         */
+        post: operations["remove_device_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clients/{id}/policy": {
         parameters: {
             query?: never;
@@ -2393,9 +2568,9 @@ export interface paths {
         };
         get?: never;
         /**
-         * Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).
-         * @description Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the
-         *     `Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or
+         * Update guarded WrenDNS Cloud settings (`[cloud]` and node-local relay opt-ins).
+         * @description Updates the replicated `[cloud] lan_networks` and `home_addresses` lists (stored as
+         *     `cloud_settings` behind an upgrade gate each; config files win for a key that they set) and/or
          *     this node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin
          *     interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the
          *     cloud relay (`403 remote_not_allowed`) unless opted in.
@@ -6638,6 +6813,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/self": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * End this computer's own link (the app on the computer).
+         * @description API-909, API-907. With the link token, over HTTPS. A managed link is ended by an administrator: here it
+         *     is accepted only once they started the removal. A repeat after success gets the common 401. Audited as
+         *     `device.link.revoke` by `device:<deviceId>/<linkId>`.
+         */
+        delete: operations["unlink_self"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services": {
         parameters: {
             query?: never;
@@ -9784,6 +9981,11 @@ export interface components {
             /** @description Optional guarded confirmation phrase (`<node> cloud-settings`). */
             confirm?: string | null;
             /**
+             * @description Replicated `[cloud] home_addresses`: the address that the names of the DNS site get at home, one
+             *     IPv4 and one IPv6 address at most. An empty list takes the setting away; omit to leave unchanged.
+             */
+            homeAddresses?: string[] | null;
+            /**
              * @description Replicated `[cloud] lan_networks` CIDRs refused on relayed streams (IPv4 `/8..=32`, IPv6
              *     `/32..=128`, up to 64 entries). Omit to leave unchanged.
              */
@@ -9799,6 +10001,11 @@ export interface components {
             allowRemoteGuarded: boolean;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
+            /**
+             * @description The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+             *     home_addresses`); empty: each node answers with its own address.
+             */
+            homeAddresses?: string[];
             /** @description Stored `[cloud] lan_networks` CIDRs. */
             lanNetworks: string[];
         };
@@ -9835,6 +10042,11 @@ export interface components {
              *     severe; plain DNS is not affected.
              */
             healthReasons: string[];
+            /**
+             * @description The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+             *     home_addresses`); empty: each node answers with its own address.
+             */
+            homeAddresses?: string[];
             hostedCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
             /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
             keyFingerprint?: string | null;
@@ -11468,6 +11680,11 @@ export interface components {
             /** Format: int64 */
             sinceUnixSeconds?: number | null;
         };
+        /** @description `PATCH /api/v1/clients/{id}/links`. */
+        DeviceAnswersInput: {
+            childUse?: boolean | null;
+            sharedUse?: boolean | null;
+        };
         /** @description Response for `DELETE /api/v1/routers/{name}/config-backups`. */
         DeviceBackupDeleteResponse: {
             /** Format: int64 */
@@ -11730,6 +11947,165 @@ export interface components {
              * @description The most keys that a device may have.
              */
             max: number;
+        };
+        /** @description What the app says about its computer. The node has not checked any of it. */
+        DeviceLinkClaims: {
+            appVersion: string;
+            hostName?: string | null;
+            osAccount?: string | null;
+            osFamily: string;
+            osVersion?: string | null;
+        };
+        /** @description `POST /api/v1/clients/{id}/links/{linkId}/confirm`. */
+        DeviceLinkConfirm: {
+            /**
+             * @description The fingerprint typed from the computer's screen; case and the `-` don't matter.
+             * @example OURA-7ZCF
+             */
+            fingerprint?: string | null;
+        };
+        /** @description A change that the current primary never saw. */
+        DeviceLinkConflict: {
+            /** @description `linked` (applying it brings the link back) or `ended` (applying it ends the link). */
+            kind: string;
+            label: string;
+            linkId: string;
+            /**
+             * @description What you see, to send back when you settle it.
+             * @example 9f86d081884c7d65
+             */
+            version: string;
+        };
+        /** @description `POST /api/v1/clients/{id}/links/{linkId}/conflict`. */
+        DeviceLinkConflictInput: {
+            /** @description `true` applies the change now, `false` drops it. */
+            apply: boolean;
+            /** @description `linked` or `ended`, as the list names it. */
+            kind: string;
+            /**
+             * @description `version` from the list: 409 when the link or the change is not as you saw it.
+             * @example 9f86d081884c7d65
+             */
+            version: string;
+        };
+        /**
+         * @description Something about a link that an administrator should look at.
+         * @enum {string}
+         */
+        DeviceLinkFinding: "exposed" | "other_source" | "late_repeat" | "two_installs" | "silent" | "unseen" | "maker_gone";
+        /** @description A device link, as the device's page shows it. */
+        DeviceLinkInfo: {
+            claimed?: components["schemas"]["DeviceLinkClaims"] | null;
+            codeExpiresAt?: string | null;
+            createdAt: string;
+            /** @description `revoked`, `unlinked`, `exposed`, `unconfirmed`, `removed`, `ended` or `device_deleted`. */
+            endReason?: string | null;
+            endedAt?: string | null;
+            endsAt?: string | null;
+            findings: components["schemas"]["DeviceLinkFinding"][];
+            /**
+             * @description The install's fingerprint, once the link is confirmed. A link that waits never shows it: it is
+             *     typed from the computer's screen.
+             */
+            fingerprint?: string | null;
+            /** @example ln_3f9a1c2b4d5e6f708192a3b4c5d6e7f8 */
+            id: string;
+            /**
+             * @description The profile's label.
+             * @example Sam's account
+             */
+            label: string;
+            /** @description While it waits: when it ends if nobody confirms it. */
+            lapsesAt?: string | null;
+            /** @description Operators and administrators only. */
+            lastSource?: string | null;
+            /** @description The last contact with this link's token. Not proof that the app is installed or running. */
+            lastUsedAt?: string | null;
+            /** @description The first use of the code. */
+            linkedAt?: string | null;
+            /** @description Decided as managed: a child's profile, or one treated like it. */
+            managed: boolean;
+            /** @description Why: `own`, `child_uses_computer` or `other_link_managed`. */
+            managedReason?: string | null;
+            offeredMatcher?: components["schemas"]["DeviceLinkMatcher"] | null;
+            /** @description In a removal: when the node completes it by itself. */
+            removalEndsAt?: string | null;
+            /** @description Where the code was used from. Operators and administrators only. */
+            sources?: components["schemas"]["DeviceLinkSource"][];
+            state: components["schemas"]["DeviceLinkState"];
+            /** @description The person may stop the app's DNS part. Only on a managed link. */
+            userMayStopDns: boolean;
+        };
+        /** @description `POST /api/v1/clients/{id}/links`. */
+        DeviceLinkInput: {
+            /** @description Required with a device's first link, refused after it: does a child use this computer? */
+            childUse?: boolean | null;
+            /** @description When the link ends (RFC 3339). Absent or null: no end. */
+            endsAt?: string | null;
+            /**
+             * Format: int32
+             * @description How long the one-time code lives: 1 to 60, 15 when absent.
+             */
+            expiresInMinutes?: number | null;
+            /**
+             * @description The profile as people know it: 1 to 64 characters.
+             * @example Sam's account
+             */
+            label: string;
+            /** @description Required: is this a child's profile? */
+            managed?: boolean | null;
+            /**
+             * @description Required with a device's first link, refused after it: does more than one person use this
+             *     computer?
+             */
+            sharedUse?: boolean | null;
+            /** @description Only on a managed link: the person may stop the app's DNS part. Absent: no. */
+            userMayStopDns?: boolean | null;
+        };
+        /** @description A matcher the administrator may give the device, from what the node itself saw. */
+        DeviceLinkMatcher: {
+            /**
+             * @description A MAC, or the address when the node holds no MAC for it.
+             * @example 02:00:5e:00:53:01
+             */
+            matcher: string;
+            /** @description The MAC is one that the computer makes up and may change. */
+            randomised: boolean;
+        };
+        /** @description `PATCH /api/v1/clients/{id}/links/{linkId}`. */
+        DeviceLinkPatch: {
+            userMayStopDns: boolean;
+        };
+        /** @description One use of a link's code. */
+        DeviceLinkSource: {
+            /** @example 192.0.2.70 */
+            address: string;
+            at: string;
+            /** @description Whether the node knows the address as this computer's. */
+            attributed: boolean;
+        };
+        /**
+         * @description Where a device link is in its life.
+         * @enum {string}
+         */
+        DeviceLinkState: "offered" | "pending" | "active" | "removing" | "ended";
+        /** @description The links of one device. */
+        DeviceLinks: {
+            /** @description A child uses this computer. Null before its first link. */
+            childUse?: boolean | null;
+            conflicts: components["schemas"]["DeviceLinkConflict"][];
+            /** @description The device's registry ID. */
+            id: string;
+            links: components["schemas"]["DeviceLinkInfo"][];
+            /**
+             * Format: int32
+             * @description The most links a device may have.
+             */
+            max: number;
+            /** @description The device has a matcher of one host, so that its own data can be told from others'. */
+            perHostMatcher: boolean;
+            /** @description More than one person uses this computer. Null before its first link. */
+            sharedUse?: boolean | null;
         };
         /** @description REQ: OBS-034 — one device's window as lanes and events. */
         DeviceTimeline: {
@@ -12119,6 +12495,11 @@ export interface components {
              * @description The rebinding time T2 in seconds (option 59).
              */
             t2_secs?: number | null;
+            /**
+             * @description REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.
+             *     No other device's reply changes.
+             */
+            vendor?: components["schemas"]["DhcpVendorBody"][];
         };
         /** @description One pool in effect. */
         DhcpPoolEntry: {
@@ -12366,6 +12747,52 @@ export interface components {
              *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
              */
             servingRefusedReason?: string | null;
+        };
+        /** @description One sub-option of option 43: a code (1 to 254) and exactly one typed value. */
+        DhcpSubOptionBody: {
+            /**
+             * Format: int32
+             * @description The code, each once in an entry.
+             */
+            code: number;
+            /** @description IPv4 addresses, at most 8. */
+            ipv4?: string[];
+            /** @description Text, at most 64 characters. */
+            text?: string | null;
+            /**
+             * Format: int32
+             * @description A number of two bytes.
+             */
+            u16?: number | null;
+            /**
+             * Format: int32
+             * @description A number of four bytes.
+             */
+            u32?: number | null;
+            /**
+             * Format: int32
+             * @description A number of one byte.
+             */
+            u8?: number | null;
+        };
+        /**
+         * @description What devices of one vendor class are told: `controller` or `sub_options` (option 43),
+         *     `tftp_name` (66), `tftp_servers` (150); at least one of them.
+         */
+        DhcpVendorBody: {
+            /**
+             * @description Matches a device whose option 60 starts with it (case matters; the longest match wins). At
+             *     most 64 characters, each class once in a pool.
+             */
+            class: string;
+            /** @description A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`. */
+            controller?: string | null;
+            /** @description The sub-options of option 43, at most 16 and 255 bytes in all. */
+            sub_options?: components["schemas"]["DhcpSubOptionBody"][];
+            /** @description The TFTP server name (option 66). */
+            tftp_name?: string | null;
+            /** @description The TFTP server addresses (option 150), at most 4. */
+            tftp_servers?: string[];
         };
         /** @description A running DHCPv4 safety wait (W or Wl). */
         DhcpWaitInfo: {
@@ -15736,6 +16163,7 @@ export interface components {
                 name: string;
                 /** Format: int64 */
                 requests: number;
+                rootCopy?: components["schemas"]["RootCopyStatus"] | null;
                 /**
                  * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
                  *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.
@@ -15881,6 +16309,30 @@ export interface components {
             p999Ms: number;
             /** Format: double */
             p99Ms: number;
+        };
+        /** @description `POST /api/v1/auth/link`, from the app on the computer. */
+        LinkExchange: {
+            appVersion: string;
+            /** @description The one-time code, as issued. */
+            code: string;
+            hostName?: string | null;
+            /** @description Made by the app before the exchange: 22 to 64 characters of `A-Z a-z 0-9 - _`. */
+            installId: string;
+            os: components["schemas"]["LinkExchangeOs"];
+            osAccount?: string | null;
+        };
+        /** @description The computer's operating system, as the app says. */
+        LinkExchangeOs: {
+            /** @description `windows`, `macos` or `linux`. */
+            family: string;
+            version?: string | null;
+        };
+        /** @description The answer to an exchange. The token is **shown only here**. */
+        LinkToken: {
+            device: components["schemas"]["SelfDeviceName"];
+            link: components["schemas"]["SelfLink"];
+            /** @description The link token: it reads and reports this computer's own state, and nothing else. */
+            token: string;
         };
         /**
          * @description REQ: FLT-004 (T24.28, ADR-992) - names a list shares with another list that does the same
@@ -17166,6 +17618,14 @@ export interface components {
             /** Format: int32 */
             vlan?: number | null;
         };
+        /** @description A new link. The link string and the code are **shown only here**. */
+        NewDeviceLink: {
+            /** @description The one-time code, which is also in the link string. */
+            code: string;
+            info: components["schemas"]["DeviceLinkInfo"];
+            /** @description One line to paste into the app on the computer. */
+            linkString: string;
+        };
         /** @description A new display: its link's code, shown only in this response. */
         NewDisplay: {
             /**
@@ -18405,9 +18865,9 @@ export interface components {
             qname: string;
             /** @description The type asked, as text (`A`, `NS`). */
             qtype: string;
-            /** @description The server's address (none for `start`). */
+            /** @description The server's address (none for `start`, nor for an answer from the local root zone copy). */
             server?: string | null;
-            /** @description `udp` or `tcp` (empty for `start`). */
+            /** @description `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`). */
             transport: string;
             /** @description The zone whose servers were asked (`start`: the zone the lookup began at). */
             zone: string;
@@ -18600,6 +19060,41 @@ export interface components {
             version?: string | null;
             /** @description Since when a change has waited for a canary (RFC 3339). */
             waitingSince?: string | null;
+        };
+        /** @description REQ: DNS-909 (T40.8) — a node's local copy of the root zone (RFC 8806). */
+        RootCopyStatus: {
+            /**
+             * Format: int64
+             * @description Questions for the root answered from it since start.
+             */
+            answers: number;
+            /**
+             * Format: int64
+             * @description The memory it takes.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description When a server last gave or confirmed the copy (Unix seconds).
+             */
+            confirmedAtS?: number | null;
+            /**
+             * Format: int64
+             * @description When the copy stops being used if no server confirms it (Unix seconds).
+             */
+            expiresAtS?: number | null;
+            /** @description Why the last refresh failed. */
+            lastError?: string | null;
+            /**
+             * Format: int32
+             * @description The zone's serial number.
+             */
+            serial?: number | null;
+            /**
+             * @description `active` (verified and in use), `loading` (not fetched yet), `expired` or `unavailable`.
+             *     In every state but `active` the root servers are asked as usual.
+             */
+            state: string;
         };
         /**
          * @description REQ: API-016 (T23.8) — a router's certificate as the console presents it
@@ -18933,6 +19428,23 @@ export interface components {
             reason?: string | null;
             /** @description `starting`, `ready`, `locked`, or `ephemeral` (a resolver pod: it holds none). */
             state: string;
+        };
+        /** @description The device's name, until the link is confirmed. */
+        SelfDeviceName: {
+            name: string;
+        };
+        /** @description A link as its own computer sees it. */
+        SelfLink: {
+            endsAt?: string | null;
+            id: string;
+            label: string;
+            lapsesAt?: string | null;
+            managed: boolean;
+            managedReason?: string | null;
+            /** @description `pending`, `active` or `removing`. */
+            state: components["schemas"]["DeviceLinkState"];
+            /** @description Only on a managed link. */
+            userMayStopDns?: boolean | null;
         };
         /** @description Request body for `POST /api/v1/assistant/conversations/{id}/answers`. */
         SendAnswerRequest: {
@@ -20299,6 +20811,7 @@ export interface components {
             name: string;
             /** Format: int64 */
             requests: number;
+            rootCopy?: components["schemas"]["RootCopyStatus"] | null;
             /**
              * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
              *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.
@@ -22892,6 +23405,75 @@ export interface operations {
             };
         };
     };
+    exchange_link_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkExchange"];
+            };
+        };
+        responses: {
+            /** @description The link token (shown only now). The link is `pending`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkToken"];
+                };
+            };
+            /** @description A malformed code or `installId`, a missing field or a wrong type; `field` names it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The code is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `insecure_transport`: over plain HTTP. The code is spent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed codes from this address; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: primary_unreachable`. The code is not used. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -24648,6 +25230,493 @@ export interface operations {
             };
         };
     };
+    list_device_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device's links, the ended ones included. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinks"];
+                };
+            };
+            /** @description No configured device with a registry ID answers to this. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node's device links can't be read. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkInput"];
+            };
+        };
+        responses: {
+            /** @description The link, with its link string and code (shown only now). */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDeviceLink"];
+                };
+            };
+            /** @description An answer is missing or not allowed here; `field` names it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator (API tokens, Basic credentials and agents included). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No configured device with a registry ID answers to this. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has its most links or codes, `reason: no_https_address`, or `upgrade_required`: a member's build does not know device links. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: primary_unreachable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_device_answers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceAnswersInput"];
+            };
+        };
+        responses: {
+            /** @description Changed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `field: sharedUse`: the computer has two or more links. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no link yet. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link, ended. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link, or it is over. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkPatch"];
+            };
+        };
+        responses: {
+            /** @description The link as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Another member in the body, or a link that is not managed. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    clear_device_link_installs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link, without the finding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The link has no such finding. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirm_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkConfirm"];
+            };
+        };
+        responses: {
+            /** @description The link, active. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description `field: fingerprint`: not the app that used the code. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The link does not wait for a confirmation. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    settle_device_link_conflict: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkConflictInput"];
+            };
+        };
+        responses: {
+            /** @description Settled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such conflict. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not as you saw it (`version`), the link is over since, or the device has its most links. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link, in removal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The code is not used yet, or the removal has begun. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     client_policy: {
         parameters: {
             query?: never;
@@ -25561,7 +26630,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudSettingsResponse"];
                 };
             };
-            /** @description Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32. */
+            /** @description Invalid CIDR, prefix shorter than IPv4 /8 or IPv6 /32, or invalid home address. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -25579,7 +26648,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`. */
+            /** @description Config files set the same key of `[cloud]`, node is not primary, or a cluster member lacks `Feature::Cloud`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -36165,6 +37234,51 @@ export interface operations {
                 };
             };
             /** @description The node's secrets key can't be read (`secrets_locked`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unlink_self: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link is over, and the token with it. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `managed_link`, or not a link token, or `insecure_transport`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: primary_unreachable` or `identities_stale`. */
             503: {
                 headers: {
                     [name: string]: unknown;

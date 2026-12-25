@@ -660,6 +660,7 @@ impl Decider {
             row.ip,
             clients.group_names(ident),
             None,
+            None,
         ) {
             Ok(s) => s,
             Err((outcome, _)) => {

@@ -287,6 +287,16 @@
       "docs": "device-keys"
     },
     {
+      "id": "device-links",
+      "title": "Linking a computer",
+      "term": "Device link",
+      "summary": "A device link lets the Wren app in one profile on one computer read that computer's own state and its own recent blocks from WrenDNS. It can read nothing else, allow no name and pause nothing. You make a link here, paste its one line into the app, and confirm it with the fingerprint that the app shows.",
+      "when": "A person at a computer should see why something was blocked, without an account on WrenDNS.",
+      "example": "Make a link for \"Sam's account\", send the line to that computer, paste it into the app, then type the fingerprint from its screen here.",
+      "caution": "Type the fingerprint from the computer's own screen, never from a message. A managed link (a child's profile, or any profile on a computer that a child uses) cannot be ended from the computer. The app needs HTTPS: a reverse proxy that ends TLS must be in [api] trusted_proxies, or every link ends at its first call.",
+      "docs": "linking-a-computer"
+    },
+    {
       "id": "device-id",
       "title": "The device's ID",
       "term": "Device ID",
@@ -2609,6 +2619,16 @@
       "docs": "dnssec-validation"
     },
     {
+      "id": "root-copy",
+      "title": "A local copy of the root zone",
+      "term": "Local root zone (RFC 8806)",
+      "summary": "Every lookup of a new name starts at the root of DNS. With this on, each node keeps its own copy of the root zone and answers that first step itself, so the root servers see none of your lookups. The copy comes from the root servers that offer it, and it is used only when its checksum (ZONEMD) and its DNSSEC signatures are good.",
+      "when": "You use a recursive:// upstream and want no question to reach the root servers, or a health reason says the copy is not available.",
+      "example": "A device asks for a mistyped name such as printer.lan-old. Without the copy a root server sees lan-old; with it, the node answers that the name does not exist.",
+      "caution": "Off by default. The node fetches about 2 MB when it starts and each time the root changes (about twice a day), over TCP port 53. If a firewall blocks that, or the copy is bad or too old, the root servers are asked as usual and DNS keeps working.",
+      "docs": "recursive-resolution-no-forwarder"
+    },
+    {
       "id": "recursive-options",
       "title": "How a recursive upstream asks",
       "term": "QNAME minimisation, 0x20 and IPv6 (recursive upstream)",
@@ -3299,6 +3319,16 @@
       "when": "Installing or starting machines over the network while WrenDNS serves DHCP for them.",
       "example": "Set UEFI PXE, x64 to `192.0.2.20 ipxe.efi` and iPXE to `http://192.0.2.20/menu.ipxe`: the firmware loads iPXE, and iPXE then loads the menu.",
       "caution": "A device that boots this way runs the file with full control, and network boot has no proof of who answers. WrenDNS serves no boot files: run a TFTP or web server for them. In a cluster every member must run a build that knows boot options first.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-vendor-options",
+      "title": "DHCP vendor options",
+      "term": "vendor",
+      "summary": "Tells devices of a named vendor class (option 60), such as access points and phones, where their controller or provisioning server is: option 43 with typed sub-options, a TFTP server name (66) or TFTP server addresses (150). Every other device gets the same answer as before.",
+      "when": "Devices must find a controller or a provisioning server in another network, for example UniFi access points.",
+      "example": "Add UniFi controller, then enter `192.0.2.30`: devices whose class starts with `ubnt` get option 43 with that address.",
+      "caution": "A device may take all its settings from the server named here, so check the address. The class `ubnt` has not been checked on a real device yet: if your devices do not react, look up the class they send. The longest matching class wins. In a cluster every member must run a build that knows vendor options first.",
       "docs": "running"
     },
     {

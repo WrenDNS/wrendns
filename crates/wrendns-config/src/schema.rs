@@ -805,6 +805,13 @@ pub struct RecursiveConfig {
     /// inside the stub zone, so a public delegation can't aim the resolver at the home
     /// network.
     pub allow_private_servers: bool,
+    /// REQ: DNS-909 — keep a local copy of the root zone (RFC 8806) and answer the root's part
+    /// of each lookup from it, so the root servers see no question. The copy is fetched from
+    /// root servers that allow it, checked (ZONEMD and DNSSEC) before it is used, and refreshed.
+    /// Without a good copy the root servers are asked as usual. Off by default.
+    // Left out while off: an older cluster member refuses a field it doesn't know (CLU-010).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_root: bool,
 }
 
 impl Default for RecursiveConfig {
@@ -817,6 +824,7 @@ impl Default for RecursiveConfig {
             stub_servers: Vec::new(),
             allow_local_servers: false,
             allow_private_servers: false,
+            local_root: false,
         }
     }
 }
@@ -4192,6 +4200,12 @@ pub struct CloudConfig {
     /// built-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lan_networks: Vec<String>,
+    /// REQ: CLD-927 (ADR-1180 point 8) — the address that the names of the cluster's DNS site get at
+    /// home, one IPv4 and one IPv6 address at most: the shared address (VIP) of a cluster, or the
+    /// address of a load balancer or a container's host. Without it a node answers a client on one of
+    /// its own networks with its own address there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_addresses: Vec<String>,
 }
 
 impl CloudConfig {
