@@ -216,9 +216,33 @@ fn switch_keys(id: &Identity, old: &str, new: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The two CAs' keys while this node holds both, whatever the phase and also after a switch that
+/// was caught half done: (the old CA's, the new CA's), found by the certificates they belong to.
+fn both_keys(id: &Identity, r: &Rotation) -> Option<(String, String)> {
+    let key_of = |want: &str| {
+        let cert = pki::certs_of(&id.ca_pem)
+            .into_iter()
+            .find(|c| fp(c) == want)?;
+        let public = crate::sync::ca_public_key(&cert).ok()?;
+        ["ca.key", "ca-next.key", "ca-old.key"]
+            .into_iter()
+            .filter_map(|f| std::fs::read_to_string(id.dir.join(f)).ok())
+            .find(|k| crate::sync::public_of(k).is_ok_and(|p| p == public))
+    };
+    Some((key_of(&r.old_fp)?, key_of(&r.new_fp)?))
+}
+
 /// Advances the rotation if every member is ready (on the primary; call every few seconds).
 /// Returns what happened, for the log and the event list.
 pub fn step(cluster: &Cluster) -> Option<String> {
+    step_with(cluster, &|_, _| {})
+}
+
+/// REQ: CLD-921 (spec/14 §4.6, ADR-1175 point 3) — as [`step`]; `both` is called first with the old
+/// and the new CA's key (PEM) while this node holds both, so before every change of a phase. It
+/// runs under the key files' lock: it must be quick, must not wait for the network and must not
+/// take that lock. What it does never holds the rotation back.
+pub fn step_with(cluster: &Cluster, both: &dyn Fn(&str, &str)) -> Option<String> {
     // REQ: CLU-001, CLU-005 (ADR-1143; upstream 031a30eb5) — the key files change under their
     // lock, as on a replica (see `key_files_lock`): a key share must not see the switch half
     // done. The identity is read under it.
@@ -239,6 +263,9 @@ pub fn step(cluster: &Cluster) -> Option<String> {
         return None;
     }
     let mut r = current(&id)?;
+    if let Some((old, new)) = both_keys(&id, &r) {
+        both(&old, &new);
+    }
     let members = cluster.members();
     let seen = |node: &str, ok: &dyn Fn(&crate::net::Member) -> bool| {
         members.iter().any(|m| m.node_id == node && ok(m))

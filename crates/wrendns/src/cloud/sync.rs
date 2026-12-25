@@ -102,7 +102,7 @@ pub(crate) struct Progress {
     next_try: Option<Instant>,
 }
 
-fn identity_of(src: &Sources, cluster: &Cluster) -> Result<Identity, String> {
+pub(crate) fn identity_of(src: &Sources, cluster: &Cluster) -> Result<Identity, String> {
     let cfg = src.config.load();
     let kind = NodeKind {
         witness: cluster.identity.meta.witness,
@@ -173,7 +173,7 @@ pub(crate) fn write_epoch(cluster: &Cluster, allow_emergency: bool) -> Result<u6
 }
 
 /// Formats a [`NotPrimary`] error for callers of [`commit_binding`].
-fn not_primary_msg(err: NotPrimary, allow_emergency: bool) -> String {
+pub(crate) fn not_primary_msg(err: NotPrimary, allow_emergency: bool) -> String {
     match err {
         NotPrimary::Replica => "only the primary can change the cluster's cloud binding".to_owned(),
         NotPrimary::Emergency if !allow_emergency => {
@@ -289,33 +289,7 @@ pub(crate) async fn commit_binding(
     let log = tracing::dispatcher::get_default(Clone::clone);
     let (file, changed) = tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&log, || {
-            let _guard = commit_lock();
-            let id = identity_of(&src_bg, &cluster_bg)?;
-            let current = id.load_binding().map_err(|e| e.to_string())?;
-            let Some(next_state) = mutate(current.as_ref().map(|b| &b.state))? else {
-                let existing =
-                    current.ok_or_else(|| "no stored cloud_binding to keep".to_owned())?;
-                return Ok((existing, false));
-            };
-            let (new_epoch, new_seq) = next_stamp(current.as_ref(), epoch)?;
-            let file = BindingFile::new(new_epoch, new_seq, next_state);
-            file.validate().map_err(str::to_owned)?;
-            match id.save_binding(&file).map_err(|e| e.to_string())? {
-                BindingStore::Stored => {}
-                BindingStore::Stale => {
-                    return Err("cloud_binding stamp did not advance over stored copy".to_owned());
-                }
-            }
-            cluster_bg.set_cloud_binding_head(Some(head_of(&file)));
-            audit_change(&src_bg, &meta.actor, meta.action, &file, meta.detail);
-            info!(
-                epoch = file.epoch,
-                seq = file.seq,
-                slug = %file.state.binding.slug,
-                action = meta.action,
-                "cloud: committed cloud_binding"
-            );
-            Ok((file, true))
+            commit_local(&src_bg, &cluster_bg, epoch, &meta, mutate)
         })
     })
     .await
@@ -326,6 +300,43 @@ pub(crate) async fn commit_binding(
         push_to_full_members(cluster, &file).await;
     }
     Ok(file)
+}
+
+/// The part of [`commit_binding`] on this node's disk, for a caller that already is on a blocking
+/// thread or holds a lock: whether the state changed. The members get it with the next push.
+pub(crate) fn commit_local(
+    src: &Sources,
+    cluster: &Cluster,
+    epoch: u64,
+    meta: &CommitMeta,
+    mutate: impl FnOnce(Option<&CloudState>) -> Result<Option<CloudState>, String>,
+) -> Result<(BindingFile, bool), String> {
+    let _guard = commit_lock();
+    let id = identity_of(src, cluster)?;
+    let current = id.load_binding().map_err(|e| e.to_string())?;
+    let Some(next_state) = mutate(current.as_ref().map(|b| &b.state))? else {
+        let existing = current.ok_or_else(|| "no stored cloud_binding to keep".to_owned())?;
+        return Ok((existing, false));
+    };
+    let (new_epoch, new_seq) = next_stamp(current.as_ref(), epoch)?;
+    let file = BindingFile::new(new_epoch, new_seq, next_state);
+    file.validate().map_err(str::to_owned)?;
+    match id.save_binding(&file).map_err(|e| e.to_string())? {
+        BindingStore::Stored => {}
+        BindingStore::Stale => {
+            return Err("cloud_binding stamp did not advance over stored copy".to_owned());
+        }
+    }
+    cluster.set_cloud_binding_head(Some(head_of(&file)));
+    audit_change(src, &meta.actor, meta.action, &file, meta.detail.clone());
+    info!(
+        epoch = file.epoch,
+        seq = file.seq,
+        slug = %file.state.binding.slug,
+        action = meta.action,
+        "cloud: committed cloud_binding"
+    );
+    Ok((file, true))
 }
 
 /// Lists reachable full members (excluding self) that announce [`Feature::Cloud`].
@@ -828,6 +839,8 @@ mod tests {
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
         }
     }
 

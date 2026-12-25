@@ -48,6 +48,7 @@ use wrendns_net::{
 };
 use wrendns_telemetry::prom::PromWriter;
 use wrendns_tunnel::client::Tunnel;
+use wrendns_tunnel::cloud::{CLOUD_VIEW_V1, ClusterKey, ClusterKeyResult};
 use wrendns_tunnel::conn::{
     Binding, ClusterView, Config as TunnelConfig, HeartbeatState, HostResolver, IdentityEvent,
     Limits, PipeIo, RelayAcceptor, RelayGuard, RelayedStream, Timeouts,
@@ -63,12 +64,13 @@ use wrendns_tunnel::status::{Snapshot, State, health as tunnel_health, metric as
 use wrendns_tunnel::tls::cpu_has_aes;
 
 use super::binding::{
-    BindingFile, NameEntryResult, NamesCode, NamesResult, Removal, RemovalAnswer, UnlinkMarker,
-    UnlinkReason,
+    BindingFile, CloudState, ClusterKeyState, NameEntryResult, NamesCode, NamesResult, Removal,
+    RemovalAnswer, UnlinkMarker, UnlinkReason,
 };
+use super::cluster_key;
 use super::cluster_ops::{CertAcquireOutcome, CertRelayPurpose, CertRetryState};
 use super::identity::{
-    CertRefusal, Clock, Identity, IdentityError, NodeKind, RenewalPhase, SystemClock,
+    CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, RenewalPhase, SystemClock,
 };
 use super::renewal::{
     DEFAULT_RENEWAL_JITTER_SECS, RenewalAction, RenewalScheduler, build_self_bootstrap_renew,
@@ -101,6 +103,8 @@ const COUNTERSIGN_LIFETIME_SECS: u64 = 600;
 const REMOVAL_RESEND_SECS: u64 = 600;
 /// Re-send cadence after non-`names_recorded` or `name_unknown` (`spec/14` §4.5: 10 minutes).
 const NAMES_RETRY_SECS: u64 = 600;
+/// REQ: CLD-921 — how often a `ClusterKey` that is not the pin yet goes out again (`spec/14` §4.6).
+const KEY_RESEND_SECS: u64 = 600;
 /// Periodic check interval for certificate renewal and `NodeNames` transitions.
 const HOOK_TICK: Duration = Duration::from_secs(30);
 
@@ -249,6 +253,10 @@ struct HookState {
     last_names_seq: u64,
     applied_names: HashMap<String, String>,
     names_retry_after: Option<u64>,
+    /// REQ: CLD-921 (spec/14 §4.6) — the `ClusterKey` last sent: its request ID, the key that it is
+    /// for, and when. The ID stays the same for the same key, because the cloud answers a pending
+    /// one again with that ID once a tenant admin confirms it.
+    sent_key: Option<([u8; 16], Fingerprint, u64)>,
     last_lease_ok: bool,
     last_tunnel_reconnects: u64,
     saw_tunnel_up: bool,
@@ -755,7 +763,9 @@ impl CloudRuntime {
             chain,
             key,
             pins_path: Some(identity.pins_path()),
-            features: vec![IDENTITY_V1.to_owned()],
+            // `cloud-view-v1`: this build knows the signing key's frames of it (§4.6). The others
+            // are ignored and counted until T36.16b and T36.16c.
+            features: vec![IDENTITY_V1.to_owned(), CLOUD_VIEW_V1.to_owned()],
             has_aes: cpu_has_aes(),
             table,
             timeouts: opts.timeouts.unwrap_or_else(Timeouts::production),
@@ -1830,6 +1840,7 @@ async fn handle_identity_event(
         IdentityEvent::MoveSlugRequest(req) => on_move_slug_request(active, req),
         IdentityEvent::MoveSlugResult(res) => on_move_slug_result(active, sources, res).await,
         IdentityEvent::NodeNamesResult(res) => on_node_names_result(active, sources, res).await,
+        IdentityEvent::ClusterKeyResult(res) => on_cluster_key_result(active, sources, res).await,
         IdentityEvent::CloudCert(cert) => on_cloud_cert(active, cert).await,
         IdentityEvent::RenewCertReceived {
             certificate_chain, ..
@@ -2175,6 +2186,95 @@ async fn on_node_names_result(
     }
 }
 
+/// REQ: CLD-921 (spec/14 §4.6) — keeps the cloud's answer about the cluster signing key in the cloud
+/// state, for every member's panel. A pending key is sent again by [`send_cluster_key`].
+async fn on_cluster_key_result(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    res: ClusterKeyResult,
+) {
+    let ours = {
+        let h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.sent_key
+            .is_some_and(|(id, _, _)| id.as_slice() == res.request_id)
+    };
+    let cluster = sources.cluster.as_ref();
+    let (true, Some(cluster)) = (ours, cluster) else {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+        return;
+    };
+    let said = ClusterKeyState {
+        pinned: (!res.pinned_spki_sha256.is_empty()).then(|| hex_bytes(&res.pinned_spki_sha256)),
+        result: res.result,
+    };
+    let meta = CommitMeta {
+        actor: Actor::system("cloud"),
+        action: "cloud.cluster_key_result",
+        detail: serde_json::json!({ "result": said.result, "pinned": said.pinned }),
+        allow_emergency: true,
+    };
+    let done = sync::commit_binding(sources, cluster, meta, move |cur| {
+        Ok(cur
+            .filter(|c| c.cluster_key.as_ref() != Some(&said))
+            .map(|c| CloudState {
+                cluster_key: Some(said),
+                ..c.clone()
+            }))
+    })
+    .await;
+    if let Err(why) = done {
+        warn!("cloud: the answer about the cluster signing key was not kept: {why}");
+    }
+}
+
+/// REQ: CLD-921 (spec/14 §4.6, §3 "The broker's features") — the primary tells the cloud the cluster
+/// signing key when the cloud does not hold it: on each lease that becomes `ok` (so on each new
+/// tunnel), when the key changes, and every 10 minutes while it is not the pin.
+async fn send_cluster_key(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    now: u64,
+    became_ok: bool,
+) {
+    let Some(cluster) = sources.cluster.clone() else {
+        return;
+    };
+    if sync::write_epoch(&cluster, true).is_err() {
+        return;
+    }
+    let src = Arc::clone(sources);
+    let found = tokio::task::spawn_blocking(move || cluster_key::due(&src, &cluster, now)).await;
+    let (key, statements) = match found {
+        Ok(Ok(Some(d))) => d,
+        Ok(Ok(None)) => return,
+        Ok(Err(why)) => {
+            tracing::debug!("cloud: the cluster signing key was not sent: {why}");
+            return;
+        }
+        Err(_) => return,
+    };
+    let last = {
+        let h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.sent_key.filter(|(_, sent, _)| *sent == key)
+    };
+    if !became_ok && last.is_some_and(|(_, _, at)| now.saturating_sub(at) < KEY_RESEND_SECS) {
+        return;
+    }
+    let request_id = last.map_or_else(random_16, |(id, _, _)| id);
+    let msg = ClusterKey {
+        request_id: request_id.to_vec(),
+        statements,
+    };
+    if active
+        .tunnel
+        .send_identity(proto::frame(Body::ClusterKey(msg)))
+        .is_ok()
+    {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.sent_key = Some((request_id, key, now));
+    }
+}
+
 async fn on_cloud_cert(active: &Arc<ActiveRuntime>, cert: CloudCert) {
     let req_id: Option<[u8; 16]> = cert.request_id.as_slice().try_into().ok();
     let kind = {
@@ -2428,6 +2528,11 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
                 h.names_retry_after = None;
             }
         }
+    }
+
+    // The cluster signing key (`spec/14` §4.6), to a broker that knows its frames only.
+    if lease_ok && snap.broker_features.iter().any(|f| f == CLOUD_VIEW_V1) {
+        send_cluster_key(active, sources, now, became_ok).await;
     }
 
     // 2. Primary `MemberRemoved` re-send scheduler (`spec/14` §9 rule 4):

@@ -537,6 +537,20 @@ pub fn open_key_statement(
     Ok(s)
 }
 
+impl ClusterKeySigned {
+    /// The bytes to sign and to send.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.encode_to_vec()
+    }
+
+    /// What a statement of this node's own says, read without its signatures.
+    #[must_use]
+    pub fn from_own(signed: &[u8]) -> Option<Self> {
+        Self::decode(signed).ok()
+    }
+}
+
 const ED25519_SPKI_PREFIX: &[u8] = &[
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];

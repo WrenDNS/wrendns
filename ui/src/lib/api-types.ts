@@ -9277,6 +9277,11 @@ export interface components {
             interval: number;
             /** @description Cluster full members included in the link request and any fingerprints they reported. */
             members: components["schemas"]["CloudLinkMemberPreview"][];
+            /**
+             * @description Grouped 8x8 SHA-256 fingerprint of the cluster signing key that the request carries
+             *     (`spec/14` §4.6), when this node could read it.
+             */
+            signingKeyFingerprint?: string | null;
             /** @description Verbatim RFC 8628 user code to enter in the portal confirmation page. */
             userCode: string;
             /** @description Verification URL to open in a browser. */
@@ -9545,6 +9550,18 @@ export interface components {
              * @description Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).
              */
             roundTripMs?: number | null;
+            /**
+             * @description SHA-256 fingerprint of the cluster signing key's SPKI, the key that signs what the cloud
+             *     takes from this cluster (`spec/14` §4.6), as eight groups of eight hex chars. Compare it
+             *     with the one that the portal shows before confirming it there.
+             */
+            signingKeyFingerprint?: string | null;
+            /**
+             * @description What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
+             *     it in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+             *     (no answer yet).
+             */
+            signingKeyState?: string | null;
             /** @description Cluster slug bound in WrenDNS Cloud when linked. */
             slug?: string | null;
             /** @description Tenant domain suffix (e.g. `wrendns.net`) when linked. */

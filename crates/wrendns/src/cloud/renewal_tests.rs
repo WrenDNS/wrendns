@@ -49,10 +49,10 @@ const DAY: u64 = 86_400;
 
 /// Injectable deterministic clock for renewal and 180-day grace tests.
 #[derive(Debug)]
-struct ManualClock(AtomicU64);
+pub(super) struct ManualClock(AtomicU64);
 
 impl ManualClock {
-    fn new(now: u64) -> Arc<Self> {
+    pub(super) fn new(now: u64) -> Arc<Self> {
         Arc::new(Self(AtomicU64::new(now)))
     }
 
@@ -60,7 +60,7 @@ impl ManualClock {
         self.0.store(now, Ordering::SeqCst);
     }
 
-    fn advance(&self, delta: u64) -> u64 {
+    pub(super) fn advance(&self, delta: u64) -> u64 {
         self.0.fetch_add(delta, Ordering::SeqCst) + delta
     }
 }
@@ -186,6 +186,8 @@ fn seed_identity_with_cert(
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
         },
     );
     identity.save_binding(&binding).unwrap();

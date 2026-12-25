@@ -460,7 +460,7 @@ fn cld_902_up_queue_cap_rate_limit_and_node_names_supersede() {
     let batch1 = q2.take_due(t0, resend);
     assert_eq!(batch1.len(), MAX_UP_PER_MINUTE);
     // Even on a brand-new full tunnel 1 s later, rate limit still blocks sends until 60 s pass.
-    q2.on_new_full_tunnel();
+    q2.on_new_full_tunnel(false);
     assert!(q2.take_due(t0 + Duration::from_secs(1), resend).is_empty());
     let next_at = q2
         .next_due(t0 + Duration::from_secs(1), resend)
