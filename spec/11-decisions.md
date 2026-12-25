@@ -8326,6 +8326,8 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 14. **A cloud that is older than the node is named, not worked around.** The fields of the bodies have a revision, and `BrokerHello` says the highest one that the cloud serves. A view is written at the lowest revision that says all of the policy, and the service is updated before the nodes. A policy that needs more is not sent; roaming devices keep the last Accepted policy, and a health reason and the panel name the field. Leaving the field out would give another verdict without a word.
 15. **The cloud says what it serves** on each new tunnel, so a cloud restored from a backup is found and gets the current view.
 16. **A frame rate of their own** (added 2026-12-25). The up frames of the view and of the device keys are counted apart from the 20 request frames in 60 s, at most 120 together, and the node keeps to 60. Within the 20 a home that is doing nothing wrong could be cut off, for example one that answers for many lists.
+17. **A policy that the cloud could not process** (added 2026-12-25) is `policy_failed`: about the whole view, not a list, and only after a few tries. The cloud goes on with the view it had. The node shows it and does not send the same view again by itself.
+18. **A view that waits** (added 2026-12-25): the optional field `judged_after` with `view_received` says until when, so that an owner does not think it is stuck. A field and not a new result, so that a node from before it shows `view_received` as today. The node only shows it and never waits for it; more than 24 hours ahead it says "later".
 
 **Consequences.** Each change to the policy sends up to a few hundred kilobytes, at most once in 10 s. A node with an unusual configuration sees what its roaming devices will not have. A member that is off for days holds back the roaming policy. Rejected: deltas in version 1, a generation raised without an admin (a node that is wrong about being current would overrule the others), and shrinking a view to the cloud's limits.
 
@@ -8370,6 +8372,7 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 6. **The gate of ADR-1096** (`device_keys`) holds back a new key and a rotation while a member does not know them. A revocation never waits.
 7. **Who.** Making, rotating and revoking need the admin role, and on a hosted name the setting that allows an admin there. An agent may list the keys and ask for a dry run.
 8. **When the node ends a key itself.** A key whose grace is over ends always. A key of a removed device ends only when the configuration just built is the whole one of the node's own source, and no stored row holds the device's ID any more: no `client` row, also none that does not read, and no kept ID of a device that a file still names. A build that fell back (the UI's entries do not merge, the store or the Git commit cannot be used, a promoted primary has not taken over its rows yet) has devices missing that nobody removed; it ends no key for them. Ending a key cannot be undone and its value was shown only once, and nothing waits for it, because the lookup already refuses a key without a device. A removed device that is added again gets no old key back once the removal was in force.
+9. **What the broker is told** (added 2026-12-25). Always the whole set, and before it all revoked keys, by one counter in the cloud state that is stored before a number is used. The upper 32 bits of the counter are the primary's epoch: storing does not wait for the members, so a new primary can hold an older number, and the cloud would call its sets stale for good. An older state under the same epoch, as after a restore, stays stale. Single changes would be smaller, but would need a memory of what arrived; a set of 1,024 labels is about 50 KB. While sync is off nothing is told about a DoH key, not even that it was revoked. An answer `keys_stale` is shown and not asked again: a node that was restored from a backup must not overrule the cloud by itself. The way out is the admin action of T36.16b.
 
 **Consequences.** A cluster restored from a backup that is older than a revocation accepts that key at home until it is revoked again; the user guide says so, and T36.8a's panel offers it once the broker names such keys (ADR-1177 point 5).
 
@@ -8524,6 +8527,24 @@ REQ: DSC-926, ADR-1118, ADR-1131.
 6. **Direction characters in a device's name:** the API refuses them in a new name (a new device or a rename). A name that is in place, or in a configuration file, goes on working with a warning, because a file can't say which of its names are new. In answers to a linked computer they are removed with the other hidden characters.
 
 **Consequences.** The counts of `wrendns_device_app_requests_total{op}` are of the node that answered. The client's vectors are in `spec/vectors/device-link/`.
+
+## ADR-1203 — The Unbound importer: a pure conversion of the given files, through the import plan (Proposed 2026-12-25; API-903, API-007, DNS-910; M40, T40.10)
+
+**Context.** T40.10 asks for an `unbound.conf` importer, run like the Pi-hole importer (ADR-939, ADR-940), that reports what it can't map and never reads outside the given files. Unbound's configuration includes other files by path and pattern, and names files such as trust anchors.
+
+**Decision.**
+1. **A pure function.** The conversion takes the texts by base name and returns TOML and notes. An `include:` is followed only to a file of the same import, by its base name and with `*` and `?`; any other include is a note. A path the configuration names is never opened. The command line reads exactly its arguments, at most 16 MiB each.
+2. **The same worker and plans** as the Pi-hole import: one hidden command with a flag, one plan store, routes and an audit action of its own (`import.unbound`).
+3. **Local zones with an answer of their own** become `$dnsrewrite` rules in one list `unbound-local-zones` (`always_nxdomain`, `refuse`, `redirect` with an address), and `static` zones become `[[zone]]`. `deny` becomes REFUSED: WrenDNS does not leave a client without an answer.
+4. **Not applied from the web UI:** `access-control`, because an import must not let anyone in unseen, and the cache settings, which are each node's own. The preview shows both. The command line's file holds them. `allowed_networks` can only allow, so a refused network inside an allowed one is cut out of it, and an action that is not understood counts as a refusal.
+5. **Differences in defaults are said, not copied:** `prefetch` and `serve-expired` are off in Unbound when they are not set; the import leaves WrenDNS's own default on and notes it.
+6. **Names that can't stand in a rule or a route are left out,** with a note, so a value can't become configuration.
+
+**Special names (DNS-910).** Compared with RFC 6761, RFC 6303, RFC 7686 and RFC 8375, WrenDNS does not answer these itself: `onion`, `test`, `home.arpa` (unless it is the device domain or a zone), the reverse names of the three documentation networks, of `255.255.255.255`, of `::` and of `2001:db8::/32`. They are recorded in `docs/running.md` with a rule to add. **Open for the owner:** whether they are answered NXDOMAIN by default, unless local data or a route covers them. It is a new default on the query path. Recommended: yes for `onion` (a leak to every upstream) and for the reverse names; `test` and `home.arpa` only after a release note, since networks use them.
+
+**Alternatives rejected.** Reading includes from the node's disk (a hostile file could name any path). A second worker and plan store. Applying `access-control`.
+
+**Consequences.** An import of `/etc/unbound/unbound.conf` alone, as Debian ships it, holds one include and little else: the note says to add the files of `unbound.conf.d`.
 
 ## ADR-1222 — The routes of a device link: three more than the design names, and what each node decides itself (Proposed 2026-12-25; T42.4, API-909, API-907, CLU-901; completes ADR-1123 points 2, 3, 8, 13 and 14)
 

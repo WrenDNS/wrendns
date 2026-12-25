@@ -241,6 +241,11 @@ pub struct CloudStatus {
     /// (no answer yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key_state: Option<String>,
+    /// What the cloud knows of the device keys (`spec/14` §6.6): `recorded`, `waiting`, `stale` (it
+    /// holds a newer set, for example after a restore here), `limit`, `refused` or `unsupported`
+    /// (this cloud does not take them yet). Absent while no device ever had a DoT label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_keys_state: Option<String>,
     /// Leaf cloud certificate `notBefore` in Unix seconds, when a certificate is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert_not_before: Option<u64>,
@@ -309,6 +314,7 @@ impl CloudStatus {
             key_fingerprint: None,
             signing_key_fingerprint: None,
             signing_key_state: None,
+            device_keys_state: None,
             cert_not_before: None,
             cert_not_after: None,
             renew_at: None,

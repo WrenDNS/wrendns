@@ -5023,6 +5023,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/import/unbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview an Unbound import.
+         * @description The body holds the text of `unbound.conf` and of the files it includes. Nothing changes. The
+         *     answer is a plan (what would be added, changed or skipped, and in `notes` every option without
+         *     an equivalent, with its file and line) that an admin applies with its `planId`. An `include:`
+         *     of a file that is not in the body is reported, never read from the node.
+         */
+        post: operations["preview_unbound"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound/plans/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard a previewed Unbound import.
+         * @description The plan is forgotten and nothing is written. Plans also expire after ten minutes.
+         */
+        delete: operations["discard_unbound"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound/plans/{id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a previewed Unbound import.
+         * @description The plan's entries are written as one configuration change, audited as `import.unbound`. The
+         *     configuration must be the one the preview saw; otherwise the answer is 409 and the preview
+         *     runs again. The plan belongs to the admin who previewed it.
+         */
+        post: operations["apply_unbound"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/kubernetes/map/{key}": {
         parameters: {
             query?: never;
@@ -9980,6 +10045,12 @@ export interface components {
              * @description Broker clock minus this node's clock in seconds (display only; never used to sign).
              */
             clockOffsetSecs?: number | null;
+            /**
+             * @description What the cloud knows of the device keys (`spec/14` §6.6): `recorded`, `waiting`, `stale` (it
+             *     holds a newer set, for example after a restore here), `limit`, `refused` or `unsupported`
+             *     (this cloud does not take them yet). Absent while no device ever had a DoT label.
+             */
+            deviceKeysState?: string | null;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
             /**
@@ -11889,6 +11960,12 @@ export interface components {
              * @example a0a1a2a3a4a5a6a7a8a9aaabacadaeaf
              */
             keyId: string;
+            /**
+             * @description WrenDNS Cloud holds this key as revoked, so it does not work away from home (`spec/14`
+             *     §6.6). This happens after a restore from a backup that is older than the revocation:
+             *     revoke it here too, or the node goes on accepting it.
+             */
+            revokedInCloud?: boolean;
             transport: components["schemas"]["DeviceKeyTransport"];
             /**
              * Format: int64
@@ -20346,6 +20423,17 @@ export interface components {
             nextReadingS?: number | null;
             /** @description The node (cluster nodes only). */
             node?: string | null;
+        };
+        /** @description One file of an `unbound.conf` import. */
+        UnboundFile: {
+            /** @description Its base name (`unbound.conf`), which an `include:` is matched with. */
+            name: string;
+            text: string;
+        };
+        /** @description REQ: API-903 (T40.10) — the files of an `unbound.conf` import. */
+        UnboundFiles: {
+            /** @description `unbound.conf` first, then the files it includes. Nothing else is read. */
+            files: components["schemas"]["UnboundFile"][];
         };
         /** @description REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed. */
         UnlistedProxy: {
@@ -32564,6 +32652,164 @@ export interface operations {
         };
     };
     apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plan's ID, from the preview. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied: counts of what was added, changed and skipped. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such plan (it expired, or was applied or discarded). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the preview. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The plan no longer loads with the configuration. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The change was stored but the node couldn't reload it; the audit record says so. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_unbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnboundFiles"];
+            };
+        };
+        responses: {
+            /** @description The plan: what would be added, changed or skipped, and what has no equivalent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The upload is larger than 64 MiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The first file isn't an unbound.conf. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discard_unbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plan's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such plan. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    apply_unbound: {
         parameters: {
             query?: never;
             header?: never;

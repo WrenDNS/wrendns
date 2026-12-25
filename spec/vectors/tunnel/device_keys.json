@@ -69,6 +69,50 @@
     },
     {
       "adr": "ADR-1177",
+      "description": "seq is an unsigned 64-bit number with the primary's epoch in its upper half (here 2097153): every bit counts.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": "9007203549708291"
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "00000054a202510a100f0e0d0c0b0a090807060504030201001080a4a7da061883808080908080102a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_seq_above_2_53",
+      "payload_hex": "a202510a100f0e0d0c0b0a090807060504030201001080a4a7da061883808080908080102a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "The highest seq: not a signed number.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": "18446744073709551615"
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "00000056a202530a100f0e0d0c0b0a090807060504030201001080a4a7da0618ffffffffffffffffff012a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_seq_max",
+      "payload_hex": "a202530a100f0e0d0c0b0a090807060504030201001080a4a7da0618ffffffffffffffffff012a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
       "description": "Without replace_all at least one entry is needed.",
       "direction": "up",
       "expect": "close:protocol_error",
@@ -483,6 +527,23 @@
       "framed_hex": "00000029b202260a100f0e0d0c0b0a09080706050403020100120a6b6579735f7374616c652880a4a7da063009",
       "id": "device_keys/device_key_result_stale",
       "payload_hex": "b202260a100f0e0d0c0b0a09080706050403020100120a6b6579735f7374616c652880a4a7da063009",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "The mark comes back with all its bits.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "held_generation": 1800000000,
+        "held_seq": "9007203549708291",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_stale"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000030b2022d0a100f0e0d0c0b0a09080706050403020100120a6b6579735f7374616c652880a4a7da06308380808090808010",
+      "id": "device_keys/device_key_result_stale_held_seq_above_2_53",
+      "payload_hex": "b2022d0a100f0e0d0c0b0a09080706050403020100120a6b6579735f7374616c652880a4a7da06308380808090808010",
       "spec": "A"
     },
     {

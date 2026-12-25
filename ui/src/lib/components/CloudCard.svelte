@@ -104,6 +104,17 @@
         ],
         !!s.keyFingerprint && ['Cloud key fingerprint', s.keyFingerprint, 'cloud-fingerprint', M],
         !!s.signingKeyFingerprint && ['Cluster key', join([s.signingKeyFingerprint, s.signingKeyState === 'pending' ? 'confirm in the portal' : s.signingKeyState]), 'cloud-signing-key', M],
+        !!s.deviceKeysState && [
+          'Device keys',
+          {
+            waiting: 'waiting for the cloud to take them',
+            stale: 'the cloud holds a newer set: was this node restored from a backup?',
+            limit: 'the cloud takes no more keys of this cluster',
+            unsupported: 'this cloud does not take them yet',
+          }[s.deviceKeysState] ?? s.deviceKeysState,
+          'cloud-device-keys',
+          '',
+        ],
         s.certNotAfter != null && [
           'Certificate',
           join([`Expires ${dateTime(s.certNotAfter)} (${ago(s.certNotAfter)})`, s.certNotBefore != null && `issued ${dateTime(s.certNotBefore)}`, s.renewAt != null && `renews ${dateTime(s.renewAt)}`]),

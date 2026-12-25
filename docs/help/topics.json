@@ -2343,6 +2343,16 @@
       "docs": "routers"
     },
     {
+      "id": "unbound-import",
+      "title": "Bring your Unbound setup over",
+      "term": "Import from Unbound",
+      "summary": "Reads an unbound.conf, shows what would be added, changed or skipped, and applies the preview as one change once you confirm it.",
+      "when": "You run Unbound, alone or behind a Pi-hole, and want WrenDNS to take over its forward zones, stub zones, local names and DNSSEC settings.",
+      "example": "Choose unbound.conf together with the files from unbound.conf.d. The preview lists its forwarders, zones and local names, and the notes name every option without an equivalent, with its file and line.",
+      "caution": "Nothing changes until you apply. A file that unbound.conf includes is read only if you choose it too; no other file on the node is opened. Allowed networks and cache settings are shown but not applied: set them yourself. Only admins can import, and agents can't. A preview expires after ten minutes.",
+      "docs": "coming-from-unbound"
+    },
+    {
       "id": "pihole-import",
       "title": "Bring your Pi-hole setup over",
       "term": "Import from Pi-hole",

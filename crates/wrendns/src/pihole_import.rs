@@ -263,9 +263,14 @@ impl Drop for Upload {
 /// worker applies the same limits as a discovery worker first (REQ: API-007, ADR-939): the memory
 /// limit, no capability, no `bind`/`listen`/`ptrace`, and not dumpable. If it can't, it says so
 /// and converts nothing.
-pub(crate) fn run_worker(path: &Path, scratch: Option<&Path>) -> std::process::ExitCode {
+pub(crate) fn run_worker(
+    path: &Path,
+    scratch: Option<&Path>,
+    unbound: bool,
+) -> std::process::ExitCode {
     use std::io::Write as _;
     let out = match wrendns_net::worker::harden(WORKER_MEMORY) {
+        Ok(()) if unbound => answer_of(unbound_files(path)),
         Ok(()) => worker_answer(path, scratch),
         Err(e) => json!({
             "ok": false,
@@ -282,7 +287,27 @@ fn worker_answer(path: &Path, scratch: Option<&Path>) -> Value {
         Some(dir) => pihole::Source::load_in(path, dir),
         None => pihole::Source::load(path),
     };
-    match loaded.and_then(|src| pihole::convert(&src, "the uploaded export")) {
+    answer_of(loaded.and_then(|src| pihole::convert(&src, "the uploaded export")))
+}
+
+/// REQ: API-903 (T40.10) — converts the uploaded texts; no other file is opened.
+fn unbound_files(path: &Path) -> Result<pihole::Imported, String> {
+    let data = std::fs::read(path).map_err(|e| format!("can't read the upload: {e}"))?;
+    let up: wrendns_api::UnboundFiles =
+        serde_json::from_slice(&data).map_err(|e| format!("not a set of files: {e}"))?;
+    let main = up.files.first().ok_or("no file given")?.name.clone();
+    let mut files = BTreeMap::new();
+    for f in up.files {
+        if files.insert(f.name, f.text).is_some() {
+            return Err("two files have the same name".into());
+        }
+    }
+    crate::unbound::convert(&files, &main, "the uploaded files")
+}
+
+/// A conversion as the worker prints it.
+fn answer_of(done: Result<pihole::Imported, String>) -> Value {
+    match done {
         Ok(im) => json!({
             "ok": true,
             "toml": im.toml,
@@ -344,8 +369,9 @@ async fn run_capped(
     })?
 }
 
-/// The worker's answer, as the API reports it: a conversion, or a 422 with the reason.
-fn wire_from_bytes(out: &[u8]) -> Result<Wire, Problem> {
+/// The worker's answer, as the API reports it: a conversion, or a 422 with the reason. The reason
+/// names the upload, not `path`, where this node keeps it.
+fn wire_from_bytes(out: &[u8], path: &Path, unbound: bool) -> Result<Wire, Problem> {
     let wire: Wire = serde_json::from_slice(out).map_err(|_| {
         Problem::new(
             Code::InvalidConfig,
@@ -353,13 +379,14 @@ fn wire_from_bytes(out: &[u8]) -> Result<Wire, Problem> {
         )
     })?;
     if !wire.ok {
-        return Err(Problem::new(
-            Code::InvalidConfig,
-            format!(
-                "this isn't a Pi-hole export the import can read: {}",
-                wire.error.unwrap_or_default()
-            ),
-        ));
+        let what = if unbound {
+            "this isn't an Unbound configuration the import can read"
+        } else {
+            "this isn't a Pi-hole export the import can read"
+        };
+        let why = wire.error.unwrap_or_default();
+        let why = why.replace(&path.display().to_string(), "the upload");
+        return Err(Problem::new(Code::InvalidConfig, format!("{what}: {why}")));
     }
     Ok(wire)
 }
@@ -367,7 +394,7 @@ fn wire_from_bytes(out: &[u8]) -> Result<Wire, Problem> {
 /// Runs the worker on `path` in a child process with an empty environment, under a timeout and
 /// an output limit (ADR-939), with the spawn preparation a discovery worker gets (no ambient
 /// capability, the parent not dumpable).
-async fn run_worker_process(path: &Path, scratch: &Path) -> Result<Wire, Problem> {
+async fn run_worker_process(path: &Path, scratch: &Path, unbound: bool) -> Result<Wire, Problem> {
     let exe = std::env::current_exe().map_err(|e| {
         Problem::internal(format!("can't find this program to run the import: {e}"))
     })?;
@@ -377,10 +404,13 @@ async fn run_worker_process(path: &Path, scratch: &Path) -> Result<Wire, Problem
         .arg("--scratch")
         .arg(scratch)
         .env_clear();
+    if unbound {
+        cmd.arg("--unbound");
+    }
     wrendns_net::worker::prepare_spawn(cmd.as_std_mut())
         .map_err(|e| Problem::internal(format!("can't prepare the import worker: {e}")))?;
     let out = run_capped(cmd, WORKER_TIMEOUT, WORKER_OUTPUT_LIMIT).await?;
-    wire_from_bytes(&out)
+    wire_from_bytes(&out, path, unbound)
 }
 
 fn lower(s: &str) -> String {
@@ -390,7 +420,9 @@ fn lower(s: &str) -> String {
 /// Upstreams and upstream groups the conversion makes for a conditional forward: the routes
 /// become forward entries instead (`match_suffix` plus the servers), so these aren't written.
 fn route_only(name: &str) -> bool {
-    name.starts_with("pihole-forward-")
+    ["pihole-forward-", "unbound-forward-", "unbound-stub-"]
+        .iter()
+        .any(|p| name.starts_with(p))
 }
 
 fn json_of<T: serde::Serialize>(v: &T) -> Result<String, Problem> {
@@ -461,6 +493,8 @@ pub(crate) fn build(
             )
         })?
         .config;
+    // REQ: API-903 — which of the two imports this is.
+    let unbound = wire.version == crate::unbound::VERSION;
     let stored = managed::entries(state);
     let current = managed::merge(file, &stored)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
@@ -526,7 +560,7 @@ pub(crate) fn build(
         if name == "default" {
             set_reason(
                 &mut items,
-                "adds Pi-hole's upstreams to the default group; its strategy stays",
+                "adds the import's upstreams to the default group; its strategy stays",
             );
         }
     }
@@ -574,6 +608,13 @@ pub(crate) fn build(
                         }
                     }
                 }
+                // REQ: API-903 — `private-address` turns rebinding protection on, never off.
+                m.rebinding_protection |= g.rebinding_protection;
+                for n in &g.rebinding_allow {
+                    if !m.rebinding_allow.contains(n) {
+                        m.rebinding_allow.push(n.clone());
+                    }
+                }
                 m
             }
             _ => g.clone(),
@@ -599,7 +640,7 @@ pub(crate) fn build(
         if name == "default" {
             set_reason(
                 &mut items,
-                "adds Pi-hole's lists to the default group; its other settings stay",
+                "adds the import's lists to the default group; its other settings stay",
             );
         }
     }
@@ -717,14 +758,25 @@ pub(crate) fn build(
                 continue;
             }
             let exists = stored.forwards.iter().any(|(n, _)| *n == name);
+            // REQ: API-903 — a stub zone: the servers its one upstream starts at.
+            let stub = cfg
+                .upstream
+                .iter()
+                .find(|u| u.name == route.upstream_group && u.recursive.stub_zone.is_some())
+                .map(|u| &u.recursive);
+            let servers = stub.map_or_else(
+                || servers.clone(),
+                |r| r.stub_servers.iter().map(ToString::to_string).collect(),
+            );
             let f = Forward {
                 servers: servers.clone(),
-                stub: false,
-                allow_local_servers: false,
+                stub: stub.is_some(),
+                allow_local_servers: stub.is_some_and(|r| r.allow_local_servers),
                 allow_private_servers: false,
                 match_group: Vec::new(),
                 match_qtype: Vec::new(),
-                dnssec_nta: true,
+                // Unbound validates a forwarded zone unless `domain-insecure` names it.
+                dnssec_nta: !unbound,
                 node_only: false,
             };
             write_item(
@@ -777,7 +829,9 @@ pub(crate) fn build(
             body.to_string(),
         );
     }
-    if cfg.dnssec != file.dnssec {
+    if unbound {
+        unbound_sections(&cfg, file, &stored, &mut items, &mut writes)?;
+    } else if cfg.dnssec != file.dnssec {
         items.push(skip(
             "dnssec",
             "dnssec",
@@ -814,7 +868,105 @@ pub(crate) fn build(
     })
 }
 
+/// REQ: API-903 (T40.10) — what only an `unbound.conf` brings: zones and DNSSEC are written; the
+/// allowed networks and the cache are named, with where to set them.
+fn unbound_sections(
+    cfg: &Config,
+    file: &Config,
+    stored: &Entries,
+    items: &mut Vec<Item>,
+    writes: &mut Vec<Write>,
+) -> Result<(), Problem> {
+    for z in &cfg.zone {
+        let name = lower(z.name.as_str());
+        if file.zone.iter().any(|x| lower(x.name.as_str()) == name) {
+            items.push(skip("zone", &name, "the config files define this zone"));
+            continue;
+        }
+        let exists = stored.zones.iter().any(|(n, _)| *n == name);
+        let body = json_of(z)?;
+        write_item(
+            items,
+            writes,
+            "zone",
+            managed::ZONE,
+            &name,
+            exists,
+            false,
+            body,
+        );
+        set_detail(items, &format!("{} records", z.record.len()));
+    }
+    let defaults = Config::default();
+    if cfg.dnssec != defaults.dnssec {
+        let kind = ManagedKind::Dnssec;
+        let section = settings_kinds::section_json(kind, cfg);
+        let file_section = settings_kinds::section_json(kind, file);
+        match settings_kinds::prepare(kind, &section, &file_section, file) {
+            Ok(body) => {
+                write_item(
+                    items,
+                    writes,
+                    "dnssec",
+                    managed::DNSSEC,
+                    "default",
+                    stored.dnssec.is_some(),
+                    false,
+                    body.to_string(),
+                );
+                // An import can also make DNSSEC weaker, so the preview says what it sets.
+                set_detail(items, &differences(&cfg.dnssec, &defaults.dnssec));
+            }
+            Err(_) => items.push(skip(
+                "dnssec",
+                "dnssec",
+                "the config files set DNSSEC on this node",
+            )),
+        }
+        if cfg.dnssec.trust_anchors_file.is_some() {
+            items.push(skip(
+                "dnssec",
+                "trust_anchors_file",
+                "a trust anchors file is set in the config file only; without it the built-in root keys are used",
+            ));
+        }
+    }
+    // Who may ask is never widened by an import: the admin changes it where the change is
+    // reviewed.
+    if cfg.access != defaults.access {
+        items.push(skip(
+            "allowed networks",
+            "access",
+            "set them yourself, so nobody is let in by an import",
+        ));
+        set_detail(
+            items,
+            &joined_owned(cfg.access.allowed_networks.iter().map(ToString::to_string)),
+        );
+    }
+    if cfg.cache != defaults.cache {
+        items.push(skip(
+            "cache",
+            "cache",
+            "cache settings are each node's own: change them on the Cache page",
+        ));
+        set_detail(items, &differences(&cfg.cache, &defaults.cache));
+    }
+    Ok(())
+}
+
 /// [`joined`] for owned strings.
+/// What a section sets that its defaults don't, as `key = value`.
+fn differences<T: serde::Serialize>(now: &T, was: &T) -> String {
+    let json = |v: &T| serde_json::to_value(v).unwrap_or_default();
+    let (now, was) = (json(now), json(was));
+    let set = now.as_object().into_iter().flatten();
+    joined_owned(
+        set.filter(|(k, v)| was.get(k.as_str()) != Some(*v))
+            .map(|(k, v)| format!("{k} = {v}")),
+    )
+}
+
 fn joined_owned(items: impl IntoIterator<Item = String>) -> String {
     items.into_iter().collect::<Vec<_>>().join("; ")
 }
@@ -885,6 +1037,14 @@ fn overlay(e: &mut Entries, w: &Write) -> Result<(), Problem> {
         }
         managed::RATELIMIT => {
             e.ratelimit = Some(serde_json::from_str(&w.body).map_err(bad)?);
+        }
+        managed::ZONE => {
+            let v = serde_json::from_str(&w.body).map_err(bad)?;
+            e.zones.retain(|(n, _)| *n != w.name);
+            e.zones.push((w.name.clone(), v));
+        }
+        managed::DNSSEC => {
+            e.dnssec = Some(serde_json::from_str(&w.body).map_err(bad)?);
         }
         managed::SPECIAL => {
             e.special = Some(serde_json::from_str(&w.body).map_err(bad)?);
@@ -964,7 +1124,7 @@ pub(crate) async fn preview(src: Arc<Sources>, req: PiholeImportRequest) -> Resu
     let upload = tokio::task::spawn_blocking(move || Upload::write(&data_dir, &data))
         .await
         .map_err(|e| Problem::internal(format!("the upload failed: {e}")))??;
-    let wire = run_worker_process(&upload.file, &upload.dir).await?;
+    let wire = run_worker_process(&upload.file, &upload.dir, req.unbound).await?;
     drop(upload);
     let mut names = wire.samples.clone();
     names.extend(req.samples.iter().cloned());
@@ -1384,7 +1544,7 @@ mod tests {
         std::fs::write(&text, b"hello").unwrap();
         for path in [&zip, &db, &text] {
             let answer = worker_answer(path, None).to_string();
-            let Err(err) = wire_from_bytes(answer.as_bytes()) else {
+            let Err(err) = wire_from_bytes(answer.as_bytes(), Path::new("/up"), false) else {
                 panic!("{} should be refused", path.display())
             };
             assert_eq!(
@@ -1393,7 +1553,7 @@ mod tests {
             );
         }
         // A worker that printed nothing it could read is refused the same way.
-        let err = wire_from_bytes(b"").expect_err("refused");
+        let err = wire_from_bytes(b"", Path::new("/up"), false).expect_err("refused");
         assert_eq!(
             err.code_status(),
             axum::http::StatusCode::UNPROCESSABLE_ENTITY
@@ -1456,5 +1616,110 @@ mod tests {
         let err = discard(&id, "bob").expect_err("not bob's");
         assert_eq!(err.code_status(), axum::http::StatusCode::NOT_FOUND);
         assert!(discard(&id, "alice").is_ok());
+    }
+
+    /// REQ: API-903 — AC (3), (4): the worker's answer for uploaded texts becomes a plan. Zones,
+    /// forwards, the stub zone, DNSSEC and the list are written; who may ask and the cache are
+    /// only shown; the plan loads.
+    #[test]
+    fn api_903_the_plan_writes_what_an_admin_may_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let up = dir.path().join("upload");
+        let text = "server:\n access-control: 0.0.0.0/0 allow\n cache-max-ttl: 99\n auto-trust-anchor-file: k\n domain-insecure: corp.example\n private-address: 10.0.0.0/8\n local-zone: home.example static\n local-data: \"nas.home.example A 192.0.2.4\"\n local-zone: ads.example always_nxdomain\n include: /etc/passwd\nstub-zone:\n name: corp.example\n stub-addr: 127.0.0.1\nforward-zone:\n name: lab.example\n forward-addr: 192.0.2.9\n";
+        let body = json!({ "files": [{ "name": "unbound.conf", "text": text }] });
+        std::fs::write(&up, body.to_string()).unwrap();
+        let wire = wire_from_bytes(
+            answer_of(unbound_files(&up)).to_string().as_bytes(),
+            &up,
+            true,
+        )
+        .unwrap();
+        assert!(wire.notes.iter().any(|n| n.contains("/etc/passwd")));
+        let state = wrendns_store::state::State::in_memory().unwrap();
+        let file = Config::default();
+        let p = build(&file, &state, wire, None, 1, "admin").unwrap();
+        let written: Vec<_> = p.writes.iter().map(|w| (w.kind, w.name.as_str())).collect();
+        for w in [
+            (managed::ZONE, "home.example"),
+            (managed::FORWARD, "corp.example"),
+            (managed::FORWARD, "lab.example"),
+            (managed::DNSSEC, "default"),
+            (managed::LIST, "unbound-local-zones"),
+            (managed::GROUP, "default"),
+            (managed::UPSTREAM, "unbound-recursive"),
+        ] {
+            assert!(written.contains(&w), "{w:?} in {written:?}");
+        }
+        let skipped: Vec<_> = p.items.iter().filter(|i| i.action == "skip").collect();
+        assert!(
+            skipped
+                .iter()
+                .any(|i| i.name == "access" && i.detail.contains("0.0.0.0/0"))
+        );
+        assert!(
+            skipped
+                .iter()
+                .any(|i| i.name == "cache" && i.detail.contains("max_ttl = 99"))
+        );
+        let dnssec = p.items.iter().find(|i| i.kind == "dnssec").unwrap();
+        assert!(
+            dnssec
+                .detail
+                .contains("negative_trust_anchors = [\"corp.example\"]"),
+            "{}",
+            dnssec.detail
+        );
+        let v = commit(&state, &file, &p, "admin", 2).unwrap();
+        assert!(v > 0);
+        let merged = managed::merge(&file, &managed::entries(&state)).unwrap();
+        assert_eq!(merged.access, file.access, "nobody is let in");
+        assert_eq!(merged.cache, file.cache);
+        assert_eq!(merged.zone[0].name.as_str(), "home.example");
+        let stub = merged
+            .upstream
+            .iter()
+            .find(|u| u.recursive.stub_zone.as_deref() == Some("corp.example"))
+            .unwrap();
+        assert!(stub.recursive.allow_local_servers);
+        for bad in [
+            "{}",
+            "[]",
+            r#"{"files":[]}"#,
+            r#"{"files":[{"name":"a","text":"x"}]}"#,
+        ] {
+            std::fs::write(&up, bad).unwrap();
+            assert!(
+                wire_from_bytes(
+                    answer_of(unbound_files(&up)).to_string().as_bytes(),
+                    &up,
+                    true
+                )
+                .is_err()
+            );
+        }
+    }
+
+    /// REQ: API-007, API-903 - a refusal names what was expected and the upload, never the path
+    /// where this node keeps it.
+    #[test]
+    fn api_903_a_refusal_names_the_format_and_not_the_path() {
+        let path = Path::new("/data/import-tmp/up-1/upload");
+        let answer =
+            json!({ "ok": false, "error": "/data/import-tmp/up-1/upload: corrupt zip archive" });
+        for (unbound, want) in [
+            (
+                false,
+                "this isn't a Pi-hole export the import can read: the upload: corrupt zip archive",
+            ),
+            (
+                true,
+                "this isn't an Unbound configuration the import can read: the upload: corrupt zip archive",
+            ),
+        ] {
+            let Err(e) = wire_from_bytes(answer.to_string().as_bytes(), path, unbound) else {
+                panic!("a refusal expected");
+            };
+            assert_eq!(e.detail, want);
+        }
     }
 }

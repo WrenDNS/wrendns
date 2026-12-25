@@ -54,6 +54,11 @@ pub struct DeviceKeyInfo {
     /// After a rotation: when the old value ends (Unix seconds). Absent: it has no end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// WrenDNS Cloud holds this key as revoked, so it does not work away from home (`spec/14`
+    /// §6.6). This happens after a restore from a backup that is older than the revocation:
+    /// revoke it here too, or the node goes on accepting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revoked_in_cloud: bool,
 }
 
 /// The keys of one device.
@@ -522,6 +527,7 @@ mod tests {
                 transport: DeviceKeyTransport::Doh,
                 created: 1,
                 until: None,
+                revoked_in_cloud: false,
             }),
             value: Some("abcdefghijklmnopqrstuvwxyz".into()),
         };

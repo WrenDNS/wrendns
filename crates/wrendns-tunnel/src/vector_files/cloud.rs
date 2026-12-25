@@ -65,6 +65,12 @@ pub(super) fn frame(
     .vectors_of("A", Some(adr), file_name)
 }
 
+/// A `seq` of the primary at epoch 2,097,153: above 2^53 and odd, so a double cannot hold it. As a
+/// string, for the same reason.
+const SEQ_ABOVE_2_53: &str = "9007203549708291";
+/// All 64 bits set: a signed 64-bit number cannot hold it.
+const SEQ_MAX: &str = "18446744073709551615";
+
 fn device_keys_file() -> Value {
     let f = "device_keys";
     let adr = "ADR-1177";
@@ -82,6 +88,18 @@ fn device_keys_file() -> Value {
                 "replace_all_empty",
                 "The whole set, which may be empty.",
                 json!({"request_id": RID, "generation": GENERATION, "seq": 5, "replace_all": true}),
+                "accept",
+            ),
+            row(
+                "seq_above_2_53",
+                "seq is an unsigned 64-bit number with the primary's epoch in its upper half (here 2097153): every bit counts.",
+                with(reg.clone(), "seq", json!(SEQ_ABOVE_2_53)),
+                "accept",
+            ),
+            row(
+                "seq_max",
+                "The highest seq: not a signed number.",
+                with(reg.clone(), "seq", json!(SEQ_MAX)),
                 "accept",
             ),
             row(
@@ -179,6 +197,8 @@ fn device_keys_file() -> Value {
     v.extend(frame(f, adr, "DeviceKeyResult", "device_key_result", "down", res.clone(), vec![
         row("stale", "Older than what is held: the answer gives the cloud's mark.",
             json!({"request_id": RID, "result": "keys_stale", "held_generation": GENERATION, "held_seq": 9}), "accept"),
+        row("stale_held_seq_above_2_53", "The mark comes back with all its bits.",
+            json!({"request_id": RID, "result": "keys_stale", "held_generation": GENERATION, "held_seq": SEQ_ABOVE_2_53}), "accept"),
         row("limit", "Too many keys for this cloud.",
             json!({"request_id": RID, "result": "keys_refused", "reason": "key_limit", "limit_value": 64}), "accept"),
         row("revoked_left_out", "A set after a restore named a revoked key: it is left out and named.",
@@ -1512,6 +1532,14 @@ fn view_file() -> Value {
             with(with(with(refused.clone(), "limit", json!("lists")), "limit_value", json!(64)), "actual_value", json!(80)), "accept"),
         row("compile_failed", "The list is named in detail.",
             with(with(refused.clone(), "reason", json!("compile_failed")), "detail", json!("ads")), "accept"),
+        row("policy_failed", "The policy of the whole view ended without a result: no list, no limit.",
+            with(refused.clone(), "reason", json!("policy_failed")), "accept"),
+        row("view_received", "Stored, and not waiting: judged_after is left out.",
+            with(st.clone(), "result", json!("view_received")), "accept"),
+        row("judged_after", "The view waits for its turn at the cloud, until this time.",
+            with(with(st.clone(), "result", json!("view_received")), "judged_after", json!(GENERATION + 600)), "accept"),
+        row("judged_after_with_view_held", "judged_after comes only with view_received.",
+            with(st.clone(), "judged_after", json!(GENERATION + 600)), FAULT),
         row("detail_257_bytes", "detail is at most 256 bytes.", 
             with(with(refused.clone(), "reason", json!("view_unsupported")), "detail", json!("a".repeat(257))), FAULT),
         row("limit_without_view_limit", "limit comes only with view_limit.",

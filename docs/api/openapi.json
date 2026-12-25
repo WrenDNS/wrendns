@@ -15014,6 +15014,197 @@
         }
       }
     },
+    "/api/v1/import/unbound": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Preview an Unbound import.",
+        "description": "The body holds the text of `unbound.conf` and of the files it includes. Nothing changes. The\nanswer is a plan (what would be added, changed or skipped, and in `notes` every option without\nan equivalent, with its file and line) that an admin applies with its `planId`. An `include:`\nof a file that is not in the body is reported, never read from the node.",
+        "operationId": "preview_unbound",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnboundFiles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The plan: what would be added, changed or skipped, and what has no equivalent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admins only; agents can't import.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The upload is larger than 64 MiB."
+          },
+          "422": {
+            "description": "The first file isn't an unbound.conf.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import/unbound/plans/{id}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Discard a previewed Unbound import.",
+        "description": "The plan is forgotten and nothing is written. Plans also expire after ten minutes.",
+        "operationId": "discard_unbound",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plan's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Discarded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admins only; agents can't import.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such plan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import/unbound/plans/{id}/apply": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Apply a previewed Unbound import.",
+        "description": "The plan's entries are written as one configuration change, audited as `import.unbound`. The\nconfiguration must be the one the preview saw; otherwise the answer is 409 and the preview\nruns again. The plan belongs to the admin who previewed it.",
+        "operationId": "apply_unbound",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plan's ID, from the preview.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Applied: counts of what was added, changed and skipped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admins only; agents can't import.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such plan (it expired, or was applied or discarded).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The configuration changed since the preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The plan no longer loads with the configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The change was stored but the node couldn't reload it; the audit record says so.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/kubernetes/map/{key}": {
       "put": {
         "tags": [
@@ -29801,6 +29992,13 @@
             "format": "int64",
             "description": "Broker clock minus this node's clock in seconds (display only; never used to sign)."
           },
+          "deviceKeysState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the cloud knows of the device keys (`spec/14` §6.6): `recorded`, `waiting`, `stale` (it\nholds a newer set, for example after a restore here), `limit`, `refused` or `unsupported`\n(this cloud does not take them yet). Absent while no device ever had a DoT label."
+          },
           "effectiveLanNetworks": {
             "type": "array",
             "items": {
@@ -34812,6 +35010,10 @@
             "type": "string",
             "description": "The key's ID: 32 hexadecimal characters that mean nothing else.",
             "example": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          },
+          "revokedInCloud": {
+            "type": "boolean",
+            "description": "WrenDNS Cloud holds this key as revoked, so it does not work away from home (`spec/14`\n§6.6). This happens after a restore from a backup that is older than the revocation:\nrevoke it here too, or the node goes on accepting it."
           },
           "transport": {
             "$ref": "#/components/schemas/DeviceKeyTransport"
@@ -54329,6 +54531,41 @@
             "description": "The node (cluster nodes only)."
           }
         }
+      },
+      "UnboundFile": {
+        "type": "object",
+        "description": "One file of an `unbound.conf` import.",
+        "required": [
+          "name",
+          "text"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its base name (`unbound.conf`), which an `include:` is matched with."
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnboundFiles": {
+        "type": "object",
+        "description": "REQ: API-903 (T40.10) — the files of an `unbound.conf` import.",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnboundFile"
+            },
+            "description": "`unbound.conf` first, then the files it includes. Nothing else is read."
+          }
+        },
+        "additionalProperties": false
       },
       "UnlistedProxy": {
         "type": "object",
