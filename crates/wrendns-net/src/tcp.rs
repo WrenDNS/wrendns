@@ -305,16 +305,14 @@ async fn open<H: QueryHandler + ?Sized>(
         (Some(store), Some(sni)) => store.client_id(sni),
         _ => None,
     };
-    serve_conn(
-        tls,
-        plain_meta(cfg, peer, client_id),
-        false,
-        handler,
-        cfg,
-        stop,
-        stats,
-    )
-    .await;
+    let meta = plain_meta(cfg, peer, client_id);
+    if let Some(store) = &cfg.tls
+        && store.hosted_name(tls.get_ref().1.server_name())
+        && (!meta.gated || handler.knows(&meta))
+    {
+        store.note_hosted(&meta, false);
+    }
+    serve_conn(tls, meta, false, handler, cfg, stop, stats).await;
 }
 
 /// The facts of a query on a socket this listener accepted.

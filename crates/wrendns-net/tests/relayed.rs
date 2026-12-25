@@ -19,8 +19,8 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::watch;
 use wrendns_net::{
-    CertStore, DohConfig, QueryHandler, Relay, RelayedDoh, RelayedDot, RelayedEnd, RelayedMeta,
-    RequestMeta, Response, TcpConfig, Transport,
+    CertStore, DohConfig, HostedCert, QueryHandler, Relay, RelayedDoh, RelayedDot, RelayedEnd,
+    RelayedMeta, RequestMeta, Response, TcpConfig, Transport,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -62,6 +62,10 @@ impl QueryHandler for Recorder {
 
     fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
         self.answer(req, meta.meta(), out, true)
+    }
+
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        meta.client_id.is_some_and(|c| c.as_str() == "phone")
     }
 }
 
@@ -389,6 +393,37 @@ async fn cld_901_relayed_doh_does_not_take_a_key_from_the_server_name() {
     drop(send);
     let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     assert_eq!(seen.lock().unwrap()[0].1, None);
+}
+
+/// REQ: CLD-903 (ADR-1184) — a relayed DoT connection is noted for the list of devices only with a
+/// known key, so that made-up ones from the internet cannot crowd a real phone out.
+#[tokio::test]
+async fn cld_903_a_relayed_dot_connection_is_noted_only_with_a_known_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |x: &str| std::fs::read_to_string(fixture(x)).unwrap();
+    let both = dir.path().join("hosted.pem");
+    std::fs::write(&both, format!("{}{}", read("a.crt"), read("a.key"))).unwrap();
+    let hosted = Arc::new(HostedCert::default());
+    hosted.load(&both).unwrap();
+    let mut cfg = TcpConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.tls = Some(CertStore::hosted_only(Arc::clone(&hosted)));
+    let dot = Arc::new(RelayedDot::new(cfg, Arc::new(Recorder(Seen::default()))).unwrap());
+    for (name, noted) in [("madeup.dns.test", 0), ("phone.dns.test", 1)] {
+        let (srv, cli) = pipe();
+        let d = Arc::clone(&dot);
+        let task = tokio::spawn(async move {
+            d.serve(srv, relay("198.51.100.7:51514"), never(), |_| true)
+                .await
+        });
+        let sni = ServerName::try_from(name.to_owned()).unwrap();
+        let mut tls = tls_client(b"dot").connect(sni, cli).await.unwrap();
+        dot_exchange(&mut tls, 1).await;
+        let users = hosted.take_users();
+        assert_eq!(users.len(), noted, "{name}");
+        assert!(users.keys().all(|u| u.relayed && u.gated));
+        drop(tls);
+        task.await.unwrap();
+    }
 }
 
 /// The one field a relayed stream adds to the request facts must not grow them.

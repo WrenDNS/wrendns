@@ -2251,6 +2251,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloud/hosted-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the devices that used this home's WrenDNS Cloud DNS names in the last 30 days.
+         * @description For moving them to another DNS setting before the cluster is unlinked. Each device is listed once
+         *     for the whole cluster, with when it last connected at home and through WrenDNS Cloud. Also answers
+         *     after an unlink, while the names go on working at home until the certificate ends. At privacy
+         *     level 1 and above `known` is `false` and the list is empty. Readable by viewers and by agents with
+         *     the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_hosted_devices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloud/hosted/ct-alert/ack": {
         parameters: {
             query?: never;
@@ -9762,6 +9786,50 @@ export interface components {
             site: string;
             /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
             state: string;
+        };
+        /** @description REQ: CLD-903 (T36.7, ADR-1184) — a device that used the names of the DNS site, as one node knows it. */
+        CloudHostedDevice: {
+            /** @description Its address when it was last seen at home. */
+            address?: string | null;
+            /**
+             * @description The device in the registry (`dev_...`, or `name:<name>` with no ID), or `mac:` or `ip:` and an
+             *     address for one that is not there.
+             */
+            key: string;
+            /**
+             * Format: int64
+             * @description When it last connected at home, Unix seconds.
+             */
+            lastAtHome?: number | null;
+            /**
+             * Format: int64
+             * @description When it last connected through WrenDNS Cloud, Unix seconds.
+             */
+            lastAway?: number | null;
+            /** @description Its configured name, else the one its router or DHCP lease knows. */
+            name?: string | null;
+        };
+        /** @description The devices to move before (or after) an unlink (`GET /api/v1/cloud/hosted-devices`). */
+        CloudHostedDevices: {
+            /** @description Newest first. One that connected without a break since before `since` can be missing. */
+            devices: components["schemas"]["CloudHostedDevice"][];
+            /** @description `false` at privacy level 1 and above: devices are not kept apart, so an empty list says nothing. */
+            known: boolean;
+            /** @description Members that did not answer, so that their devices can be missing. */
+            missingNodes?: string[];
+            /**
+             * Format: int64
+             * @description The list goes back to this time, at most 30 days, Unix seconds.
+             */
+            since: number;
+            /** @description The DNS site they use, `<slug>-dns.<suffix>`; absent when this node has no certificate for one. */
+            site?: string | null;
+            /**
+             * Format: int64
+             * @description When this node's certificate for it ends, Unix seconds. After an unlink the names work at home
+             *     until then.
+             */
+            worksUntil?: number | null;
         };
         /** @description Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4). */
         CloudLinkMemberPreview: {
@@ -26115,6 +26183,44 @@ export interface operations {
                 };
             };
             /** @description Admin session required; refused for agents. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_hosted_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The devices, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudHostedDevices"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
             403: {
                 headers: {
                     [name: string]: unknown;
