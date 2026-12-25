@@ -9810,7 +9810,7 @@ export interface components {
             /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
             state: string;
         };
-        /** @description REQ: CLD-903 (T36.7, ADR-1184) — a device that used the names of the DNS site, as one node knows it. */
+        /** @description REQ: CLD-903 (T36.7, ADR-1186) — a device that used the names of the DNS site, as one node knows it. */
         CloudHostedDevice: {
             /** @description Its address when it was last seen at home. */
             address?: string | null;

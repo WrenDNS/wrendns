@@ -697,7 +697,7 @@ pub trait Backend: Send + Sync + 'static {
     fn device_last_seen(&self) -> Vec<model::DeviceLastSeenRecord> {
         Vec::new()
     }
-    /// REQ: CLD-903 (T36.7, ADR-1184) — the devices that used the names of the DNS site (this node's on
+    /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the names of the DNS site (this node's on
     /// `ApiBackend`; the cluster's on `Federated`).
     fn hosted_use(&self) -> cloud_api::HostedUse {
         cloud_api::HostedUse::default()

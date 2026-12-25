@@ -2962,7 +2962,7 @@ impl Backend for ApiBackend {
             .collect()
     }
 
-    // REQ: CLD-903 (T36.7, ADR-1184)
+    // REQ: CLD-903 (T36.7, ADR-1186)
     fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
         self.src.cloud.hosted_use.read(&self.src)
     }

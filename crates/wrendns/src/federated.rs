@@ -372,7 +372,7 @@ enum Read {
     /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — the peer's own per-device/matcher last-seen
     /// timestamps (empty at privacy level 1 and above).
     DeviceLastSeen,
-    /// REQ: CLD-903 (T36.7, ADR-1184) — the devices that used the DNS site's names at the peer.
+    /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the DNS site's names at the peer.
     HostedUse,
     /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot read
     /// from the designated node.
@@ -4006,7 +4006,7 @@ impl Backend for Federated {
         }
         rows
     }
-    // REQ: CLD-903 (T36.7, ADR-1184) — a phone uses whichever member holds the address, so every one is
+    // REQ: CLD-903 (T36.7, ADR-1186) — a phone uses whichever member holds the address, so every one is
     // asked. A member with an older build does not know the question and is named as missing.
     fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
         let asked = self.peers();
