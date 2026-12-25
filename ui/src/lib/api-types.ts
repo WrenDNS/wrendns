@@ -9632,7 +9632,8 @@ export interface components {
             signingKeyFingerprint?: string | null;
             /**
              * @description What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
-             *     it in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+             *     it in the portal), `waiting` (the cloud does not see enough of the cluster's nodes yet; the
+             *     node asks again by itself), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
              *     (no answer yet).
              */
             signingKeyState?: string | null;
