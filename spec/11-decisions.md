@@ -8775,11 +8775,11 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Tests** beyond those of point 6 (T36.7 AC 1, 2 and 4, with the fake broker and the test authority): a node gets both certificates with two keys, and each is served for its own names only; a cloud without the group is never asked; a chain with a wildcard, with the node's name or with the other site's names is refused; a rename changes neither label nor certificate; both sides work out the same label from the shared vectors; the UI at home by name on 443 with a trusted certificate and a sign-in; the same name through the relay; the answers start and stop with the certificate and the listener; a member without the setting is named by health; an address that moves asks for a new sign-in and loses nothing else; the certificate's end at home changes no DNS answer.
 
-## ADR-1223 — What a linked computer is told about itself: the fixed mark, the steps of its use, and the members that are down (Proposed 2026-12-25; T42.5, API-908; completes ADR-1123 points 10, 11 and 14)
+## ADR-1223 — What a linked computer is told about itself: the fixed mark, the steps of its use, and the members that are down (Accepted 2026-12-25, owner decision; T42.5, API-908; completes ADR-1123 points 10, 11 and 14)
 
 **Context.** ADR-1123 fixes the fields of `GET /api/v1/self`. It leaves open where the "fixed to this computer" mark is kept, how a value can both count the current step and change at the start of a step only, and where the addresses of a member that is down come from.
 
-**Decision (Proposed).**
+**Decision.**
 1. **The mark is `fixed` on `[[client]]`,** a list of addresses that are in its `match` too. Only an address can be marked, by an administrator. An address without the mark is not one computer's: its device gets `shared_attribution`, and a call from it is not attributed. Adopting an offered address as a matcher marks it. A device key (CLD-923) counts as a client ID.
 2. **`resolvers` is in `[clients]` and `display_name` in `[[group]]`.** The three settings are shared configuration, so each waits for every member's build (`device_link_settings`). A write that names only one of `mdns` and `resolvers` leaves the other as it is.
 3. **A "no" stands until the step is over.** `usage.recentQuery` counts the current 5-minute step and the three before it. Once a member answered false for a device in a step, it answers false until the next step, whatever the device asks meanwhile. Otherwise a reader that asks every few seconds would learn the second at which somebody began. The cost is that use can show up to 5 minutes late on that member; the client says "not using" only after 20 minutes of use, so this does not mislead it.
