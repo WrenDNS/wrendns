@@ -44,6 +44,12 @@ pub(crate) fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::R
     gate::check_members(&c.members(), &registered, f)
 }
 
+/// Whether every member's build knows `f`, for a feature nobody asked for by name: no refusal is
+/// recorded for health.
+pub(crate) fn known(cluster: Option<&Cluster>, f: Feature) -> bool {
+    judge(cluster, f).is_ok()
+}
+
 /// Judges `f` against `cluster`'s members (a standalone node has none, so it passes), records a
 /// refusal for health, and returns the words that name the member and its version.
 pub(crate) fn enforce(cluster: Option<&Cluster>, f: Feature) -> Result<(), String> {
@@ -506,6 +512,26 @@ pub(crate) fn enforce_network_alert_rules(
         return Ok(());
     }
     enforce(cluster, Feature::NetworkAlertRules)
+}
+
+/// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — `Ok` unless `after` adds or modifies a
+/// `cmdb_companion` alert rule not identically present in `before` while a cluster member does not
+/// announce `cmdb_companion`.
+pub(crate) fn enforce_cmdb_companion(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| r.when == wrendns_config::AlertWhen::CmdbCompanion)
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::CmdbCompanion)
 }
 
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS

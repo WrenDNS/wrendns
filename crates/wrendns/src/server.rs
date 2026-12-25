@@ -472,17 +472,6 @@ async fn root_copy_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::R
     }
 }
 
-/// REQ: DNS-908 (T40.7) — a new cookie secret every day (RFC 9018 §5). A cookie lives an hour, so
-/// keeping the secret before is enough.
-async fn cookie_secret_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Receiver<bool>) {
-    loop {
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_hours(24)) => pipeline.edns.rotate(),
-            _ = stop.changed() => return,
-        }
-    }
-}
-
 fn spawn_health_checks(router: &Router) -> JoinHandle<()> {
     tokio::spawn(wrendns_upstream::active_health_checks(
         router.upstreams().to_vec(),
@@ -1761,6 +1750,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         auth: std::sync::OnceLock::new(),
         identities_applied: std::sync::Mutex::default(),
         alerts: std::sync::Mutex::default(),
+        companion_alerts: Arc::default(),
         masking: crate::masking::Detector::default(),
         cluster,
         ship: Arc::default(),
@@ -1953,8 +1943,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         http_stopped.clone(),
     ));
     // REQ: DNS-908 (T40.7)
-    tokio::spawn(cookie_secret_task(
-        Arc::clone(&sources.pipeline),
+    tokio::spawn(crate::cookie_secret::run(
+        Arc::clone(&sources),
         http_stopped.clone(),
     ));
     // REQ: FLT-010 (T7.10) — schedules: which are on, every 15 s.
@@ -2377,6 +2367,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_snmp_health_tables(cluster, current, new),
         crate::upgrade_gate::enforce_device_quiet(cluster, current, new),
         crate::upgrade_gate::enforce_network_alert_rules(cluster, current, new),
+        crate::upgrade_gate::enforce_cmdb_companion(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -2592,6 +2583,18 @@ async fn reload(
         .telemetry
         .set_privacy(new.telemetry.qlog.privacy_level);
     sources.sinks.set_privacy(new.telemetry.qlog.privacy_level);
+    // REQ: DSC-926 (T31.15, ADR-1004 §9, ADR-102) — raising privacy to 1+ closes open companion
+    // alerts and drops their text; disabling/removing `cmdb` closes them silently too.
+    if new.telemetry.qlog.privacy_level > current.telemetry.qlog.privacy_level {
+        sources
+            .companion_alerts
+            .on_privacy_raised(new.telemetry.qlog.privacy_level);
+    }
+    sources.companion_alerts.on_companion_sync(
+        new.companion
+            .iter()
+            .any(|c| c.id.as_str() == "cmdb" && c.enabled),
+    );
     // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
     // setting from the next row.
     if let Some(q) = &sources.qlog {

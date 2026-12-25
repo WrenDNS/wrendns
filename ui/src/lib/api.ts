@@ -652,6 +652,8 @@ export const api = {
   // REQ: OBS-010 (T9.6)
   alertsStatus: () => get<S['AlertsStatus']>('/alerts'),
   alertTest: (name: string) => post<S['AlertTest']>(`/alerts/destinations/${enc(name)}/test`),
+  // REQ: DSC-926 (T31.15) — admin-only action closing all open CMDB companion alerts.
+  closeAllCompanionAlerts: () => post<S['CompanionAlertsClosed']>('/alerts/companion/close-all'),
   // REQ: API-002 (T9.12) — pre-save checks of a draft.
   checkUpstream: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/upstream', body),
   checkList: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/list', body),

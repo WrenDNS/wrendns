@@ -1862,6 +1862,10 @@
         {
           "name": "dhcp_pool_full",
           "line": "a DHCP pool (WrenDNS DHCP server or router range) is at or above threshold percent full (default 85, 1 to 100; CIDR and counts only at privacy level 1 and above)."
+        },
+        {
+          "name": "cmdb_companion",
+          "line": "alerts raised by the CMDB companion (companion:cmdb with scope cmdb:alert) through POST /api/v1/alerts/companion, using this node's fixed wording and destinations (no threshold or quiet_after_hours; privacy rules apply)."
         }
       ]
     },
@@ -1963,6 +1967,16 @@
       "when": "You want to know when a critical configured device such as a camera, server, or sensor stops sending DNS queries, and hear a Resolved message once it comes back.",
       "example": "A rule with when = \"device_quiet\" and quiet_after_hours = 48 alerts once a configured device has been unseen for 48 hours, and resolves when any of its matchers or keys is seen again.",
       "caution": "Off at privacy level 1 and above (ADR-102): raising privacy clears stored last-seen timestamps and suppresses device_quiet alerts. A device never fires before it has been seen at least once.",
+      "docs": "alerts"
+    },
+    {
+      "id": "cmdb-companion-alerts",
+      "title": "CMDB companion alerts",
+      "term": "cmdb_companion rule and POST /api/v1/alerts/companion",
+      "summary": "The CMDB companion has no webhook or email destinations of its own. Instead it posts alerts from a closed set (unconfirmed_change, review_queue_full, link_speed_low, unmanaged_segment) to the primary's POST /api/v1/alerts/companion using the companion:cmdb token with the cmdb:alert scope. WrenDNS sends them using its own fixed wording and inert formatting to any enabled cmdb_companion rule's destinations.",
+      "when": "You want CMDB companion alerts delivered through this node's existing webhook, ntfy, Gotify, Pushover, Slack, or email destinations, or you need to clear open companion alerts with Close companion alerts.",
+      "example": "Add a rule with when = \"cmdb_companion\" pointing at your webhook destination, then grant cmdb:alert to the registered cmdb companion entry. When a companion alert opens, admins can clear all open companion alerts silently from Alerts → Now.",
+      "caution": "cmdb:alert cannot be granted to user or agent tokens (422 scope_not_grantable). Limits are 1 req/s (burst 10), 120 req/h, 256 open alerts, 10 deliveries/h and 40/d (with an hourly rollup), a 15-minute flap window, and 7-day auto-expiry. At privacy level 1, unconfirmed_change is dropped and the count-carrying kinds carry fixed subjects and counts only; raising privacy clears open companion alerts. At level 2 and above the route returns 409 privacy_level.",
       "docs": "alerts"
     },
     {
@@ -2645,7 +2659,7 @@
       "summary": "Three extras of modern DNS. A cookie is a short code that a device and the server repeat to each other, so an attacker who can't see their traffic can't forge an answer. Padding fills encrypted messages up to fixed sizes, so their length doesn't give the name away. Keepalive tells a device how long it may keep a connection open for its next question.",
       "when": "Your devices or a forwarder in front of WrenDNS use plain DNS on a network you don't fully trust (cookies), or you use DoT, DoH or DoQ and want message sizes to say less (padding).",
       "example": "dig +cookie example.com shows a COOKIE line that ends in (good) from the second query on.",
-      "caution": "All are off by default, and each works only with devices that ask for it. Padding makes encrypted messages larger. In a cluster each node makes its own cookies: a device that moves to another node gets a fresh one, and no query is refused.",
+      "caution": "All are off by default, and each works only with devices that ask for it. Padding makes encrypted messages larger. No query is refused for a wrong cookie.",
       "docs": "dns-cookies-padding-and-keepalive"
     },
     {

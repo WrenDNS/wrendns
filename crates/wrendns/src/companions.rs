@@ -3161,6 +3161,9 @@ pub(crate) async fn patch_companion(
         .get()
         .and_then(|a| a.companion_token_states().get(updated.id.as_str()).copied());
     apply_pairing_state(&mut entry, updated.enabled, tok_state, true);
+    if updated.id.as_str() == "cmdb" {
+        src.companion_alerts.on_companion_sync(updated.enabled);
+    }
     Ok(entry)
 }
 
@@ -3171,7 +3174,12 @@ pub(crate) async fn delete_companion(
     keep_record: bool,
     by: String,
 ) -> Result<(), Problem> {
-    edit_cluster_companions(src, EditOp::Remove { id, keep_record }, by).await
+    let is_cmdb = id == "cmdb";
+    edit_cluster_companions(src, EditOp::Remove { id, keep_record }, by).await?;
+    if is_cmdb {
+        src.companion_alerts.on_companion_sync(false);
+    }
+    Ok(())
 }
 
 /// The list after `op`, taken from the list in force (`cfg`), and the names to keep as ordinary
