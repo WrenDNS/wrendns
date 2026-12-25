@@ -8251,19 +8251,20 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 
 **Consequences.** Until T36.15 there is no edit from the cloud: the portal can show the policy, not change it. The view has no signer set and no revisions yet; the formats leave free numbers for them.
 
-## ADR-1174 — Lists go to the cloud as source text, by the hash that the signed view names (points 1 and 2: Accepted 2026-12-25, owner decision; points 3 to 6: Proposed 2026-12-25; amends ADR-1064 point 4; CLD-924; T36.16c)
+## ADR-1174 — Lists go to the cloud as source text, by the hash that the signed view names (point 1: Accepted 2026-12-25, owner decision; points 2 to 7: Proposed 2026-12-25; amends ADR-1064 point 4; CLD-924; T36.16c)
 
 **Context.** ADR-1064 point 4 let the cloud compile public lists itself and fetch the **compiled** blob from home when the hashes differed. A compiled file from a node that may be modified is a complex binary input to a process that serves many tenants, it depends on the compiler's version and thread count, and it is one snapshot of all lists rather than one per list.
 
 **Decision.**
-1. **Source text, never compiled files (owner decision).** The view names each list by the SHA-256 of its source text. The cloud fetches public lists itself and uses the result only on a matching hash, else it asks home for the text.
-2. **The cloud compiles it** with this repository's compiler, so home and away read a list the same way (with ADR-1172).
+1. **Source text, never compiled files (owner decision).** The signed view names each list by the hash of its source text (SHA-256), and the text travels by that hash.
+2. **The cloud compiles it** with this repository's compiler, so home and away read a list the same way (with ADR-1172). **It downloads no list itself**, which ends the "compiles public sources itself" of ADR-1064 point 4: every text comes from home, and the view does not say where a list comes from, because a URL can hold a token.
 3. **Only on request, and bounded:** a hash that the current view names, one transfer at a time, 64 MiB a list, 512 MiB a day, the same hash once in 10 minutes, streamed from disk.
 4. **A list is shared without asking only when it is public:** an `https` URL with a public host and no user information, query or fragment. Any other list waits for an admin's tick, because its text goes out word for word and may hold private names or a paid list.
 5. **The hash is computed when the list is stored** and kept in the snapshot's manifest, so a promoted primary, which holds no source text, can still name it.
-6. **The text is verified again as it is read.** A refresh replaces the stored text before the new snapshot is published, so a request can meet newer text; it is answered `list_changed`.
+6. **A changed text is said.** A refresh replaces the stored text before the new snapshot is published, so a request can meet newer text; it is answered `list_changed`.
+7. **One zstd frame per list.** An offer lives 5 minutes, so 64 MiB uncompressed would never arrive on a slow uplink. The view's hash and size stay those of the text, the blob's those of the frame, and the receiver stops unpacking at the stated size.
 
-**Consequences.** The cloud needs CPU for the compile, and a compile there is bounded by its own limits, which a view may exceed (`view_limit`, ADR-1176). **Open, not decided here:** the licence side of the cloud holding the text of copyleft catalog lists (ADR-1087, `docs/design/curated-category-lists.md` open question 19). Rejected: compiled blobs (above), and the list's URL alone (a list changes between two fetches, so home and away would differ).
+**Consequences.** The cloud needs CPU for the compile, and a compile there is bounded by its own limits, which a view may exceed (`view_limit`, ADR-1176). A home with many lists sends each once, and again when it changes. **Open, not decided here:** the licence side of a node sending the text of copyleft catalog lists to the cloud, and of the cloud holding it (ADR-1087, `docs/design/curated-category-lists.md` open question 19). Rejected: compiled blobs (above), and the list's URL alone (a list changes between two fetches, so home and away would differ).
 
 ## ADR-1175 — The cloud pins the cluster signing key: at linking, by a frame with a tenant admin's confirmation, and by a chain of statements at a rotation (Proposed 2026-12-25; implements ADR-1063 point 9's "pinned at enrolment"; CLD-921; T36.16a)
 
@@ -8292,6 +8293,9 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 8. **Switching off is signed and confirmed.** It deletes what is at or below its generation, so an old statement cannot delete a newer view.
 9. **The cloud's limits are told by the refusal**, not announced: `view_limit` with the limit, its value and the view's. Some limits can be judged only after a compile, an announced number could be out of date, and a node that knew the limits could do no more than show them, because it must not choose what to leave out.
 10. **A pause of blocking is not in the view.** Blocking goes on away from home, and the page says so.
+11. **Presets are resolved at home.** Service and category lists travel as lists, a group names its category lists, and the safe-search table is in the view, so two versions of the presets cannot give two verdicts.
+12. **The privacy level is in the view,** and a missing or unknown one means the strictest.
+13. **The cloud resolver is always public-only,** for every transport. The node keeps ADR-1090 point 3: public-only for a key in clear, the full policy for a DoH key, also through the home relay. Making the node public-only for relayed DoH too would change an accepted record and T36.8's criterion 3, so it is the owner's to decide.
 
 **Consequences.** Each change to the policy sends up to a few hundred kilobytes, at most once in 10 s. A node with an unusual configuration sees what its roaming devices will not have. A member that is off for days holds back the roaming policy. Rejected: deltas in version 1, a generation raised without an admin (a node that is wrong about being current would overrule the others), and shrinking a view to the cloud's limits.
 
@@ -8304,7 +8308,7 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 2. **Storage.** The DoH key is stored as its SHA-256 and shown once; the DoT label is stored as it is. Both belong to the device's registry ID. A key of 130 random bits needs no slow hash.
 3. **The lookup** of a DoH key hashes the path's value, only on a gated or relayed stream, and has its own benchmark. An `id:` match key goes on working as ADR-1090 says.
 4. **Rotation** registers the new value, keeps both for a grace that the admin chooses (24 h by default), then revokes the old one.
-5. **At the broker:** ordered sets, a revocation that applies whatever its order, and key IDs that are never used again, so a late set cannot bring a key back. The hash of a DoH key travels only in the signed view, because only the cloud resolver needs it.
+5. **At the broker:** ordered sets, a revocation that applies whatever its order, and key IDs that are never used again, so a late set cannot bring a key back. Without sync only DoT labels are registered, so that Private DNS works through the home relay. The hash of a DoH key travels only in the signed view, because only the cloud resolver needs it.
 6. **While the tenant is suspended or without the resolver,** what takes power away is always applied, and registrations are recorded.
 
 **Consequences.** A lost DoH key cannot be shown again; the admin rotates it. The new storage waits until every member knows it (the gate of ADR-1096). Rejected: one value for both transports, and keys derived from one secret per device (one leak would give all).
@@ -8317,7 +8321,7 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 1. **HPKE** (RFC 9180) base mode with X25519, HKDF-SHA256 and ChaCha20-Poly1305, one shot per batch, to a key whose public half is in the signed view.
 2. **The private half** is a stored secret on every full member, so a failover loses no events.
 3. **The limit is stated:** the broker can still drop batches, and can forge them, because base mode does not authenticate the sender. Batch numbers make a gap visible. Fields are reserved for a signature by the resolver.
-4. **No caller address** is in an event, and names only as the privacy level allows.
+4. **No caller address** is in an event, and names and devices only as the privacy level allows. Counts and times are in every batch, so the alert works at every level.
 5. **Home is back** when the broker acknowledges the first ready heartbeat of a member it may route to. The cloud closes a held connection when it is idle, at the latest 110 s after that. The node counts its 120 s from the moment it receives that acknowledgement, on the broker's clock.
 
 **Consequences.** Devices return home in under 2 minutes, and a busy connection is cut once. The alert finds a routing fault, not a broker that also withholds the events; ADR-1064 point 8 is to be read with that limit. Rejected: 110 s from the node's own readiness (a false alert after each restart), and keeping 5 minutes with a longer grace (it would double the time in which a wrong route goes unseen).
