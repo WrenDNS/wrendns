@@ -171,13 +171,13 @@ mod tests {
             .unwrap()
             .flatten()
             .find(wrendns_proto::Record::is_opt)?;
-        let mut rest = r.rdata(resp);
-        while let [a, b, c, d, tail @ ..] = rest {
+        let mut left = r.rdata(resp);
+        while let [a, b, c, d, tail @ ..] = left {
             let n = usize::from(u16::from_be_bytes([*c, *d]));
             if u16::from_be_bytes([*a, *b]) == code {
                 return Some(tail[..n].to_vec());
             }
-            rest = &tail[n..];
+            left = &tail[n..];
         }
         None
     }

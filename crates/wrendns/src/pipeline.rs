@@ -441,6 +441,13 @@ impl Pipeline {
         })
     }
 
+    /// REQ: DNS-908 (T40.7) — the EDNS options of answers, and padding towards upstreams.
+    pub(crate) fn set_edns(&self, cfg: &wrendns_config::Config) {
+        let e = &cfg.edns;
+        self.edns.set(e.cookies, e.padding, e.keepalive);
+        wrendns_upstream::set_query_padding(e.padding);
+    }
+
     /// REQ: OBS-019 (T11.4) — second opinions on or off for `cfg` (at start and on reload).
     pub(crate) fn set_upstream_check(&self, cfg: &wrendns_config::Config) {
         self.checker

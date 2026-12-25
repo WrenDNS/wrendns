@@ -115,6 +115,26 @@ pub(crate) fn enforce_rpz(
     enforce(cluster, Feature::RpzLists)
 }
 
+/// REQ: DNS-908, CLU-010 (T40.7, ADR-1202) - `Ok` unless `after` changes `[edns]` to something
+/// other than its defaults, or adds or changes a shared upstream with `cookies`, while a member's
+/// build knows neither. Turning them off is never held.
+pub(crate) fn enforce_edns_options(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let section = after.edns != before.edns && after.edns != wrendns_config::EdnsConfig::default();
+    let upstream = after
+        .upstream
+        .iter()
+        .filter(|u| u.recursive.cookies && !u.node_only)
+        .any(|u| !before.upstream.contains(u));
+    if !section && !upstream {
+        return Ok(());
+    }
+    enforce(cluster, Feature::EdnsOptions)
+}
+
 /// REQ: CLU-010, OPS-008 (T51.8) - whether a configuration holds any relayed DHCP pool
 /// (`[[dhcp.pool]]` with non-empty `relay_agents`), which an older replica refuses to parse
 /// (`deny_unknown_fields`).

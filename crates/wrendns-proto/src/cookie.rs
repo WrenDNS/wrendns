@@ -63,7 +63,7 @@ impl Secrets {
         if age > MAX_AGE && at.wrapping_sub(now) > MAX_AHEAD {
             return Cookie::Invalid;
         }
-        let good = |key: &[u8; 16]| same(&digest(key, head, ip), hash);
+        let good = |key: &[u8; 16]| same(digest(key, head, ip), *hash);
         if good(&self.current) || self.previous.as_ref().is_some_and(good) {
             Cookie::Valid
         } else {
@@ -85,7 +85,7 @@ impl Secrets {
 }
 
 /// Compares without stopping at the first difference.
-fn same(a: &[u8; 8], b: &[u8; 8]) -> bool {
+fn same(a: [u8; 8], b: [u8; 8]) -> bool {
     a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
@@ -131,7 +131,7 @@ fn siphash24(k0: u64, k1: u64, data: &[u8]) -> u64 {
         k0 ^ 0x6c79_6765_6e65_7261,
         k1 ^ 0x7465_6462_7974_6573,
     ];
-    let mut absorb = |v: &mut [u64; 4], m: u64| {
+    let absorb = |v: &mut [u64; 4], m: u64| {
         v[3] ^= m;
         round(v);
         round(v);

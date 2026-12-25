@@ -752,6 +752,7 @@ pub const fn object_kind_of(kind: ManagedKind) -> ObjectKind {
         ManagedKind::Slo
         | ManagedKind::Probe
         | ManagedKind::UpstreamCheck
+        | ManagedKind::Edns
         | ManagedKind::Dnssec
         | ManagedKind::Filter
         // REQ: AGT-904 — admin-only (below), so no custom role writes it whatever this says.
@@ -816,6 +817,7 @@ pub const fn is_singleton_managed_kind(kind: ManagedKind) -> bool {
         ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -1199,6 +1201,7 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             "/api/v1/slo-settings/default"
                 | "/api/v1/probe-settings/default"
                 | "/api/v1/upstream-check-settings/default"
+                | "/api/v1/edns-settings/default"
                 | "/api/v1/dnssec-settings/default"
                 | "/api/v1/filter-settings/default"
         ) {

@@ -8411,3 +8411,20 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 **Alternatives rejected.** Keeping 560 KiB and trimming existing UI first: the savings measured in `docs/design/ui-bundle-audit.md` are a few KiB each and not certain, and the next feature would use them up. Settings without a screen: API-901 does not allow it.
 
 **Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 600. The raise adds no code, so the UI and the image are the same size as before. The image gate (25 MiB per architecture, ADR-916) is unaffected: if all 40 KiB is used, that is under 0.2 % of it.
+
+## ADR-1202 — DNS cookies without enforcement, padding and keepalive, added where answers leave the pipeline (Proposed 2026-12-25; DNS-908, DNS-001, DNS-002, DNS-005; M40, T40.7)
+
+**Context.** T40.7 asks for RFC 9018 server cookies, client cookies from the recursor, RFC 8467 padding and RFC 7828 keepalive. Until now the cookie option was read and never answered.
+
+**Decision.**
+1. **No enforcement.** A query with a wrong, old or missing server cookie is answered like any other, with a fresh cookie: no BADCOOKIE, no rate limit of its own. A home network has many clients without cookies, and a refusal would break them for little gain. A malformed option is FORMERR (RFC 7873 §5.2.2).
+2. **The server cookie** is RFC 9018 version 1: SipHash-2-4 over the client cookie, the time and the client's address, good for an hour. It holds no state per client.
+3. **The secret** is made at random by each node when it starts and replaced daily; the one before stays accepted for that day. It is never written down or shown. A cookie from another node only leads to a fresh one. A secret shared by the cluster is a later change of T40.7, whose second acceptance criterion waits for it.
+4. **Where.** The options are added in one place, after the pipeline finished the answer and recorded it, once per answer. While all are off a query pays one relaxed load. The size in the query log is therefore the size before these options. A UDP answer that no longer fits with its cookie is truncated.
+5. **Cookies only on UDP and TCP, padding only on encrypted transports**, and each only for a client that sent the option. Padding is one switch for both directions, answers (468) and queries to encrypted upstreams (128).
+6. **From the recursor:** a cookie of ours per server and source address, the server's kept as long as the other things known of a server. A reply with another cookie is ignored; one without a cookie is accepted, since most servers send none. BADCOOKIE is asked again once with the new cookie, then over TCP.
+7. **All off by default**, in a section and a field that are left out of the stored configuration while off, and held until every member knows them (`edns_options`).
+
+**Alternatives rejected.** BADCOOKIE for UDP clients without a good cookie (breaks clients behind a changed address). Options written where each answer is built (some twenty places). A third switch for the padding of queries.
+
+**Consequences.** A spoofer who can't see the traffic must guess 64 more bits for clients that use cookies. Padded answers are larger. The idle timeout itself is unchanged.

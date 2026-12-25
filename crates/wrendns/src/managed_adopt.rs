@@ -288,6 +288,7 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
         managed::SLO => K::Slo,
         managed::PROBE => K::Probe,
         managed::UPSTREAM_CHECK => K::UpstreamCheck,
+        managed::EDNS => K::Edns,
         managed::IDENTIFY => K::Identify,
         _ => return,
     };
@@ -339,6 +340,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::SLO,
     managed::PROBE,
     managed::UPSTREAM_CHECK,
+    managed::EDNS,
     managed::COMPANION,
 ];
 
@@ -834,6 +836,7 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             managed::UPSTREAM_CHECK,
             wrendns_api::ManagedKind::UpstreamCheck,
         ),
+        (managed::EDNS, wrendns_api::ManagedKind::Edns),
     ] {
         let a = crate::settings_kinds::section_json(k, served);
         if a != crate::settings_kinds::section_json(k, own) {
@@ -951,6 +954,7 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             | managed::SLO
             | managed::PROBE
             | managed::UPSTREAM_CHECK
+            | managed::EDNS
             | managed::IDENTIFY => strip_tuning(cfg, e, own),
             managed::LOCAL => {
                 let hosts_files = std::mem::take(&mut cfg.local.hosts_files);

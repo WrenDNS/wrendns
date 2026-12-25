@@ -103,6 +103,7 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::SLO,
     crate::managed::PROBE,
     crate::managed::UPSTREAM_CHECK,
+    crate::managed::EDNS,
     // REQ: AGT-904 (T59.2) - `[assistant]` is shared configuration (the key is a secret, not here).
     crate::managed::ASSISTANT,
     // REQ: API-906, CLU-015 (#399) — `[[companion]]` entries are shared configuration adopted on promotion.

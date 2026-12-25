@@ -943,6 +943,7 @@ members = ["recursive"]
 # ipv6 = false                 # also ask servers over IPv6 (needs an IPv6 route)
 # allow_local_servers = false  # also ask loopback and link-local servers (see below)
 # allow_private_servers = false  # also ask private-address servers outside the stub zone
+# cookies = false              # send DNS cookies to the servers asked: see DNS cookies, padding and keepalive
 # stub_zone / stub_servers     # start one zone at its own servers: see Stub zones
 ```
 The same options are on the Upstreams page (Advanced view): they appear when the address is `recursive://` and are not shown for any other upstream.
@@ -977,6 +978,21 @@ Over the API, `POST /api/v1/clients/{id}/keys` with `{"transport": "doh"}` or `{
 - Only an admin can do this. An agent can list the keys and send `"dryRun": true` for a plan. The audit log has `device_key.create`, `device_key.rotate` and `device_key.revoke`, with the key ID.
 - In a cluster, the first key waits until every node runs a version that knows device keys.
 - A key belongs to the device: a new name keeps it, and removing the device ends it, also when you add the device again. A device that is only missing for a while, because an entry has an error, gets its key back when you repair it. A backup holds the DoT labels and the hashes, so restoring an old backup brings back keys that were revoked after it was made: revoke them again.
+
+## DNS cookies, padding and keepalive
+Three options that a client can ask for in its query (DNS-908, ADR-1202). All are off by default, apply without a restart, and change nothing for a client that does not ask. Set them under **Settings → Query handling → Cookies, padding and keepalive** (operators), with `PUT /api/v1/edns-settings/default`, or in the file:
+```toml
+[edns]
+cookies = false     # DNS cookies over UDP and TCP (RFC 7873, RFC 9018)
+padding = false     # fixed sizes for encrypted messages (RFC 7830, RFC 8467)
+keepalive = false   # tell TCP and DoT clients the idle timeout (RFC 7828)
+```
+- **Cookies.** A client that sends a cookie gets a server cookie back and repeats it from then on, so someone who can't see the traffic can't forge an answer to it. A wrong, old or foreign cookie never causes a refusal: the query is answered, with a fresh cookie. Only a cookie option of an impossible length is answered FORMERR, as the RFC asks. A server cookie is good for an hour, and the secret behind it changes daily. Check it with `dig +cookie example.com @<node>`: from the second query on, the COOKIE line ends in `(good)`.
+- **Each node has its own secret.** Behind a shared address, a client that reaches another node gets a fresh cookie there.
+- **Padding.** Over DoT, DoH, DoH3 and DoQ, the answer to a client that pads is filled up to a multiple of 468 bytes. Queries to `tls://`, `https://`, `h3://` and `quic://` upstreams are filled up to a multiple of 128. Plain DNS is never padded: anyone on the path can read it anyway.
+- **Keepalive.** Over TCP and DoT, a client that asks is told that an idle connection stays open for 10 seconds.
+- **Cookies towards authoritative servers** are a switch of their own: `cookies = true` under `[upstream.recursive]`, or **Send DNS cookies to servers** on a `recursive://` upstream. A reply that carries another cookie is dropped, and a server that insists on cookies (BADCOOKIE) is asked again with the one it gave. Servers without cookies are asked as before.
+- **In a cluster** the settings are shared, and wait until every node runs a build that knows them.
 
 ## Encrypted upstreams
 ```toml

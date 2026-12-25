@@ -104,7 +104,7 @@ Issue #114 asks for WrenDNS to replace NLnet Labs Unbound as a validating recurs
 | TCP after repeated UDP timeouts | Unbound shrinks EDNS size and can fall back on fragmentation trouble; not sure it switches to TCP on timeouts alone | Not found | S | build (T40.2): after two UDP timeouts from a server that answered before, try TCP once |
 | TCP connection reuse to authoritatives | `max-reuse-tcp-queries`, `tcp-reuse-timeout` | A new connection per truncated answer (`net.rs` `tcp`) | S | will not do now: truncation is rare at 1232 bytes; revisit if T40.3's metrics say otherwise |
 | Encrypted queries to authoritatives (RFC 9539) | not sure it is implemented; Unbound has TLS toward forwarders (`tls-upstream`) | Not found (issue #114 says the same) | L | will not do now: few authoritative servers offer it; revisit after T40.7 |
-| DNS cookies toward authoritatives (RFC 7873) | not sure current releases send client cookies | Not found: the recursor's EDNS has no cookie (`net.rs` `wire_query`, `EdnsOut` has only size, DO and EDE) | S | build (T40.7, client side) |
+| DNS cookies toward authoritatives (RFC 7873) | not sure current releases send client cookies | Not found: the recursor's EDNS has no cookie (`net.rs` `wire_query`, `EdnsOut` has only size, DO and EDE) | S | built after this audit (T40.7, ADR-1202): `cookies` on the upstream, off by default |
 | Rate limits toward zones | `ratelimit`, `ratelimit-for-domain` | Not found; work per question is capped (96 queries) and clients are rate limited (DNS-014) | M | will not do: the per-client limit and per-question cap bound what one client can send; a home resolver is not an amplifier for random-subdomain floods at Unbound's scale |
 | ECS toward authoritatives (RFC 7871) | `subnetcache` module, opt-in per zone | The recursor's own queries carry no ECS (`net.rs` `wire_query`); for forwarders, `ecs` is `strip`, a subnet, or `client` (DNS-015, `schema.rs` `Upstream::ecs`). I did not check whether `ecs` on a `recursive://` upstream is refused or ignored | S | will not do for recursion (WrenDNS never leaks ECS by default, DNS-015); T40.1 makes the configuration refuse `ecs` on `recursive://` if it doesn't already |
 
@@ -128,11 +128,11 @@ Issue #114 asks for WrenDNS to replace NLnet Labs Unbound as a validating recurs
 
 | Feature | Unbound | WrenDNS today | Gap | Recommendation |
 |---|---|---|---|---|
-| DNS cookies, server side (RFC 7873, RFC 9018) | `answer-cookie` (added in a recent release; not sure which), `cookie-secret` | Parsed (`crates/wrendns-proto/src/edns.rs` `cookie`), never answered: `.cookie()` is used only in a test | M | **build (T40.7)**: RFC 9018 server cookies with a secret shared by the cluster, so any node accepts a cookie another issued; on the query path, so a benchmark is required |
-| Padding (RFC 7830, RFC 8467) | `pad-responses`, `pad-queries` (for TLS) | Not found (`opt::PADDING` is defined in `crates/wrendns-proto/src/consts.rs` and used nowhere) | S | build (T40.7): pad answers on DoT, DoH, DoH3 and DoQ to clients that pad; pad queries to `tls://` and `https://` upstreams |
+| DNS cookies, server side (RFC 7873, RFC 9018) | `answer-cookie` (added in a recent release; not sure which), `cookie-secret` | Parsed (`crates/wrendns-proto/src/edns.rs` `cookie`), never answered: `.cookie()` is used only in a test | M | built after this audit (T40.7, ADR-1202): `[edns] cookies`, off by default, a secret per node; the cluster-shared secret is open |
+| Padding (RFC 7830, RFC 8467) | `pad-responses`, `pad-queries` (for TLS) | Not found (`opt::PADDING` is defined in `crates/wrendns-proto/src/consts.rs` and used nowhere) | S | built after this audit (T40.7, ADR-1202): `[edns] padding`, off by default |
 | NSID (RFC 5001) | `nsid` | `[dns] nsid` (DNS-021, `schema.rs` `DnsConfig`) | 0 | parity |
 | Extended DNS errors (RFC 8914) | `ede`, `ede-serve-expired` | Blocked, stale, failed and bogus answers (DNS-013; `spec/03` §7) | 0 | already better (names the list and rule that blocked) |
-| TCP keepalive (RFC 7828) | `edns-tcp-keepalive` | Not found; TCP idle timeout is 10 s (`crates/wrendns-net/src/tcp.rs`) | S | build (T40.7) |
+| TCP keepalive (RFC 7828) | `edns-tcp-keepalive` | Not found; TCP idle timeout is 10 s (`crates/wrendns-net/src/tcp.rs`) | S | built after this audit (T40.7, ADR-1202): `[edns] keepalive`, off by default |
 | `hide-identity`, `hide-version`, `identity`, `version` | answer or hide `id.server` and `version.bind` | CHAOS class refused (`refuse_chaos`, on by default; `crates/wrendns-policy/src/special.rs`); NSID names the node when asked | 0 | parity |
 
 ### 2.8 Transports toward clients
