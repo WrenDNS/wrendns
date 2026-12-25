@@ -280,10 +280,10 @@ struct HookState {
     key_tunnel: Option<u64>,
     /// REQ: CLD-923 (spec/14 §6.6) — the device keys as they were last told.
     keys_told: Option<KeysTold>,
-    /// REQ: CLD-922 (spec/14 §6.4) — the cloud view as it was last told, and the tunnel on which "sync is
-    /// off" went.
+    /// REQ: CLD-922 (spec/14 §6.4) — the cloud view as it was last told, and the request and
+    /// time of the "sync is off" that went last.
     view_told: view_sync::Told,
-    off_tunnel: Option<u64>,
+    off_told: Option<(String, u64)>,
     key_members: BTreeSet<String>,
     last_lease_ok: bool,
     last_tunnel: u64,
@@ -2485,7 +2485,7 @@ async fn on_sync_off_result(
     if !ends {
         // Not deleted yet: the statement goes again with the next look that is due.
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        h.off_tunnel = None;
+        h.off_told = None;
     }
     let src = Arc::clone(sources);
     let done = tokio::task::spawn_blocking(move || {
@@ -2530,7 +2530,7 @@ async fn sync_view(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
     let (send_off, offer, accept) = {
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
         h.view_told.on_tunnel(snap.tunnel, now);
-        let off = ready.view.off.is_some() && h.off_tunnel != Some(snap.tunnel);
+        let off = view_sync::say_off(&ready.view, h.off_told.as_ref(), now);
         // A cloud that cannot serve this revision keeps the policy that it has.
         let known = snap.view_revision >= VIEW_REVISION;
         (
@@ -2572,7 +2572,7 @@ async fn sync_view(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
             .is_ok();
         if sent {
             let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-            h.off_tunnel = Some(snap.tunnel);
+            h.off_told = ready.view.off.as_ref().map(|o| (o.request_id.clone(), now));
         }
     }
     if let (Some(b), Some(sha)) = (blob, &sha)

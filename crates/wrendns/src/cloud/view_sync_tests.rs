@@ -322,3 +322,33 @@ fn cld_922_a_served_view_of_another_history_can_be_stored() {
     assert_eq!((s.created, s.sha256.as_str()), (0, sha(150).as_str()));
     assert!(super::binding::hex_id(&s.digest, 64));
 }
+
+// "Repeated until answered": each switching off is said by itself, also on the same tunnel.
+#[test]
+fn cld_922_each_switching_off_is_said_until_it_is_answered() {
+    let off = switched(Some(&on(1)), false, NOW, "aa").unwrap();
+    let told = ("aa".to_owned(), NOW);
+    assert!(!say_off(&on(1), None, NOW));
+    assert!(say_off(&off, None, NOW));
+    assert!(!say_off(&off, Some(&told), NOW + 1));
+    assert!(say_off(&off, Some(&told), NOW + AGAIN_SECS));
+    let again = switched(Some(&off), true, NOW + 1, "").unwrap();
+    let again = switched(Some(&again), false, NOW + 2, "bb").unwrap();
+    assert!(say_off(&again, Some(&told), NOW + 2));
+    let done = off_answered(&off, "aa", OFF_RECORDED).unwrap();
+    assert!(!say_off(&done, None, NOW + AGAIN_SECS));
+}
+
+// "Try again" is for a refusal only: a view that the cloud holds is not taken for unanswered.
+#[test]
+fn cld_922_only_a_refused_view_is_tried_again() {
+    assert!(
+        tried_again(&after(1, REFUSED, "view_limit"))
+            .unwrap()
+            .answer
+            .is_none()
+    );
+    assert_eq!(tried_again(&after(1, HELD, "")), None);
+    assert_eq!(tried_again(&after(1, ACCEPTED, "")), None);
+    assert_eq!(tried_again(&on(1)), None);
+}

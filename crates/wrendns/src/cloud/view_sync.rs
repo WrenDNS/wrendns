@@ -174,6 +174,16 @@ impl Told {
     }
 }
 
+/// Whether "sync is off" is to be said now: until it is answered, each switching off by its own request,
+/// and again after a while. A new tunnel gets it from the tunnel's queue. `told` is the request that
+/// went last, and when.
+pub(crate) fn say_off(v: &ViewState, told: Option<&(String, u64)>, now: u64) -> bool {
+    v.off.as_ref().is_some_and(|o| {
+        o.result.is_none()
+            && told.is_none_or(|(id, at)| *id != o.request_id || since(*at, now) >= AGAIN_SECS)
+    })
+}
+
 /// Whether the newest view is to be offered now.
 pub(crate) fn offer(v: &ViewState, told: &Told, now: u64) -> bool {
     let (Some(m), Some((tunnel, up_since))) = (&v.newest, told.tunnel) else {

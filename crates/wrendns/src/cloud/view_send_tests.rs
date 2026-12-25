@@ -474,6 +474,11 @@ async fn cld_922_a_refused_view_is_shown_with_its_reason_and_goes_again_when_ask
     assert!(quiet(&mut ctrl, h.now).await);
     send_again(&h, false, None).await.unwrap();
     assert_eq!(h.view(&mut conn, &mut ctrl).await.sha, g.sha);
+    // Refused once more, and asked again in the same second: an admin does not wait for the pause.
+    say(&mut ctrl, &g, view_sync::REFUSED, "view_limit").await;
+    h.until("refused").await;
+    send_again(&h, false, None).await.unwrap();
+    assert_eq!(h.view(&mut conn, &mut ctrl).await.sha, g.sha);
     h.end();
 }
 
@@ -571,6 +576,16 @@ async fn cld_922_switching_off_is_told_until_the_cloud_answers() {
     .await;
     h.until("off").await;
     assert!(quiet(&mut ctrl, h.now).await);
+
+    // On and off once more, on the same tunnel: told again, for the newer generation.
+    set(&h.p, HOME);
+    look(&h.p);
+    h.until("waiting").await;
+    set(&h.p, &HOME.replace("enabled = true", "enabled = false"));
+    look(&h.p);
+    let third = off(&mut ctrl, h.now).await;
+    let t = open_sync_off(&third, &h.key, &h.owner()).unwrap();
+    assert!(t.generation > s.generation && third.request_id != first.request_id);
     h.end();
 }
 
