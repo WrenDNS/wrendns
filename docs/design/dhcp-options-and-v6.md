@@ -1,11 +1,11 @@
 # DHCP: boot options, vendor options and DHCPv6: design notes (GitHub issue 316, T52.1)
 
-**Requirements:** OPS-906 to OPS-909. **ADR:** ADR-1210 (Proposed). **Milestone:** M52 in `spec/10`.
+**Requirements:** OPS-906 to OPS-909. **ADR:** ADR-1210. **Milestone:** M52 in `spec/10`.
 **Builds on:** `docs/design/dhcp.md` (the DHCPv4 server and its failover rules), ADR-1132, ADR-1138
 point 5. Nothing here changes a rule of `docs/design/dhcp.md` section 4.5.
 
-**Status: proposed.** Section 8 lists the owner's choices. The text below is written for the
-recommended answer of each; a different answer changes the task it names.
+**Status: decided.** The owner took the choices of section 8 on 2026-12-25, each as recommended;
+ADR-1210 records them.
 
 ## 1. What is on main today (checked in the code)
 
@@ -119,7 +119,7 @@ the router (`docs/design/dhcp.md` section 5). That leaves three jobs:
 | Part | Gives | Duplicate risk | Recommendation |
 |---|---|---|---|
 | **Stateless** (Information-request) | DNS servers, search list | none: no address is given | build in M52 (OPS-908) |
-| **Stateful** (IA_NA) | addresses | the same question as DHCPv4 | designed below, not built until the owner asks (OPS-909) |
+| **Stateful** (IA_NA) | addresses | the same question as DHCPv4 | designed below, not built without its own decision (OPS-909) |
 | **Prefix delegation** (IA_PD) | a prefix per device or router | the same, and the router needs a route to each prefix | no: WrenDNS does not route |
 
 The cost of "no" for prefix delegation: Android asks for a prefix per device since 2025, and such a
@@ -156,7 +156,7 @@ seen. Every start begins with listen-only.
   identifier, so a foreign server shows itself without a packet from us. A stateless-only server does
   not: its clients name nobody.
 - *"Check now"* therefore sends one Information-request per press by an administrator. ADR-907's
-  exception covers only the DHCPv4 DISCOVER, so this is a new owner decision.
+  exception covered only the DHCPv4 DISCOVER; ADR-1210 extends it to this one packet.
 - *The router's flag.* Devices ask only when the router's advertisement sets "other configuration".
   Linux keeps the last flags per interface and gives them over netlink. The preview shows
   "set", "not set" or "unknown", and never refuses for it.
@@ -184,7 +184,7 @@ Two ways keep "no address is held by two clients":
     moved to another client must wait for the old lease.
   - *The prefix.* Only unique-local or fixed prefixes: one that the provider changes strands leases.
 
-(b) is recommended if this is built. It departs from "the failover rules of M51 apply unchanged", so
+(b) is preferred if this is built. It departs from "the failover rules of M51 apply unchanged", so
 it needs the owner's decision, its own record and a simulator run first.
 
 ## 6. Cluster, API and UI
@@ -216,9 +216,9 @@ Not checked:
 for them, and the builder always sends one half and seven eighths of the lease. The stored potential
 end does use the configured T1. This is a fault of T51.3, handled apart from this milestone's tasks.
 
-## 8. Choices for the owner
+## 8. The owner's choices (2026-12-25, each as recommended)
 
-| | Choice | Recommended |
+| | Choice | Decided |
 |---|---|---|
 | 1 | Boot options: entries per client type only, or also a TFTP server or proxyDHCP | entries only |
 | 2 | Vendor options: the fixed typed list of section 4, or raw bytes too | typed only |
@@ -227,3 +227,4 @@ end does use the configured T1. This is a fault of T51.3, handled apart from thi
 | 5 | Prefix delegation | no |
 | 6 | Who answers stateless DHCPv6: the active node, or every serving node | the active node |
 | 7 | Its own guarded switch-on, and one Information-request for "Check now" | yes to both |
+| 8 | The T1 and T2 fault of section 7 | a separate fix with a release note |
