@@ -403,6 +403,14 @@
         "timeout_ms": 2000
       }
     },
+    "public_name": {
+      "description": "REQ: DSC-917 (T36.10f, ADR-1097, ADR-1231) - the local names an admin chose to publish in a public\nzone, one entry each, written through a DNS provider. Shared by the cluster, admin only,\nempty by default; the first entry waits for every member's build to know the table.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PublicNameConfig"
+      }
+    },
     "ratelimit": {
       "description": "Per-client query rate limits (DNS-014).",
       "$ref": "#/$defs/RateLimitConfig",
@@ -3259,7 +3267,7 @@
           "minimum": 0
         },
         "name": {
-          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside a location's own names, which this node answers itself.",
+          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside the names of a private location.",
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
@@ -5221,6 +5229,103 @@
         }
       },
       "additionalProperties": false
+    },
+    "PublicNameConfig": {
+      "description": "A local name published in a public zone.",
+      "type": "object",
+      "properties": {
+        "address4": {
+          "description": "The IPv4 address the admin confirmed. Needed with `record`; with `device` it is the one address\nto publish, and without it the device's only public one is.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "address6": {
+          "description": "The IPv6 address the admin confirmed, as `address4`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv6"
+        },
+        "debounce_secs": {
+          "description": "Seconds a new address must stand before it is written (30 to 3600; default 120).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 120,
+          "minimum": 0
+        },
+        "device": {
+          "description": "The `[[client]]` whose address is published, as the routers report it. Set this or `record`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "enabled": {
+          "description": "Off: nothing is written, and the record already published stays until an admin removes it.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv4": {
+          "description": "Publish an IPv4 address as an A record. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "ipv6": {
+          "description": "Publish an IPv6 address as an AAAA record. On by default.",
+          "type": "boolean",
+          "default": true
+        },
+        "mac": {
+          "description": "With `device`: the MAC address the admin confirmed. When the device no longer has it, nothing\nmore is published until an admin confirms the device again.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_interval_secs": {
+          "description": "The least seconds between two writes of one record (60 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The public name, inside the provider's zone and outside a private location's names: lowercase,\nno trailing dot. Anyone can look it up.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "provider": {
+          "description": "The `[[dns_provider]]` that writes the record (not a `delegated` one).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "record": {
+          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this or `device`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ttl": {
+          "description": "The record's TTL in seconds (30 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider"
+      ]
     },
     "QlogConfig": {
       "description": "Query-log store (`spec/06` §4).",

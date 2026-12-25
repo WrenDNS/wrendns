@@ -3102,9 +3102,7 @@ impl Backend for Federated {
         op: wrendns_api::DynamicDnsOp,
     ) -> BoxFuture<Result<serde_json::Value, Problem>> {
         if self.cluster.is_primary() {
-            if !self.cluster.may_publish()
-                && !matches!(op.action, wrendns_api::DynamicDnsAction::Status)
-            {
+            if !self.cluster.may_publish() && !op.action.is_read() {
                 return Box::pin(async { Err(no_lease()) });
             }
             return self.local.dynamic_dns_op(op);
@@ -3125,6 +3123,9 @@ impl Backend for Federated {
     }
     fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
         self.local.dynamic_dns()
+    }
+    fn public_names(&self) -> wrendns_api::model::PublicNameList {
+        self.local.public_names()
     }
     // REQ: DSC-004 (ADR-1002) - the SNMP poller runs on the designated node: this one when it runs
     // the inventory; else, with no `[discovery] node` named, the primary (a replica forwards). A

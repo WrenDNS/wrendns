@@ -183,6 +183,14 @@ const TABLE: &[(&str, Class)] = &[
     ("dynamic_dns[].provider", Plain),
     ("dynamic_dns[].router", Plain),
     ("dynamic_dns[].wan", Scan),
+    // REQ: DSC-917 (T36.10f) - a published name and what it publishes.
+    ("public_name[].address4", Scan),
+    ("public_name[].address6", Scan),
+    ("public_name[].device", Name(C::Device)),
+    ("public_name[].mac", Scan),
+    ("public_name[].name", Scan),
+    ("public_name[].provider", Plain),
+    ("public_name[].record", Free),
     // REQ: DSC-002 — the designated node is a node name; a subnet is an address range.
     ("discovery.node", Name(C::Node)),
     ("discovery.subnet[].cidr", Scan),

@@ -221,6 +221,9 @@ features! {
     /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
     /// condition: older members reject unknown `AlertWhen` variants.
     CmdbCompanion: "cmdb_companion", "the cmdb_companion alert rule condition";
+    /// REQ: DSC-917, CLU-010 (T36.10f, ADR-1231) - the `[[public_name]]` table and its forwarded actions: an
+    /// older member refuses the unknown table and does not know the actions.
+    PublicNames: "public_names", "published names";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -400,7 +403,8 @@ mod tests {
                 "cloud_home_addresses".to_owned(),
                 "edns_options".to_owned(),
                 "shared_cookie_secret".to_owned(),
-                "cmdb_companion".to_owned()
+                "cmdb_companion".to_owned(),
+                "public_names".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));
