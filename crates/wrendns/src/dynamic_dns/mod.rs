@@ -427,7 +427,7 @@ impl Worker {
         }
         for d in on {
             for rtype in families(d) {
-                let due = self.look(src, &cfg, d, rtype, now);
+                let due = self.look(&cfg, d, rtype, now);
                 if let Some(ip) = due {
                     let r = self.write(src, d, rtype, ip).await;
                     if let Some(t) = self.tracks().get_mut(&(d.location.to_string(), rtype)) {
@@ -441,7 +441,6 @@ impl Worker {
     /// Takes the router's latest read in for one record; the address that is due, if any.
     fn look(
         &self,
-        src: &Sources,
         cfg: &Config,
         d: &DynamicDnsConfig,
         rtype: RecordType,

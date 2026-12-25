@@ -84,6 +84,7 @@ fn link(id: &str, v4: Option<&str>, v6: &[&str]) -> WanLink {
     }
 }
 
+#[allow(clippy::unnecessary_wraps)] // it stands for a read, which can fail
 fn read(links: Vec<WanLink>) -> WanRead {
     Ok(links)
 }
@@ -844,6 +845,7 @@ impl wrendns_filter::fetch::Resolve for Threads {
 /// answers queries; only a router an entry needs is asked; a refused read is no address; and the
 /// thread ends with the last entry.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one life of the thread, from its start to its end
 async fn dsc_915_the_wan_read_runs_on_its_own_thread_and_only_when_needed() {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
