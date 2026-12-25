@@ -580,7 +580,11 @@ async fn cld_922_switching_off_is_told_until_the_cloud_answers() {
     // On and off once more, on the same tunnel: told again, for the newer generation.
     set(&h.p, HOME);
     look(&h.p);
-    h.until("waiting").await;
+    // The word follows the switch at once, the stored state only with the node's look.
+    wait_until("on again", Duration::from_secs(5), || {
+        h.state().off.is_none()
+    })
+    .await;
     set(&h.p, &HOME.replace("enabled = true", "enabled = false"));
     look(&h.p);
     let third = off(&mut ctrl, h.now).await;
