@@ -175,11 +175,14 @@ pub enum Feature {
     /// REQ: DNS-908, CLU-010 (T40.7, ADR-1202) — the `[edns]` section and its settings kind, and
     /// `cookies` in a `recursive://` upstream's options: older members refuse both.
     EdnsOptions,
+    /// REQ: DNS-908, CLU-010 (T40.7, ADR-1204) — the cluster's DNS cookie secret, a stored secret
+    /// with a name of its own. Each node uses its own secret until every member knows it.
+    SharedCookieSecret,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 42] = [
+    pub const ALL: [Feature; 43] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -222,6 +225,7 @@ impl Feature {
         Self::LocalRoot,
         Self::CloudHomeAddresses,
         Self::EdnsOptions,
+        Self::SharedCookieSecret,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -269,6 +273,7 @@ impl Feature {
             Self::LocalRoot => "local_root",
             Self::CloudHomeAddresses => "cloud_home_addresses",
             Self::EdnsOptions => "edns_options",
+            Self::SharedCookieSecret => "shared_cookie_secret",
         }
     }
 
@@ -327,6 +332,7 @@ impl Feature {
             Self::LocalRoot => "the local copy of the root zone",
             Self::CloudHomeAddresses => "the home address of the DNS site",
             Self::EdnsOptions => "DNS cookies, padding and keepalive",
+            Self::SharedCookieSecret => "the cluster's shared DNS cookie secret",
         }
     }
 }
@@ -341,7 +347,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 42] = [
+const ANNOUNCED: [Feature; 43] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -384,6 +390,7 @@ const ANNOUNCED: [Feature; 42] = [
     Feature::LocalRoot,
     Feature::CloudHomeAddresses,
     Feature::EdnsOptions,
+    Feature::SharedCookieSecret,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -552,7 +559,8 @@ mod tests {
                 "dynamic_dns".to_owned(),
                 "local_root".to_owned(),
                 "cloud_home_addresses".to_owned(),
-                "edns_options".to_owned()
+                "edns_options".to_owned(),
+                "shared_cookie_secret".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

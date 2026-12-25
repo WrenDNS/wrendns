@@ -271,11 +271,11 @@
     {
       "rfc": "9018",
       "title": "Interoperable DNS server cookies",
-      "status": "partial",
+      "status": "supported",
       "reqs": [
         "DNS-908"
       ],
-      "summary": "Server cookies are version 1, made with SipHash-2-4 and good for an hour. Each node has its own secret, replaced daily; a secret shared by the cluster is planned.",
+      "summary": "Server cookies are version 1, made with SipHash-2-4 and good for an hour. The secret is replaced daily and shared by the members of a cluster.",
       "diagram": "rfc6891"
     },
     {
