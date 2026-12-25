@@ -48,6 +48,7 @@ mod companions;
 #[cfg(test)]
 mod companions_tests;
 mod config_paths;
+mod cookie_secret;
 mod credential_rules;
 #[cfg(test)]
 mod credential_rules_tests;
