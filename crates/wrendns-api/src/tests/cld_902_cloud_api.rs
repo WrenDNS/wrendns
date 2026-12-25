@@ -733,11 +733,14 @@ async fn cld_929_api_only_an_admin_at_home_acknowledges_a_certificate() {
         allow_remote_guarded: true,
         ..sample_linked_status()
     });
-    let mut relayed = app.signed_in("POST", uri, one());
+    let (cookie, csrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
+    let mut relayed = with_session(&cookie, &csrf, "POST", uri, one());
     relayed.extensions_mut().insert(relay_ctx());
-    relayed.extensions_mut().insert(ThroughTunnel);
     let (status, _, v) = send(&app, relayed).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(
+        (status, &v["code"]),
+        (StatusCode::FORBIDDEN, &json!("remote_not_allowed"))
+    );
     assert_eq!(calls().len(), 1);
 }
 

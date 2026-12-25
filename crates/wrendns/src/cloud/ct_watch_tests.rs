@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use wrendns_api::Backend as _;
 
 use super::super::binding::{BindingFile, LinkBinding};
 use super::super::hosted_cert::tests::{Ca, SITE, ca};
@@ -257,7 +258,7 @@ impl Search {
 }
 
 fn client() -> Client {
-    Client::new(Arc::new(wrendns_filter::fetch::SystemResolver), &[]).unwrap()
+    Client::new(crate::node_resolver::shared(), &[]).unwrap()
 }
 
 /// Links `h` as `example`, a month ago.
@@ -386,7 +387,6 @@ async fn cld_929_an_alarm_blocks_every_member_until_an_admin_acknowledges_it() {
         ids: ids.iter().map(|s| (*s).to_owned()).collect(),
         by: "alice".into(),
     };
-    use wrendns_api::Backend as _;
     assert!(fed.ct_watch_ack(ack(&["nothing"])).await.is_err());
     assert!(blocked(&ph));
     let w = fed

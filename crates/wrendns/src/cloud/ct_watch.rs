@@ -422,7 +422,7 @@ pub(crate) fn view(src: &Sources) -> CloudCtWatch {
     } else {
         CloudCtWatch::default()
     };
-    w.state = if !src.secrets.exists(wrendns_api::secrets_api::CT_SEARCH_KEY) {
+    let state = if !src.secrets.exists(wrendns_api::secrets_api::CT_SEARCH_KEY) {
         "off"
     } else if w.last_error.is_some() {
         "failing"
@@ -430,8 +430,8 @@ pub(crate) fn view(src: &Sources) -> CloudCtWatch {
         "waiting"
     } else {
         "on"
-    }
-    .to_owned();
+    };
+    state.clone_into(&mut w.state);
     w
 }
 
