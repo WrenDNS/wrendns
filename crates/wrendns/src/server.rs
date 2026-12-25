@@ -1825,6 +1825,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     crate::probes::spawn(Arc::clone(&sources), http_stopped.clone());
     // REQ: OBS-020 (T47.1, ADR-1161) — opt-in active DNS checks of the network's DNS servers.
     crate::network_dns::spawn(Arc::clone(&sources), http_stopped.clone());
+    // REQ: DSC-915 (T36.10e, ADR-1083) - dynamic DNS, off the DNS path; idle without an entry.
+    crate::dynamic_dns::spawn(Arc::clone(&sources), http_stopped.clone());
     // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database: fetched only after an admin's opt-in,
     // in the background, on nodes that serve the console (a resolver pod never fetches).
     if cfg.node.role != wrendns_config::Role::Resolver {
@@ -2279,6 +2281,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_locations(cluster, current, new),
         crate::upgrade_gate::enforce_dns_providers(cluster, current, new),
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
+        crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),

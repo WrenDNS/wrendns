@@ -835,6 +835,13 @@ export const api = {
   // REQ: CLD-919 (release) - the inverse of adopt: the node no longer manages the record set; nothing is sent.
   releaseDnsRecord: (name: string, record: { name: string; recordType: string }) =>
     post<S['DnsProviderReleased']>(`/dns-providers/${enc(name)}/records/release`, record),
+  // REQ: DSC-915 (T36.10e) — dynamic DNS: each location's public address record, an admin's entry, and the
+  // admin's two actions (publish now, remove the record), each with a dry run.
+  dynamicDns: () => get<S['DynamicDnsList']>('/dynamic-dns'),
+  putDynamicDns: (location: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/dynamic-dns/${enc(location)}`, b, dryRun),
+  deleteDynamicDns: (location: string) => delCfg(`/dynamic-dns/${enc(location)}`),
+  dynamicDnsAct: (location: string, op: 'update' | 'withdraw', dryRun: boolean) =>
+    call<S['DynamicDnsResult']>('POST', `/dynamic-dns/${enc(location)}/${op}`, { query: { dryRun: dryRun || undefined } }),
   // REQ: DSC-914 (T36.10c) — the locations with the names each composes, and a location's create, replace and
   // delete (the writes with a dry run; a reason goes in the audit record).
   locations: () => get<S['LocationList']>('/locations'),

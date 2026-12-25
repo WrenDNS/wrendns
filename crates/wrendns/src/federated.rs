@@ -3087,6 +3087,37 @@ impl Backend for Federated {
             }),
         }
     }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS runs on the primary: a replica forwards, and a primary without
+    // its lease writes nothing (its state is still readable).
+    fn dynamic_dns_op(
+        &self,
+        op: wrendns_api::DynamicDnsOp,
+    ) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        if self.cluster.is_primary() {
+            if !self.cluster.may_publish()
+                && !matches!(op.action, wrendns_api::DynamicDnsAction::Status)
+            {
+                return Box::pin(async { Err(no_lease()) });
+            }
+            return self.local.dynamic_dns_op(op);
+        }
+        match self.cluster.reachable_primary() {
+            Some(primary) => Box::pin(crate::forward::dynamic_dns_op(
+                Arc::clone(&self.cluster),
+                Some(primary),
+                op,
+            )),
+            None => Box::pin(async {
+                Err(Problem::unavailable(
+                    "this node can't reach the primary, and dynamic DNS runs there",
+                )
+                .hint("Try again when the primary is reachable; see the Cluster page."))
+            }),
+        }
+    }
+    fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
+        self.local.dynamic_dns()
+    }
     // REQ: DSC-004 (ADR-1002) - the SNMP poller runs on the designated node: this one when it runs
     // the inventory; else, with no `[discovery] node` named, the primary (a replica forwards). A
     // node that isn't designated and can't forward answers `discovery_not_here` itself.

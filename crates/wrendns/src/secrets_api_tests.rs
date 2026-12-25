@@ -1228,10 +1228,9 @@ async fn api_015_emergency_primary_refuses() {
     assert!(!h.src.secrets.exists("unifi"));
 }
 
-/// REQ: API-015, CLU-005 (AC11) — a primary whose lease doesn't hold (automatic failover, no
-/// majority) takes no secret write (409), dry runs included.
-#[tokio::test]
-async fn api_015_no_lease_refuses() {
+/// A primary in automatic failover (three voters) that has no lease: it waits for a majority. As one
+/// whose lease lapsed, it may publish nothing.
+pub(crate) fn primary_without_a_lease() -> (Arc<Cluster>, tempfile::TempDir) {
     use wrendns_cluster::node::{Identity, NodeRecord};
     let dir = tempfile::tempdir().unwrap();
     let mut id = Identity::init(
@@ -1256,6 +1255,14 @@ async fn api_015_no_lease_refuses() {
     id.meta.failover = "auto".into();
     let c = Cluster::new(id, crate::build_info::VERSION);
     assert!(c.is_primary() && !c.may_publish(), "waiting for its lease");
+    (c, dir)
+}
+
+/// REQ: API-015, CLU-005 (AC11) — a primary whose lease doesn't hold (automatic failover, no
+/// majority) takes no secret write (409), dry runs included.
+#[tokio::test]
+async fn api_015_no_lease_refuses() {
+    let (c, _dir) = primary_without_a_lease();
     let h = harness_in("", Some(c));
     for uri in ["/api/v1/secrets/unifi", "/api/v1/secrets/unifi?dryRun=true"] {
         let (s, _, v) = h.call("PUT", uri, Some(&put_body(VALUE))).await;

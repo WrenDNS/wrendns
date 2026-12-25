@@ -36,6 +36,7 @@ pub mod dhcp_config_api;
 pub mod discovery_api;
 pub mod dns_providers_api;
 pub mod drill_api;
+pub mod dynamic_dns_api;
 pub mod federation;
 pub mod flow;
 pub mod guarded;
@@ -970,6 +971,21 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async {
             Err(Problem::unavailable(
                 "DNS providers aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: DSC-915 (T36.10e) - the dynamic DNS entries as this node configures them; the state of each
+    /// record comes from the primary, through [`Backend::dynamic_dns_op`].
+    fn dynamic_dns(&self) -> model::DynamicDnsList {
+        model::DynamicDnsList::default()
+    }
+    /// REQ: DSC-915 (T36.10e) - the state of dynamic DNS, an update now or a withdrawal, run on the
+    /// primary (a replica forwards it).
+    fn dynamic_dns_op(&self, op: DynamicDnsOp) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        let _ = op;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "dynamic DNS isn't available on this node",
             ))
         })
     }
@@ -1981,6 +1997,9 @@ pub enum ManagedKind {
     /// refused), shared by the cluster, the credential only a stored secret's name; a provider the
     /// files define is read-only here. The first one waits for every member's build to know the table.
     DnsProvider,
+    /// REQ: DSC-915 (T36.10e, ADR-1083, ADR-1230) - a location's dynamic DNS (`/dynamic-dns/{location}`):
+    /// admin-only, never an agent, shared by the cluster; an entry the files define is read-only here.
+    DynamicDns,
     /// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - a DHCP pool (`/dhcp/pools/{name}`): a `[[dhcp.pool]]`
     /// made through the API, shared by the cluster. Admin-only, no agent; a pool the files define is
     /// read-only here. The first one waits for every member to run a build that knows the section.
@@ -2226,6 +2245,33 @@ pub enum DnsProviderAction {
     Verify,
 }
 
+/// REQ: DSC-915 (T36.10e, ADR-1230) - an action on dynamic DNS that runs on the primary, which owns the
+/// ownership ledger. As the API checked it, and as it crosses the cluster channel.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DynamicDnsOp {
+    pub action: DynamicDnsAction,
+    /// Who asked: the actor's name.
+    pub by: String,
+    /// Where from, for the audit entry.
+    #[serde(default)]
+    pub remote: Option<String>,
+    /// Why, as the user gave it (`X-Wrendns-Reason`), for the audit entry (AGT-005).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What a [`DynamicDnsOp`] does.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DynamicDnsAction {
+    /// Every entry with the state of its records.
+    Status,
+    /// Write the current address now, without waiting for the debounce; `dry_run` only computes it.
+    Update { location: String, dry_run: bool },
+    /// Delete the published records of an entry that is off.
+    Withdraw { location: String, dry_run: bool },
+}
+
 /// REQ: OBS-014 — an acknowledge (`ack`) or unacknowledge of findings by ID.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnomalyAckWrite {
@@ -2439,6 +2485,10 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         // REQ: OPS-008, OPS-905 (T51.3 stage 2) - DHCP runtime status and listen-only observations.
         .merge(dhcp_api::read_routes(Arc::clone(&backend)))
         // REQ: CLD-904 (T36.10b) - the DNS providers (the credential as a name, never a value).
+        .merge(dynamic_dns_api::routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         .merge(dns_providers_api::read_routes(
             Arc::clone(&backend),
             Arc::clone(&auth),
@@ -2934,7 +2984,7 @@ async fn fallback(
         companion_alerts_api::close_all_companion_alerts,
         device_keys_api::list_device_keys, device_keys_api::create_device_key,
         device_keys_api::rotate_device_key, device_keys_api::revoke_device_key,
-        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
+        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,

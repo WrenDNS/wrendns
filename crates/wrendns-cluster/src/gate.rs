@@ -160,6 +160,9 @@ pub enum Feature {
     /// REQ: CLU-901, CLU-010 (T42.2, ADR-1123) - device links: an older member answers 404 to a linked
     /// computer. The first link waits until every member announces this; ending one never waits.
     DeviceLinks,
+    /// REQ: DSC-915, CLU-010 (T36.10e, ADR-1230) - the `[[dynamic_dns]]` table and its forwarded actions:
+    /// an older member refuses the unknown shared section.
+    DynamicDns,
     /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
     /// condition: older members reject unknown `AlertWhen` variants.
     CmdbCompanion,
@@ -167,7 +170,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 38] = [
+    pub const ALL: [Feature; 39] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -205,6 +208,7 @@ impl Feature {
         Self::NetworkAlertRules,
         Self::DeviceKeys,
         Self::DeviceLinks,
+        Self::DynamicDns,
         Self::CmdbCompanion,
     ];
 
@@ -248,6 +252,7 @@ impl Feature {
             Self::NetworkAlertRules => "network_alert_rules",
             Self::DeviceKeys => "device_keys",
             Self::DeviceLinks => "device_links",
+            Self::DynamicDns => "dynamic_dns",
             Self::CmdbCompanion => "cmdb_companion",
         }
     }
@@ -302,6 +307,7 @@ impl Feature {
             }
             Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
             Self::DeviceLinks => "device links",
+            Self::DynamicDns => "dynamic DNS",
             Self::CmdbCompanion => "the cmdb_companion alert rule condition",
         }
     }
@@ -317,7 +323,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 38] = [
+const ANNOUNCED: [Feature; 39] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -355,6 +361,7 @@ const ANNOUNCED: [Feature; 38] = [
     Feature::NetworkAlertRules,
     Feature::DeviceKeys,
     Feature::DeviceLinks,
+    Feature::DynamicDns,
     Feature::CmdbCompanion,
 ];
 
@@ -520,6 +527,7 @@ mod tests {
                 "network_alert_rules".to_owned(),
                 "device_keys".to_owned(),
                 "device_links".to_owned(),
+                "dynamic_dns".to_owned(),
                 "cmdb_companion".to_owned()
             ]
         );
