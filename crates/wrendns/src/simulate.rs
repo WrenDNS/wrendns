@@ -38,7 +38,7 @@ use wrendns_store::qlog;
 use wrendns_telemetry::Status;
 use wrendns_upstream::{Question, Router};
 
-use crate::pipeline::{FilterState, Pipeline, Policy, ScheduleNow};
+use crate::pipeline::{FilterState, Policy, ScheduleNow};
 
 /// Names reported per kind of difference, and devices.
 const TOP_NAMES: usize = 20;
@@ -767,7 +767,7 @@ impl Decider {
             }
             None => {}
         }
-        if let Some(t) = Pipeline::safe_search_target(q, group) {
+        if let Some(t) = wrendns_verdict::safe_search_target(q, group) {
             return Verdict::Answered(Arc::from(format!("safe search: {}", t.display())));
         }
         let names = self.policy.clients.group_names(ident);
