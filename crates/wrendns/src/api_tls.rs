@@ -50,7 +50,7 @@ pub(crate) async fn serve(
     tls: &ApiTlsSetup,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<SocketAddr> {
-    serve_inner(addr, app, tls, shutdown, !tls.self_signed, None).await
+    serve_inner(addr, app, tls, shutdown, true, None).await
 }
 
 /// REQ: API-906 (T31.27, §8.6) — serves the main API listener over TLS with the pre-router `/c/`
@@ -283,8 +283,6 @@ pub(crate) struct ApiTlsSetup {
     /// and certificate warnings for the name, and a self-signed certificate is one long
     /// warning until it's trusted, so the browser would leave no way in.
     pub hsts: bool,
-    /// The certificate is ours (self-signed), not the operator's.
-    pub self_signed: bool,
 }
 
 /// Where the self-signed certificate and key are kept.
@@ -299,7 +297,6 @@ pub(crate) fn setup(cfg: &Config, tls: &ApiTls) -> io::Result<ApiTlsSetup> {
         return Ok(ApiTlsSetup {
             store: CertStore::load(cert.as_str(), key.as_str())?,
             hsts: true,
-            self_signed: false,
         });
     }
     let (cert, key) = self_signed_paths(Path::new(cfg.node.data_dir.as_str()));
@@ -329,7 +326,6 @@ pub(crate) fn setup(cfg: &Config, tls: &ApiTls) -> io::Result<ApiTlsSetup> {
     Ok(ApiTlsSetup {
         store: CertStore::load(&cert, &key)?,
         hsts: false,
-        self_signed: true,
     })
 }
 
@@ -419,7 +415,7 @@ mod tests {
             ..ApiTls::default()
         };
         let s = setup(&cfg, &tls).unwrap();
-        assert!(s.self_signed && !s.hsts);
+        assert!(!s.hsts);
         let (cert, key) = self_signed_paths(dir.path());
         let pem = std::fs::read_to_string(&cert).unwrap();
         let first = std::fs::metadata(&cert).unwrap().modified().unwrap();

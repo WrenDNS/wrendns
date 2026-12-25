@@ -2784,60 +2784,6 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                         auth::routes::require_admin_guarded,
                     )),
             )
-            // REQ: DSC-903 (T31.2) — link, unlink, merge and split: operators (no agent scope, T31.5).
-            .merge(
-                cmdb_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
-                    .route_layer(from_fn(auth::routes::require_operator)),
-            )
-            // REQ: DSC-918 (T31.9b, ADR-1118) — the observation feed: operators (agents: `cmdb:observe`,
-            // in no default or wildcard grant).
-            .merge(
-                observations_api::routes(Arc::clone(&backend))
-                    .route_layer(from_fn(auth::routes::require_operator)),
-            )
-            // REQ: DSC-918 (T31.9c, ADR-1118 point 10) — the CMDB export for the companion's import:
-            // an admin, or a token holding `ops:cmdb_export` (checked in the handler).
-            .merge(
-                cmdb_api::export_routes(Arc::clone(&backend))
-                    .route_layer(from_fn(auth::routes::require_operator)),
-            )
-            // REQ: DSC-004 (T25.6, ADR-1002) — the SNMP test sends packets to a device: admin (agents:
-            // ops:discovery_test).
-            .merge(
-                discovery_api::routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
-                    from_fn_with_state(
-                        (Arc::clone(&backend), Arc::clone(&auth)),
-                        auth::routes::require_admin_guarded,
-                    ),
-                ),
-            )
-            // REQ: FLT-004 (T24.28) — turning the lists a prune plan names off needs operator, and a
-            // person: agent tokens only read the plan.
-            .merge(
-                lists_overlap::write_routes(Arc::clone(&backend), Arc::clone(&auth))
-                    .route_layer(from_fn(auth::routes::require_operator)),
-            )
-            // REQ: DNS-006 (T6.13) — flushing the cache needs operator (agents: ops:cache).
-            .merge(
-                cache_api::flush_routes(Arc::clone(&backend), Arc::clone(&auth))
-                    .route_layer(from_fn(auth::routes::require_operator)),
-            )
-            // REQ: AGT-007 (T7.1) — operators approve or reject agents' plans.
-            .merge(
-                plans::decide_routes(Arc::clone(&auth))
-                    .route_layer(from_fn(auth::routes::require_operator)),
-            )
-            // REQ: OBS-014 — acknowledging anomalies needs operator (agents: ops:anomalies).
-            .merge(
-                anomaly_api::routes(Arc::clone(&backend), Arc::clone(&auth))
-                    .route_layer(from_fn(auth::routes::require_operator)),
-            )
-            // REQ: OBS-033 — change markers: viewers read, operators add notes (agents:
-            // ops:annotate).
-            .merge(annotations_api::routes(
-                Arc::clone(&backend),
-                Arc::clone(&auth),
-            ))
             // REQ: FLT-009 (T7.1) — pausing blocking needs operator (agents: ops:pause).
             .merge(
                 blocking_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))

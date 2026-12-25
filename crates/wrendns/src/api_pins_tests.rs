@@ -204,7 +204,7 @@ fn api_908_pins_an_announced_key_is_followed() {
     });
     assert_eq!(
         announce(&n.cfg, &[pem], T).unwrap(),
-        [own.clone()],
+        std::slice::from_ref(&own),
         "by its certificate"
     );
     assert_eq!(told(&n.cfg), [old, own.clone()]);
