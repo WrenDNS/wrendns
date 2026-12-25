@@ -254,7 +254,7 @@ async fn api_909_only_a_signed_in_administrator_changes_links() {
         (
             "POST",
             format!("{one}/conflict"),
-            json!({ "kind": "ended", "apply": true }),
+            json!({ "kind": "ended", "version": "00", "apply": true }),
         ),
         ("DELETE", one, json!({})),
     ];

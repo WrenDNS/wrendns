@@ -991,6 +991,8 @@ A **device link** lets the Wren app in one profile on one computer read that com
 - **Remove** is the normal way to end a link: the app deletes what it holds and says so. WrenDNS completes the removal after 14 days if the app does not answer. **Revoke** is for a lost or stolen computer: the token ends within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.
 - The device shows what to look at: a call from an address that is not the computer's, a second install with the same token, a managed profile that is silent for 24 hours while the computer makes DNS queries (at privacy level 0 only), a link not seen for 90 days, and a link whose administrator is disabled or gone.
 - A device has at most 8 links and 5 unused codes. In a cluster, the first link waits until every node runs a version that knows device links. Links are not configuration: they work the same when the configuration comes from GitOps, and removing the device ends them.
+- **Two installs** means that two installs of the app used one token, so the token may have been copied. If you know why (the app was installed again), clear the finding; if not, revoke the link.
+- **Conflicts:** if a primary was lost before a link's change reached the others, the device shows that change and waits for you. A link that an administrator ended goes on working until you choose **End it now**.
 - The audit log has `device.link.create`, `.open`, `.confirm`, `.update`, `.answers`, `.remove` and `.revoke`. No entry holds a code or a token.
 
 ## Encrypted upstreams

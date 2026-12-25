@@ -314,3 +314,37 @@ test('api_909 offered matcher wording', async () => {
   await expect(ask).toContainText('one the computer makes up and may change');
   await page.unroute('**/api/v1/clients/*/links');
 });
+
+test('clu_901 a lost revoke is applied first and dropped only after a question', async () => {
+  // One node has no failover: its list is changed on the way, and what the page sends is read instead of sent.
+  const sent: unknown[] = [];
+  await page.route('**/api/v1/clients/*/links', async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const answer = await r.fetch();
+    const body = await answer.json();
+    body.conflicts = [{ linkId: 'ln_lost', label: 'Old profile', kind: 'ended', version: '9f86d081884c7d65' }];
+    const l = body.links.find((x: { state: string }) => x.state !== 'ended');
+    l.findings = ['two_installs'];
+    await r.fulfill({ response: answer, json: body });
+  });
+  await page.route('**/links/ln_lost/conflict', async (r) => {
+    sent.push(r.request().postDataJSON());
+    await r.fulfill({ status: 204 });
+  });
+  await open('New laptop');
+  const c = page.getByTestId('device-link-conflict');
+  await expect(c).toContainText('An earlier primary ended the link “Old profile”');
+  await c.getByRole('button', { name: 'Keep the link…' }).click();
+  await expect(c).toContainText('goes on working, although an administrator ended it');
+  expect(sent).toEqual([]);
+  await c.getByRole('button', { name: 'Cancel' }).click();
+  await c.getByRole('button', { name: 'End it now' }).click();
+  await expect.poll(() => sent).toEqual([{ kind: 'ended', version: '9f86d081884c7d65', apply: true }]);
+
+  // Two installs: what it can mean, and both answers beside it.
+  const finding = page.getByTestId('device-link-finding').filter({ hasText: 'may have been copied' });
+  await expect(finding.getByRole('button', { name: 'I know why: clear this' })).toBeVisible();
+  await finding.getByRole('button', { name: 'Revoke' }).click();
+  await expect(page.getByTestId('device-link-ask')).toContainText('lost or stolen');
+  await page.unrouteAll();
+});

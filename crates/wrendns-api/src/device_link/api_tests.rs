@@ -140,16 +140,16 @@ fn active() -> Link {
     let mut l = Link::offered("d".into(), "Sam".into(), "root".into(), T, code);
     l.state = LinkState::Active;
     l.linked = T;
-    l.used = used(T, true);
+    l.used = Some(used(T, true));
     l
 }
 
-fn used(at: u64, attributed: bool) -> Option<LastUse> {
-    Some(LastUse {
+fn used(at: u64, attributed: bool) -> LastUse {
+    LastUse {
         at,
         from: "192.0.2.9".into(),
         attributed,
-    })
+    }
 }
 
 fn found(l: &Link, managed: bool, last_query: Option<u64>, t: u64) -> Vec<DeviceLinkFinding> {
@@ -177,7 +177,7 @@ fn api_909_silence_and_attribution_findings() {
         "the computer was off"
     );
     assert_eq!(found(&l, true, None, day), [], "above privacy level 0");
-    l.used = used(T, false);
+    l.used = Some(used(T, false));
     assert_eq!(found(&l, false, None, T + 1), [F::OtherSource]);
     l.state = LinkState::Ended;
     l.ended = Some(Ended {

@@ -195,10 +195,11 @@ fn clu_901_a_lost_write_waits_for_an_administrator() {
         kind,
         row,
     };
-    let reapply = |kind| LinkOp::Reapply {
+    let reapply = |r: &Rows| LinkOp::Reapply {
         device: "dev_1".into(),
         link: "l1".into(),
-        kind,
+        kind: r.lost[0].kind,
+        seen: lost_version(r, &r.lost[0]),
     };
     let keep = |l: Lost| LinkOp::KeepLost { lost: vec![l] };
 
@@ -210,9 +211,24 @@ fn clu_901_a_lost_write_waits_for_an_administrator() {
         device: "dev_2".into(),
         link: "l1".into(),
         kind: LostKind::Ended,
+        seen: lost_version(&r, &r.lost[0]),
     };
     assert_eq!(act(&mut r, &other, 10).unwrap_err().status, 404);
-    let e = act(&mut r, &reapply(LostKind::Ended), 10).unwrap();
+    // An administrator settles the change that they saw. The link was removed since: they look again.
+    let stale = reapply(&r);
+    r.links.get_mut("l1").unwrap().state = LinkState::Removing;
+    let drop_it = LinkOp::Dismiss {
+        device: "dev_1".into(),
+        link: "l1".into(),
+        kind: LostKind::Ended,
+        seen: "0011223344556677".into(),
+    };
+    for op in [stale, drop_it] {
+        assert_eq!(act(&mut r, &op, 10).unwrap_err().status, 409);
+        assert_eq!((r.lost.len(), r.links["l1"].live()), (1, true));
+    }
+    let op = reapply(&r);
+    let e = act(&mut r, &op, 10).unwrap();
     assert_eq!(e[0].action, "device.link.revoke");
     assert_eq!((r.lost.len(), r.links["l1"].live()), (0, false));
     // It is over here: nothing is left to decide.
@@ -224,7 +240,8 @@ fn clu_901_a_lost_write_waits_for_an_administrator() {
     let mut r = Rows::default();
     act(&mut r, &keep(lost(LostKind::Linked, row.clone())), 10).unwrap();
     assert!(r.links.is_empty());
-    act(&mut r, &reapply(LostKind::Linked), 10).unwrap();
+    let op = reapply(&r);
+    act(&mut r, &op, 10).unwrap();
     assert_eq!(r.links["l1"].token, row.token);
 }
 

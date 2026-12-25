@@ -12,14 +12,14 @@
   let { id, name, canChange, onmatched }: { id: string; name: string; canChange: boolean; onmatched?: () => void } = $props();
 
   type Link = S['DeviceLinkInfo'];
-  type Act = 'remove' | 'revoke' | 'adopt';
+  type Act = 'remove' | 'revoke' | 'adopt' | 'drop';
 
   const FINDING: Record<S['DeviceLinkFinding'], string> = {
     exposed:
       'Its token or code crossed the network without encryption, so WrenDNS ended the link. This can be a deliberate unlink from this profile. If every new link ends like this, a proxy that ends TLS is missing from [api] trusted_proxies. Fix the connection, then make a new link.',
     other_source: "Its last call came from an address that is not this computer's.",
     late_repeat: 'The computer may not have received its token; revoke this link and make a new one.',
-    two_installs: 'Two installs of the app used its token. If you do not know why, revoke the link.',
+    two_installs: 'Two installs of the app used its token, so the token may have been copied. WrenDNS takes no report from this link until you decide. If you do not know why, revoke the link.',
     silent: 'No call for 24 hours, while the computer made DNS queries. The app may be stopped, removed or linked again.',
     unseen: 'Not seen for 90 days. Remove it if the profile is gone.',
     maker_gone: 'The administrator who made or confirmed it is disabled or gone. Check that you still want it.',
@@ -179,8 +179,16 @@
       <div class="notice warn small" data-testid="device-link-conflict">
         <p>An earlier primary {c.kind === 'ended' ? 'ended' : 'made'} the link “{c.label}”, and the current one never saw it.</p>
         {#if canChange}
-          <button type="button" disabled={busy} onclick={() => run(() => api.settleDeviceLink(id, c.linkId, { kind: c.kind, apply: true }))}>{c.kind === 'ended' ? 'End it now' : 'Bring it back'}</button>
-          <button type="button" class="link" disabled={busy} onclick={() => run(() => api.settleDeviceLink(id, c.linkId, { kind: c.kind, apply: false }))}>{c.kind === 'ended' ? 'Keep the link' : 'Leave it out'}</button>
+          {@const lostEnd = c.kind === 'ended'}
+          {@const settle = (apply: boolean) => run(() => api.settleDeviceLink(id, c.linkId, { kind: c.kind, version: c.version, apply }))}
+          {#if lostEnd && ask?.link === c.linkId && ask.act === 'drop'}
+            <p>The link then goes on working, although an administrator ended it. Is that what you want?</p>
+            <button type="button" class="danger" disabled={busy} onclick={() => settle(false)}>Keep the link working</button>
+            <button type="button" class="link" onclick={() => (ask = null)}>Cancel</button>
+          {:else}
+            <button type="button" disabled={busy} onclick={() => settle(true)}>{lostEnd ? 'End it now' : 'Bring it back'}</button>
+            <button type="button" class="link" disabled={busy} onclick={() => (lostEnd ? (ask = { link: c.linkId, act: 'drop' }) : void settle(false))}>{lostEnd ? 'Keep the link…' : 'Leave it out'}</button>
+          {/if}
         {/if}
       </div>
     {/each}
@@ -205,7 +213,7 @@
           {#each l.findings as f (f)}
             <p class="notice warn small" data-testid="device-link-finding">
               {FINDING[f]}
-              {#if f === 'two_installs' && canChange}<button type="button" class="link small" disabled={busy} onclick={() => run(() => api.clearDeviceLinkInstalls(id, l.id))}>I know why: clear this</button>{/if}
+              {#if f === 'two_installs' && canChange}<button type="button" class="link small" disabled={busy} onclick={() => (ask = { link: l.id, act: 'revoke' })}>Revoke</button> <button type="button" class="link small" disabled={busy} onclick={() => run(() => api.clearDeviceLinkInstalls(id, l.id))}>I know why: clear this</button>{/if}
             </p>
           {/each}
           {#if l.claimed && !over}
@@ -239,7 +247,7 @@
             {#if l.managed && l.state !== 'removing'}{@render stop(l.userMayStopDns, (b) => void run(() => api.patchDeviceLink(id, l.id, b)))}{/if}
             {#if l.state === 'active' || l.state === 'pending'}<button type="button" class="link small" disabled={busy} aria-label={`Remove the link ${l.label}`} onclick={() => (ask = { link: l.id, act: 'remove' })}>Remove</button>{/if}
             <button type="button" class="link small" disabled={busy} aria-label={`${l.state === 'removing' ? 'Complete the removal of' : 'Revoke'} the link ${l.label}`} onclick={() => (ask = { link: l.id, act: 'revoke' })}>{l.state === 'removing' ? 'Complete now' : 'Revoke'}</button>
-            {#if ask?.link === l.id}
+            {#if ask?.link === l.id && ask.act !== 'drop'}
               <div class="notice warn small" data-testid="device-link-ask">
                 {#if ask.act === 'adopt' && l.offeredMatcher}
                   <p>The computer at <span class="mono">{l.offeredMatcher.matcher}</span> will get {name}'s rules. Adopt only if that is the computer you meant.</p>

@@ -11749,6 +11749,11 @@ export interface components {
             kind: string;
             label: string;
             linkId: string;
+            /**
+             * @description What you see, to send back when you settle it.
+             * @example 9f86d081884c7d65
+             */
+            version: string;
         };
         /** @description `POST /api/v1/clients/{id}/links/{linkId}/conflict`. */
         DeviceLinkConflictInput: {
@@ -11756,6 +11761,11 @@ export interface components {
             apply: boolean;
             /** @description `linked` or `ended`, as the list names it. */
             kind: string;
+            /**
+             * @description `version` from the list: 409 when the link or the change is not as you saw it.
+             * @example 9f86d081884c7d65
+             */
+            version: string;
         };
         /**
          * @description Something about a link that an administrator should look at.
@@ -25250,7 +25260,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The link is over since, or the device has its most links. */
+            /** @description Not as you saw it (`version`), the link is over since, or the device has its most links. */
             409: {
                 headers: {
                     [name: string]: unknown;

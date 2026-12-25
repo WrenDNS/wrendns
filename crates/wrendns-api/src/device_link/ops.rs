@@ -112,12 +112,15 @@ pub enum LinkOp {
         device: String,
         link: String,
         kind: LostKind,
+        /// The [`lost_version`] that the administrator saw.
+        seen: String,
     },
     /// An administrator drops such a write.
     Dismiss {
         device: String,
         link: String,
         kind: LostKind,
+        seen: String,
     },
     /// The computer ends its own link.
     Unlink { token: TokenOf },
@@ -467,7 +470,12 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
             if !std::mem::take(&mut l.install_conflict) {
                 return Err(conflict("this link has no such finding"));
             }
-            let e = entry("device.link.installs.clear", l, link, json!({}));
+            let e = entry(
+                "device.link.installs.clear",
+                l,
+                link,
+                json!({ "installConflict": { "old": true, "new": false } }),
+            );
             Ok(done(rows, link, vec![e]))
         }
         LinkOp::Unlink { token } => {
@@ -537,8 +545,13 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
             rows.keep_lost(lost);
             Ok(Outcome::default())
         }
-        LinkOp::Reapply { device, link, kind } => {
-            let l = take_lost(rows, device, link, *kind)?;
+        LinkOp::Reapply {
+            device,
+            link,
+            kind,
+            seen,
+        } => {
+            let l = take_lost(rows, device, link, *kind, seen)?;
             let e = match kind {
                 LostKind::Ended => {
                     let was = l.row.ended.ok_or_else(no_link)?;
@@ -569,8 +582,13 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
             };
             Ok(done(rows, link, vec![e]))
         }
-        LinkOp::Dismiss { device, link, kind } => {
-            let l = take_lost(rows, device, link, *kind)?;
+        LinkOp::Dismiss {
+            device,
+            link,
+            kind,
+            seen,
+        } => {
+            let l = take_lost(rows, device, link, *kind, seen)?;
             let what = json!({ "kind": kind });
             let e = entry("device.link.conflict.dismiss", &l.row, link, what);
             Ok(done(rows, link, vec![e]))
@@ -791,12 +809,33 @@ fn end(
     Ok(e)
 }
 
-fn take_lost(rows: &mut Rows, device: &str, link: &str, kind: LostKind) -> Result<Lost, Problem> {
+/// REQ: CLU-901 (ADR-1222 point 1) - what an administrator sees of a change under Conflicts: the change,
+/// and the state of the link here. A digest, so it tells nothing of the row.
+#[must_use]
+pub fn lost_version(rows: &Rows, l: &Lost) -> String {
+    let here = rows.links.get(&l.link).map(|h| h.state);
+    let text = json!([l, here]).to_string();
+    let d = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    crate::auth::crypto::hex(&d.as_ref()[..8])
+}
+
+fn take_lost(
+    rows: &mut Rows,
+    device: &str,
+    link: &str,
+    kind: LostKind,
+    seen: &str,
+) -> Result<Lost, Problem> {
     let at = rows
         .lost
         .iter()
         .position(|l| l.link == link && l.kind == kind && l.row.device == device)
         .ok_or_else(|| Problem::not_found("there is no such conflict"))?;
+    if lost_version(rows, &rows.lost[at]) != seen {
+        return Err(conflict(
+            "this link or the change to it is not as you saw it; look at it again",
+        ));
+    }
     Ok(rows.lost.remove(at))
 }
 

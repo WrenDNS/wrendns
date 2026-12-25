@@ -27,6 +27,7 @@ use wrendns_observation::safe_string::{clean_text, is_hidden_format};
 
 use super::ops::{
     Caller, Exchange, LinkNow, LinkOp, LinkWrite, NewLink, TokenOf, device_actor, fingerprint,
+    lost_version,
 };
 use super::rows::{
     Claimed, CodeHash, DeviceAnswers, EndReason, LAPSE_SECS, Link, LinkState, LostKind, MAX_LINKS,
@@ -214,6 +215,9 @@ pub struct DeviceLinkConflict {
     /// `linked` (applying it brings the link back) or `ended` (applying it ends the link).
     #[schema(value_type = String)]
     pub kind: LostKind,
+    /// What you see, to send back when you settle it.
+    #[schema(example = "9f86d081884c7d65")]
+    pub version: String,
 }
 
 /// The links of one device.
@@ -298,6 +302,9 @@ pub struct DeviceLinkConflictInput {
     /// `linked` or `ended`, as the list names it.
     #[schema(value_type = String)]
     pub kind: LostKind,
+    /// `version` from the list: 409 when the link or the change is not as you saw it.
+    #[schema(example = "9f86d081884c7d65")]
+    pub version: String,
     /// `true` applies the change now, `false` drops it.
     pub apply: bool,
 }
@@ -619,6 +626,7 @@ pub(crate) async fn list_device_links(
                     link_id: x.link.clone(),
                     label: x.row.label.clone(),
                     kind: x.kind,
+                    version: lost_version(rows, x),
                 })
                 .collect(),
             max: u32::try_from(MAX_LINKS).unwrap_or(u32::MAX),
@@ -1030,7 +1038,7 @@ pub(crate) async fn clear_device_link_installs(
         (status = 204, description = "Settled."),
         (status = 403, body = Problem, description = "Not a signed-in administrator."),
         (status = 404, body = Problem, description = "There is no such conflict."),
-        (status = 409, body = Problem, description = "The link is over since, or the device has its most links."),
+        (status = 409, body = Problem, description = "Not as you saw it (`version`), the link is over since, or the device has its most links."),
     ))]
 pub(crate) async fn settle_device_link_conflict(
     State(ctx): State<Ctx>,
@@ -1040,12 +1048,22 @@ pub(crate) async fn settle_device_link_conflict(
     b: Result<Json<DeviceLinkConflictInput>, JsonRejection>,
 ) -> Result<StatusCode, Problem> {
     let i = body(b)?;
-    let kind = i.kind;
+    let (kind, seen) = (i.kind, i.version);
     change(&ctx, &headers, &ext, &id, |device| {
         if i.apply {
-            LinkOp::Reapply { device, link, kind }
+            LinkOp::Reapply {
+                device,
+                link,
+                kind,
+                seen,
+            }
         } else {
-            LinkOp::Dismiss { device, link, kind }
+            LinkOp::Dismiss {
+                device,
+                link,
+                kind,
+                seen,
+            }
         }
     })
     .await?;

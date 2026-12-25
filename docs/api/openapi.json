@@ -5819,7 +5819,7 @@
             }
           },
           "409": {
-            "description": "The link is over since, or the device has its most links.",
+            "description": "Not as you saw it (`version`), the link is over since, or the device has its most links.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34274,7 +34274,8 @@
         "required": [
           "linkId",
           "label",
-          "kind"
+          "kind",
+          "version"
         ],
         "properties": {
           "kind": {
@@ -34286,6 +34287,11 @@
           },
           "linkId": {
             "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "What you see, to send back when you settle it.",
+            "example": "9f86d081884c7d65"
           }
         }
       },
@@ -34294,6 +34300,7 @@
         "description": "`POST /api/v1/clients/{id}/links/{linkId}/conflict`.",
         "required": [
           "kind",
+          "version",
           "apply"
         ],
         "properties": {
@@ -34304,6 +34311,11 @@
           "kind": {
             "type": "string",
             "description": "`linked` or `ended`, as the list names it."
+          },
+          "version": {
+            "type": "string",
+            "description": "`version` from the list: 409 when the link or the change is not as you saw it.",
+            "example": "9f86d081884c7d65"
           }
         },
         "additionalProperties": false
