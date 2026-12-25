@@ -784,7 +784,7 @@ A policy change that does not reach the roaming devices is therefore never silen
 - which addresses are public, and which ones `rebinding_protection` refuses as private;
 - that `youtube_restrict` applies to the engine whose `id` is `youtube`.
 
-**A policy that the receiver cannot apply whole is refused.** A schedule whose time zone it does not know, and a rule whose name, end, device or group it cannot read or find, would otherwise be passed over unseen. The answer is `view_malformed`, or `view_unsupported` for a time zone that its machine does not have. The shared code names each one (`schedule::compile_all`, `QuickRules::passed_over`, `FilterState::missing`).
+**A policy that the receiver cannot apply whole is refused.** A schedule whose time zone it does not know, a schedule that a group names and no entry defines, and a rule whose name, end, device or group it cannot read or find, would otherwise be passed over unseen. The answer is `view_malformed`. **An unknown time zone is always `view_unsupported`,** with the zone in `detail`: the receiver cannot tell a zone that its machine lacks from one that exists nowhere. The shared code names each one (`schedule::compile_all`, `QuickRules::passed_over`, `FilterState::missing`).
 
 **The privacy level** travels in the view, and the cloud resolver applies it before it ships an event (§6.7). A missing or unknown value means the strictest level.
 
