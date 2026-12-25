@@ -11,9 +11,8 @@ use super::{file, with, without};
 use crate::cloud::{
     ACCEPTED_DOMAIN, AcceptedSigned, AcceptedStatement, CLUSTER_KEY_DOMAIN, CloudSyncOff,
     CloudSyncSigned, CloudView, CloudViewSigned, ClusterKeySigned, EventsKey, KeyStatement,
-    MAX_DEVICE_KEYS, ObjectFault, Omitted, Owner, SYNC_DOMAIN, SafeSearchEngine, VIEW_DOMAIN,
-    ViewDevice, ViewEntry, ViewKey, ViewList, open_accepted, open_key_statement, open_sync_off,
-    open_view, signing_input,
+    ObjectFault, Omitted, Owner, SYNC_DOMAIN, SafeSearchEngine, VIEW_DOMAIN, ViewDevice, ViewEntry,
+    ViewKey, ViewList, open_accepted, open_key_statement, open_sync_off, open_view, signing_input,
 };
 use crate::tls::CaKey;
 use crate::vector_judge::{CLUSTER_HEX, TENANT_HEX, ed25519_sign, ed25519_spki, hx, unhx};
@@ -64,23 +63,11 @@ fn frame(
     .vectors_of("A", Some(adr), file_name)
 }
 
-fn ids(n: usize) -> Vec<String> {
-    (1..=n).map(|i| format!("{i:032x}")).collect()
-}
-
 fn device_keys_file() -> Value {
     let f = "device_keys";
     let adr = "ADR-1177";
     let entry = json!({"key_id": KEY_A, "dot_label": LABEL});
     let reg = json!({"request_id": RID, "generation": GENERATION, "seq": 4, "entries": [entry]});
-    let many = |n: usize| {
-        json!(
-            ids(n)
-                .iter()
-                .map(|i| json!({"key_id": i}))
-                .collect::<Vec<_>>()
-        )
-    };
     let mut v = frame(
         f,
         adr,
@@ -106,18 +93,6 @@ fn device_keys_file() -> Value {
                 "A DoH key: its ID, no label, and never its hash.",
                 with(reg.clone(), "entries", json!([{"key_id": KEY_B}])),
                 "accept",
-            ),
-            row(
-                "entries_1024",
-                "1,024 keys: the most a cluster has.",
-                with(reg.clone(), "entries", many(MAX_DEVICE_KEYS)),
-                "accept",
-            ),
-            row(
-                "entries_1025",
-                "One more is out of range.",
-                with(reg.clone(), "entries", many(MAX_DEVICE_KEYS + 1)),
-                FAULT,
             ),
             row(
                 "key_id_twice",
@@ -193,12 +168,6 @@ fn device_keys_file() -> Value {
                 "key_id_15_bytes",
                 "A key ID is exactly 16 bytes.",
                 with(rev.clone(), "key_ids", json!([&KEY_A[2..]])),
-                FAULT,
-            ),
-            row(
-                "key_ids_1025",
-                "At most 1,024 key IDs.",
-                with(rev.clone(), "key_ids", json!(ids(MAX_DEVICE_KEYS + 1))),
                 FAULT,
             ),
             row("seq_zero", "seq is at least 1.", without(rev, "seq"), FAULT),
@@ -1068,6 +1037,21 @@ fn view_file() -> Value {
             "malformed",
         ),
         (
+            "revision_2",
+            "A later revision with today's contents: this version cannot know what it leaves out.",
+            enc(&|m| m.revision = 2),
+            "unsupported",
+        ),
+        (
+            "revision_2_with_a_new_kind",
+            "A later revision with a kind that came with it: unsupported, not malformed.",
+            enc(&|m| {
+                m.revision = 2;
+                m.entries.push(entry("zone_rule", "a", 1, "{}"));
+            }),
+            "unsupported",
+        ),
+        (
             "generation_zero",
             "generation is at least 1.",
             enc(&|m| m.generation = 0),
@@ -1153,6 +1137,7 @@ fn view_file() -> Value {
                 d.device_id = format!("dev_{}", "09".repeat(16));
                 d.keys.truncate(1);
                 d.keys[0].key_id = vec![0xc0; 16];
+                d.keys[0].dot_label = LABEL_2.into();
                 m.devices.push(d);
             }),
             "malformed",
@@ -1213,6 +1198,32 @@ fn view_file() -> Value {
             enc(&|m| {
                 let mut d = m.devices[0].clone();
                 d.device_id = format!("dev_{}", "0b".repeat(16));
+                d.keys.truncate(1);
+                d.keys[0].dot_label = LABEL_2.into();
+                m.devices.push(d);
+            }),
+            "malformed",
+        ),
+        (
+            "label_on_two_devices",
+            "A label belongs to one device, or a query would belong to two.",
+            enc(&|m| {
+                let mut d = m.devices[0].clone();
+                d.device_id = format!("dev_{}", "0b".repeat(16));
+                d.keys.truncate(1);
+                d.keys[0].key_id = vec![0xc0; 16];
+                m.devices.push(d);
+            }),
+            "malformed",
+        ),
+        (
+            "doh_key_on_two_devices",
+            "So does a DoH key.",
+            enc(&|m| {
+                let mut d = m.devices[0].clone();
+                d.device_id = format!("dev_{}", "0b".repeat(16));
+                d.keys.remove(0);
+                d.keys[0].key_id = vec![0xc0; 16];
                 m.devices.push(d);
             }),
             "malformed",

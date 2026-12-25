@@ -36,6 +36,8 @@ pub const MAX_KEYS_PER_DEVICE: usize = 8;
 pub const MAX_KEY_STATEMENTS: usize = 8;
 /// The layout of [`CloudViewSigned`].
 pub const VIEW_FORMAT: u32 = 1;
+/// The highest view revision that this build knows (§6.4, ADR-1176 point 14).
+pub const VIEW_REVISION: u32 = 1;
 
 // ---- control frames ---------------------------------------------------------------------------
 
@@ -577,6 +579,11 @@ pub fn open_view(
         return Err(ObjectFault::Unsupported);
     }
     owner.check(&v.tenant_id, &v.cluster_id)?;
+    // Before the contents: a later revision may hold kinds and fields that this build would call
+    // malformed, or would leave out without a word.
+    if v.revision > VIEW_REVISION {
+        return Err(ObjectFault::Unsupported);
+    }
     check_view(&v)?;
     Ok(v)
 }
@@ -626,6 +633,9 @@ pub(crate) fn check_view(v: &CloudViewSigned) -> Result<(), ObjectFault> {
         "devices are not in order",
     )?;
     let mut keys = std::collections::HashSet::new();
+    // A label or a DoH key belongs to one device, or a query would belong to two.
+    let mut labels = std::collections::HashSet::new();
+    let mut hashes = std::collections::HashSet::new();
     for d in &v.devices {
         need(device_id(&d.device_id), "device_id")?;
         need(
@@ -646,6 +656,14 @@ pub(crate) fn check_view(v: &CloudViewSigned) -> Result<(), ObjectFault> {
             };
             need(one, "a key has one of a label and a hash")?;
             need(keys.insert(&k.key_id), "a key ID twice")?;
+            need(
+                k.dot_label.is_empty() || labels.insert(&k.dot_label),
+                "a label twice",
+            )?;
+            need(
+                k.doh_sha256.is_empty() || hashes.insert(&k.doh_sha256),
+                "a DoH key twice",
+            )?;
         }
     }
     need(keys.len() <= MAX_DEVICE_KEYS, "keys of the cluster")?;

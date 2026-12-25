@@ -1702,13 +1702,13 @@ The rules at the top of this appendix and §2.4's "Field rules" apply. **Inside 
 | 15 | `omitted` | repeated `Omitted`, at most 256 | |
 | 16 | `events_key` | `EventsKey`, optional | absent: the cloud ships no events |
 | 17 | `safe_search` | repeated `SafeSearchEngine`, at most 64, sorted by `id` | only the engines that a group uses |
-| 18 | `revision` | uint32, at least 1 | the view revision of the bodies (§6.4) |
+| 18 | `revision` | uint32, at least 1 | the view revision of the bodies (§6.4). A receiver that knows only a lower one answers `view_unsupported`; it judges this right after the owner and before the contents, so a kind or field of a later revision is never called malformed or left out unseen [ADR-1176 p14] |
 
 **`ViewEntry`**: 1 `kind` (string: `filter`, `group`, `rule`, `schedule` or `special`), 2 `name` (string, at most 256 bytes; the entry's name or ID; `filter` and `special` have their kind as their name), 3 `origin` (enum: 0 unspecified (malformed), 1 `api`, 2 `file`), 4 `body` (bytes, at most 64 KiB, RFC 8785 JSON), 5 `body_sha256` (bytes (32)).
 **`ViewList`**: 1 `name` (string, at most 256 bytes), 2 `kind` (string: `block` or `allow`), 3 `match` (string), 4 `format` (string), 5 `mode` (string), each as the configuration spells it, 6 `source_sha256` (bytes (32)), 7 `size` (uint64), both of the uncompressed text.
 **`SafeSearchEngine`**: 1 `id` (string, at most 64 bytes), 2 `name` (string, at most 64 bytes), 3 `target` (string, at most 253 bytes), 4 `moderate` (string, at most 253 bytes, or empty: the target of the moderate level), 5 `domains` (repeated string, 1 to 256, each at most 253 bytes; a final `*` stands for a country domain, one or two labels of up to three letters).
 **`ViewDevice`**: 1 `device_id` (string, 35 or 36 bytes: the registry ID, `ci_` or `dev_` and 32 hexadecimal characters), 2 `groups` (repeated string, at most 64, in the order that applies), 3 `keys` (repeated `ViewKey`, 1 to 8).
-**`ViewKey`**: 1 `key_id` (bytes (16), not all zero), and exactly one of 2 `dot_label` (string, 26 characters of `a-z` and `2-7`) and 3 `doh_sha256` (bytes (32)).
+**`ViewKey`**: 1 `key_id` (bytes (16), not all zero), and exactly one of 2 `dot_label` (string, 26 characters of `a-z` and `2-7`) and 3 `doh_sha256` (bytes (32)). A `key_id`, a `dot_label` or a `doh_sha256` that comes twice in a view, on one device or on two, makes the view malformed: a query belongs to one device.
 **`Omitted`**: 1 `kind` (string: an entry kind or `list`), 2 `code` (code), 3 `count` (uint32, at least 1), 4 `groups` (repeated string, at most 64; empty: every group).
 **`EventsKey`**: 1 `key_id` (bytes (8), not all zero), 2 `x25519_public` (bytes (32)).
 

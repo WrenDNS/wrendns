@@ -28,7 +28,7 @@ One file per frame type (or per kind of input), each holding an array of vectors
 | `member_removed.json` | T36.5's `MemberRemoved`, `MemberRemovedResult` and `Disconnect` (tags 19 to 21) |
 | `move_slug.json` | T36.5's Move slug frames (tags 22 to 24): `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult` |
 | `node_names.json` | T36.5's `NodeNames` and `NodeNamesResult` (tags 25 and 26) |
-| `device_keys.json` | `DeviceKeyRegistered`, `DeviceKeyRevoked`, `DeviceKeyResult` (tags 36 to 38, section 6.6) |
+| `device_keys.json` | `DeviceKeyRegistered`, `DeviceKeyRevoked`, `DeviceKeyResult` (tags 36 to 38, section 6.6). Their bound has no vector, because the file would be large: 1,024 different key IDs in `entries`, `key_ids` or `revoked_key_ids` are taken, and 1,025 are `close:protocol_error`; a runner makes both itself |
 | `list_source.json` | `ListBlobRequest` and `ListBlobResult` (tags 52 and 53, section 6.5), and one `list_source` blob in the key `blob` |
 | `cluster_key.json` | the statements of the cluster signing key, `ClusterKey` and `ClusterKeyResult` (tags 72 and 73, section 4.6) |
 | `cloud_view.json` | the signed cloud view and `CloudViewStatus` (tag 74, section 6.4) |

@@ -127,6 +127,54 @@ fn cld_924_the_list_vector_has_two_hashes() {
     );
 }
 
+// REQ: CLD-923 (Appendix A) — the caps of a set of keys, which would make the vector file large:
+// 1,024 key IDs are taken and one more is a malformed frame.
+#[test]
+fn cld_923_the_caps_of_a_set_of_keys() {
+    use crate::cloud::{
+        DeviceKeyEntry, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked, MAX_DEVICE_KEYS,
+        check_cloud_frame,
+    };
+    use crate::proto::Body;
+    let ids =
+        |n: usize| -> Vec<Vec<u8>> { (1..=n as u128).map(|i| i.to_be_bytes().to_vec()).collect() };
+    let bodies = |n: usize| {
+        [
+            Body::DeviceKeyRegistered(DeviceKeyRegistered {
+                request_id: vec![1; 16],
+                generation: 1,
+                seq: 1,
+                replace_all: true,
+                entries: ids(n)
+                    .into_iter()
+                    .map(|key_id| DeviceKeyEntry {
+                        key_id,
+                        ..Default::default()
+                    })
+                    .collect(),
+            }),
+            Body::DeviceKeyRevoked(DeviceKeyRevoked {
+                request_id: vec![1; 16],
+                generation: 1,
+                seq: 1,
+                key_ids: ids(n),
+            }),
+            Body::DeviceKeyResult(DeviceKeyResult {
+                request_id: vec![1; 16],
+                result: "keys_recorded".into(),
+                revoked_key_ids: ids(n),
+                ..Default::default()
+            }),
+        ]
+    };
+    for b in bodies(MAX_DEVICE_KEYS) {
+        assert_eq!(check_cloud_frame(&b), Ok(()));
+    }
+    for b in bodies(MAX_DEVICE_KEYS + 1) {
+        assert!(check_cloud_frame(&b).is_err(), "{b:?}");
+    }
+}
+
 // REQ: CLD-922 (Appendix A) — the caps that would make a vector file too large, each by its own
 // rule: one more than the cap is refused, and the cap itself is not.
 #[test]
@@ -170,7 +218,7 @@ fn cld_922_the_caps_of_a_view() {
             keys: keys
                 .map(|k| ViewKey {
                     key_id: (k as u128 + 1).to_be_bytes().to_vec(),
-                    doh_sha256: vec![2; 32],
+                    doh_sha256: (k as u128 + 1).to_be_bytes().repeat(2),
                     ..Default::default()
                 })
                 .collect(),
