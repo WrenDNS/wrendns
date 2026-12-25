@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::net::{Ipv6Addr, SocketAddrV6};
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -100,9 +100,11 @@ struct Listener {
 }
 
 impl Listener {
-    fn bind(addr: SocketAddrV6) -> io::Result<Self> {
-        let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
-        sock.set_only_v6(true)?;
+    fn bind(addr: SocketAddr) -> io::Result<Self> {
+        let sock = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+        if addr.is_ipv6() {
+            sock.set_only_v6(true)?;
+        }
         sock.bind(&SockAddr::from(addr))?;
         sock.set_read_timeout(Some(POLL))?;
         Ok(Self {
@@ -232,7 +234,7 @@ impl Runtime {
         cfg: &Config,
         own: &Own,
         cluster_eligible: bool,
-        addr: SocketAddrV6,
+        addr: SocketAddr,
     ) {
         let want = cfg.dhcp.v6.enabled
             && crate::dhcp::runtime::is_eligible_with_cluster(
@@ -252,7 +254,7 @@ impl Runtime {
         }
     }
 
-    fn start(&self, addr: SocketAddrV6) -> Option<Running> {
+    fn start(&self, addr: SocketAddr) -> Option<Running> {
         let stop = Arc::new(AtomicBool::new(false));
         let (flag, snap) = (Arc::clone(&stop), Arc::clone(&self.snap));
         let spawned = std::thread::Builder::new()
@@ -356,7 +358,7 @@ fn read_links(listener: Option<&mut Listener>) -> Vec<(String, bool, Option<Rout
 }
 
 /// The thread: binds, listens, and tries again later when the bind fails. It never sends.
-fn listen(addr: SocketAddrV6, stop: &AtomicBool, out: &ArcSwap<Snapshot>) {
+fn listen(addr: SocketAddr, stop: &AtomicBool, out: &ArcSwap<Snapshot>) {
     let mut s = Snapshot {
         running: true,
         ..Snapshot::default()
@@ -437,8 +439,8 @@ pub(crate) fn render_metrics(w: &mut PromWriter) {
 }
 
 /// The address the node listens on.
-pub(crate) const fn listen_addr() -> SocketAddrV6 {
-    SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, SERVER_PORT, 0, 0)
+pub(crate) const fn listen_addr() -> SocketAddr {
+    SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, SERVER_PORT, 0, 0))
 }
 
 #[cfg(test)]

@@ -189,10 +189,9 @@ pub fn parse6(b: &[u8]) -> Result<Message6, Wire6Error> {
                 if v.len() % 2 != 0 {
                     return Err(Wire6Error::BadOptionRequest);
                 }
-                m.requested.extend(v.chunks_exact(2).filter_map(|c| {
-                    let two: [u8; 2] = c.try_into().ok()?;
-                    Some(u16::from_be_bytes(two))
-                }));
+                let codes = v.as_chunks::<2>().0;
+                m.requested
+                    .extend(codes.iter().map(|c| u16::from_be_bytes(*c)));
             }
             code if OPT_IAS.contains(&code) => m.has_ia = true,
             _ => {}

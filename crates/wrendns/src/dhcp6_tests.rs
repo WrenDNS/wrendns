@@ -29,13 +29,22 @@ fn own() -> Own {
     crate::discovery::runtime::own_of(None, &Config::default())
 }
 
+/// A socket on the loopback address: IPv6, or IPv4 on a host without IPv6 (the listener's behaviour
+/// is the same; the node itself always listens on IPv6, `ops_908_the_node_listens_on_port_547`).
+fn loopback() -> UdpSocket {
+    UdpSocket::bind("[::1]:0")
+        .or_else(|_| UdpSocket::bind("127.0.0.1:0"))
+        .unwrap()
+}
+
 /// A free port on the loopback address.
-fn free_addr() -> SocketAddrV6 {
-    let s = UdpSocket::bind("[::1]:0").unwrap();
-    let std::net::SocketAddr::V6(a) = s.local_addr().unwrap() else {
-        unreachable!()
-    };
-    a
+fn free_addr() -> SocketAddr {
+    loopback().local_addr().unwrap()
+}
+
+#[test]
+fn ops_908_the_node_listens_on_port_547() {
+    assert_eq!(listen_addr().to_string(), "[::]:547");
 }
 
 fn wait(rt: &Runtime, what: &str, done: impl Fn(&Snapshot) -> bool) {
@@ -63,7 +72,7 @@ fn ops_908_listening_sends_nothing_and_records_another_server() {
     let addr = free_addr();
     rt.reconcile(1, &cfg(true), &own(), false, addr);
     wait(&rt, "the listener", |s| s.listening_since.is_some());
-    let client = UdpSocket::bind("[::1]:0").unwrap();
+    let client = loopback();
     client
         .set_read_timeout(Some(Duration::from_millis(700)))
         .unwrap();
@@ -111,10 +120,8 @@ fn ops_908_listening_sends_nothing_and_records_another_server() {
 #[test]
 fn ops_908_a_failed_bind_is_reported_and_stops_cleanly() {
     let rt = Runtime::default();
-    let holder = UdpSocket::bind("[::1]:0").unwrap();
-    let std::net::SocketAddr::V6(addr) = holder.local_addr().unwrap() else {
-        unreachable!()
-    };
+    let holder = loopback();
+    let addr = holder.local_addr().unwrap();
     rt.reconcile(1, &cfg(true), &own(), false, addr);
     wait(&rt, "the bind error", |s| s.bind_error.is_some());
     let s = rt.status(&DhcpV6Config { enabled: true }, 0).unwrap();
