@@ -19,7 +19,7 @@ use tokio::sync::watch;
 use tracing::{debug, warn};
 use wrendns_api::auth::{Auth, crypto};
 use wrendns_api::device_link::ops::{self, Caller, LinkOp, LinkWrite};
-use wrendns_api::device_link::rows::{Lost, MAX_LOST, Stamp};
+use wrendns_api::device_link::rows::{Lost, Stamp, add_lost};
 use wrendns_api::device_link::store::{Currency, LinkStore};
 use wrendns_api::problem::Problem;
 use wrendns_cluster::links::{Currency as Heard, LinksHead};
@@ -174,17 +174,15 @@ async fn fetch(auth: &Arc<Auth>, cluster: &Arc<Cluster>, primary: &Member) -> Re
         }
         let state = auth.state();
         auth.links().take(state, text, |old, new| {
-            let mut lost = waiting(state);
-            for l in new.lost_to(old) {
-                if !lost.iter().any(|k| k.link == l.link && k.kind == l.kind) {
-                    warn!(link = %l.link, kind = ?l.kind, "the new primary never saw this change to a device link: it waits under Conflicts");
-                    lost.push(l);
-                }
-            }
-            if lost.is_empty() {
+            let found = new.lost_to(old);
+            if found.is_empty() {
                 return Ok(());
             }
-            lost.truncate(MAX_LOST);
+            for l in &found {
+                warn!(link = %l.link, kind = ?l.kind, "the primary never saw this change to a device link: it waits under Conflicts");
+            }
+            let mut lost = waiting(state);
+            add_lost(&mut lost, found);
             let text = serde_json::to_string(&lost).map_err(|e| e.to_string())?;
             state
                 .meta_set(LOST_KEY, Some(&text))
@@ -222,8 +220,13 @@ fn by_node(src: &Sources, op: LinkOp) -> LinkWrite {
 
 /// REQ: API-907 (ADR-1123 point 6) - ends the links whose token crossed the network in clear. Until a
 /// primary has done it, this node refuses the token and tries again.
-async fn end_exposed(src: &Arc<Sources>, auth: &Auth) {
-    for token in auth.links().still_exposed() {
+async fn end_exposed(src: &Arc<Sources>, auth: &Auth, pause: &mut Pause) {
+    let tokens = auth.links().still_exposed();
+    if tokens.is_empty() || !pause.over() {
+        return;
+    }
+    let mut ok = true;
+    for token in tokens {
         let link = token.link.clone();
         match send(src, by_node(src, LinkOp::Expose { token })).await {
             Ok(()) => {
@@ -231,15 +234,19 @@ async fn end_exposed(src: &Arc<Sources>, auth: &Auth) {
             }
             // The primary ended it already; its rows are on their way here.
             Err(p) if p.status == 401 => {}
-            Err(p) => debug!(%link, "an exposed device link can't be ended yet: {}", p.detail),
+            Err(p) => {
+                ok = false;
+                debug!(%link, "an exposed device link can't be ended yet: {}", p.detail);
+            }
         }
     }
+    pause.after(ok);
 }
 
 /// Hands the kept writes to the primary (or takes them here, on a node that became it), and forgets
 /// them once it has them.
 async fn hand_over(src: &Arc<Sources>, auth: &Arc<Auth>, st: &mut Progress) {
-    if st.handed {
+    if st.handed || !st.send.over() {
         return;
     }
     let a = Arc::clone(auth);
@@ -250,7 +257,9 @@ async fn hand_over(src: &Arc<Sources>, auth: &Arc<Auth>, st: &mut Progress) {
         st.handed = true;
         return;
     }
-    if let Err(p) = send(src, by_node(src, LinkOp::KeepLost { lost })).await {
+    let sent = send(src, by_node(src, LinkOp::KeepLost { lost })).await;
+    st.send.after(sent.is_ok());
+    if let Err(p) = sent {
         debug!(
             "the kept changes to device links stay here for now: {}",
             p.detail
@@ -293,18 +302,44 @@ fn lead(auth: &Auth, cluster: &Cluster) -> Result<(), Problem> {
     }
     auth.links().change(auth.state(), epoch, |rows| {
         if seen > rows.stamp {
-            rows.take_over(epoch, seen);
+            rows.raise_above(seen);
         }
         rows.rotate_keys(now, hour_key);
         Ok(())
     })
 }
 
+/// The pause after calls that failed: 2, 4, then [`BACKOFF_MAX`] seconds.
+#[derive(Debug, Default)]
+struct Pause {
+    failures: u32,
+    until: Option<Instant>,
+}
+
+impl Pause {
+    fn over(&self) -> bool {
+        self.until.is_none_or(|t| Instant::now() >= t)
+    }
+
+    /// Notes how a call went.
+    fn after(&mut self, ok: bool) {
+        if ok {
+            *self = Self::default();
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
+        let wait = Duration::from_secs(1 << self.failures.min(3)).min(BACKOFF_MAX);
+        self.until = Some(Instant::now() + wait);
+    }
+}
+
 /// What a node remembers between two ticks.
 #[derive(Debug, Default)]
 pub(crate) struct Progress {
-    failures: u32,
-    next_try: Option<Instant>,
+    /// Between reads of the primary's rows.
+    read: Pause,
+    /// Between the writes this node makes for itself.
+    send: Pause,
     /// No kept write waits to be handed over (unknown at start, and after a read).
     handed: bool,
 }
@@ -314,7 +349,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
     let Some(auth) = src.auth.get().cloned() else {
         return;
     };
-    end_exposed(src, &auth).await;
+    end_exposed(src, &auth, &mut st.send).await;
     // The primary marks itself current as of now, so that it has a time to count from when it is not.
     let _ = cluster.links_currency();
     cluster.set_links_head(head(auth.links()));
@@ -331,14 +366,11 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
     let own = head(auth.links());
     let differs = |m: &Member| m.primary && m.links_head.is_some() && m.links_head != own;
     if !cluster.members().iter().any(differs) {
-        *st = Progress {
-            handed: st.handed,
-            ..Progress::default()
-        };
+        st.read = Pause::default();
         hand_over(src, &auth, st).await;
         return;
     }
-    if st.next_try.is_some_and(|t| Instant::now() < t) {
+    if !st.read.over() {
         return;
     }
     let c = Arc::clone(cluster);
@@ -349,10 +381,9 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
         return;
     }
     st.handed = false;
-    if let Err(why) = fetch(&auth, cluster, &primary).await {
-        st.failures = st.failures.saturating_add(1);
-        let wait = Duration::from_secs(1 << st.failures.min(3)).min(BACKOFF_MAX);
-        st.next_try = Some(Instant::now() + wait);
+    let read = fetch(&auth, cluster, &primary).await;
+    st.read.after(read.is_ok());
+    if let Err(why) = read {
         debug!(primary = %primary.node_id, "reading the device links failed: {why}");
         return;
     }
@@ -360,11 +391,11 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
 }
 
 /// One pass on a node of its own.
-async fn tick_alone(src: &Arc<Sources>) {
+async fn tick_alone(src: &Arc<Sources>, st: &mut Progress) {
     let Some(auth) = src.auth.get().cloned() else {
         return;
     };
-    end_exposed(src, &auth).await;
+    end_exposed(src, &auth, &mut st.send).await;
     let done = tokio::task::spawn_blocking(move || {
         let now = wrendns_verdict::unix_now();
         if !auth.links().held()?.rows.keys_due(now) {
@@ -396,7 +427,7 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
         loop {
             match &cluster {
                 Some(c) => tick(&src, c, &mut st).await,
-                None => tick_alone(&src).await,
+                None => tick_alone(&src, &mut st).await,
             }
             let auth = src.auth.get().cloned();
             let woken = async {

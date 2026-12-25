@@ -100,8 +100,9 @@ type CurrencyFn = dyn Fn() -> Currency + Send + Sync;
 pub struct LinkStore {
     /// `None`: the stored document does not read.
     held: arc_swap::ArcSwapOption<Held>,
-    /// One write at a time: read, change, store, publish.
-    write: Mutex<()>,
+    /// One write at a time: read, change, store, publish. It holds the line this process writes under:
+    /// none after a start, so that the first write begins a new one.
+    write: Mutex<Option<u64>>,
     /// How a cluster member knows whether it is current. Unset on a standalone node, which always is.
     currency: OnceLock<Box<CurrencyFn>>,
     /// REQ: API-907 (ADR-1123 point 6) - tokens that crossed the network in clear, by token ID: refused
@@ -145,7 +146,7 @@ impl LinkStore {
         };
         Self {
             held: arc_swap::ArcSwapOption::from(held.map(Arc::new)),
-            write: Mutex::new(()),
+            write: Mutex::new(None),
             currency: OnceLock::new(),
             exposed: Mutex::default(),
             wake: tokio::sync::Notify::new(),
@@ -170,7 +171,7 @@ impl LinkStore {
         epoch: u64,
         f: impl FnOnce(&mut Rows) -> Result<T, Problem>,
     ) -> Result<T, Problem> {
-        let _one = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut line = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         let old = self.held()?;
         let was = old.rows.stamp;
         if epoch < was.0 {
@@ -180,22 +181,27 @@ impl LinkStore {
             );
         }
         let mut rows = old.rows.clone();
-        if epoch > was.0 {
-            // This primary's first write: what it may have missed is recorded with it.
-            rows.take_over(epoch, was);
-        }
         let out = f(&mut rows)?;
-        if rows == old.rows {
+        // The first write of an epoch goes out even when it changes no row.
+        if rows == old.rows && epoch == was.0 {
             return Ok(out);
         }
-        if rows.stamp == was {
-            rows.stamp = Stamp(epoch, was.1.saturating_add(1));
-        }
+        // After a start, and after another primary wrote, this node's writes are a line of their own.
+        let current = rows.lines.last().map(|l| l.id);
+        let id = match *line {
+            Some(id) if current == Some(id) => id,
+            _ => {
+                let id = rand::random();
+                rows.begin_line(id, was);
+                id
+            }
+        };
+        rows.stamp = Stamp(epoch.max(rows.stamp.0), rows.stamp.1.saturating_add(1));
         rows.trim();
         let stamp = rows.stamp;
-        for (id, l) in &mut rows.links {
-            if old.rows.links.get(id) != Some(l) {
-                l.changed = stamp;
+        for (link, l) in &mut rows.links {
+            if old.rows.links.get(link) != Some(l) {
+                (l.changed, l.line) = (stamp, id);
             }
         }
         let text = serde_json::to_string(&rows).map_err(|e| Problem::internal(e.to_string()))?;
@@ -210,6 +216,7 @@ impl LinkStore {
             .meta_set(KEY, Some(&text))
             .map_err(|e| Problem::internal(e.to_string()))?;
         self.held.store(Some(Arc::new(Held::of(rows, text))));
+        *line = Some(id);
         Ok(out)
     }
 

@@ -77,6 +77,7 @@ impl Node {
             install_conflict: false,
             ended: None,
             changed: Stamp::default(),
+            line: 0,
         };
         self.auth
             .links()
@@ -564,12 +565,16 @@ async fn clu_901_a_restored_primary_learns_of_the_revoke() {
     drop(st);
     let addr = url.strip_prefix("https://").unwrap().to_owned();
     let a = run(dir, TcpListener::bind(addr).await.unwrap(), &url);
+    // A write before it has heard any member takes the stamp that the revoke had.
+    let early = a.link("l2");
     let waits = |n: &Node| {
         let held = n.auth.links().held().unwrap();
         held.rows.lost.len() == 1 && held.rows.lost[0].kind == LostKind::Ended
     };
     until("the revoke waits under Conflicts on every node", 60, || {
-        [&a, &b, &c].iter().all(|n| waits(n) && n.accepts(&token))
+        [&a, &b, &c]
+            .iter()
+            .all(|n| waits(n) && n.accepts(&token) && n.accepts(&early))
     })
     .await;
     let op = LinkOp::Reapply {
@@ -700,4 +705,22 @@ fn clu_901_the_rows_are_kept_in_backups() {
     let held = LinkStore::load(&st).held().unwrap();
     assert_eq!(held.rows.devices.get(DEVICE), Some(&answers));
     assert_eq!(held.version, links.held().unwrap().version);
+}
+
+// REQ: CLU-901 - a call that fails waits before the next one, up to 8 seconds, which leaves room for three
+// tries inside the 30-second bound; one that works ends the wait.
+#[test]
+fn clu_901_failed_calls_wait_before_the_next() {
+    let mut p = Pause::default();
+    assert!(p.over());
+    let mut waits = Vec::new();
+    for _ in 0..5 {
+        p.after(false);
+        assert!(!p.over());
+        let left = p.until.unwrap().duration_since(Instant::now());
+        waits.push(left.as_millis().div_ceil(1000));
+    }
+    assert_eq!(waits, [2, 4, 8, 8, 8]);
+    p.after(true);
+    assert!(p.over());
 }

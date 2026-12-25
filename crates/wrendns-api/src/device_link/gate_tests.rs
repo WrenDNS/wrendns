@@ -43,6 +43,7 @@ fn add(auth: &Auth, id: &str) -> String {
         install_conflict: false,
         ended: None,
         changed: Stamp::default(),
+        line: 0,
     };
     auth.links()
         .change(auth.state(), 0, |r| {
