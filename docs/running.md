@@ -1318,6 +1318,31 @@ max_writes_per_minute = 5      # 1 to 60
   - **Verify** (`POST /api/v1/dns-providers/{name}/verify`, the card's **Verify** button; admins only, never an agent; reads of the table stay open to any signed-in role) looks each record up at the zone's **own authoritative name servers**: it asks your configured upstreams for the zone's `NS` set and for each server's addresses, then asks each server directly (UDP, TCP when truncated, no recursion), never the node's own local data and never its cache (the node owns the location subtree and would answer itself). The record is **verified** only when every name server of the zone answers with authority and has exactly the expected target; the card shows **Verified** or **Not verified** with the reason (which server has no CNAME, has another target, answered without authority or could not be asked). A name server at a loopback, private, link-local, unique-local or shared address is never asked, whatever the upstreams say. The lookup is bounded (3 s a try, 2 tries, 20 s in all, at most 8 server addresses, answers up to 8 KiB) and is an asynchronous lookup on the management path: it runs inside the API request that asked for it and shares the node's runtime, and never runs on the query path (one Verify checks at most 16 records, so its worst case is long, but it is bounded). The result is kept in memory on the node that ran the check (it reads DNS and writes nothing, so it runs on the node asked, whatever its role, and is audited as `dns_provider.verify`). **A check that fails is a degraded health reason only** (`dns_provider_delegation_unverified`, naming the entry, the record and why) and never changes a DNS answer. Test, Records and Adopt do not apply to a Delegated entry (409 or `supported: false`: there is no account).
   - **Rolling upgrades.** A build that does not know the kind would refuse the whole `[[dns_provider]]` section, so the first Delegated entry (and any change to one) waits until every cluster member announces `dns_provider_delegation`, as the first provider does for the table (409 `upgrade_required` naming the member; the same judgement on a reload, and a start-up hold keeps only the delegated entries out when the cluster already runs providers). Removing one is never held.
 
+### Dynamic DNS
+
+A location can have a public name in your own domain that follows the WAN address of its router (DSC-915, ADR-1083, ADR-1230). It is off until an admin sets it up: **Network, Locations**, open the location, **Public address (dynamic DNS)**, or in the file:
+
+```toml
+[[dynamic_dns]]
+location = "home"
+name = "wan.example.net"   # public: anyone can look it up
+provider = "main"          # a [[dns_provider]] whose zone holds the name
+# router = "gateway"       # needed when more than one router could answer
+# wan = "wan1"             # default: the interface the router says is active
+# ipv6 = true              # also an AAAA record; off by default
+```
+
+- **Where the address comes from.** The router itself: a UniFi console (`stat/device`, which UniFi gives to administrators only) or OPNsense (the interface overview; the key's user needs the *Status: Interfaces* privilege). WrenDNS asks no outside service what your address is. Without a router read nothing is published.
+- **What is never published.** A carrier-grade NAT address (100.64.0.0/10), a private, link-local, loopback, documentation or other reserved one, and any IPv6 address outside global unicast. The panel says why.
+- **When it is written.** A new address must stand for `debounce_secs` (120), and a record is written at most once in `min_interval_secs` (60). The router is read every `interval_secs` of its `[[router]]` entry (300 by default), so a change is public after up to about 7 minutes with the defaults. **Publish now** skips the wait, not the checks.
+- **Your other records are safe.** WrenDNS changes a record only when it made it or an admin adopted exactly that one (**Settings, DNS providers**, the provider's **Records**). When someone changes the record at the DNS host, WrenDNS leaves it alone until an admin adopts it again.
+- **Nothing is deleted by itself.** Turning the entry off, removing it, or an address that can no longer be published leaves the old record in public DNS. To take it away: turn the entry off, then **Remove the record**.
+- **Dry run.** While the provider is in dry run the change is in the audit log and nothing is sent. **Preview** (`POST /api/v1/dynamic-dns/{location}/update?dryRun=true`) shows the change at any time.
+- **In a cluster** the primary writes. When `[discovery] node` names another node nothing is published, and the panel says so. The first entry waits until every member's build knows the table (409 `upgrade_required`).
+- **Failures** are the health reason `dynamic_dns_not_written` (or the provider's own), and no DNS answer changes.
+- **Who.** Admins only for every write; never an agent token. Everyone who may read the configuration sees the state; an address that was not published is shown to admins only. Agents read it with `get_dynamic_dns_status`.
+- **The name** can't be inside a location's own names (`home.example.net` and below, for a location `home` under `example.net`), because WrenDNS answers those itself.
+
 ### Local zones
 A zone makes WrenDNS the authority for a whole domain: names in it are answered from it, and names it doesn't have get NXDOMAIN (instead of going to the upstreams, as names not in `[[record]]` do).
 ```toml

@@ -366,6 +366,25 @@ pub(crate) fn dns_provider_reasons(failures: &[(String, String)]) -> Vec<HealthR
         .collect()
 }
 
+/// REQ: DSC-915, CLU-004 (T36.10e) - a location's public address record that the node could not write:
+/// degraded and nothing more. `failures` are the locations with the (credential-free) reason.
+pub(crate) fn dynamic_dns_reasons(failures: &[(String, String)]) -> Vec<HealthReason> {
+    failures
+        .iter()
+        .map(|(location, why)| {
+            reason(
+                DEGRADED,
+                "dynamic_dns_not_written",
+                format!(
+                    "dynamic DNS for the location `{location}` is not up to date: {}. DNS answers are unaffected",
+                    why.trim_end().trim_end_matches('.')
+                ),
+                "#/locations",
+            )
+        })
+        .collect()
+}
+
 /// REQ: CLD-904 (T36.10b step b5, ADR-1115) - a delegated DNS provider whose CNAME was checked on this
 /// node and is not verified: degraded and nothing more, DNS answers are unaffected. `failures` are
 /// the entry names with the record and the reason.

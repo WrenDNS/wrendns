@@ -11609,6 +11609,420 @@
         }
       }
     },
+    "/api/v1/dynamic-dns": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Dynamic DNS: each location's public name and where its records stand.",
+        "description": "DSC-915. The state comes from the primary, which does the writing; when it can't be reached the\nentries are listed without it and `blocked` says so. `currentAddress` (the WAN address the router\nreports, which may be one that is not published) is shown to admins only.",
+        "operationId": "list_dynamic_dns",
+        "responses": {
+          "200": {
+            "description": "The dynamic DNS entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DynamicDnsList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dynamic-dns/{location}": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Add or change a location's dynamic DNS.",
+        "description": "DSC-915 (T36.10e, ADR-1083, ADR-1230). The body has the fields of `[[dynamic_dns]]` (the location's\nslug comes from the path): `name` (the public name, inside the provider's zone and outside every\nlocation's own names), `provider`, `router`, `wan`, `enabled`, `ipv4`, `ipv6`, `ttl`,\n`debounce_secs` and `min_interval_secs`. The address is the WAN address the router reports; no\noutside service is asked. Saving it writes nothing by itself: the record follows once the address\nhas stood for the debounce, through the provider's write engine (dry run, ownership ledger, rate\nlimits, audit). Admins only, never agents (403). An entry the config files define is read-only\nhere (409 `set_by_file`). The first entry waits until every cluster member's build knows the\ntable (409 `upgrade_required`; dry runs too).",
+        "operationId": "put_dynamic_dns",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "path",
+            "description": "The location's slug.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied (or, with dryRun, what would change).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can change dynamic DNS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A field is wrong; the message names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Remove a location's dynamic DNS that the API added.",
+        "description": "DSC-915 (T36.10e). The node stops following the address. The record already published stays at the\nDNS host: to take it away, turn the entry off and use `POST .../withdraw` first. Admins only.",
+        "operationId": "delete_dynamic_dns",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "path",
+            "description": "The location's slug.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can remove dynamic DNS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The location has no dynamic DNS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`: the config files define it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dynamic-dns/{location}/update": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Publish a location's WAN address now.",
+        "description": "DSC-915. Writes the address the router reported last without waiting for the debounce. The\nchecks stand: an address that may not be published is refused, the provider's rate limits and dry\nrun apply, and a record this node did not make is left alone until an admin adopts it. With\n`dryRun` nothing is sent and the answer says what would change (audited as a dry run). Admin\nonly, never for agents.",
+        "operationId": "update_dynamic_dns",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "path",
+            "description": "The location's slug.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was done, or would be, to each record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DynamicDnsResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can publish an address (agents never).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The location has no dynamic DNS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The entry is off, this cluster has no node that may write, the record is not this node's to change, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A write limit is reached; `Retry-After` says when to come back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider refused or did not answer the call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/dynamic-dns/{location}/withdraw": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Take a location's public records away.",
+        "description": "DSC-915. Deletes the A and AAAA records of the entry's name at the DNS host, only while the entry is\noff (otherwise it would publish them again), and only record sets this node made or an admin\nadopted, unchanged since. With `dryRun` nothing is sent. Admin only, never for agents.",
+        "operationId": "withdraw_dynamic_dns",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "path",
+            "description": "The location's slug.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was done, or would be, to each record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DynamicDnsResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can withdraw a record (agents never).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The location has no dynamic DNS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The entry is still on, the record is not this node's to delete, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A write limit is reached; `Retry-After` says when to come back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider refused or did not answer the call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/exclusions/default": {
       "put": {
         "tags": [
@@ -36521,6 +36935,167 @@
           }
         ],
         "description": "REQ: CLU-014 — who a drill stops answering: `\"all\"`, `{ \"clients\": [...] }` (addresses,\ndevice names, or Kubernetes workloads), or `{ \"group\": \"iot\" }`."
+      },
+      "DynamicDnsChange": {
+        "type": "object",
+        "description": "REQ: DSC-915 (T36.10e) - what an action did, or would do, to one record.",
+        "required": [
+          "recordType",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`create`, `update`, `delete`, `unchanged`, or `refused` with the reason."
+          },
+          "new": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "old": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recordType": {
+            "type": "string"
+          }
+        }
+      },
+      "DynamicDnsEntry": {
+        "type": "object",
+        "description": "REQ: DSC-915 (T36.10e) - one location's dynamic DNS.",
+        "required": [
+          "location",
+          "source",
+          "definition",
+          "providerDryRun",
+          "records"
+        ],
+        "properties": {
+          "definition": {
+            "type": "object",
+            "description": "The settings in effect: the `[[dynamic_dns]]` fields as JSON."
+          },
+          "location": {
+            "type": "string",
+            "description": "The location's slug."
+          },
+          "providerDryRun": {
+            "type": "boolean",
+            "description": "The provider only computes changes until its first successful test."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DynamicDnsRecord"
+            },
+            "description": "One for each address family that is on. Empty when the state could not be read."
+          },
+          "source": {
+            "type": "string",
+            "description": "`file` (read-only here) or `api`."
+          }
+        }
+      },
+      "DynamicDnsList": {
+        "type": "object",
+        "description": "REQ: DSC-915 (T36.10e) - dynamic DNS (`GET /api/v1/dynamic-dns`).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why nothing is published now, whatever the entries say: no node may write, the entries are held\nuntil every member's build knows them, or the primary can't be reached for their state."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DynamicDnsEntry"
+            }
+          }
+        }
+      },
+      "DynamicDnsRecord": {
+        "type": "object",
+        "description": "REQ: DSC-915 (T36.10e) - one public address record and where it stands.",
+        "required": [
+          "recordType",
+          "state"
+        ],
+        "properties": {
+          "currentAddress": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The WAN address the router reports now. Only an admin sees it: it may be one that is not\npublished."
+          },
+          "publishedAddress": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address this node last saw written, since it started."
+          },
+          "publishedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When, Unix seconds.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, in a sentence. It never holds the address or a credential."
+          },
+          "recordType": {
+            "type": "string",
+            "description": "`A` or `AAAA`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`off`, `waiting` (a new address is standing out its debounce, a rate limit or a retry),\n`published`, `dry_run` (computed and not sent), `refused` (the address may not be\npublished), `no_read` (no address from the router), `not_owned` (the record at the DNS host\nis not this node's to change) or `failed`."
+          }
+        }
+      },
+      "DynamicDnsResult": {
+        "type": "object",
+        "description": "REQ: DSC-915 (T36.10e) - the answer of an update now or a withdrawal: what was done to each record.",
+        "required": [
+          "dryRun",
+          "records"
+        ],
+        "properties": {
+          "dryRun": {
+            "type": "boolean",
+            "description": "Nothing was sent to the DNS host: asked for, or the provider is in dry run."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DynamicDnsChange"
+            }
+          }
+        }
       },
       "EdeCount": {
         "type": "object",
