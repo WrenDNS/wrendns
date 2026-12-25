@@ -223,6 +223,8 @@ pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
     // REQ: DSC-919 (T31.10a) - the CMDB hints of devices that are gone are dropped, so the hints
     // never outgrow the registry (they are not configuration: nothing is built again).
     crate::cmdb_hint::prune(&cfg);
+    // REQ: CLD-923 (T36.8a) - and the keys of devices that are gone, or whose grace is over, end.
+    crate::device_keys::tidy_at(&cfg);
     cfg
 }
 

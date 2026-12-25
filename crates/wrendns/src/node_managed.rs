@@ -46,6 +46,8 @@ pub(crate) const KINDS: &[&str] = &[
     crate::client_ids::KIND,
     // REQ: DSC-919 (T31.10a) - the CMDB companion's display hints, one per registry device.
     crate::cmdb_hint::KIND,
+    // REQ: CLD-923 (T36.8a) - the keys of roaming devices: a DoH key only as its hash.
+    crate::device_keys::KIND,
     // REQ: DSC-925 (T44.9) - when each configured device's name changed and what changed it.
     crate::client_names::KIND,
     // REQ: AGT-904, CLU-015 (T59.2(b)) - the primary's persistent assistant cost ledger.
@@ -634,6 +636,8 @@ pub(crate) fn overlay_blob(cfg: &mut Config, bytes: &[u8]) {
     // REQ: DSC-919 (T42.1) - a device the shared configuration carries without an ID (a file's
     // device, or any device while an older member holds the IDs out) takes the blob's.
     crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
+    // REQ: CLD-923 (T36.8a) - the device keys, which the registry IDs above bind to their devices.
+    cfg.device_key = crate::device_keys::keys_of_entries(&entries);
 }
 
 /// REQ: API-902 (T27.13) — the guarded entries of `entries` that name this node, as stored
@@ -739,6 +743,8 @@ pub(crate) fn overlay_own(cfg: &mut Config, state_path: &Path) {
     crate::node_settings::overlay_blob(cfg, &entries);
     // REQ: DSC-919 (T42.1) - the IDs this node keeps for the devices a file defines without one.
     crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
+    // REQ: CLD-923 (T36.8a) - the device keys, which the registry IDs above bind to their devices.
+    cfg.device_key = crate::device_keys::keys_of_entries(&entries);
 }
 
 /// A promoted primary's seeding (ADR-903 §6): the entries of the blob it inherited that it has no

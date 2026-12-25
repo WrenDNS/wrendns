@@ -753,7 +753,7 @@ impl Pipeline {
             peer: meta.peer.ip(),
             relayed: RELAYED,
             mac: q.edns.as_ref().and_then(wrendns_proto::Edns::client_mac),
-            client_id: meta.client_id,
+            client_id: crate::key_gate::presented(meta, &st.policy.clients),
         };
         let ident = self.identify_who(&st.policy.clients, who);
         oc.client_ref = ident.client.map_or(0, |c| u32::from(c) + 1);
@@ -798,7 +798,7 @@ impl Pipeline {
                 return Response::Close;
             }
         }
-        let special = match self.pre_checks(&q, meta, out, start, oc) {
+        let special = match self.pre_checks(&q, meta, who.client_id.as_ref(), out, start, oc) {
             Ok(special) => special,
             Err(early) => return early,
         };
@@ -1376,6 +1376,7 @@ impl Pipeline {
         &self,
         q: &Query<'_>,
         meta: &RequestMeta,
+        client_id: Option<&wrendns_net::ClientId>,
         out: &mut [u8],
         start: Instant,
         oc: &mut Outcome,
@@ -1388,7 +1389,7 @@ impl Pipeline {
         // REFUSED (DoH never gets here: it was answered 404 by `admit`).
         let mut known_key = false;
         if meta.gated {
-            match self.keys.check(meta, &st.policy.clients) {
+            match self.keys.check(meta, client_id, &st.policy.clients) {
                 crate::key_gate::Verdict::Known => known_key = true,
                 crate::key_gate::Verdict::Refuse => {
                     return Err(self.simple(
@@ -2523,9 +2524,13 @@ impl Handler {
 impl QueryHandler for Handler {
     /// REQ: DNS-901 (T36.2) — DoH and DoH3 ask before reading the body.
     fn admit(&self, meta: &RequestMeta) -> bool {
-        !meta.gated
-            || self.0.keys.check(meta, &self.0.state.load().policy.clients)
-                == crate::key_gate::Verdict::Known
+        if !meta.gated {
+            return true;
+        }
+        let st = self.0.state.load();
+        let clients = &st.policy.clients;
+        let id = crate::key_gate::presented(meta, clients);
+        self.0.keys.check(meta, id.as_ref(), clients) == crate::key_gate::Verdict::Known
     }
 
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
