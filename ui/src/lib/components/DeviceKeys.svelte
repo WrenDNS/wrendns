@@ -5,7 +5,7 @@
   // leaves with the panel: nothing stores it.
   import { api, type S } from '../api';
   import { ago } from '../format';
-  import { copyText } from '../theme';
+  import CopyBox from './CopyBox.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
@@ -13,28 +13,17 @@
 
   type Kind = S['DeviceKeyTransport'];
   const what: Record<Kind, string> = { doh: 'DoH key', dot: 'DoT label' };
-  const GRACES = [
-    { s: 0, text: 'ends at once' },
-    { s: 3600, text: 'works for 1 more hour' },
-    { s: 86_400, text: 'works for 24 more hours' },
-    { s: 604_800, text: 'works for 7 more days' },
-  ];
+
+  const acts = ['Rotate', 'Revoke'] as const;
 
   let keys = $state<S['DeviceKeys'] | null>(null);
   let error = $state<unknown>(null);
   let busy = $state(false);
   let made = $state<{ kind: Kind; value: string } | null>(null);
-  let copied = $state('');
-  let ask = $state<{ keyId: string; do: 'rotate' | 'revoke' } | null>(null);
+  let ask = $state<{ keyId: string; act: (typeof acts)[number] } | null>(null);
   let grace = $state(86_400);
 
-  async function load() {
-    try {
-      keys = await api.deviceKeys(id);
-    } catch (e) {
-      error = e;
-    }
-  }
+  const load = () => api.deviceKeys(id).then((k) => (keys = k), (e) => (error = e));
   $effect(() => {
     void id;
     made = null;
@@ -47,7 +36,6 @@
     busy = true;
     error = null;
     made = null;
-    copied = '';
     try {
       const c = await f();
       if (c.value && c.key) made = { kind: c.key.transport, value: c.value };
@@ -58,10 +46,6 @@
     busy = false;
     await load();
   }
-  async function copy(v: string) {
-    copied = (await copyText(v)) ? 'Copied' : 'Could not copy: select the text';
-  }
-  const full = $derived((keys?.keys.length ?? 0) >= (keys?.max ?? 8));
 </script>
 
 <section data-testid="device-keys">
@@ -72,37 +56,29 @@
   {#if made}
     <div class="notice ok" role="status" data-testid="device-key-value">
       <p>New {what[made.kind]}. <b>It is shown only now:</b> set it on the device before you close this panel.</p>
-      <code class="mono">{made.value}</code>
-      <button type="button" class="link small copy-btn" onclick={() => copy(made?.value ?? '')}>Copy</button>
-      <span role="status" aria-live="polite">{copied}</span>
-      <p class="small muted">
-        {#if made.kind === 'doh'}
-          DoH address: your server's DoH address, then <code>/</code> and the key.
-        {:else}
-          Private DNS name: the label, then <code>.</code> and your server's name. The label is sent in clear.
-        {/if}
-      </p>
+      <CopyBox cmd={made.value} />
+      <p class="small muted">{made.kind === 'doh' ? 'Put it after your DoH address and a “/”.' : 'Put it and a “.” before your server name.'}</p>
     </div>
   {/if}
   {#if keys}
     {#if keys.keys.length === 0}
       <p class="empty">This device has no key.</p>
     {:else}
-      <ul class="keys">
+      <ul>
         {#each keys.keys as k (k.keyId)}
+          {@const label = `${what[k.transport]} ${k.keyId.slice(0, 8)}`}
           <li data-testid="device-key">
-            <b>{what[k.transport]}</b> <code class="mono small">{k.keyId.slice(0, 8)}</code>
+            <b>{label}</b>
             <span class="muted small">made {ago(k.created)}{#if k.until}, ends {new Date(k.until * 1000).toLocaleString()}{/if}</span>
             {#if canChange}
-              {#if !k.until}
-                <button type="button" class="link small" disabled={busy} aria-label={`Rotate the ${what[k.transport]} ${k.keyId.slice(0, 8)}`} onclick={() => (ask = { keyId: k.keyId, do: 'rotate' })}>Rotate</button>
-              {/if}
-              <button type="button" class="link small" disabled={busy} aria-label={`Revoke the ${what[k.transport]} ${k.keyId.slice(0, 8)}`} onclick={() => (ask = { keyId: k.keyId, do: 'revoke' })}>Revoke</button>
+              {#each acts.slice(k.until ? 1 : 0) as act (act)}
+                <button type="button" class="link small" disabled={busy} aria-label={`${act} the ${label}`} onclick={() => (ask = { keyId: k.keyId, act })}>{act}</button>
+              {/each}
             {/if}
             {#if ask?.keyId === k.keyId}
               <div class="notice warn small" data-testid="device-key-confirm">
-                {#if ask.do === 'rotate'}
-                  <label>The old value <select bind:value={grace}>{#each GRACES as g (g.s)}<option value={g.s}>{g.text}</option>{/each}</select></label>
+                {#if ask.act === 'Rotate'}
+                  <label>The old value <select bind:value={grace}><option value={0}>ends at once</option><option value={3600}>works for 1 more hour</option><option value={86400}>works for 24 more hours</option></select></label>
                   <button type="button" disabled={busy} onclick={() => run(() => api.rotateDeviceKey(id, k.keyId, grace))}>Make a new value</button>
                 {:else}
                   <p>The device is refused with this key from now on. This cannot be undone.</p>
@@ -117,25 +93,10 @@
     {/if}
     {#if canChange}
       <p>
-        <button type="button" disabled={busy || full} data-testid="make-doh-key" onclick={() => run(() => api.createDeviceKey(id, 'doh'))}>Make a DoH key</button>
-        <button type="button" disabled={busy || full} data-testid="make-dot-label" onclick={() => run(() => api.createDeviceKey(id, 'dot'))}>Make a DoT label</button>
-        {#if full}<span class="muted small">A device has at most {keys.max} keys.</span>{/if}
+        {#each ['doh', 'dot'] as const as t (t)}
+          <button type="button" disabled={busy} onclick={() => run(() => api.createDeviceKey(id, t))}>Make a {what[t]}</button>
+        {/each}
       </p>
-    {:else}
-      <p class="muted small">Only an admin can make, rotate or revoke a key.</p>
     {/if}
   {/if}
 </section>
-
-<style>
-  .keys {
-    list-style: none;
-    padding: 0;
-  }
-  .keys li {
-    padding: 0.4rem 0;
-  }
-  .notice code {
-    overflow-wrap: anywhere;
-  }
-</style>

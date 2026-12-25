@@ -267,7 +267,7 @@
       : '',
   );
   // REQ: FLT-006, API-010 (T24.30) — `view=policy` is the device's Policy panel.
-  const view = $derived(route.params.get('view') === 'timeline' ? 'timeline' : route.params.get('view') === 'policy' ? 'policy' : route.params.get('view') === 'keys' ? 'keys' : 'rhythm');
+  const view = $derived((['timeline', 'policy', 'keys'] as const).find((v) => v === route.params.get('view')) ?? 'rhythm');
   let rhythm = $state<S['ClientRhythm'] | null>(null);
   let rhythmError = $state<unknown>(null);
   let askingAssistant = $state(false);

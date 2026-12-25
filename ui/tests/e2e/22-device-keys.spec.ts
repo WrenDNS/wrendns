@@ -78,10 +78,10 @@ test('cld_923 a device key is made, shown once, rotated and revoked', async () =
   const panel = page.getByTestId('device-keys');
   await expect(panel.getByText('This device has no key.')).toBeVisible();
 
-  await panel.getByTestId('make-doh-key').click();
+  await panel.getByRole('button', { name: 'Make a DoH key' }).click();
   const shown = panel.getByTestId('device-key-value');
   await expect(shown).toContainText('It is shown only now');
-  const value = (await shown.locator('code.mono').first().innerText()).trim();
+  const value = (await shown.locator('code').first().innerText()).trim();
   expect(value).toMatch(/^[a-z2-7]{26}$/);
   await expect(panel.getByTestId('device-key')).toHaveCount(1);
 
@@ -116,9 +116,11 @@ test('cld_923 a device key is made, shown once, rotated and revoked', async () =
 test('cld_923 the panel stops at 8 keys', async () => {
   const panel = page.getByTestId('device-keys');
   for (let n = 2; n <= 8; n++) {
-    await panel.getByTestId('make-dot-label').click();
+    await panel.getByRole('button', { name: 'Make a DoT label' }).click();
     await expect(panel.getByTestId('device-key')).toHaveCount(n);
   }
-  await expect(panel.getByTestId('make-dot-label')).toBeDisabled();
-  await expect(panel.getByText('A device has at most 8 keys.')).toBeVisible();
+  // The ninth is refused, with the reason.
+  await panel.getByRole('button', { name: 'Make a DoT label' }).click();
+  await expect(panel.getByText('the device has 8 keys, the most a device may have')).toBeVisible();
+  await expect(panel.getByTestId('device-key')).toHaveCount(8);
 });
