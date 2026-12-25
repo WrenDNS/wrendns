@@ -1,0 +1,6418 @@
+{
+  "components": {
+    "schemas": {
+      "CiDetail": {
+        "properties": {
+          "ci": {
+            "type": "object"
+          },
+          "policy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PolicyLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "CiList": {
+        "properties": {
+          "items": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ClientPolicy": {
+        "description": "Proxied response from the node's GET /api/v1/clients/{id}/policy plus companion UID metadata.",
+        "properties": {
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groupFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registry_device_id": {
+            "type": "string"
+          },
+          "sections": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConflictList": {
+        "properties": {
+          "items": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "CreatePlanInput": {
+        "properties": {
+          "action": {
+            "enum": [
+              "link",
+              "unlink",
+              "value",
+              "review_resolution"
+            ],
+            "type": "string"
+          },
+          "attribute": {
+            "type": "string"
+          },
+          "clear_manual": {
+            "type": "boolean"
+          },
+          "clear_pin": {
+            "type": "boolean"
+          },
+          "manual_value": {
+            "type": "string"
+          },
+          "pin_source": {
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "resolution": {
+            "type": "object"
+          },
+          "review_id": {
+            "type": "integer"
+          },
+          "source_instance": {
+            "type": "string"
+          },
+          "source_record_id": {
+            "type": "string"
+          },
+          "source_system": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "MacdList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MacdRecord"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "MacdRecord": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "move",
+              "add",
+              "change",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "requested",
+              "approved",
+              "done",
+              "rejected"
+            ],
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MacdRequestInput": {
+        "properties": {
+          "attribute": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "default": false,
+            "type": "boolean"
+          },
+          "from_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "move",
+              "add",
+              "change",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "uid"
+        ],
+        "type": "object"
+      },
+      "MacdSettings": {
+        "properties": {
+          "detect_settle_secs": {
+            "type": "integer"
+          },
+          "disappear_after_days": {
+            "type": "integer"
+          },
+          "history_days": {
+            "type": "integer"
+          },
+          "macd_retention_days": {
+            "type": "integer"
+          },
+          "plan_expiry_days": {
+            "type": "integer"
+          },
+          "require_second_approver": {
+            "type": "boolean"
+          },
+          "unconfirmed_alert_hours": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "disappear_after_days",
+          "detect_settle_secs",
+          "unconfirmed_alert_hours",
+          "plan_expiry_days",
+          "history_days",
+          "macd_retention_days",
+          "require_second_approver"
+        ],
+        "type": "object"
+      },
+      "MatchingSettings": {
+        "properties": {
+          "link_strength": {
+            "type": "number"
+          },
+          "review_cap": {
+            "type": "integer"
+          },
+          "review_strength": {
+            "type": "number"
+          },
+          "window_minutes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "link_strength",
+          "review_strength",
+          "review_cap",
+          "window_minutes"
+        ],
+        "type": "object"
+      },
+      "Plan": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "integer"
+          },
+          "human_apply_required": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "preview": {
+            "type": "object"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requested_by": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "applied",
+              "discarded",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "target_uid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "tool",
+          "state",
+          "human_apply_required"
+        ],
+        "type": "object"
+      },
+      "PlanList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Plan"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pending_count": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PolicyLink": {
+        "properties": {
+          "href": {
+            "type": "string"
+          },
+          "node_path": {
+            "type": "string"
+          },
+          "registry_device_id": {
+            "pattern": "^(ci|dev)_[0-9a-f]{32}$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Problem": {
+        "properties": {
+          "code": {
+            "description": "Stable machine-readable error code.",
+            "enum": [
+              "invalid_parameter",
+              "unauthorized",
+              "forbidden",
+              "agent_not_allowed",
+              "not_found",
+              "conflict",
+              "rate_limited",
+              "payload_too_large",
+              "unavailable",
+              "internal"
+            ],
+            "type": "string"
+          },
+          "detail": {
+            "description": "Human-readable error explanation.",
+            "type": "string"
+          },
+          "hint": {
+            "description": "Suggested next action.",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "QuarantineList": {
+        "properties": {
+          "items": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ReviewList": {
+        "properties": {
+          "items": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "cis": {
+            "type": "integer"
+          },
+          "conflicts_open": {
+            "type": "integer"
+          },
+          "macd_open": {
+            "type": "integer"
+          },
+          "plans_pending": {
+            "type": "integer"
+          },
+          "pull": {
+            "type": "object"
+          },
+          "quarantine_open": {
+            "type": "integer"
+          },
+          "review_open": {
+            "type": "integer"
+          },
+          "signin": {
+            "type": "object"
+          },
+          "source_records": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "description": "WrenDNS companion-scoped bearer token (`companion:cmdb:<role>`), checked via the node's introspection endpoint.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "sessionCookie": {
+        "description": "Human session cookie established via the WrenDNS handoff ticket. Writes require same-origin CSRF checks.",
+        "in": "cookie",
+        "name": "__Host-wrendns_cmdb_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "REST API and Streamable HTTP MCP server for the WrenDNS CMDB companion (`wrendns-cmdb`). Errors use RFC 9457 `application/problem+json` with a stable `code` and optional `hint`. Lists use zero-based cursor pagination capped at 256 KiB per page. Agent writes are plan-only and applied by a human in the CMDB UI; alert destinations live solely on the WrenDNS node Alerts page (DSC-926).",
+    "license": {
+      "identifier": "AGPL-3.0-or-later",
+      "name": "AGPL-3.0-or-later"
+    },
+    "title": "WrenDNS CMDB Companion API",
+    "version": "1.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/.well-known/wrendns-companion/v1/health": {
+      "get": {
+        "description": "Public health document polled by WrenDNS nodes (contract v1 section 8.8). Never affects DNS answering.",
+        "operationId": "companion_health",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": true,
+                  "reasons": [],
+                  "schema": "wrendns.companion.health/1"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Health document"
+          }
+        },
+        "security": [],
+        "summary": "Companion contract health probe",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/catalog": {
+      "get": {
+        "description": "Returns attribute metadata, cardinalities, default precedence chains, and caps.",
+        "operationId": "get_catalog",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attributes": [],
+                  "limits": {
+                    "precedence_rules": 256
+                  }
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Attribute catalog"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get built-in attribute catalog and limits",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/cis": {
+      "get": {
+        "description": "Search, filter, sort, and cursor-paginate configuration items (max 500 items and 256 KiB per page). Device-supplied strings are untrusted data (DSC-015).",
+        "operationId": "list_cis",
+        "parameters": [
+          {
+            "description": "Search text, IP address, or MAC prefix.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "CI category filter (device, network, node, service, upstream, port).",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Device class filter.",
+            "in": "query",
+            "name": "class",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Location filter.",
+            "in": "query",
+            "name": "location",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source system filter.",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "CI state filter.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "active",
+              "enum": [
+                "active",
+                "merged",
+                "retired",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Badge filter (conflict, quarantined, review, protected, macd).",
+            "in": "query",
+            "name": "badge",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Sort column.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Sort direction.",
+            "in": "query",
+            "name": "dir",
+            "required": false,
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1..=500; serialized page body capped at 256 KiB).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Zero-based offset cursor returned as next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [],
+                  "next_cursor": null,
+                  "total": 0
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CiList"
+                }
+              }
+            },
+            "description": "Paginated CI list"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List configuration items",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/merge": {
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true; non-dry returns 403 agent_not_allowed).",
+        "operationId": "merge_cis",
+        "parameters": [
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "from": "ci_02",
+                "into": "ci_01",
+                "reason": "same laptop"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Target UID to keep (`into`) and secondary UID to merge into it (`from`).",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": true,
+                  "from": "ci_02",
+                  "into": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Merge preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Merge two configuration items",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}": {
+      "get": {
+        "description": "Returns merged attributes with deciding sources, source records side by side, aliases, relations, timeline, and `policy` link metadata when joined to a WrenDNS registry device.",
+        "operationId": "get_ci",
+        "parameters": [
+          {
+            "description": "CI UID or permanent alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "ci": {
+                    "name": "laptop.example.test",
+                    "protected": false,
+                    "state": "active",
+                    "uid": "ci_01"
+                  },
+                  "policy": {
+                    "href": "/api/v1/cis/ci_01/policy",
+                    "node_path": "/api/v1/clients/dev_0123456789abcdef0123456789abcdef/policy",
+                    "registry_device_id": "dev_0123456789abcdef0123456789abcdef"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CiDetail"
+                }
+              }
+            },
+            "description": "CI detail"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "CI not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get one configuration item",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/aliases/{alias}/revert": {
+      "post": {
+        "description": "Human-only. Marks a permanent alias as reverted.",
+        "operationId": "revert_ci_alias",
+        "parameters": [
+          {
+            "description": "CI UID.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Alias UID to revert.",
+            "in": "path",
+            "name": "alias",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "reason": "undo accidental merge"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional audit reason.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "alias": "ci_02",
+                  "requested_uid": "ci_01",
+                  "reverted": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Revert result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Revert a CI alias",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/attributes/{name}": {
+      "put": {
+        "description": "Human-only when applying (agents may preview non-protected attributes with dry_run=true; `protected` is always refused for agents with 403 agent_not_allowed; use POST /api/v1/plans action `value` to propose edits).",
+        "operationId": "put_ci_attribute",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Attribute name (or `protected`).",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "manual_value": "lab-gw.example.test",
+                "reason": "verified label"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Manual value, source pin, or admin-only protected flag.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attribute": "name",
+                  "dry_run": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated attribute resolution or preview"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Edit manual value, pin, or protection on a CI attribute",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/attributes/{name}/clear-flag": {
+      "post": {
+        "description": "Human-only. Clears unexpected-change warning flags created during MACD baseline comparison.",
+        "operationId": "clear_ci_attr_flag",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Attribute name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "reason": "expected change"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional source scope and reason.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "cleared": 1
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Clear-flag result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Clear unexpected-change flag on a CI attribute",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/confirm": {
+      "post": {
+        "description": "Human-only. Records the confirmed name/class and optionally sends a display hint to the WrenDNS node (`PUT /api/v1/clients/{id}/cmdb-hint`).",
+        "operationId": "confirm_ci",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "class": "computer",
+                "name": "laptop.example.test",
+                "reason": "verified owner",
+                "writeback": true
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Confirmed name, optional class, and writeback toggle.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "confirmed_name": "laptop.example.test",
+                  "uid": "ci_01",
+                  "writeback": {
+                    "attempted": false
+                  }
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Confirmation and writeback result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Confirm CI display name and class",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/history": {
+      "get": {
+        "description": "Returns newest-first merged attribute value history with cursor pagination (capped at 256 KiB per page).",
+        "operationId": "get_ci_history",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1..=500; serialized page body capped at 256 KiB).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Zero-based offset cursor returned as next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [],
+                  "next_cursor": null,
+                  "total": 0,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Paginated history rows"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "CI not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List merged-value history for a CI",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/link": {
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true; otherwise use POST /api/v1/plans action `link`).",
+        "operationId": "link_ci_record",
+        "parameters": [
+          {
+            "description": "Target CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "reason": "verified MAC",
+                "source_instance": "site-a",
+                "source_record_id": "rec-1",
+                "source_system": "unifi"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Source record key to link.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "action": "link",
+                  "dry_run": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Link preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Manually link a source record to a CI",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/override": {
+      "put": {
+        "description": "Human-only when applying (agents may preview with dry_run=true).",
+        "operationId": "put_ci_override",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "reason": "override for router",
+                "sources": [
+                  "manual",
+                  "unifi"
+                ]
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Ordered list of source specifications.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": true,
+                  "override_sources": [
+                    "manual",
+                    "unifi"
+                  ],
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Override preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Set per-CI source precedence override",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/policy": {
+      "get": {
+        "description": "Calls the paired WrenDNS node's `GET /api/v1/clients/{id}/policy` strictly using the CI's canonical `wrendns_registry` device ID (`^(ci|dev)_[0-9a-f]{32}$`). Returns 404 when the CI is unjoined and 502/503 when the node is unreachable.",
+        "operationId": "get_ci_policy",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "group": "default",
+                  "groupFrom": "default",
+                  "registry_device_id": "dev_0123456789abcdef0123456789abcdef",
+                  "sections": [],
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ClientPolicy"
+                }
+              }
+            },
+            "description": "Effective DNS policy from the WrenDNS node"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "CI not found or not joined to a WrenDNS client"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid linked registry ID"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "WrenDNS node unreachable or returned invalid policy"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No WrenDNS node feed configured"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Proxy effective DNS policy for a joined CI",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/sources/{rid}/raw": {
+      "get": {
+        "description": "Returns the stored raw source observation payload (Operator/Admin only for `wren_app`).",
+        "operationId": "get_source_raw",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source record row ID.",
+            "in": "path",
+            "name": "rid",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "raw": {},
+                  "rid": 42,
+                  "source_system": "unifi"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Raw source record"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Restricted source record"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Record or body not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Inspect stored raw JSON for a source record",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/split": {
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true; non-dry returns 403 agent_not_allowed).",
+        "operationId": "split_ci",
+        "parameters": [
+          {
+            "description": "Source CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "reason": "two distinct devices",
+                "records": []
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Records to split out into a new CI.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Split preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Split source records into a new CI",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/cis/{uid}/unlink": {
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true; otherwise use POST /api/v1/plans action `unlink`).",
+        "operationId": "unlink_ci_record",
+        "parameters": [
+          {
+            "description": "Target CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "reason": "wrong match",
+                "source_instance": "site-a",
+                "source_record_id": "rec-1",
+                "source_system": "unifi"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Source record key to unlink.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "action": "unlink",
+                  "dry_run": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unlink preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Manually unlink a source record from a CI",
+        "tags": [
+          "cis"
+        ]
+      }
+    },
+    "/api/v1/conflicts": {
+      "get": {
+        "description": "Returns open or muted attribute conflicts with cursor pagination and 256 KiB page cap.",
+        "operationId": "list_conflicts",
+        "parameters": [
+          {
+            "description": "Conflict state filter.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "enum": [
+                "open",
+                "muted",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Attribute name filter.",
+            "in": "query",
+            "name": "attribute",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "CI type filter.",
+            "in": "query",
+            "name": "ci_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source system filter.",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1..=500; serialized page body capped at 256 KiB).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Zero-based offset cursor returned as next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [],
+                  "next_cursor": null,
+                  "total": 0
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictList"
+                }
+              }
+            },
+            "description": "Paginated conflict list"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List attribute conflicts",
+        "tags": [
+          "conflicts"
+        ]
+      }
+    },
+    "/api/v1/conflicts/{uid}/{attribute}/accept": {
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true; otherwise use POST /api/v1/plans action `value`).",
+        "operationId": "accept_conflict",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conflicting attribute name.",
+            "in": "path",
+            "name": "attribute",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "reason": "verified source",
+                "source": "unifi"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Winning source specification.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attribute": "name",
+                  "dry_run": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Accept preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Accept one source value for a conflict",
+        "tags": [
+          "conflicts"
+        ]
+      }
+    },
+    "/api/v1/conflicts/{uid}/{attribute}/keep": {
+      "delete": {
+        "description": "Human-only. Clears an active mute on `(uid, attribute)`.",
+        "operationId": "unmute_conflict",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conflicting attribute name.",
+            "in": "path",
+            "name": "attribute",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "unmuted": true
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unmute result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Unmute a conflict",
+        "tags": [
+          "conflicts"
+        ]
+      },
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true).",
+        "operationId": "keep_conflict",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conflicting attribute name.",
+            "in": "path",
+            "name": "attribute",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "expires_in_hours": 168,
+                "reason": "known dual label"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Mute expiration and reason.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attribute": "name",
+                  "dry_run": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Mute preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Mute a conflict",
+        "tags": [
+          "conflicts"
+        ]
+      }
+    },
+    "/api/v1/conflicts/{uid}/{attribute}/macd": {
+      "post": {
+        "description": "Human-only when applying so agents cannot bypass POST /api/v1/macd rate caps (agents may preview with dry_run=true).",
+        "operationId": "raise_conflict_macd",
+        "parameters": [
+          {
+            "description": "CI UID or alias.",
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Conflicting attribute name.",
+            "in": "path",
+            "name": "attribute",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "reason": "planned rename",
+                "source": "snmp",
+                "to_value": "core-sw.example.test"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional target value, source, and reason.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "action": "macd",
+                  "attribute": "name",
+                  "dry_run": true,
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Preview or MACD creation result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Raise a MACD record from a conflict",
+        "tags": [
+          "conflicts"
+        ]
+      }
+    },
+    "/api/v1/import": {
+      "post": {
+        "description": "Imports observations from UTF-8 JSON Lines or CSV text (Operator role).",
+        "operationId": "post_import",
+        "parameters": [
+          {
+            "description": "Input format: jsonl or csv.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "jsonl",
+              "enum": [
+                "jsonl",
+                "csv"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source system label (default import).",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "default": "import",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source instance label (default file).",
+            "in": "query",
+            "name": "instance",
+            "required": false,
+            "schema": {
+              "default": "file",
+              "type": "string"
+            }
+          },
+          {
+            "description": "CSV column mapping (`field:column,...`).",
+            "in": "query",
+            "name": "map",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Deduplication window in minutes (15..=1440).",
+            "in": "query",
+            "name": "window_minutes",
+            "required": false,
+            "schema": {
+              "default": 60,
+              "maximum": 1440,
+              "minimum": 15,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Treat serials as identity keys when true.",
+            "in": "query",
+            "name": "identity_serials",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "text/plain": {
+              "example": "{\"source_record_id\":\"rec-1\"}\n",
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "UTF-8 JSONL or CSV content.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "accepted": 1,
+                  "duplicate_ids": [],
+                  "refused": []
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Import summary"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Operator role required"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid import input"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Import observations file (JSONL or CSV)",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/v1/macd": {
+      "get": {
+        "description": "Returns Move/Add/Change/Delete records with filtering, pagination, and 256 KiB page cap.",
+        "operationId": "list_macd",
+        "parameters": [
+          {
+            "description": "MACD state filter.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "enum": [
+                "open",
+                "requested",
+                "approved",
+                "done",
+                "rejected",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "MACD kind filter.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "move",
+                "add",
+                "change",
+                "delete"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Detected vs planned filter.",
+            "in": "query",
+            "name": "observed",
+            "required": false,
+            "schema": {
+              "enum": [
+                "detected",
+                "planned"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by CI UID or alias.",
+            "in": "query",
+            "name": "uid",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Search text.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1..=500; serialized page body capped at 256 KiB).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Zero-based offset cursor returned as next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [],
+                  "next_cursor": null,
+                  "total": 0
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdList"
+                }
+              }
+            },
+            "description": "Paginated MACD list"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List MACD records",
+        "tags": [
+          "macd"
+        ]
+      },
+      "post": {
+        "description": "Creates one `requested` MACD record. Agents must provide `reason` and are capped at 50 open and 10 per hour per token (429 + Retry-After).",
+        "operationId": "create_macd",
+        "parameters": [
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "attribute": "name",
+                "kind": "change",
+                "reason": "planned host rename",
+                "to_value": "srv-01.example.test",
+                "uid": "ci_01"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/MacdRequestInput"
+              }
+            }
+          },
+          "description": "Planned MACD request fields.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "kind": "change",
+                  "state": "requested",
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdRecord"
+                }
+              }
+            },
+            "description": "Created MACD record (200 when dry_run=true)"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Operator role required"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "CI not found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Agent MACD cap exceeded"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Request a planned MACD record",
+        "tags": [
+          "macd"
+        ]
+      }
+    },
+    "/api/v1/macd/bulk-approve": {
+      "post": {
+        "description": "Human-only. Approves multiple detected `add` MACD records (supports dry_run preview).",
+        "operationId": "bulk_approve_macd",
+        "parameters": [
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "comment": "approved batch",
+                "dry_run": true,
+                "ids": [
+                  1,
+                  2
+                ]
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional subset of MACD IDs and comment.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "approved": 2
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bulk approval preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Bulk approve detected add MACDs",
+        "tags": [
+          "macd"
+        ]
+      }
+    },
+    "/api/v1/macd/settings": {
+      "get": {
+        "description": "Returns MACD detection, retention, expiry, and second-approver settings.",
+        "operationId": "get_macd_settings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "detect_settle_secs": 600,
+                  "disappear_after_days": 14,
+                  "history_days": 90,
+                  "macd_retention_days": 365,
+                  "plan_expiry_days": 30,
+                  "require_second_approver": false,
+                  "unconfirmed_alert_hours": 24
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdSettings"
+                }
+              }
+            },
+            "description": "MACD settings"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get MACD settings",
+        "tags": [
+          "macd"
+        ]
+      },
+      "put": {
+        "description": "Human-only (Admin role). Note: alert destinations live on the WrenDNS node Alerts page (DSC-926), never in the companion.",
+        "operationId": "put_macd_settings",
+        "parameters": [
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "detect_settle_secs": 600,
+                "disappear_after_days": 14,
+                "history_days": 90,
+                "macd_retention_days": 365,
+                "plan_expiry_days": 30,
+                "require_second_approver": false,
+                "unconfirmed_alert_hours": 24
+              },
+              "schema": {
+                "$ref": "#/components/schemas/MacdSettings"
+              }
+            }
+          },
+          "description": "MACD settings payload.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "detect_settle_secs": 600,
+                  "disappear_after_days": 14,
+                  "history_days": 90,
+                  "macd_retention_days": 365,
+                  "plan_expiry_days": 30,
+                  "require_second_approver": false,
+                  "unconfirmed_alert_hours": 24
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdSettings"
+                }
+              }
+            },
+            "description": "Saved MACD settings"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Update MACD settings",
+        "tags": [
+          "macd"
+        ]
+      }
+    },
+    "/api/v1/macd/{id}": {
+      "get": {
+        "description": "Returns a single MACD record and its full event timeline.",
+        "operationId": "get_macd",
+        "parameters": [
+          {
+            "description": "MACD record ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "events": [],
+                  "id": 1,
+                  "kind": "change",
+                  "state": "requested",
+                  "uid": "ci_01"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdRecord"
+                }
+              }
+            },
+            "description": "MACD record detail"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "MACD record not found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get one MACD record",
+        "tags": [
+          "macd"
+        ]
+      }
+    },
+    "/api/v1/macd/{id}/approve": {
+      "post": {
+        "description": "Human-only. Transitions a requested MACD to approved.",
+        "operationId": "approve_macd",
+        "parameters": [
+          {
+            "description": "MACD record ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "comment": "reviewed",
+                "dry_run": false
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional comment/reason and dry_run flag.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "state": "approved"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdRecord"
+                }
+              }
+            },
+            "description": "Updated MACD record"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Approve a MACD record",
+        "tags": [
+          "macd"
+        ]
+      }
+    },
+    "/api/v1/macd/{id}/close": {
+      "post": {
+        "description": "Human-only. Transitions an approved MACD to done.",
+        "operationId": "close_macd",
+        "parameters": [
+          {
+            "description": "MACD record ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "comment": "reviewed",
+                "dry_run": false
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional comment/reason and dry_run flag.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "state": "done"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdRecord"
+                }
+              }
+            },
+            "description": "Updated MACD record"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Mark a MACD record done",
+        "tags": [
+          "macd"
+        ]
+      }
+    },
+    "/api/v1/macd/{id}/reject": {
+      "post": {
+        "description": "Human-only. Transitions a requested or approved MACD to rejected.",
+        "operationId": "reject_macd",
+        "parameters": [
+          {
+            "description": "MACD record ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "comment": "reviewed",
+                "dry_run": false
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional comment/reason and dry_run flag.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "state": "rejected"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MacdRecord"
+                }
+              }
+            },
+            "description": "Updated MACD record"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Reject a MACD record",
+        "tags": [
+          "macd"
+        ]
+      }
+    },
+    "/api/v1/node-import/skip": {
+      "post": {
+        "description": "Human-only. Marks the waiting first-start import of the node's CMDB as skipped (or undoes it). Agent tokens receive 403 agent_not_allowed.",
+        "operationId": "post_node_import_skip",
+        "parameters": [
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "undo": false
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "undo": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "description": "Set undo=true to clear the skip flag.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "skipped": true,
+                  "skipped_ms": 1735100000000
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated skip state"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Skip or undo initial node CMDB import",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/observations": {
+      "post": {
+        "description": "Accepts one observation object, an array, or `{\"items\": [...]}` from an external collector (Operator role; rejects `outbound` and `echo_of`).",
+        "operationId": "post_observations",
+        "parameters": [
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "items": []
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Observation payload (single object, array, or items wrapper).",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "accepted": 1,
+                  "duplicate_ids": [],
+                  "refused": []
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ingest summary"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Operator role required"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Body exceeds 8 MiB"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "All records refused or invalid JSON"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Ingest observations",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "description": "Serves the committed OpenAPI 3.1 specification for the CMDB companion API without requiring authentication.",
+        "operationId": "get_openapi",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "info": {
+                    "title": "WrenDNS CMDB Companion API",
+                    "version": "1.1.0"
+                  },
+                  "openapi": "3.1.0"
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OpenAPI 3.1 JSON specification"
+          }
+        },
+        "security": [],
+        "summary": "Companion OpenAPI 3.1 document",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/plans": {
+      "get": {
+        "description": "Lists pending or historical plan-only proposals. Agents see only their own plans; humans see all plans.",
+        "operationId": "list_plans",
+        "parameters": [
+          {
+            "description": "Plan state filter.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "pending",
+              "enum": [
+                "pending",
+                "applied",
+                "discarded",
+                "expired",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional tool name filter.",
+            "in": "query",
+            "name": "tool",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1..=200).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Zero-based offset cursor returned as next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [],
+                  "next_cursor": null,
+                  "pending_count": 0,
+                  "total": 0
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PlanList"
+                }
+              }
+            },
+            "description": "Paginated plan list"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List agent plans",
+        "tags": [
+          "plans"
+        ]
+      },
+      "post": {
+        "description": "Creates a 10-minute pending plan backed by a read-only dry-run preview without mutating CMDB state. Human review is required to apply (`POST /api/v1/plans/{id}/apply`).",
+        "operationId": "create_plan",
+        "parameters": [
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "action": "value",
+                "attribute": "name",
+                "manual_value": "printer.example.test",
+                "reason": "match asset label",
+                "uid": "ci_01"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/CreatePlanInput"
+              }
+            }
+          },
+          "description": "Plan action (`link`, `unlink`, `value`, or `review_resolution`) and required reason.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "action": "value",
+                  "human_apply_required": true,
+                  "id": "pln_0123456789abcdef01234567",
+                  "state": "pending",
+                  "tool": "plan_cmdb_value",
+                  "ttl_seconds": 600
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            },
+            "description": "Created pending plan"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Insufficient role or agent_not_allowed for human-only mutations"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict or expired plan"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create a pending plan-only write proposal",
+        "tags": [
+          "plans"
+        ]
+      }
+    },
+    "/api/v1/plans/{id}": {
+      "get": {
+        "description": "Returns one plan if visible to the caller (agents see only their own plans).",
+        "operationId": "get_plan",
+        "parameters": [
+          {
+            "description": "Plan ID (pln_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "human_apply_required": true,
+                  "id": "pln_0123456789abcdef01234567",
+                  "state": "pending",
+                  "tool": "plan_cmdb_value"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            },
+            "description": "Plan detail"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Plan not found or not visible"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get one agent plan",
+        "tags": [
+          "plans"
+        ]
+      }
+    },
+    "/api/v1/plans/{id}/apply": {
+      "post": {
+        "description": "Human-only. Atomically executes the stored plan and records audit attribution. Agent tokens always receive 403 agent_not_allowed.",
+        "operationId": "apply_plan",
+        "parameters": [
+          {
+            "description": "Plan ID (pln_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": false
+              },
+              "schema": {
+                "properties": {
+                  "dry_run": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "description": "Optional dry_run flag.",
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": false,
+                  "human_apply_required": true,
+                  "id": "pln_0123456789abcdef01234567",
+                  "state": "applied",
+                  "tool": "plan_cmdb_value"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            },
+            "description": "Applied plan or preview"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Apply a pending plan (human-only)",
+        "tags": [
+          "plans"
+        ]
+      }
+    },
+    "/api/v1/plans/{id}/discard": {
+      "post": {
+        "description": "Discards a pending plan. Agents may discard only their own plans; humans may discard any pending plan.",
+        "operationId": "discard_plan",
+        "parameters": [
+          {
+            "description": "Plan ID (pln_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "human_apply_required": true,
+                  "id": "pln_0123456789abcdef01234567",
+                  "state": "discarded",
+                  "tool": "plan_cmdb_value"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            },
+            "description": "Discarded plan"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Operator role required"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Plan not found or not owned"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Plan is no longer pending"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Discard a pending plan",
+        "tags": [
+          "plans"
+        ]
+      }
+    },
+    "/api/v1/precedence": {
+      "get": {
+        "description": "Returns configured source precedence rules and rule cap.",
+        "operationId": "get_precedence",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "cap": 256,
+                  "rules": []
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Precedence rules"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get source precedence rules",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "description": "Human-only (Admin role) when applying; agents may preview with dry_run=true.",
+        "operationId": "put_precedence",
+        "parameters": [
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "dry_run": true,
+                "reason": "promote manual over dhcp",
+                "rules": []
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Full replacement precedence rule list.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": true,
+                  "rules": []
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Preview or saved rules"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Replace source precedence rules",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/quarantine": {
+      "get": {
+        "description": "Returns held/quarantined records with cursor pagination and 256 KiB page cap.",
+        "operationId": "list_quarantine",
+        "parameters": [
+          {
+            "description": "Quarantine state filter.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "enum": [
+                "open",
+                "resolved",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1..=500; serialized page body capped at 256 KiB).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Zero-based offset cursor returned as next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [],
+                  "next_cursor": null,
+                  "total": 0
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/QuarantineList"
+                }
+              }
+            },
+            "description": "Paginated quarantine list"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List quarantined source records",
+        "tags": [
+          "quarantine"
+        ]
+      }
+    },
+    "/api/v1/quarantine/{id}/resolve": {
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true).",
+        "operationId": "resolve_quarantine",
+        "parameters": [
+          {
+            "description": "Quarantine item ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "action": "reject",
+                "dry_run": true,
+                "reason": "false positive"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Quarantine resolution action.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dry_run": true,
+                  "id": 1
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Resolution preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Resolve a quarantined record",
+        "tags": [
+          "quarantine"
+        ]
+      }
+    },
+    "/api/v1/review": {
+      "get": {
+        "description": "Returns open or historical review queue items with cursor pagination and 256 KiB page cap.",
+        "operationId": "list_review",
+        "parameters": [
+          {
+            "description": "Review state filter.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "enum": [
+                "open",
+                "resolved",
+                "expired",
+                "withdrawn",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by review reason.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by location.",
+            "in": "query",
+            "name": "location",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (1..=500; serialized page body capped at 256 KiB).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Zero-based offset cursor returned as next_cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [],
+                  "next_cursor": null,
+                  "total": 0
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewList"
+                }
+              }
+            },
+            "description": "Paginated review queue"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List identity review queue",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/api/v1/review/{id}/resolve": {
+      "post": {
+        "description": "Human-only when applying (agents may preview with dry_run=true; otherwise use POST /api/v1/plans action `review_resolution`).",
+        "operationId": "resolve_review",
+        "parameters": [
+          {
+            "description": "Review item ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "When true (or 1), preview the change on a read-only transaction without writing.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional idempotency key (up to 128 chars) preventing duplicate mutations.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "action": "dismiss",
+                "dry_run": true,
+                "reason": "expected transient host"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Resolution action (`link`, `create_ci`, `merge`, `split`, `not_a_device`, or `dismiss`).",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "action": "dismiss",
+                  "dry_run": true,
+                  "id": 1
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Resolution preview or result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Resolve a review queue item",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/api/v1/settings": {
+      "get": {
+        "description": "Returns current identity matching thresholds and review queue cap.",
+        "operationId": "get_settings",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "link_strength": 0.5,
+                  "review_cap": 2000,
+                  "review_strength": 0.2,
+                  "window_minutes": 60
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MatchingSettings"
+                }
+              }
+            },
+            "description": "Matching settings"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get matching settings",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "description": "Human-only (Admin role). Updates identity matching settings.",
+        "operationId": "put_settings",
+        "parameters": [
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "link_strength": 0.5,
+                "review_cap": 2000,
+                "review_strength": 0.2,
+                "window_minutes": 60
+              },
+              "schema": {
+                "$ref": "#/components/schemas/MatchingSettings"
+              }
+            }
+          },
+          "description": "Matching settings.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "link_strength": 0.5,
+                  "review_cap": 2000,
+                  "review_strength": 0.2,
+                  "window_minutes": 60
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/MatchingSettings"
+                }
+              }
+            },
+            "description": "Saved matching settings"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Update matching settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/sources": {
+      "get": {
+        "description": "Returns source ingestion stats, source settings, and location crosswalk rows.",
+        "operationId": "list_sources",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "locations": [],
+                  "sources": []
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Sources summary"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List observation sources and location crosswalk",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/v1/sources/config": {
+      "put": {
+        "description": "Human-only. Updates ingestion/authoritative settings for one source instance.",
+        "operationId": "put_source_config",
+        "parameters": [
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "authoritative": true,
+                "source_instance": "site-a",
+                "source_system": "unifi"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Source configuration fields.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "updated": true
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated source config"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Update source configuration",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/v1/sources/locations": {
+      "delete": {
+        "description": "Human-only. Removes a source-site-to-location mapping.",
+        "operationId": "delete_location_xwalk",
+        "parameters": [
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "source_instance": "site-a",
+                "source_site_id": "default",
+                "source_system": "unifi"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Location mapping key to delete.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "deleted": true
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Deletion result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete source location crosswalk entry",
+        "tags": [
+          "sources"
+        ]
+      },
+      "put": {
+        "description": "Human-only. Maps a source site ID to a canonical CMDB location.",
+        "operationId": "put_location_xwalk",
+        "parameters": [
+          {
+            "description": "Optional audit reason fallback when body `reason` is omitted.",
+            "in": "header",
+            "name": "X-Reason",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "location": "home",
+                "source_instance": "site-a",
+                "source_site_id": "default",
+                "source_system": "unifi"
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Location mapping entry.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "updated": true
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated location crosswalk"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Human-only mutation (agent tokens receive code agent_not_allowed)"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Target resource not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid parameter or request body"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Upsert source location crosswalk entry",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "description": "Returns CI/source/review/quarantine/conflict/MACD/pending-plan counts, pull status, alert delivery status, and sign-in node reachability. Works offline from SQLite when the WrenDNS node is unreachable.",
+        "operationId": "get_status",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "cis": 12,
+                  "conflicts_open": 2,
+                  "macd_open": 3,
+                  "plans_pending": 1,
+                  "quarantine_open": 0,
+                  "review_open": 1,
+                  "source_records": 30
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            },
+            "description": "Status payload"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Companion status and counts",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/healthz": {
+      "get": {
+        "description": "Returns plain text `ok` when the companion HTTP server is listening.",
+        "operationId": "healthz",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "example": "ok",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Companion is alive"
+          }
+        },
+        "security": [],
+        "summary": "Liveness probe",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/mcp": {
+      "post": {
+        "description": "JSON-RPC 2.0 Streamable HTTP MCP server exposing 15 tools (8 read, 4 plan-only, request_cmdb_macd, human-only apply_plan, discard_plan). Max batch size 16; max tool text size 32 KiB. Device-supplied strings are marked as untrusted data (DSC-015). GET returns 405 Allow: POST.",
+        "operationId": "mcp_post",
+        "parameters": [
+          {
+            "description": "Session identifier returned by `initialize`.",
+            "in": "header",
+            "name": "Mcp-Session-Id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "id": 1,
+                "jsonrpc": "2.0",
+                "method": "tools/list",
+                "params": {}
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "JSON-RPC 2.0 request object or batch array (1..=16 entries).",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "jsonrpc": "2.0",
+                  "result": {
+                    "tools": []
+                  }
+                },
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "JSON-RPC 2.0 response (202 for notifications)"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Sign in required"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request body exceeds 1 MiB"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Streamable HTTP MCP endpoint",
+        "tags": [
+          "mcp"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Health, OpenAPI metadata, and companion status.",
+      "name": "system"
+    },
+    {
+      "description": "Configuration items, curation, attribute editing, history, and effective DNS policy proxy.",
+      "name": "cis"
+    },
+    {
+      "description": "Identity review queue.",
+      "name": "review"
+    },
+    {
+      "description": "Held/quarantined source records.",
+      "name": "quarantine"
+    },
+    {
+      "description": "Attribute conflicts between sources.",
+      "name": "conflicts"
+    },
+    {
+      "description": "Move/Add/Change/Delete lifecycle and settings.",
+      "name": "macd"
+    },
+    {
+      "description": "Short-lived plan-only agent write queue (human-only apply).",
+      "name": "plans"
+    },
+    {
+      "description": "Observation ingestion, file import, sources, and location crosswalk.",
+      "name": "sources"
+    },
+    {
+      "description": "Matching thresholds, attribute catalog, precedence rules, and node-import skip.",
+      "name": "settings"
+    },
+    {
+      "description": "Streamable HTTP Model Context Protocol endpoint.",
+      "name": "mcp"
+    }
+  ]
+}

@@ -14,6 +14,7 @@ pub enum Code {
     InvalidParameter,
     Unauthorized,
     Forbidden,
+    AgentNotAllowed,
     NotFound,
     Conflict,
     RateLimited,
@@ -63,6 +64,10 @@ impl Problem {
 
     pub fn not_found(detail: impl Into<String>) -> Self {
         Self::new(404, Code::NotFound, detail)
+    }
+
+    pub fn agent_not_allowed(detail: impl Into<String>) -> Self {
+        Self::new(403, Code::AgentNotAllowed, detail)
     }
 
     pub fn unauthorized() -> Self {

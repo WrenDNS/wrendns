@@ -109,7 +109,7 @@
             Conflicts{#if status && status.conflicts_open > 0} <span class="badge warn">{status.conflicts_open}</span>{/if}
           </a>
           <a href="#/changes" aria-current={route.name === 'changes' ? 'page' : undefined}>
-            Changes{#if status && status.macd_open > 0} <span class="badge warn">{status.macd_open}</span>{/if}
+            Changes{#if status && status.macd_open + status.plans_pending > 0} <span class="badge warn">{status.macd_open + status.plans_pending}</span>{/if}
           </a>
           <a href="#/sources" aria-current={route.name === 'sources' ? 'page' : undefined}>Sources</a>
           <a href="#/status" aria-current={route.name === 'status' ? 'page' : undefined}>Status</a>
@@ -130,7 +130,7 @@
         Conflicts{#if status && status.conflicts_open > 0} <span class="badge warn">{status.conflicts_open}</span>{/if}
       </a>
       <a href="#/changes" aria-current={route.name === 'changes' ? 'page' : undefined}>
-        Changes{#if status && status.macd_open > 0} <span class="badge warn">{status.macd_open}</span>{/if}
+        Changes{#if status && status.macd_open + status.plans_pending > 0} <span class="badge warn">{status.macd_open + status.plans_pending}</span>{/if}
       </a>
       <a href="#/sources" aria-current={route.name === 'sources' ? 'page' : undefined}>Sources</a>
       <a href="#/status" aria-current={route.name === 'status' ? 'page' : undefined}>Status</a>
@@ -138,6 +138,13 @@
     </nav>
   {/if}
   <main>
+    {#if phase === 'ready' && status && ((status.signin.paired && ((status.signin.failing?.length ?? 0) > 0 || status.signin.keys === 0 || status.signin.pairing_needed)) || Boolean(status.pull.error))}
+      <p class="notice warn" role="status" data-testid="cmdb-node-unreachable">
+        WrenDNS node is unreachable or failing checks; existing CMDB pages keep reading from the local store, while new sign-ins, agent token checks, and live DNS policy reads wait until a node answers.
+        {#if status.signin.failing?.length} Failing: <code>{status.signin.failing.join(', ')}</code>.{/if}
+        {#if status.pull.error} Pull error: {status.pull.error}{/if}
+      </p>
+    {/if}
     {#if phase === 'loading'}
       <p class="muted" role="status">Loading…</p>
     {:else if phase === 'signin'}

@@ -3534,6 +3534,36 @@
       "example": "If the node's privacy level is 2 or higher, alerts return suppressed (privacy_level) and stay visible inside the companion.",
       "caution": "Alert payloads scrub URLs and email addresses from summaries before sending, and automatically re-fire after primary failover or feed epoch changes.",
       "docs": "the-cmdb-companions-pages-and-matching"
+    },
+    {
+      "id": "cmdb-companion-ci-policy",
+      "title": "Effective DNS policy",
+      "term": "CI policy proxy",
+      "summary": "Displays the effective WrenDNS filtering and routing policy for a configuration item joined to a WrenDNS registry device, fetched live from the paired node's GET /api/v1/clients/{id}/policy endpoint using the companion's cmdb:observe scope.",
+      "when": "Verifying which group, block lists, blocked services, SafeSearch settings, rewrites, schedules, quick rules, and upstream group apply to a discovered device.",
+      "example": "A laptop linked to dev_0123456789abcdef0123456789abcdef shows its matched group, match key, and active sections directly on its CI page without duplicating policy logic in the companion.",
+      "caution": "Shown only for CIs joined to a canonical WrenDNS registry device ID. If the WrenDNS node is unreachable, the rest of the CI page still loads from the local store and this card reports why policy could not be fetched.",
+      "docs": "the-cmdb-companions-pages-and-matching"
+    },
+    {
+      "id": "cmdb-companion-plans",
+      "title": "Pending agent plans",
+      "term": "Plan-only agent writes",
+      "summary": "Lists short-lived (10-minute) change proposals created by agents through POST /api/v1/plans or the CMDB MCP tools (plan_cmdb_link, plan_cmdb_unlink, plan_cmdb_value, plan_cmdb_review_resolution). Every plan carries a read-only dry-run preview and reason.",
+      "when": "Reviewing changes suggested by an AI agent or automation token before applying or discarding them.",
+      "example": "An agent calls plan_cmdb_value to propose renaming a printer; inspect the preview diff on Changes -> Pending agent plans and choose Apply or Discard.",
+      "caution": "Applying a plan is strictly human-only (Operator or Admin session; agent tokens receive 403 agent_not_allowed). Plans expire after 10 minutes and are wiped on restore rather than stored in backups.",
+      "docs": "the-cmdb-companions-pages-and-matching"
+    },
+    {
+      "id": "cmdb-companion-api-mcp",
+      "title": "CMDB API & MCP",
+      "term": "Companion API and MCP",
+      "summary": "Documents the companion's OpenAPI 3.1 specification (/api/v1/openapi.json) and Streamable HTTP MCP server (/mcp) exposing 15 tools: 8 read tools, 4 plan-only write tools, request_cmdb_macd (capped at 50 open and 10/hour per agent token), human-only apply_plan, and discard_plan.",
+      "when": "Connecting automation scripts or AI agents to query CMDB inventory, conflicts, review items, or MACDs, and propose changes for human review.",
+      "example": "Point an MCP client at POST /mcp with a WrenDNS token scoped to companion:cmdb:operator. Device-supplied fields are marked as untrusted data (DSC-015).",
+      "caution": "No MCP tool or agent REST call can approve, merge, split, clear an unexpected-change flag, edit precedence, toggle protected flags, or configure alert destinations (alerts are configured on the WrenDNS node Alerts page).",
+      "docs": "the-cmdb-companions-pages-and-matching"
     }
   ]
 }

@@ -7,7 +7,7 @@ import { defineConfig, devices } from '@playwright/test';
 // WRENDNS_CMDB_BIN). Run: `npm run test:e2e:cmdb`.
 export default defineConfig({
   testDir: 'tests/e2e',
-  testMatch: ['15-cmdb-companion-ui.spec.ts', 'cmdb-conflicts.spec.ts', 'cmdb-ci-attributes.spec.ts', 'cmdb-macd.spec.ts'],
+  testMatch: ['15-cmdb-companion-ui.spec.ts', 'cmdb-conflicts.spec.ts', 'cmdb-ci-attributes.spec.ts', 'cmdb-macd.spec.ts', 'cmdb-api-mcp-policy.spec.ts'],
   fullyParallel: false,
   workers: 1,
   retries: 0,

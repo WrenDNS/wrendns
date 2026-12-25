@@ -15,11 +15,32 @@
     when,
     whenSec,
     type CiDetailResponse,
+    type ClientPolicyResponse,
     type ResolvedAttr,
     type Status,
   } from './api';
+  import { groupFromText, matchedByText } from '../lib/policy';
   import { isEmbedded, openNodeDevice } from './handoff';
   import HelpButton from './HelpButton.svelte';
+
+  const policyStateText: Record<string, string> = {
+    on: 'on',
+    off: 'off',
+    in_effect: 'in effect now',
+    not_in_effect: 'not in effect',
+    not_applied: 'not applied',
+    expired: 'expired',
+    shadow: 'shadow',
+  };
+  const policyStateClass: Record<string, string> = {
+    on: 'ok',
+    in_effect: 'ok',
+    off: '',
+    not_in_effect: '',
+    not_applied: 'warn',
+    expired: 'warn',
+    shadow: 'info',
+  };
 
   let {
     uid,
@@ -30,6 +51,9 @@
   const canWrite = $derived(status.you.role === 'operator' || status.you.role === 'admin');
   const isAdmin = $derived(status.you.role === 'admin');
   let detail = $state<CiDetailResponse | null>(null);
+  let policy = $state<ClientPolicyResponse | null>(null);
+  let policyLoading = $state(false);
+  let policyErr = $state('');
   let loading = $state(false);
   let err = $state('');
   let msg = $state('');
@@ -81,9 +105,24 @@
     'port',
   ];
 
+  async function loadPolicy(targetUid: string) {
+    policyLoading = true;
+    policyErr = '';
+    try {
+      policy = await getJson<ClientPolicyResponse>(`/api/v1/cis/${encodeURIComponent(targetUid)}/policy`);
+    } catch (e) {
+      policy = null;
+      policyErr = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      policyLoading = false;
+    }
+  }
+
   async function load() {
     loading = true;
     err = '';
+    policy = null;
+    policyErr = '';
     try {
       const d = await getJson<CiDetailResponse>(`/api/v1/cis/${encodeURIComponent(uid)}`);
       detail = d;
@@ -103,6 +142,9 @@
       overrideText = d.override_sources.join(', ');
       rawMap = {};
       splitSelected = {};
+      if (d.policy) {
+        void loadPolicy(d.ci.uid);
+      }
     } catch (e) {
       detail = null;
       err = e instanceof ApiError ? e.message : String(e);
@@ -859,6 +901,65 @@
                 }}>Cancel</button>
             </div>
           </div>
+        {/if}
+      </div>
+    {/if}
+
+    {#if detail.policy}
+      <div class="card" data-testid="cmdb-ci-policy">
+        <div class="title-row">
+          <h2>Effective DNS policy</h2>
+          <HelpButton id="cmdb-companion-ci-policy" />
+        </div>
+        {#if policyLoading}
+          <p class="muted" role="status">Loading effective DNS policy from WrenDNS…</p>
+        {:else if policyErr}
+          <p class="notice warn" role="status" data-testid="cmdb-ci-policy-error">
+            Could not load effective DNS policy: {policyErr}
+          </p>
+        {:else if policy}
+          <p data-testid="cmdb-ci-policy-group">
+            <span class="muted small">Group</span>
+            <strong>{policy.group ?? 'default'}</strong>
+            <span class="muted small">from {policy.groupFrom ? (groupFromText[policy.groupFrom] ?? policy.groupFrom) : 'default'}{policy.groupKey ? ` (${policy.groupKey})` : ''}</span>
+          </p>
+          {#if policy.identifiedBy}
+            <p class="small" data-testid="cmdb-ci-policy-key">
+              <span class="muted">Recognized by</span>
+              <span class="badge">{matchedByText[policy.identifiedBy] ?? policy.identifiedBy}</span>
+              {#if policy.matchedKey}<code>{policy.matchedKey}</code>{/if}
+            </p>
+          {/if}
+          {#if policy.sections?.length}
+            <div class="timeline" data-testid="cmdb-ci-policy-sections">
+              {#each policy.sections as sec, idx (sec.id ?? sec.kind ?? idx)}
+                <div class="timeline-row">
+                  <strong>{sec.title ?? sec.label ?? sec.kind ?? sec.id ?? 'Section'}</strong>
+                  {#if sec.state}
+                    <span class={`badge ${policyStateClass[sec.state] ?? ''}`}>{policyStateText[sec.state] ?? sec.state}</span>
+                  {/if}
+                  {#if sec.summary}<span class="muted">{sec.summary}</span>{/if}
+                </div>
+                {#if sec.items?.length}
+                  {#each sec.items as item, iidx (iidx)}
+                    <div class="timeline-row small" style="padding-left: var(--space-3);">
+                      <span>{item.label ?? item.name ?? item.value ?? ''}</span>
+                      {#if item.state}
+                        <span class={`badge ${policyStateClass[item.state] ?? ''}`}>{policyStateText[item.state] ?? item.state}</span>
+                      {/if}
+                      {#if item.summary ?? item.detail}<span class="muted">{item.summary ?? item.detail}</span>{/if}
+                    </div>
+                  {/each}
+                {/if}
+              {/each}
+            </div>
+          {/if}
+          {#if policy.notes?.length}
+            {#each policy.notes as note, nidx (nidx)}
+              <p class="small muted">{note}</p>
+            {/each}
+          {/if}
+          <p class="small muted">Source: <code>{detail.policy.node_path}</code></p>
         {/if}
       </div>
     {/if}

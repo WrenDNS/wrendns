@@ -24,7 +24,10 @@ pub mod import;
 pub mod ingest;
 pub mod macd;
 pub mod matching;
+pub mod mcp;
 pub mod node_import;
+pub mod openapi;
+pub mod plans;
 pub mod pull;
 pub mod queries;
 pub mod rebuild;
@@ -57,6 +60,8 @@ mod tests_12;
 mod tests_14;
 #[cfg(test)]
 mod tests_15;
+#[cfg(test)]
+mod tests_16;
 #[cfg(test)]
 mod tests_9c;
 #[cfg(test)]

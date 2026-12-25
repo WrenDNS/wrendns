@@ -8568,6 +8568,21 @@ REQ: DSC-926, ADR-1118, ADR-1131.
 
 REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
+## ADR-1186 — CMDB companion OpenAPI, Streamable HTTP MCP, SQLite plan queue, and strict client-policy proxy (Proposed 2026-12-25; DSC-907; M31, T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1121 point 12)
+
+**Context.** `T31.16` delivers the CMDB companion's OpenAPI 3.1 contract, Streamable HTTP MCP server (`15` tools), plan-only agent write queue, effective DNS policy panel for joined CIs, offline read resilience, and `spec/13` updates (`ADR-1185` is reserved by open PR #503). Five implementation choices needed recording for owner review.
+
+**Decision (Proposed).**
+1. **Committed OpenAPI & MCP snapshots with ADR-168 runtime serving.** `GET /api/v1/openapi.json` serves the committed `docs/api/cmdb-openapi.json` (`47` paths, `54` operations) via `include_str!` with no runtime schema builder, paired with `docs/api/cmdb-mcp-tools.json` (`15` tools). Drift tests (`dsc_907_openapi_snapshot_and_examples_valid`, `dsc_907_mcp_snapshot_and_catalog`) keep both snapshots synced; Spectral lint runs in `pr.yml` and `main.yml`; `deploy/release/bump.sh` keeps `info.version` aligned.
+2. **SQLite `agent_plan` queue (Migration `#6`, excluded from backups).** Plans (`link`, `unlink`, `value`, `review_resolution`) persist in `agent_plan` (`TTL = 600 s`, `KEEP = 24 h`, cap `500`), wiped on restore and omitted from backups. `apply_plan` is strictly human-only (`403 agent_not_allowed` for any agent token); agents list and discard only their own plans. `plan_cmdb_review_resolution` matches `review::resolve_review`'s closed action set (`link`, `create_ci`, `merge`, `split`, `not_a_device`, `dismiss`).
+3. **Human-only `post_conflict_macd` (non-dry).** Raising a MACD directly from a conflict row (`POST /api/v1/conflicts/{uid}/{attr}/macd`) requires a human when `dry_run` is false so agents cannot bypass `POST /api/v1/macd`'s `50`-open / `10`-per-hour rate cap (`ADR-1005 §3/§10`).
+4. **Strict registry-ID policy proxy rule on the node.** `companion_allows` permits `companion:cmdb` holding `cmdb:observe` to `GET /api/v1/clients/{id}/policy` strictly when `{id}` matches `^(ci|dev)_[0-9a-f]{32}$`. IP literals, hostnames, malformed IDs, non-GET methods, other companions, and tokens lacking `cmdb:observe` continue receiving `403 companion_token_refused`.
+5. **Offline read resilience and sign-in wait banner.** When the WrenDNS node is unreachable (`signin.failing`, `keys == 0`, `pairing_needed`, or `pull.error`), already-signed-in companion pages keep reading from SQLite and show a warning banner explaining that new sign-ins, agent token checks, and live DNS policy reads wait until a node answers.
+
+**Consequences.** Zero new `Cargo.toml` / `Cargo.lock` dependencies, zero hot-path crate edits, zero node OpenAPI/MCP changes, and zero alert-destination routes in the companion (`DSC-926`).
+
+REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC-926, ADR-1005, ADR-1118.
+
 ## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 
 **Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.

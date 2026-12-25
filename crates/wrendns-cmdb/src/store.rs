@@ -453,6 +453,27 @@ const MIGRATIONS: &[&str] = &[
     SELECT id, NULL, state, requested_by, 'migrated from conflict_macd_request', created_at
     FROM macd;
     DELETE FROM conflict_macd_request;",
+    // 6: plan-only agent write queue (T31.16; DSC-907, AGT-007).
+    "CREATE TABLE agent_plan (
+        id TEXT PRIMARY KEY,
+        tool TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target_uid TEXT,
+        payload_json TEXT NOT NULL,
+        preview_json TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        requested_by TEXT NOT NULL,
+        owner_key TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        decided_by TEXT,
+        decided_at INTEGER,
+        result_json TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX agent_plan_by_state ON agent_plan (state, created_at DESC);
+    CREATE INDEX agent_plan_by_owner ON agent_plan (owner_key, created_at DESC);",
 ];
 
 /// The primer of the stored bodies: the field names every record repeats (a raw-content

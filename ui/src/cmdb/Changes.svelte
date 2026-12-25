@@ -10,8 +10,10 @@
     newIdemKey,
     postJson,
     when,
+    type AgentPlan,
     type MacdListResponse,
     type MacdRecord,
+    type PlanListResponse,
     type Status,
   } from './api';
   import HelpButton from './HelpButton.svelte';
@@ -19,6 +21,13 @@
   let { status, onchange }: { status: Status; onchange: () => void } = $props();
   const canWrite = $derived(status.you.role === 'operator' || status.you.role === 'admin');
   const isAdmin = $derived(status.you.role === 'admin');
+
+  let planStateFilter = $state('pending');
+  let plansData = $state<PlanListResponse | null>(null);
+  let plansErr = $state('');
+  let plansMsg = $state('');
+  let plansMsgBad = $state(false);
+  let planBusyId = $state('');
 
   let stateFilter = $state('open');
   let kindFilter = $state('all');
@@ -65,9 +74,54 @@
     }
   }
 
+  async function loadPlans() {
+    plansErr = '';
+    try {
+      plansData = await getJson<PlanListResponse>(`/api/v1/plans?state=${encodeURIComponent(planStateFilter)}`);
+    } catch (e) {
+      plansErr = e instanceof ApiError ? e.message : String(e);
+    }
+  }
+
+  async function applyPlan(p: AgentPlan) {
+    planBusyId = p.id;
+    plansMsg = '';
+    plansMsgBad = false;
+    try {
+      await postJson(`/api/v1/plans/${encodeURIComponent(p.id)}/apply`, {});
+      plansMsg = `Applied plan ${p.id}.`;
+      await Promise.all([loadPlans(), load()]);
+      onchange();
+    } catch (e) {
+      plansMsgBad = true;
+      plansMsg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      planBusyId = '';
+    }
+  }
+
+  async function discardPlan(p: AgentPlan) {
+    planBusyId = p.id;
+    plansMsg = '';
+    plansMsgBad = false;
+    try {
+      await postJson(`/api/v1/plans/${encodeURIComponent(p.id)}/discard`, {});
+      plansMsg = `Discarded plan ${p.id}.`;
+      await loadPlans();
+      onchange();
+    } catch (e) {
+      plansMsgBad = true;
+      plansMsg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      planBusyId = '';
+    }
+  }
+
   $effect(() => {
     void status.macd_open;
+    void status.plans_pending;
     load();
+    loadPlans();
   });
 
   function canActOn(m: MacdRecord): boolean {
@@ -211,6 +265,70 @@
       Detected change queue reached its cap ({data?.counts.detected_cap ?? 200}); {data?.counts.detected_overflow ?? status.macd_detected_overflow} additional detected change(s) were counted as overflow.
     </p>
   {/if}
+
+  <div class="card" data-testid="cmdb-plans-card">
+    <div class="title-row">
+      <h2>Pending agent plans</h2>
+      <HelpButton id="cmdb-companion-plans" />
+    </div>
+    <div class="filters">
+      <div class="field">
+        <label for="plans-state">State</label>
+        <select id="plans-state" bind:value={planStateFilter} onchange={loadPlans} data-testid="cmdb-plans-state">
+          <option value="pending">Pending</option>
+          <option value="applied">Applied</option>
+          <option value="discarded">Discarded</option>
+          <option value="expired">Expired</option>
+          <option value="all">All</option>
+        </select>
+      </div>
+    </div>
+    {#if plansErr}<p class="notice bad" role="alert">{plansErr}</p>{/if}
+    {#if plansMsg}<p class={plansMsgBad ? 'notice bad' : 'notice ok'} role={plansMsgBad ? 'alert' : 'status'} data-testid="cmdb-plans-msg">{plansMsg}</p>{/if}
+    {#if !plansData?.items.length}
+      <p class="muted" data-testid="cmdb-plans-empty">No {planStateFilter === 'all' ? '' : `${planStateFilter} `}agent plans.</p>
+    {:else}
+      <div class="timeline" data-testid="cmdb-plans-list">
+        {#each plansData.items as p (p.id)}
+          <div class="card" style="margin-bottom: var(--space-2);" data-testid="cmdb-plan-row" data-plan-id={p.id}>
+            <div class="timeline-row">
+              <strong>{p.summary}</strong>
+              <span class="badge">{p.tool}</span>
+              <span class={p.state === 'applied' ? 'badge ok' : p.state === 'pending' ? 'badge warn' : 'badge'}>{p.state}</span>
+            </div>
+            <p class="small muted">
+              Reason: {p.reason} · Proposed by {p.requested_by} · Expires {when(p.expires_at)} · ID <code>{p.id}</code>
+            </p>
+            {#if p.decided_by}
+              <p class="small muted">Decided by {p.decided_by} at {when(p.decided_at ?? null)}</p>
+            {/if}
+            <details>
+              <summary class="small muted">Preview diff</summary>
+              <pre class="raw-json">{JSON.stringify(p.preview, null, 2)}</pre>
+            </details>
+            {#if p.state === 'pending'}
+              <div class="actions" style="margin-top: var(--space-2); margin-bottom: 0;">
+                <button
+                  type="button"
+                  class="primary"
+                  disabled={!canWrite || planBusyId !== ''}
+                  onclick={() => applyPlan(p)}
+                  data-testid="cmdb-plan-apply"
+                >Apply</button>
+                <button
+                  type="button"
+                  class="danger"
+                  disabled={!canWrite || planBusyId !== ''}
+                  onclick={() => discardPlan(p)}
+                  data-testid="cmdb-plan-discard"
+                >Discard</button>
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
 
   <div class="card">
     <form

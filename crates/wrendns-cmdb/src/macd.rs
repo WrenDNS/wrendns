@@ -2091,14 +2091,21 @@ pub fn list_macd(tx: &Tx<'_>, filter: &MacdFilter, now_ms: i64) -> Result<Value>
     let total = matched.len();
     let offset = filter.cursor.unwrap_or(0).min(total);
     let limit = filter.limit.unwrap_or(100).clamp(1, 500);
-    let end = (offset + limit).min(total);
-    let next_cursor = (end < total).then_some(end);
-    let mut items = matched[offset..end].to_vec();
-    for item in &mut items {
+    let mut items = Vec::new();
+    let mut bytes = 2usize;
+    for mut item in matched.into_iter().skip(offset).take(limit) {
         if let Some(id) = item.get("id").and_then(Value::as_i64) {
             item["events"] = json!(load_events(tx, id)?);
         }
+        let sz =
+            serde_json::to_string(&item).map_or(0, |s| s.len()) + usize::from(!items.is_empty());
+        if !items.is_empty() && bytes + sz > crate::queries::MAX_PAGE_BYTES {
+            break;
+        }
+        bytes += sz;
+        items.push(item);
     }
+    let next_cursor = (offset + items.len() < total).then_some(offset + items.len());
 
     let requested: i64 = tx.c.query_row(
         "SELECT COUNT(*) FROM macd WHERE state = 'requested'",
