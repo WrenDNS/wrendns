@@ -8552,6 +8552,21 @@ The other half is there: `raise_ct_alert` blocks relayed sign-in and ends relaye
 
 REQ: DSC-904, ADR-1004, ADR-1118.
 
+## ADR-1182 — T31.15 Wave 1 node-side CMDB companion alerts (Proposed 2026-12-25; DSC-926; M31, T31.15; ADR-1118 note (d), ADR-1131 point 11)
+
+**Context.** `T31.15` is split into two pull requests. Wave 1 implements the node side of `DSC-926` (ACs 14–20: `POST /api/v1/alerts/companion`, `cmdb:alert` scope confinement, `AlertWhen::CmdbCompanion`, limits, privacy, audit, inert rendering across all 6 destination kinds, Alerts UI, help topics, and Playwright test). Five implementation details were left open by `DSC-926` and `docs/design/cmdb-companion.md` §7.2.1; this record documents the conservative choices for owner confirmation.
+
+**Decision (Proposed).**
+1. **Admin close-all route and open counter.** Added admin-only `POST /api/v1/alerts/companion/close-all` (under `require_admin_guarded`, returning `{ closed }`, audited as `cmdb.alert.close_all`) and `#[serde(default)] pub companion_alerts_open: u32` on `AlertsStatus` so the Alerts page displays **Close companion alerts (N)** only to admins when companion alerts are open.
+2. **Cluster upgrade gate `Feature::CmdbCompanion`.** Added `Feature::CmdbCompanion` (`"cmdb_companion"`) to `wrendns-cluster::gate::Feature` and enforced it on alert rule API writes and config reloads so older cluster members that reject unknown `AlertWhen` variants block adding or modifying a `cmdb_companion` rule.
+3. **Provisional wording for `link_speed_low` and `unmanaged_segment`.** Per `ADR-1131` point 11, the closed `kind` set includes `link_speed_low` and `unmanaged_segment` (both requiring `count` in `0..=1,000,000`, sent under fixed subjects `link_speed_low` / `unmanaged_segment` at privacy level 1, and refused with `409 privacy_level` at level 2+). Until `T46.2` sets their final phrasing, the node uses `"CMDB: links running below expected speed (<count>)"` and `"CMDB: unmanaged network segments detected (<count>)"` (prefixed with `"Cleared: "` on resolution).
+4. **Shared refusal audit limiter on `Auth`.** Placed `alert_refusals: Mutex<HashMap<String, (u64, u64)>>` inside `CompanionAuthStore` and exposed `Auth::record_companion_alert_refusal` so middleware refusals (`missing_scope`, `token_rotated`, `agent_not_allowed`, `device_link_token`) and handler/backend refusals (`wrong_caller`, `relayed`, `not_primary`, `privacy_level`, `body_too_large`, `bad_json`, `unknown_kind`, `summary_not_accepted`, `invalid_body`, `rate_limited`, `open_cap`) share one 60-second-per-reason `cmdb.alert.refused` audit limiter with `suppressed` counts.
+5. **Webhook top-level node fields vs `companion` object.** On `AlertKind::Webhook`, the top-level `rule`, `status`, `source: "cmdb"`, `subject` (kind or `"rollup"`), `summary` (fixed node wording), `node`, and `time` hold only node-authored values; caller-supplied `subject`, `count`, `summary`, and origin-verified `link` appear strictly inside the nested `companion` object. Slack messages omit `*...*` Markdown wrappers and escape `&`, `<`, and `>`.
+
+**Consequences.** Zero new runtime crates, zero hot-path crate edits, `409 privacy_level` at privacy level 2+ (via `.with_status(409)` on `Code::PrivacyLevel`), and full separation between companion-supplied text and node-owned alert titles, headers, and subjects.
+
+REQ: DSC-926, ADR-1118, ADR-1131.
+
 ## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 
 **Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.

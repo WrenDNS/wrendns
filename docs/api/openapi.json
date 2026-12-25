@@ -460,6 +460,150 @@
         }
       }
     },
+    "/api/v1/alerts/companion": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Post a CMDB companion alert (DSC-926).",
+        "description": "Only the `companion:cmdb` companion token holding the `cmdb:alert` scope may call this route;\nrelayed (tunnel) calls are refused with `403`. Check order: credential and scope, tunnel,\nprimary role (`421 not_primary`), privacy level (`409 privacy_level`), body size (`400`),\nstrict JSON parse (`400`), validation (`422`), and per-companion limits (`429`).",
+        "operationId": "post_companion_alert",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionAlertRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted by the alert handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionAlertReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Body exceeds 4 KiB, invalid JSON, or unknown field.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is not companion:cmdb with cmdb:alert, or request was relayed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused at privacy level 2 or above.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "421": {
+            "description": "This node is a replica; send the alert to the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown kind or invalid field value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Per-companion rate or open-alert cap reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/companion/close-all": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Close all open CMDB companion alerts (DSC-926, admin only).",
+        "description": "Clears every open alert raised by `companion:cmdb` on the primary without sending resolved\nnotifications, drops any queued companion deliveries, and writes a `cmdb.alert.close_all`\naudit record with the count closed.",
+        "operationId": "close_all_companion_alerts",
+        "responses": {
+          "200": {
+            "description": "Closed open companion alerts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionAlertsClosed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/alerts/destinations/{name}": {
       "put": {
         "tags": [
@@ -25576,6 +25720,12 @@
           "maintenance"
         ],
         "properties": {
+          "companionAlertsOpen": {
+            "type": "integer",
+            "format": "int32",
+            "description": "REQ: DSC-926 (T31.15) — open alerts raised by the CMDB companion on the primary.",
+            "minimum": 0
+          },
           "deliveries": {
             "type": "array",
             "items": {
@@ -32427,8 +32577,102 @@
           "compare_busy",
           "not_your_proposal",
           "proposal_changed",
-          "stale"
+          "stale",
+          "scope_not_grantable",
+          "unknown_kind",
+          "summary_not_accepted"
         ]
+      },
+      "CompanionAlertReply": {
+        "type": "object",
+        "description": "REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`.",
+        "required": [
+          "accepted",
+          "sent"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` or one of `privacy_level`, `no_rule`, `suppressed`, `flapping`, `duplicate`."
+          },
+          "sent": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionAlertRequest": {
+        "type": "object",
+        "description": "REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — body of `POST /api/v1/alerts/companion`.",
+        "required": [
+          "kind",
+          "state",
+          "subject"
+        ],
+        "properties": {
+          "at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional Unix timestamp in milliseconds (informational; refused if > 10 minutes off)."
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Count from 0 to 1,000,000 (required for `review_queue_full`, `link_speed_low`,\n`unmanaged_segment`; refused for `unconfirmed_change`)."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Alert kind from the closed set: `unconfirmed_change`, `review_queue_full`,\n`link_speed_low`, `unmanaged_segment`."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional companion path (only when `firing`, at most 256 bytes, no query/fragment/`..`)."
+          },
+          "state": {
+            "type": "string",
+            "description": "`firing` or `resolved`."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Companion reference matching `^[A-Za-z0-9_.:-]{1,128}$`."
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain text summary (only for firing `unconfirmed_change`, at most 255 bytes after cleaning)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CompanionAlertsClosed": {
+        "type": "object",
+        "description": "REQ: DSC-926 (T31.15) — response of `POST /api/v1/alerts/companion/close-all`.",
+        "required": [
+          "closed"
+        ],
+        "properties": {
+          "closed": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "CompanionCertInfo": {
         "type": "object",
@@ -56745,6 +56989,10 @@
     {
       "name": "config",
       "description": "Lists, groups, clients, and upstreams as running."
+    },
+    {
+      "name": "alerts",
+      "description": "REQ: OBS-010, DSC-926 — alerts and the CMDB companion alert intake route."
     },
     {
       "name": "dhcp",
