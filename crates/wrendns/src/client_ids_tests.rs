@@ -1243,6 +1243,6 @@ fn dsc_919_unreadable_ids_are_not_replaced() {
     assert!(!mint_in(&st, &cfg, dir.path()));
     raw.execute("DELETE FROM managed WHERE kind = 'client_id'", [])
         .unwrap();
-    assert!(st.managed(KIND).unwrap().is_empty());
+    assert_eq!(st.managed(KIND).unwrap().len(), 0);
     assert!(mint_in(&st, &cfg, dir.path()));
 }
