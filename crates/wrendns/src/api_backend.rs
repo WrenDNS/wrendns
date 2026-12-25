@@ -3879,6 +3879,10 @@ impl Backend for ApiBackend {
                 .rollover
                 .reasons(wrendns_upstream::rfc5011::unix_now()),
         ));
+        // REQ: DNS-909 (T40.8) — no usable local copy of the root zone, or an old one.
+        reasons.extend(crate::health::root_copy_reasons(
+            wrendns_upstream::rootzone::shared().reasons(wrendns_upstream::rfc5011::unix_now()),
+        ));
         // REQ: API-007 (T35.1) — names a configuration file defines with HTML codes in them.
         reasons.extend(crate::names_repair::health_reasons());
         // REQ: API-910, OPS-903 (T43.6, design 8.2) — a stopped update, a restore that failed or
@@ -6988,9 +6992,28 @@ impl Backend for ApiBackend {
                     // REQ: UPS-013
                     source: u.source().map(|ip| ip.to_string()),
                     source_problem: u.source_problem(),
+                    // REQ: DNS-909
+                    root_copy: u
+                        .recursive_settings()
+                        .filter(|s| s.root_copy.is_some())
+                        .and_then(|_| wrendns_upstream::rootzone::shared().status())
+                        .map(root_copy_status),
                 }
             })
             .collect()
+    }
+}
+
+/// REQ: DNS-909 (T40.8) — the local copy of the root zone as the API shows it.
+fn root_copy_status(s: wrendns_upstream::rootzone::Status) -> wrendns_api::model::RootCopyStatus {
+    wrendns_api::model::RootCopyStatus {
+        state: s.state.to_owned(),
+        serial: s.serial,
+        confirmed_at_s: s.confirmed,
+        expires_at_s: s.expires,
+        last_error: s.error,
+        bytes: s.bytes as u64,
+        answers: s.answers,
     }
 }
 
@@ -9901,6 +9924,15 @@ pub(crate) fn plan_override(
                     .hint("Upgrade the member named, then save the list again. DNS is unaffected.")
             },
         )?;
+    }
+    // REQ: DNS-909, CLU-010 (T40.8) - likewise an upstream that keeps a copy of the root zone.
+    if w.kind == ManagedKind::Upstream && body_in.is_some() {
+        crate::upgrade_gate::enforce_local_root(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the upstream again. DNS is unaffected.",
+                )
+            })?;
     }
     // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — dns_down/dns_slow/dns_local alert rules wait
     // until every cluster member announces `network_dns_checks`.

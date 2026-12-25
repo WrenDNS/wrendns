@@ -2174,6 +2174,35 @@ pub struct UpstreamInfo {
     /// REQ: UPS-013 — set while this node no longer holds that address: its queries fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_problem: Option<String>,
+    /// REQ: DNS-909 — this node's local copy of the root zone, for a `recursive://` upstream
+    /// with `local_root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_copy: Option<RootCopyStatus>,
+}
+
+/// REQ: DNS-909 (T40.8) — a node's local copy of the root zone (RFC 8806).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RootCopyStatus {
+    /// `active` (verified and in use), `loading` (not fetched yet), `expired` or `unavailable`.
+    /// In every state but `active` the root servers are asked as usual.
+    pub state: String,
+    /// The zone's serial number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u32>,
+    /// When a server last gave or confirmed the copy (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_at_s: Option<u64>,
+    /// When the copy stops being used if no server confirms it (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at_s: Option<u64>,
+    /// Why the last refresh failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The memory it takes.
+    pub bytes: u64,
+    /// Questions for the root answered from it since start.
+    pub answers: u64,
 }
 
 /// Failed attempts by kind (their sum is `failures`).
@@ -6102,7 +6131,7 @@ pub struct RecursorTraceStep {
     pub kind: String,
     /// The zone whose servers were asked (`start`: the zone the lookup began at).
     pub zone: String,
-    /// The server's address (none for `start`).
+    /// The server's address (none for `start`, nor for an answer from the local root zone copy).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// The name asked: a prefix of the full name while the name is being cut down (RFC 9156).
@@ -6115,7 +6144,7 @@ pub struct RecursorTraceStep {
     /// The zone a referral delegates to, the target of a CNAME answer, or how many servers a
     /// start had; empty otherwise.
     pub detail: String,
-    /// `udp` or `tcp` (empty for `start`).
+    /// `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`).
     pub transport: String,
     /// Time spent, in microseconds.
     pub micros: u64,

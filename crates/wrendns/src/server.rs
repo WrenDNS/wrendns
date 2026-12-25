@@ -424,6 +424,54 @@ async fn rollover_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Re
     }
 }
 
+/// REQ: DNS-909 (T40.8) — the servers the root zone is fetched from.
+fn root_copy_servers(ipv6: bool) -> Vec<SocketAddr> {
+    // The browser tests must not ask real root servers: an e2e build takes another address.
+    #[cfg(feature = "e2e")]
+    if let Some(a) = std::env::var("WRENDNS_E2E_ROOT_SERVER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return vec![a];
+    }
+    wrendns_upstream::rootzone::servers(ipv6)
+}
+
+/// REQ: DNS-909 (T40.8) — keeps the local copy of the root zone while a `recursive://` upstream
+/// uses one: a due refresh asks the transfer servers, from that upstream's source address. It
+/// runs beside the queries and never holds one up.
+async fn root_copy_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    use wrendns_upstream::rfc5011::unix_now;
+    let zone = Arc::clone(wrendns_upstream::rootzone::shared());
+    loop {
+        let router = Arc::clone(&pipeline.current().router);
+        let user = router
+            .upstreams()
+            .iter()
+            .filter_map(|u| u.recursive_settings())
+            .find(|s| s.root_copy.is_some());
+        zone.enable(user.is_some());
+        if let Some(s) = user {
+            let anchors = pipeline.rollover.root_anchors();
+            zone.follow_anchors(&anchors, unix_now());
+            if zone.due(unix_now()) {
+                let servers = root_copy_servers(s.ipv6);
+                let done = tokio::select! {
+                    r = zone.refresh(&servers, s.source.as_deref(), &anchors) => r,
+                    _ = stop.changed() => return,
+                };
+                if let Err(e) = done {
+                    warn!(error = %e, "root zone copy: no server gave a good one; the root servers are asked as usual");
+                }
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(10)) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
 fn spawn_health_checks(router: &Router) -> JoinHandle<()> {
     tokio::spawn(wrendns_upstream::active_health_checks(
         router.upstreams().to_vec(),
@@ -1888,6 +1936,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources.pipeline),
         http_stopped.clone(),
     ));
+    // REQ: DNS-909 (T40.8) — the local copy of the root zone.
+    tokio::spawn(root_copy_task(
+        Arc::clone(&sources.pipeline),
+        http_stopped.clone(),
+    ));
     // REQ: FLT-010 (T7.10) — schedules: which are on, every 15 s.
     tokio::spawn(schedule_ticker(Arc::clone(&sources), http_stopped.clone()));
     // REQ: OBS-010 (T7.12)
@@ -2283,6 +2336,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
         crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
+        crate::upgrade_gate::enforce_local_root(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),

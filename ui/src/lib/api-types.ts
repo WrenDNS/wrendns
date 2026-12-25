@@ -15720,6 +15720,7 @@ export interface components {
                 name: string;
                 /** Format: int64 */
                 requests: number;
+                rootCopy?: components["schemas"]["RootCopyStatus"] | null;
                 /**
                  * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
                  *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.
@@ -18367,9 +18368,9 @@ export interface components {
             qname: string;
             /** @description The type asked, as text (`A`, `NS`). */
             qtype: string;
-            /** @description The server's address (none for `start`). */
+            /** @description The server's address (none for `start`, nor for an answer from the local root zone copy). */
             server?: string | null;
-            /** @description `udp` or `tcp` (empty for `start`). */
+            /** @description `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`). */
             transport: string;
             /** @description The zone whose servers were asked (`start`: the zone the lookup began at). */
             zone: string;
@@ -18562,6 +18563,41 @@ export interface components {
             version?: string | null;
             /** @description Since when a change has waited for a canary (RFC 3339). */
             waitingSince?: string | null;
+        };
+        /** @description REQ: DNS-909 (T40.8) — a node's local copy of the root zone (RFC 8806). */
+        RootCopyStatus: {
+            /**
+             * Format: int64
+             * @description Questions for the root answered from it since start.
+             */
+            answers: number;
+            /**
+             * Format: int64
+             * @description The memory it takes.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description When a server last gave or confirmed the copy (Unix seconds).
+             */
+            confirmedAtS?: number | null;
+            /**
+             * Format: int64
+             * @description When the copy stops being used if no server confirms it (Unix seconds).
+             */
+            expiresAtS?: number | null;
+            /** @description Why the last refresh failed. */
+            lastError?: string | null;
+            /**
+             * Format: int32
+             * @description The zone's serial number.
+             */
+            serial?: number | null;
+            /**
+             * @description `active` (verified and in use), `loading` (not fetched yet), `expired` or `unavailable`.
+             *     In every state but `active` the root servers are asked as usual.
+             */
+            state: string;
         };
         /**
          * @description REQ: API-016 (T23.8) — a router's certificate as the console presents it
@@ -20261,6 +20297,7 @@ export interface components {
             name: string;
             /** Format: int64 */
             requests: number;
+            rootCopy?: components["schemas"]["RootCopyStatus"] | null;
             /**
              * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
              *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.

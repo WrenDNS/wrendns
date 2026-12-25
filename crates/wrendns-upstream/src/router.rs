@@ -373,6 +373,11 @@ fn build_upstreams<'c>(
                 allow_local_servers: u.recursive.allow_local_servers,
                 allow_private_servers: u.recursive.allow_private_servers,
                 stubs,
+                // REQ: DNS-909
+                root_copy: u
+                    .recursive
+                    .local_root
+                    .then(|| Arc::clone(crate::rootzone::shared().slot())),
                 ..wrendns_recursor::Settings::default()
             }
             .with_ipv6(u.recursive.ipv6),
