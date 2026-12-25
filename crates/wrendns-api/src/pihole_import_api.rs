@@ -358,7 +358,7 @@ pub(crate) async fn discard(
     headers: HeaderMap,
     ext: Extensions,
 ) -> Response {
-    discard_of(ctx, id, &headers, &ext, false).await
+    discard_of(ctx, &id, &headers, &ext, false)
 }
 
 /// Discard a previewed Unbound import.
@@ -377,12 +377,12 @@ pub(crate) async fn discard_unbound(
     headers: HeaderMap,
     ext: Extensions,
 ) -> Response {
-    discard_of(ctx, id, &headers, &ext, true).await
+    discard_of(ctx, &id, &headers, &ext, true)
 }
 
-async fn discard_of(
+fn discard_of(
     (backend, auth): Ctx,
-    id: String,
+    id: &str,
     headers: &HeaderMap,
     ext: &Extensions,
     unbound: bool,
@@ -411,7 +411,7 @@ async fn discard_of(
     {
         return r;
     }
-    match backend.pihole_import_discard(&id, &actor.name) {
+    match backend.pihole_import_discard(id, &actor.name) {
         Ok(v) => {
             let text = v.to_string();
             if let Some(k) = &keyed {

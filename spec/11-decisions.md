@@ -8464,7 +8464,7 @@ REQ: DSC-904, ADR-1004, ADR-1118.
 1. **A pure function.** The conversion takes the texts by base name and returns TOML and notes. An `include:` is followed only to a file of the same import, by its base name and with `*` and `?`; any other include is a note. A path the configuration names is never opened. The command line reads exactly its arguments, at most 16 MiB each.
 2. **The same worker and plans** as the Pi-hole import: one hidden command with a flag, one plan store, routes and an audit action of its own (`import.unbound`).
 3. **Local zones with an answer of their own** become `$dnsrewrite` rules in one list `unbound-local-zones` (`always_nxdomain`, `refuse`, `redirect` with an address), and `static` zones become `[[zone]]`. `deny` becomes REFUSED: WrenDNS does not leave a client without an answer.
-4. **Not applied from the web UI:** `access-control`, because an import must not let anyone in unseen, and the cache settings, which are each node's own. The preview shows both. The command line's file holds them.
+4. **Not applied from the web UI:** `access-control`, because an import must not let anyone in unseen, and the cache settings, which are each node's own. The preview shows both. The command line's file holds them. `allowed_networks` can only allow, so a refused network inside an allowed one is cut out of it, and an action that is not understood counts as a refusal.
 5. **Differences in defaults are said, not copied:** `prefetch` and `serve-expired` are off in Unbound when they are not set; the import leaves WrenDNS's own default on and notes it.
 6. **Names that can't stand in a rule or a route are left out,** with a note, so a value can't become configuration.
 

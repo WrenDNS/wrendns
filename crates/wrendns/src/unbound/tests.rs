@@ -138,9 +138,22 @@ fn api_903_every_mapped_option_imports() {
         .iter()
         .map(ToString::to_string)
         .collect();
+    // 192.0.2.0/24 without the refused 192.0.2.66.
     assert_eq!(
         nets,
-        ["192.0.2.0/24", "2001:db8::/32", "127.0.0.0/8", "::1/128"]
+        [
+            "192.0.2.128/25",
+            "192.0.2.0/26",
+            "192.0.2.96/27",
+            "192.0.2.80/28",
+            "192.0.2.72/29",
+            "192.0.2.68/30",
+            "192.0.2.64/31",
+            "192.0.2.67/32",
+            "2001:db8::/32",
+            "127.0.0.0/8",
+            "::1/128"
+        ]
     );
     let g = c
         .group
@@ -256,13 +269,12 @@ fn api_903_what_cannot_be_mapped_is_reported() {
             im.notes.iter().any(|n| n.contains(s)),
             "{s}: {:#?}",
             im.notes
-        )
+        );
     };
     has("include `/etc/unbound/unbound.conf.d/*.conf` was not read");
     has("unbound.conf:37: made-up-option 3: no equivalent");
     has("clause remote-control");
     has("interface 192.0.2.53: listeners are the node's own settings");
-    has("access-control 192.0.2.66/32 refuse");
     has("2 options need nothing here");
     let odd = import(&[(
         "u.conf",
@@ -325,13 +337,68 @@ fn api_903_no_forwarder_means_recursion() {
     assert!(!c.dnssec.aggressive_nsec);
 }
 
+/// REQ: API-903 — a client Unbound refuses is not let in by the import.
+#[test]
+fn api_903_a_refused_network_inside_an_allowed_one_stays_refused() {
+    let nets = |body: &str| {
+        let (c, im) = server(body);
+        (c.access.allowed_networks, im)
+    };
+    let allows = |nets: &[wrendns_config::Cidr], ip: &str| {
+        let ip = ip.parse().unwrap();
+        nets.iter().any(|n| n.contains(ip))
+    };
+    // The order does not matter, and an allowed network inside a refused one is allowed again.
+    let (n, _) = nets(
+        "access-control: 192.0.2.128/25 refuse\naccess-control: 192.0.2.0/24 allow\naccess-control: 192.0.2.192/26 allow\naccess-control: 2001:db8::/32 allow\naccess-control: 2001:db8:5::/48 deny",
+    );
+    for ip in [
+        "192.0.2.1",
+        "192.0.2.127",
+        "192.0.2.200",
+        "2001:db8::1",
+        "2001:db8:6::1",
+        "127.0.0.1",
+    ] {
+        assert!(allows(&n, ip), "{ip}");
+    }
+    for ip in ["192.0.2.128", "192.0.2.191", "2001:db8:5::1", "10.0.0.1"] {
+        assert!(!allows(&n, ip), "{ip}");
+    }
+    // An action that is not known lets nobody in; refusals alone leave this machine.
+    let (n, im) = nets("access-control: 192.0.2.0/24 allow\naccess-control: 192.0.2.9 maybe");
+    assert!(allows(&n, "192.0.2.8") && !allows(&n, "192.0.2.9"));
+    assert!(im.notes.iter().any(|x| x.contains("read as a refusal")));
+    let (n, _) = nets("access-control: 10.0.0.0/8 refuse");
+    assert!(allows(&n, "127.0.0.1") && !allows(&n, "10.0.0.1") && !allows(&n, "192.168.1.1"));
+    // Without any, the difference to Unbound is said.
+    let (_, im) = nets("prefetch: yes");
+    assert!(
+        im.notes
+            .iter()
+            .any(|x| x.starts_with("access-control is not set"))
+    );
+    // More holes than can be written down: the whole network stays out.
+    let mut many = String::from("access-control: 10.0.0.0/8 allow\n");
+    for i in 0..1_000 {
+        let _ = writeln!(many, "access-control: 10.{}.{}.1 refuse", i / 250, i % 250);
+    }
+    let (n, im) = nets(&many);
+    assert!(!allows(&n, "10.200.0.1"));
+    assert!(
+        im.notes
+            .iter()
+            .any(|x| x.contains("too many refused networks"))
+    );
+}
+
 /// REQ: API-903 — values can't break out of the TOML or of a rule.
 #[test]
 fn api_903_hostile_values_stay_values() {
     let (c, im) = server(
         "local-zone: \"x^$dnsrewrite=1.2.3.4||y\" always_nxdomain\nlocal-data: 'a.example TXT \"q\\\"]\\n[access]\"'\ndomain-insecure: \"a\"]\\u0007b\"\ntrust-anchor-file: \"x\\\" \u{1} y\"",
     );
-    assert!(c.list.is_empty());
+    assert_eq!(c.list, [] as [wrendns_config::FilterList; 0]);
     assert!(im.notes.iter().any(|n| n.contains("not a usable name")));
     assert_eq!(c.access, wrendns_config::AccessConfig::default());
 }

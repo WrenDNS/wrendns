@@ -469,7 +469,7 @@ impl Out {
     }
 
     /// The options of our own resolver, from the `server:` clause.
-    fn recursive(&mut self, server: &Clause) -> String {
+    fn recursive(server: &Clause) -> String {
         let mut s = String::new();
         for (key, field, default) in [
             ("qname-minimisation", "qname_minimization", true),
@@ -500,7 +500,7 @@ impl Out {
         ] {
             self.take(server, k);
         }
-        let options = self.recursive(server);
+        let options = Self::recursive(server);
         let tls_everywhere = server.yes("tls-upstream") || server.yes("ssl-upstream");
         self.take(server, "tls-upstream");
         self.take(server, "ssl-upstream");
@@ -766,7 +766,12 @@ impl Out {
                 _ => self.records.push_str(&record_toml("[[record]]", &r)),
             }
         }
-        for (zone, (o, kind)) in &kinds {
+        self.zone_rules(&kinds, &redirected);
+    }
+
+    /// What each `local-zone` answers itself.
+    fn zone_rules(&mut self, kinds: &BTreeMap<String, (&Opt, &str)>, redirected: &HashSet<String>) {
+        for (zone, (o, kind)) in kinds {
             if zone.is_empty() {
                 self.note(o, "a local-zone for the root is not imported");
                 continue;
@@ -873,14 +878,13 @@ impl Out {
                 "stale_answer_client_timeout_ms",
             ),
         ] {
-            match server.all(key).last() {
-                Some(o) => match o.values.first().and_then(|v| v.parse::<u32>().ok()) {
+            if let Some(o) = server.all(key).last() {
+                match o.values.first().and_then(|v| v.parse::<u32>().ok()) {
                     Some(n) => {
                         let _ = writeln!(s, "{field} = {n}");
                     }
                     None => self.note(o, "not a number; left out"),
-                },
-                None => {}
+                }
             }
         }
         // Zero in Unbound means no limit; ours is a time.
@@ -920,39 +924,68 @@ impl Out {
 
     fn access(&mut self, server: &Clause) {
         self.take(server, "access-control");
-        let mut allowed = Vec::new();
+        let mut allows = Vec::new();
+        let mut refused = Vec::new();
         for o in server.all("access-control") {
             let [net, action] = &o.values[..] else {
                 self.note(o, "needs a network and an action; left out");
                 continue;
             };
-            let Some(cidr) = network(net) else {
+            let Some(net) = network(net).as_deref().and_then(Net::parse) else {
                 self.note(o, "not a network; left out");
                 continue;
             };
             match action.as_str() {
-                "allow" | "allow_snoop" | "allow_setrd" | "allow_cookie" => allowed.push(cidr),
-                // Everything that is not allowed is refused, so a refusal needs no line unless
-                // it cuts a piece out of an allowed network.
-                "deny" | "refuse" | "deny_non_local" | "refuse_non_local" => {
-                    self.note(
-                        o,
-                        "clients outside the allowed networks are refused anyway; if this network lies inside an allowed one, list the allowed parts instead",
-                    );
+                "allow" | "allow_snoop" | "allow_setrd" | "allow_cookie" => allows.push((o, net)),
+                "deny" | "refuse" | "deny_non_local" | "refuse_non_local" => refused.push(net),
+                // Not understood, so nobody in that network is let in.
+                _ => {
+                    self.note(o, "no equivalent for this action; read as a refusal");
+                    refused.push(net);
                 }
-                _ => self.note(o, "no equivalent for this action"),
             }
         }
-        if allowed.is_empty() {
+        // REQ: API-903 — In Unbound the most specific network decides. `allowed_networks` can
+        // only allow, so a refused network inside an allowed one is cut out of it.
+        let everyone = allows.iter().any(|(_, n)| n.len == 0);
+        let mut allowed: Vec<String> = Vec::new();
+        for (o, net) in allows {
+            let Some(parts) = net.without(&refused) else {
+                self.note(
+                    o,
+                    "too many refused networks inside it; left out, so these clients are refused",
+                );
+                continue;
+            };
+            for p in parts {
+                let p = p.to_string();
+                if !allowed.contains(&p) {
+                    allowed.push(p);
+                }
+            }
+        }
+        if server.all("access-control").next().is_none() {
+            self.notes.push(
+                "access-control is not set (Unbound then answers this machine only); `[access]` keeps its default, every private network"
+                    .into(),
+            );
             return;
         }
-        // Unbound always answers its own machine.
+        // Unbound always answers its own machine, unless it is told not to.
         for l in ["127.0.0.0/8", "::1/128"] {
-            if !allowed.iter().any(|a| a == l) {
+            if !allowed.iter().any(|a| a == l)
+                && !Net::parse(l).is_none_or(|l| refused.iter().any(|r| l.contains(*r)))
+            {
                 allowed.push(l.to_owned());
             }
         }
-        if allowed.iter().any(|a| a.ends_with("/0")) {
+        if allowed.is_empty() {
+            self.notes.push(
+                "access-control allows nobody; `[access]` is left out, set it yourself".into(),
+            );
+            return;
+        }
+        if everyone {
             self.notes.push(
                 "access-control allows every address: on a node the Internet can reach, that is an open resolver"
                     .into(),
@@ -1134,6 +1167,102 @@ fn network(s: &str) -> Option<String> {
         format!("{s}/{}", if ip.is_ipv4() { 32 } else { 128 })
     };
     wrendns_config::Cidr::parse(&s).ok().map(|_| s)
+}
+
+/// The most networks one allowed network is cut into.
+const MAX_PARTS: usize = 1_000;
+
+/// An IP network that can be cut into smaller ones.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Net {
+    v6: bool,
+    /// The first address, in the low 32 bits for IPv4.
+    base: u128,
+    len: u32,
+}
+
+impl Net {
+    fn parse(s: &str) -> Option<Self> {
+        let (ip, len) = s.split_once('/')?;
+        let (v6, base) = match ip.parse().ok()? {
+            IpAddr::V4(a) => (false, u128::from(u32::from(a))),
+            IpAddr::V6(a) => (true, u128::from(a)),
+        };
+        let mut net = Self {
+            v6,
+            base,
+            len: len.parse().ok()?,
+        };
+        net.base &= !net.host_mask()?;
+        Some(net)
+    }
+
+    fn host_mask(self) -> Option<u128> {
+        let host = if self.v6 { 128u32 } else { 32 }.checked_sub(self.len)?;
+        Some(u128::MAX.checked_shr(128 - host).unwrap_or(0))
+    }
+
+    fn contains(self, other: Self) -> bool {
+        self.v6 == other.v6
+            && self.len <= other.len
+            && self
+                .host_mask()
+                .is_some_and(|m| other.base & !m == self.base)
+    }
+
+    /// This network without those of `cut` that lie in it, or `None` when that takes too many
+    /// networks to say.
+    fn without(self, cut: &[Self]) -> Option<Vec<Self>> {
+        let mut parts = vec![self];
+        for c in cut.iter().filter(|c| self.contains(**c)) {
+            let mut next = Vec::with_capacity(parts.len());
+            for p in parts {
+                if c.contains(p) {
+                    continue;
+                }
+                let mut p = p;
+                // Halve the part that holds `c`, keep the other half, until `c` is left.
+                while p.contains(*c) && p != *c {
+                    p.len += 1;
+                    let bit = p.host_mask()? + 1;
+                    let (low, high) = (
+                        p,
+                        Self {
+                            base: p.base | bit,
+                            ..p
+                        },
+                    );
+                    let (keep, inner) = if high.contains(*c) {
+                        (low, high)
+                    } else {
+                        (high, low)
+                    };
+                    next.push(keep);
+                    p = inner;
+                }
+                if p != *c {
+                    next.push(p);
+                }
+            }
+            if next.len() > MAX_PARTS {
+                return None;
+            }
+            parts = next;
+        }
+        Some(parts)
+    }
+}
+
+impl std::fmt::Display for Net {
+    #[allow(clippy::cast_possible_truncation)] // an IPv4 base has 32 bits
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ip = if self.v6 {
+            IpAddr::from(self.base.to_be_bytes())
+        } else {
+            IpAddr::from((self.base as u32).to_be_bytes())
+        };
+        write!(f, "{ip}/{}", self.len)
+    }
 }
 
 /// A size as Unbound writes it: `4194304`, `50m`, `1g`.

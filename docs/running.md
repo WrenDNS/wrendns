@@ -321,7 +321,7 @@ Only the files you give are read. An `include:` of any other file, an unknown op
 | `auto-trust-anchor-file` | `[dnssec] mode = "validate"`; the built-in root keys follow the root's changes (RFC 5011) |
 | `trust-anchor-file`, `val-permissive-mode`, `domain-insecure`, `aggressive-nsec: no` | `trust_anchors_file`, `mode = "permissive"`, `negative_trust_anchors`, `aggressive_nsec = false` |
 | `cache-min-ttl`, `cache-max-ttl`, `cache-max-negative-ttl`, `prefetch`, `serve-expired` and its TTLs, `msg-cache-size` + `rrset-cache-size` | `[cache]` (one size for both) |
-| `access-control` with an `allow` action | `[access] allowed_networks`; everyone else is refused |
+| `access-control` | `[access] allowed_networks`; a refused network inside an allowed one is cut out of it, and everyone else is refused |
 | `private-address`, `private-domain` | the default group's `rebinding_protection` and `rebinding_allow` |
 
 **Worth knowing:**
