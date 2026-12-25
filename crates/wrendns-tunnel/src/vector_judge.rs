@@ -389,6 +389,7 @@ fn cloud_body(frame: &str, f: &Value) -> Body {
             request_id: h(f, "request_id"),
             result: s(f, "result"),
             pinned_spki_sha256: h(f, "pinned_spki_sha256"),
+            reason: s(f, "reason"),
         }),
         "CloudViewStatus" => Body::CloudViewStatus(CloudViewStatus {
             generation: u(f, "generation"),
