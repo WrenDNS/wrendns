@@ -127,9 +127,6 @@ struct Polled {
     session: Option<UnifiSession>,
     /// REQ: DSC-009 — the raw client answers, kept only when asked for.
     raw: Option<RawClients>,
-    /// REQ: DSC-915 (T36.10e, ADR-1083) — the WAN interfaces the router reports, or why they could
-    /// not be read. Read only while a dynamic DNS entry needs this router.
-    wan: Option<Result<Vec<crate::dynamic_dns::wan::WanLink>, String>>,
 }
 
 impl Polled {
@@ -157,7 +154,7 @@ pub(crate) fn secret(
         .map(|r| r.map(|r| r.value))
 }
 
-fn base64(input: &[u8]) -> String {
+pub(crate) fn base64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in input.chunks(3) {
@@ -661,8 +658,6 @@ pub(crate) struct Keep {
     pub(crate) share: bool,
     /// Also keep the raw `stat/sta` and `rest/user` answers (`unifi_reads.client_fields`).
     pub(crate) raw_clients: bool,
-    /// REQ: DSC-915 — also read the WAN interfaces (a dynamic DNS entry needs them).
-    pub(crate) wan: bool,
 }
 
 /// The active clients (required), then the reservations and the networks (each optional: a
@@ -748,19 +743,6 @@ async fn read_unifi(
             known.extend(unifi_known(v, not_before));
         }
     }
-    // REQ: DSC-915 (T36.10e) — the gateway's WAN interfaces; UniFi gives this read to administrators.
-    let wan = if keep.wan {
-        let req = auth.get(&format!("{api}/stat/device"))?;
-        Some(match call(client, req).await {
-            Ok((s, _, v)) if s.is_success() => crate::dynamic_dns::wan::unifi(&v),
-            Ok((s, _, _)) => Err(format!(
-                "the console refused the gateway read (stat/device): HTTP {s}; the key or user must be an administrator's"
-            )),
-            Err(e) => Err(format!("the gateway read (stat/device) failed: {e}")),
-        })
-    } else {
-        None
-    };
     let mut seen = unifi_merge(active, reserved);
     unifi_fill_names(&mut seen, &known);
     let offline = unifi_offline(&seen, known);
@@ -776,7 +758,6 @@ async fn read_unifi(
             auth: Arc::new(auth.clone()),
         }),
         raw,
-        wan,
         ..Polled::routed(seen)
     })
 }
@@ -848,7 +829,7 @@ async fn poll_unifi(
     let session = unifi_connect(client, c, store).await?;
     let keep_with_backup = Keep {
         share: keep.share || c.config_backup,
-        ..keep
+        raw_clients: keep.raw_clients,
     };
     read_unifi(
         client,
@@ -867,7 +848,6 @@ async fn poll_opnsense(
     client: &wrendns_filter::fetch::Client,
     c: &RouterConfig,
     store: &crate::secrets::SecretStore,
-    keep: Keep,
 ) -> Result<Polled, String> {
     let base = c.url.trim_end_matches('/');
     let key = secret(c.api_key_file.as_ref(), c.api_key_ref.as_ref(), store)?
@@ -889,15 +869,7 @@ async fn poll_opnsense(
             .map_err(|e| e.to_string())?;
         let (status, _, v) = call(client, req).await?;
         if status.is_success() && v.get("rows").is_some() {
-            let wan = if keep.wan {
-                Some(opnsense_wan(client, base, &auth).await)
-            } else {
-                None
-            };
-            return Ok(Polled {
-                wan,
-                ..Polled::routed(opnsense_leases(&v))
-            });
+            return Ok(Polled::routed(opnsense_leases(&v)));
         }
         if status == http::StatusCode::UNAUTHORIZED || status == http::StatusCode::FORBIDDEN {
             return Err(format!(
@@ -907,36 +879,6 @@ async fn poll_opnsense(
         last = format!("{base}{path}: HTTP {status}");
     }
     Err(format!("no DHCP lease API answered ({last})"))
-}
-
-/// REQ: DSC-915 (T36.10e) — OPNsense's WAN interfaces, from its interface overview (the older
-/// releases spell the action in camel case).
-async fn opnsense_wan(
-    client: &wrendns_filter::fetch::Client,
-    base: &str,
-    auth: &str,
-) -> Result<Vec<crate::dynamic_dns::wan::WanLink>, String> {
-    let mut last = String::new();
-    for path in [
-        "/api/interfaces/overview/interfaces_info",
-        "/api/interfaces/overview/interfacesInfo",
-    ] {
-        let req = http::Request::get(format!("{base}{path}"))
-            .header("authorization", auth)
-            .header("accept", "application/json")
-            .body(Vec::new())
-            .map_err(|e| e.to_string())?;
-        match call(client, req).await {
-            Ok((s, _, v)) if s.is_success() && v.get("rows").is_some() => {
-                return crate::dynamic_dns::wan::opnsense(&v);
-            }
-            Ok((s, _, _)) => last = format!("HTTP {s}"),
-            Err(e) => last = e,
-        }
-    }
-    Err(format!(
-        "the interface overview could not be read ({last}); the key's user needs the Status: Interfaces privilege"
-    ))
 }
 
 /// REQ: API-012 (T22.3) — the template Home Assistant renders: every device that has an
@@ -1262,36 +1204,9 @@ pub(crate) struct Board {
     networks_unreadable: std::sync::Mutex<HashMap<String, bool>>,
     /// REQ: DSC-009 (ADR-912) — what the inventory thread reads on top of the polls.
     share: Arc<ArcSwap<Shared>>,
-    /// REQ: DSC-915 (T36.10e) — each router's WAN interfaces, only while dynamic DNS needs them.
-    wan: std::sync::Mutex<HashMap<String, crate::dynamic_dns::wan::WanRead>>,
 }
 
 impl Board {
-    /// REQ: DSC-915 — the router's latest WAN read, when dynamic DNS asked for one.
-    pub(crate) fn wan(&self, router: &str) -> Option<crate::dynamic_dns::wan::WanRead> {
-        self.wan
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(router)
-            .cloned()
-    }
-
-    /// REQ: DSC-915 — stores a router's WAN read; `None` forgets it.
-    pub(crate) fn set_wan(&self, router: &str, read: Option<crate::dynamic_dns::wan::WanRead>) {
-        let mut g = self
-            .wan
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match read {
-            Some(r) => {
-                g.insert(router.to_owned(), r);
-            }
-            None => {
-                g.remove(router);
-            }
-        }
-    }
-
     /// REQ: DSC-009 — the shared sessions and answers, for the inventory thread. Written by the
     /// poll loop only while `[discovery]` runs on this node.
     pub(crate) fn share(&self) -> Arc<ArcSwap<Shared>> {
@@ -1340,10 +1255,6 @@ impl Board {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|n, _| names.iter().any(|k| k == n));
-        self.wan
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|n, _| names.iter().any(|k| k == n));
         self.networks_unreadable
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1380,8 +1291,9 @@ struct Slot {
     ha_token: Option<Arc<zeroize::Zeroizing<String>>>,
     last_unix: Option<u64>,
     error: Option<String>,
-    /// REQ: DSC-915 — a dynamic DNS entry needs this router's WAN address.
-    wan_wanted: bool,
+    /// REQ: DSC-915 (T36.10e) — dynamic DNS needs this router's session (it reads the WAN address on its
+    /// own thread, never here: ADR-912).
+    session_wanted: bool,
 }
 
 /// One finished read, back on the loop.
@@ -1415,9 +1327,7 @@ async fn read_one(
     let client = http_client(r, resolver)?;
     match r.kind {
         RouterKind::Unifi => poll_unifi(&client, r, store, keep).await.map(Read::Routed),
-        RouterKind::Opnsense => poll_opnsense(&client, r, store, keep)
-            .await
-            .map(Read::Routed),
+        RouterKind::Opnsense => poll_opnsense(&client, r, store).await.map(Read::Routed),
         RouterKind::HomeAssistant => poll_home_assistant(&client, r, store)
             .await
             .map(|((d, t), token)| Read::Ha(d, t, token)),
@@ -1491,7 +1401,7 @@ fn reconcile(
                         ha_token: None,
                         last_unix: None,
                         error: None,
-                        wan_wanted: false,
+                        session_wanted: false,
                     },
                 );
             }
@@ -1542,7 +1452,7 @@ fn start_due(
         s.in_flight = true;
         s.last = Some(now);
         let keep = Keep {
-            wan: s.wan_wanted,
+            share: keep.share || s.session_wanted,
             ..keep
         };
         let (r, generation, name) = (s.config.clone(), s.generation, name.clone());
@@ -1639,17 +1549,14 @@ fn parts_of(
 
 /// REQ: DSC-009 (ADR-912) — the sessions and raw answers the inventory thread reads: each UniFi
 /// router that was read here with a shared session, and each Home Assistant that was read. Empty
-/// when `want` is false.
+/// when `want` is false, but for the routers whose session dynamic DNS needs.
 fn shared_of(slots: &HashMap<String, Slot>, order: &[String], want: bool) -> Shared {
     let mut out = Shared::default();
-    if !want {
-        return out;
-    }
     for n in order {
         let Some(s) = slots.get(n) else {
             continue;
         };
-        if s.skipped.is_some() {
+        if s.skipped.is_some() || !(want || s.session_wanted) {
             continue;
         }
         let at = s.last_unix.unwrap_or(0);
@@ -1660,7 +1567,7 @@ fn shared_of(slots: &HashMap<String, Slot>, order: &[String], want: bool) -> Sha
                         name: n.clone(),
                         config: s.config.clone(),
                         session: session.clone(),
-                        raw: s.part.raw.clone(),
+                        raw: s.part.raw.clone().filter(|_| want),
                         at,
                     });
                 }
@@ -1705,21 +1612,6 @@ fn publish(slots: &HashMap<String, Slot>, board: &Board) {
             Some((d, _)) if s.config.kind == RouterKind::HomeAssistant => (d.len(), 0),
             _ => (s.part.seen.len(), s.part.networks.len()),
         };
-        // REQ: DSC-915 — a failing router's last answer is not a current address: nothing new is
-        // published from it.
-        let wan = s
-            .part
-            .wan
-            .as_ref()
-            .filter(|_| s.wan_wanted && s.skipped.is_none())
-            .map(|w| crate::dynamic_dns::wan::WanRead {
-                at: s.last_unix.unwrap_or(0),
-                links: match &s.error {
-                    Some(_) => Err("the router's last read failed, see Routers".to_owned()),
-                    None => w.clone(),
-                },
-            });
-        board.set_wan(name, wan);
         board.set_networks_unreadable(name, s.skipped.is_none() && s.part.networks_unreadable);
         board.put(
             name,
@@ -1779,18 +1671,7 @@ pub(crate) async fn run(
         let keep = Keep {
             share,
             raw_clients: share && cfg.discovery.unifi_reads.client_fields,
-            wan: false,
         };
-        // REQ: DSC-915 (T36.10e) — the routers whose WAN address dynamic DNS needs here (none unless
-        // an entry is on and this node writes it); a router newly needed is read soon.
-        let wan = crate::dynamic_dns::routers_needed(&src, &cfg);
-        for (name, s) in &mut slots {
-            let wanted = wan.contains(name);
-            if wanted && !s.wan_wanted {
-                s.due = s.due.min(debounced(s.last, now));
-            }
-            s.wan_wanted = wanted;
-        }
         // A change of what to keep reads every router again (debounced), so the inventory has its
         // session and answers without waiting out a long `interval_secs`.
         if (keep.share, keep.raw_clients) != last_keep {
@@ -1798,6 +1679,15 @@ pub(crate) async fn run(
             for s in slots.values_mut() {
                 s.due = s.due.min(debounced(s.last, now));
             }
+        }
+        // REQ: DSC-915 (T36.10e) — a router newly needed by dynamic DNS is read soon, for its session.
+        let wan = crate::dynamic_dns::routers_needed(&src, &cfg);
+        for (name, s) in &mut slots {
+            let wanted = wan.contains(name);
+            if wanted && !s.session_wanted {
+                s.due = s.due.min(debounced(s.last, now));
+            }
+            s.session_wanted = wanted;
         }
         start_due(
             &mut slots, now, ephemeral, primary, &resolver, &store, &done_tx, keep,

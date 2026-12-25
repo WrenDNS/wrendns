@@ -151,7 +151,7 @@ async fn update(
             new: Vec::new(),
             reason: Some(reason),
         };
-        let ip = match wanted_now(src, &cfg, &d, rtype, None) {
+        let ip = match wanted_now(w, &cfg, &d, rtype, None) {
             Wanted::Address(ip) => ip,
             Wanted::Refused { why, .. } | Wanted::None(why) => {
                 out.records.push(refused(why));

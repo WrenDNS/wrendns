@@ -85,18 +85,17 @@ fn link(id: &str, v4: Option<&str>, v6: &[&str]) -> WanLink {
 }
 
 fn read(links: Vec<WanLink>) -> WanRead {
-    WanRead {
-        at: 1,
-        links: Ok(links),
-    }
+    Ok(links)
 }
 
 impl Rig {
+    /// What the router's latest WAN read said.
+    fn router(&self, r: WanRead) {
+        super::lock(&self.w.reads).insert("gw".to_owned(), (r, self.t0));
+    }
+
     fn wan(&self, v4: &str) {
-        self.h
-            .src
-            .routers
-            .set_wan("gw", Some(read(vec![link("wan1", Some(v4), &[])])));
+        self.router(read(vec![link("wan1", Some(v4), &[])]));
     }
 
     async fn at(&self, secs: u64) {
@@ -279,13 +278,7 @@ async fn dsc_915_no_router_read_publishes_nothing() {
     // A failure in the middle of the debounce starts it again: an old answer is not a current one.
     r.wan(ONE);
     r.at(5000).await;
-    r.h.src.routers.set_wan(
-        "gw",
-        Some(WanRead {
-            at: 2,
-            links: Err("the router's last read failed".into()),
-        }),
-    );
+    r.router(Err("the router's last read failed".into()));
     r.at(5110).await;
     r.wan(ONE);
     r.at(5120).await;
@@ -633,7 +626,13 @@ async fn dsc_915_writes_are_admin_only_and_never_an_agents() {
     }
     // The route itself drops the address for everyone but an admin (the process's worker, looked at
     // once so that it has one).
-    r.wan("100.64.1.2");
+    super::lock(&super::worker().reads).insert(
+        "gw".to_owned(),
+        (
+            read(vec![link("wan1", Some("100.64.1.2"), &[])]),
+            Instant::now(),
+        ),
+    );
     super::worker().tick(&h.src, Instant::now()).await;
     let (_, _, admin) = h.call("GET", "/api/v1/dynamic-dns", None).await;
     let (_, _, seen) = json_of(
@@ -819,4 +818,144 @@ fn dsc_915_an_ambiguous_read_is_not_guessed() {
     let keep = "2606:4700:4700::1111".parse().unwrap();
     assert_eq!(wanted(&v6, None, true, Some(keep)), Wanted::Address(keep));
     assert!(matches!(wanted(&v6, None, false, None), Wanted::None(_)));
+}
+
+/// Records the thread each host name is looked up on.
+#[derive(Debug, Default)]
+struct Threads(std::sync::Mutex<Vec<String>>);
+impl wrendns_filter::fetch::Resolve for Threads {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<std::net::IpAddr>, String>> + Send + 'a>,
+    > {
+        let name = std::thread::current().name().unwrap_or("").to_owned();
+        self.0.lock().unwrap().push(name);
+        let ip = host
+            .parse()
+            .map_err(|_| format!("{host} is not an address"));
+        Box::pin(async move { Ok(vec![ip?]) })
+    }
+}
+
+/// REQ: DSC-915, CLU-004 (ADR-1083 points 1 and 2, ADR-912) - the WAN interfaces are read from the
+/// router, with the poll's session, on the `wrendns-ddns` thread and never on the runtime that
+/// answers queries; only a router an entry needs is asked; a refused read is no address; and the
+/// thread ends with the last entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn dsc_915_the_wan_read_runs_on_its_own_thread_and_only_when_needed() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static W: std::sync::LazyLock<Worker> = std::sync::LazyLock::new(Worker::default);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let refuse = Arc::new(AtomicBool::new(false));
+    let (log, no) = (Arc::clone(&seen), Arc::clone(&refuse));
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let (log, no) = (Arc::clone(&log), Arc::clone(&no));
+        async move {
+            log.lock().unwrap().push(uri.path().to_owned());
+            if no.load(Ordering::SeqCst) {
+                return (StatusCode::FORBIDDEN, axum::Json(json!({})));
+            }
+            let v = if uri.path().ends_with("stat/device") {
+                json!({"data": [{"type": "udm", "wan1": {"ip": ONE, "up": true}}]})
+            } else {
+                json!({"rows": [{"identifier": "wan", "addr4": "9.9.9.9/24", "status": "up"}]})
+            };
+            (StatusCode::OK, axum::Json(v))
+        }
+    });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
+    std::fs::write(&key, "k").unwrap();
+    let key = key.to_str().unwrap();
+    let text = toml("fake-ddns-thread", "router = \"gw\"")
+        .replace("https://192.0.2.1", &url)
+        .replace("/nonexistent/key", key);
+    let h = harness(&format!(
+        "{text}\n[[router]]\nname = \"spare\"\ntype = \"opnsense\"\nurl = \"{url}\"\napi_key_file = \"{key}\"\napi_secret_file = \"{key}\"\n"
+    ));
+    let cfg = h.src.config.load_full();
+    let threads = Arc::new(Threads::default());
+    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> = Arc::clone(&threads) as _;
+    // UniFi without the poll's session: no request, no address.
+    let e = wan::read(&cfg.router[0], None, &h.src.secrets, &resolver)
+        .await
+        .unwrap_err();
+    assert!(e.contains("not been read yet"), "{e}");
+    assert_eq!(seen.lock().unwrap().len(), 0);
+    let session = crate::routers::UnifiSession {
+        root: format!("{url}/proxy/network"),
+        site: "default".into(),
+        auth: Arc::new(crate::routers::UnifiAuth::Key(zeroize::Zeroizing::new(
+            "k".into(),
+        ))),
+    };
+    h.src
+        .routers
+        .share()
+        .store(Arc::new(crate::routers::Shared {
+            unifi: vec![crate::routers::SharedUnifi {
+                name: "gw".into(),
+                config: cfg.router[0].clone(),
+                session: session.clone(),
+                raw: None,
+                at: 1,
+            }],
+            ha: Vec::new(),
+        }));
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    let handle = super::start(
+        &W,
+        Arc::clone(&h.src),
+        Arc::clone(&resolver),
+        rx,
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    let wait = |what: &'static str, done: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait("the read arrives", &|| {
+        super::lock(&W.reads)
+            .get("gw")
+            .is_some_and(|(r, _)| r.is_ok())
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["/proxy/network/api/s/default/stat/device"],
+        "one read in the router's interval, and not of the router no entry needs"
+    );
+    let ran = threads.0.lock().unwrap().clone();
+    assert!(
+        !ran.is_empty() && ran.iter().all(|t| t == "wrendns-ddns"),
+        "{ran:?}"
+    );
+    // The last entry goes: so does the thread, and what it knew.
+    let mut none = (*cfg).clone();
+    none.dynamic_dns.clear();
+    h.src.config.store(Arc::new(none));
+    wait("the thread ends", &|| handle.is_finished());
+    assert_eq!(super::lock(&W.reads).len(), 0);
+    // OPNsense, and a console that refuses the read.
+    let got = wan::read(&cfg.router[1], None, &h.src.secrets, &resolver)
+        .await
+        .unwrap();
+    assert_eq!(got[0].v4, Some(TWO.parse().unwrap()));
+    refuse.store(true, Ordering::SeqCst);
+    for r in &cfg.router {
+        let e = wan::read(r, Some(&session), &h.src.secrets, &resolver)
+            .await
+            .unwrap_err();
+        assert!(e.contains("403"), "{e}");
+    }
 }

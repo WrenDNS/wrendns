@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DSC-915 (T36.10e; ADR-1083 points 1 to 3) - the WAN address, as the router itself reports
-//! it. Nothing here asks an outside service. The parsers take untrusted JSON and never panic.
+//! it. Nothing here asks an outside service. The parsers take untrusted JSON and never panic. The
+//! read and its parse run on the `wrendns-ddns` thread, never on the main runtime (ADR-912).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use std::sync::Arc;
+
 use serde_json::Value;
+use wrendns_config::{RouterConfig, RouterKind};
+
+use crate::routers::{UnifiSession, base64, call_capped, http_client, secret};
+
+/// Most bytes one answer may have (as ADR-912 caps the inventory's extra reads).
+const MAX_ANSWER: u64 = 4 << 20;
 
 /// Most WAN interfaces kept from one answer.
 const MAX_LINKS: usize = 16;
@@ -24,13 +33,52 @@ pub(crate) struct WanLink {
     pub(crate) v6: Vec<Ipv6Addr>,
 }
 
-/// A router's latest WAN read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WanRead {
-    /// When it was read (Unix seconds).
-    pub(crate) at: u64,
-    /// The interfaces, or why they could not be read.
-    pub(crate) links: Result<Vec<WanLink>, String>,
+/// A router's latest WAN read: the interfaces, or why they could not be read.
+pub(crate) type WanRead = Result<Vec<WanLink>, String>;
+
+/// Reads the router's WAN interfaces. `session` is the router poll's, for UniFi.
+pub(crate) async fn read(
+    r: &RouterConfig,
+    session: Option<&UnifiSession>,
+    store: &crate::secrets::SecretStore,
+    resolver: &Arc<dyn wrendns_filter::fetch::Resolve>,
+) -> Result<Vec<WanLink>, String> {
+    let client = http_client(r, resolver)?;
+    if r.kind == RouterKind::Unifi {
+        let s = session.ok_or("the router has not been read yet, see Routers")?;
+        let req = s
+            .auth
+            .get(&format!("{}/api/s/{}/stat/device", s.root, s.site))?;
+        return match call_capped(&client, req, MAX_ANSWER).await? {
+            (st, _, v) if st.is_success() => unifi(&v),
+            (st, _, _) => Err(format!(
+                "the console refused the gateway read: HTTP {st}; its key or user must be an administrator's"
+            )),
+        };
+    }
+    let key = secret(r.api_key_file.as_ref(), r.api_key_ref.as_ref(), store)?
+        .ok_or("the router has no API key")?;
+    let sec = secret(r.api_secret_file.as_ref(), r.api_secret_ref.as_ref(), store)?
+        .ok_or("the router has no API secret")?;
+    let pair = zeroize::Zeroizing::new(format!("{}:{}", key.expose(), sec.expose()));
+    let auth = zeroize::Zeroizing::new(format!("Basic {}", base64(pair.as_bytes())));
+    let base = r.url.trim_end_matches('/');
+    let mut last = String::new();
+    // The older releases spell the action in camel case.
+    for action in ["interfaces_info", "interfacesInfo"] {
+        let req = http::Request::get(format!("{base}/api/interfaces/overview/{action}"))
+            .header("authorization", auth.as_str())
+            .header("accept", "application/json")
+            .body(Vec::new())
+            .map_err(|e| e.to_string())?;
+        match call_capped(&client, req, MAX_ANSWER).await? {
+            (st, _, v) if st.is_success() && v.get("rows").is_some() => return opnsense(&v),
+            (st, _, _) => last = format!("HTTP {st}"),
+        }
+    }
+    Err(format!(
+        "the interface overview could not be read ({last}); the key's user needs the Status: Interfaces privilege"
+    ))
 }
 
 /// The address to publish for one family, or why there is none.
@@ -202,7 +250,7 @@ fn choose<'a>(links: &'a [WanLink], pin: Option<&str>) -> Result<&'a WanLink, St
 /// The address to publish from a read. `keep` is the address published now: an interface with
 /// several IPv6 addresses keeps it while the router still reports it, so the record does not flap.
 pub(crate) fn wanted(read: &WanRead, pin: Option<&str>, v6: bool, keep: Option<IpAddr>) -> Wanted {
-    let link = match read.links.as_ref().map(|l| choose(l, pin)) {
+    let link = match read.as_ref().map(|l| choose(l, pin)) {
         Err(why) => return Wanted::None(why.clone()),
         Ok(Err(why)) => return Wanted::None(why),
         Ok(Ok(l)) => l,

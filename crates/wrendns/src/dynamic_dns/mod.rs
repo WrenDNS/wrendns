@@ -2,7 +2,7 @@
 //! REQ: DSC-915, CLU-004 (T36.10e; ADR-1083, ADR-1230) - dynamic DNS: a location's public name follows the
 //! WAN address its router reports.
 //!
-//! - **Source.** The address comes from the router poll ([`wan`]). No outside service is asked.
+//! - **Source.** The address comes from the router ([`wan`]). No outside service is asked.
 //! - **Refusals.** An address that is not public is never written (`wrendns_config::publishable`);
 //!   it is checked when the address is chosen and again under the write lock.
 //! - **One writer.** [`writer`]: the node `[discovery]` designates, when it is also the primary (which
@@ -12,7 +12,9 @@
 //! - **Writes** go through the DNS-provider engine only (ownership, dry run, limits, audit). Nothing
 //!   is ever deleted by the background task: only an admin's withdraw deletes ([`ops`]).
 //!
-//! It runs on its own task off the query path, and a failure is a health reason only.
+//! It runs on a background thread of its own, `wrendns-ddns`, off the runtime that answers queries
+//! (ADR-912's rule for router reads). The thread exists only while an entry does. A failure is a
+//! health reason only.
 
 pub(crate) mod ops;
 pub(crate) mod settings;
@@ -30,9 +32,11 @@ use wrendns_config::{Config, DynamicDnsConfig, RouterKind};
 use crate::dns_provider::engine::{EngineError, Outcome, Who, engine};
 use crate::dns_provider::{RecordSet, RecordType};
 use crate::http::Sources;
-use wan::Wanted;
+use wan::{WanRead, Wanted};
 
-/// How often the task looks (memory only, unless a record is due).
+/// How soon a router whose WAN read failed is asked again.
+const READ_RETRY: Duration = Duration::from_secs(30);
+/// How often the thread looks (memory only, unless a read or a record is due).
 const TICK: Duration = Duration::from_secs(10);
 /// How long a record that is not this node's to change is left before it is looked at again.
 const NOT_OWNED_RETRY: Duration = Duration::from_mins(10);
@@ -229,6 +233,8 @@ type Key = (String, RecordType);
 pub(crate) struct Worker {
     tracks: Mutex<HashMap<Key, Track>>,
     writing: tokio::sync::Mutex<()>,
+    /// Each needed router's latest WAN read, and when it was made.
+    reads: Mutex<HashMap<String, (WanRead, Instant)>>,
 }
 
 /// The process's worker.
@@ -326,7 +332,7 @@ pub(crate) fn routers_needed(src: &Sources, cfg: &Config) -> HashSet<String> {
 
 /// The address `d` should have now, from the router's latest read.
 fn wanted_now(
-    src: &Sources,
+    w: &Worker,
     cfg: &Config,
     d: &DynamicDnsConfig,
     rtype: RecordType,
@@ -336,7 +342,10 @@ fn wanted_now(
         Ok(r) => r,
         Err(why) => return Wanted::None(why),
     };
-    match src.routers.wan(router.name.as_str()) {
+    let read = lock(&w.reads)
+        .get(router.name.as_str())
+        .map(|(r, _)| r.clone());
+    match read {
         Some(read) => wan::wanted(&read, d.wan.as_deref(), rtype == RecordType::Aaaa, keep),
         None => Wanted::None("the router has not been read yet".to_owned()),
     }
@@ -348,9 +357,56 @@ fn settings_of(cfg: &Config, d: &DynamicDnsConfig) -> String {
     serde_json::to_string(&(d, p)).unwrap_or_default()
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Worker {
     fn tracks(&self) -> MutexGuard<'_, HashMap<Key, Track>> {
-        self.tracks.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.tracks)
+    }
+
+    /// Reads the WAN address of each router an entry needs, at the router's own interval, and forgets
+    /// the routers none needs. A failed read takes the address away and is tried again sooner.
+    async fn read_routers(
+        &self,
+        src: &Arc<Sources>,
+        resolver: &Arc<dyn wrendns_filter::fetch::Resolve>,
+        now: Instant,
+    ) {
+        let cfg = src.config.load_full();
+        let needed = routers_needed(src, &cfg);
+        lock(&self.reads).retain(|n, _| needed.contains(n));
+        for r in cfg
+            .router
+            .iter()
+            .filter(|r| needed.contains(r.name.as_str()))
+        {
+            let every = Duration::from_secs(r.interval_secs.max(30).into());
+            let due = lock(&self.reads)
+                .get(r.name.as_str())
+                .is_none_or(|(l, at)| {
+                    let wait = if l.is_ok() {
+                        every
+                    } else {
+                        every.min(READ_RETRY)
+                    };
+                    now.saturating_duration_since(*at) >= wait
+                });
+            if !due {
+                continue;
+            }
+            let session = src
+                .routers
+                .share()
+                .load()
+                .unifi
+                .iter()
+                .find(|u| u.name == r.name.as_str() && u.config == *r)
+                .map(|u| u.session.clone());
+            let read = wan::read(r, session.as_ref(), &src.secrets, resolver).await;
+            lock(&self.reads).insert(r.name.to_string(), (read, now));
+        }
     }
 
     /// One look at every entry: takes the routers' reads in, and writes what is due.
@@ -403,7 +459,7 @@ impl Worker {
                 ..Track::new(settings)
             };
         }
-        let wanted = wanted_now(src, cfg, d, rtype, t.settled.map(|(ip, _)| ip));
+        let wanted = wanted_now(self, cfg, d, rtype, t.settled.map(|(ip, _)| ip));
         t.observe(d, wanted, now)
     }
 
@@ -424,7 +480,7 @@ impl Worker {
             ));
         }
         writer(src, &cfg).map_err(EngineError::Refused)?;
-        if wanted_now(src, &cfg, d, rtype, Some(ip)) != Wanted::Address(ip) {
+        if wanted_now(self, &cfg, d, rtype, Some(ip)) != Wanted::Address(ip) {
             return Err(EngineError::Refused(
                 "the router's address changed before the write".to_owned(),
             ));
@@ -513,15 +569,61 @@ async fn send(
     Ok(o)
 }
 
-/// Runs the worker until `stop`.
+/// The worker's thread: a current-thread runtime of its own, at background priority. It ends when no
+/// entry is left or `stop` says so.
+fn start(
+    w: &'static Worker,
+    src: Arc<Sources>,
+    resolver: Arc<dyn wrendns_filter::fetch::Resolve>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    tick: Duration,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .enable_io()
+        .build()?;
+    std::thread::Builder::new()
+        .name("wrendns-ddns".into())
+        .spawn(move || {
+            wrendns_net::background_thread();
+            rt.block_on(async {
+                while !src.config.load().dynamic_dns.is_empty() {
+                    let now = Instant::now();
+                    w.read_routers(&src, &resolver, now).await;
+                    w.tick(&src, now).await;
+                    tokio::select! {
+                        () = tokio::time::sleep(tick) => {}
+                        _ = stop.wait_for(|s| *s) => break,
+                    }
+                }
+            });
+            w.tracks().clear();
+            lock(&w.reads).clear();
+        })
+}
+
+/// Starts the worker's thread whenever an entry exists and it is not running, until `stop`.
 pub(crate) fn spawn(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bool>) {
     tokio::spawn(async move {
+        let mut running: Option<std::thread::JoinHandle<()>> = None;
         loop {
+            if running
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
+                && !src.config.load().dynamic_dns.is_empty()
+            {
+                let resolver = crate::node_resolver::shared();
+                match start(worker(), Arc::clone(&src), resolver, stop.clone(), TICK) {
+                    Ok(h) => running = Some(h),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "dynamic DNS could not start; DNS is unaffected");
+                    }
+                }
+            }
             tokio::select! {
                 () = tokio::time::sleep(TICK) => {}
                 _ = stop.wait_for(|s| *s) => return,
             }
-            worker().tick(&src, Instant::now()).await;
         }
     });
 }
