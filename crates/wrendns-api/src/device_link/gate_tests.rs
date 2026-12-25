@@ -475,6 +475,15 @@ async fn api_907_round_vectors() {
             "counts": counts,
         })
     };
+    let trust = |name: &str, pins: &[&str], failed: &str| {
+        json!({
+            "name": name,
+            "apiPins": pins,
+            "failure": failed,
+            "counts": false,
+            "countsAsPinFailure": true,
+        })
+    };
     let own_401 = send(&r.app, https("GET", "/api/v1/self", None)).await.1;
     assert_eq!(own_401, serde_json::to_string(&unknown()).unwrap());
     let answers = json!([
@@ -515,6 +524,14 @@ async fn api_907_round_vectors() {
             round("limited", &["rate-limited"], false),
             round("another credential", &["forbidden"], false),
         ],
+        // REQ: API-908 (AC 19) - api_908_unpinned_chain_failure_vector.
+        "trust": {
+            "description": "What an address that fails the check of its key means. A failure is no answer: it never counts toward a lost link. One that lasts lets the client offer a replacement link, whether it was the pin or the certificate chain that failed.",
+            "cases": [
+                trust("a pinned key that was changed", &["sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "pin"),
+                trust("no pins, and the member's key changed while the client was away", &[], "chain"),
+            ],
+        },
     });
     // The rounds follow from the answers by the rule in the description.
     for r in doc["rounds"].as_array().unwrap() {
@@ -537,5 +554,24 @@ async fn api_907_round_vectors() {
         kept.replace("\r\n", "\n"),
         text,
         "spec/vectors/device-link/round.json is out of date: run UPDATE_VECTORS=1 cargo test -p wrendns-api api_907_round_vectors"
+    );
+}
+
+// REQ: API-908 (T42.5 AC 19) - the vectors hold a link without pins whose member's key changed while the client was away:
+// a failure of the chain, which counts as a pin failure for the replacement of the link, and as no 401.
+#[test]
+fn api_908_unpinned_chain_failure_vector() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../spec/vectors/device-link/round.json"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let cases = v["trust"]["cases"].as_array().unwrap();
+    let c = cases.iter().find(|c| c["failure"] == "chain").unwrap();
+    assert_eq!(c["apiPins"], serde_json::json!([]));
+    assert_eq!(
+        (&c["counts"], &c["countsAsPinFailure"]),
+        (&false.into(), &true.into())
     );
 }
