@@ -2227,11 +2227,12 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
                 format!("duplicate listener {:?} on {}", l.proto, l.addr),
             );
         }
+        // REQ: CLD-927 (ADR-1180 point 7) — without files the listener uses the certificate of the
+        // node's DNS site, and waits for it. Most who leave them out forgot them, so say it.
         if l.proto.needs_tls() && l.tls.is_none() {
-            r.err(
-                format!("{p}.tls"),
-                "required for dot, doh, doh3, and doq listeners",
-            );
+            r.warn(format!(
+                "{p}.tls is not set: the listener uses the certificate that this node gets from WrenDNS Cloud for its DNS site, and refuses every connection until there is one; set tls to use a certificate of your own"
+            ));
         }
         if !l.proto.needs_tls() && l.tls.is_some() {
             r.err(
