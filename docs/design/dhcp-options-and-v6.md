@@ -223,7 +223,7 @@ end does use the configured T1. This is a fault of T51.3, handled apart from thi
 | 1 | Boot options: entries per client type only, or also a TFTP server or proxyDHCP | entries only |
 | 2 | Vendor options: the fixed typed list of section 4, or raw bytes too | typed only |
 | 3 | A change of boot or vendor options: as a pool today, or with a typed phrase | as a pool, with a warning in the preview |
-| 4 | DHCPv6: stateless only, or stateful too, by (a) or (b) | stateless; stateful later, by (b) |
+| 4 | DHCPv6: stateless only, or stateful too, by (a) or (b) | stateless only; stateful is deferred and its method is decided then ((b) is this design's recommendation) |
 | 5 | Prefix delegation | no |
 | 6 | Who answers stateless DHCPv6: the active node, or every serving node | the active node |
 | 7 | Its own guarded switch-on, and one Information-request for "Check now" | yes to both |
