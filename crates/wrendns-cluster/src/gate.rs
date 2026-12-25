@@ -172,11 +172,14 @@ pub enum Feature {
     /// refuses unknown fields, so an older member refuses the whole shared configuration. The first
     /// address waits until every member announces this.
     CloudHomeAddresses,
+    /// REQ: DNS-908, CLU-010 (T40.7, ADR-1202) — the `[edns]` section and its settings kind, and
+    /// `cookies` in a `recursive://` upstream's options: older members refuse both.
+    EdnsOptions,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 41] = [
+    pub const ALL: [Feature; 42] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -218,6 +221,7 @@ impl Feature {
         Self::DynamicDns,
         Self::LocalRoot,
         Self::CloudHomeAddresses,
+        Self::EdnsOptions,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -264,6 +268,7 @@ impl Feature {
             Self::DynamicDns => "dynamic_dns",
             Self::LocalRoot => "local_root",
             Self::CloudHomeAddresses => "cloud_home_addresses",
+            Self::EdnsOptions => "edns_options",
         }
     }
 
@@ -321,6 +326,7 @@ impl Feature {
             Self::DynamicDns => "dynamic DNS",
             Self::LocalRoot => "the local copy of the root zone",
             Self::CloudHomeAddresses => "the home address of the DNS site",
+            Self::EdnsOptions => "DNS cookies, padding and keepalive",
         }
     }
 }
@@ -335,7 +341,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 41] = [
+const ANNOUNCED: [Feature; 42] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -377,6 +383,7 @@ const ANNOUNCED: [Feature; 41] = [
     Feature::DynamicDns,
     Feature::LocalRoot,
     Feature::CloudHomeAddresses,
+    Feature::EdnsOptions,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -545,6 +552,7 @@ mod tests {
                 "dynamic_dns".to_owned(),
                 "local_root".to_owned(),
                 "cloud_home_addresses".to_owned(),
+                "edns_options".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

@@ -35,7 +35,7 @@ fn framed(msg: &[u8]) -> Option<Vec<u8>> {
 
 /// How long a TCP or DoT client has to send a query or take an answer (`spec/03` §1), and the
 /// deadline the DoH listener's requests share (ADR-1144).
-pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// TCP listener settings.
 #[derive(Clone, Debug)]
