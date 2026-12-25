@@ -742,12 +742,18 @@ pub(crate) async fn delete_secret(
     .await
 }
 
+/// REQ: DNS-908 (T40.7, ADR-1204) - the stored secret the cluster keeps its DNS cookie secret in.
+/// The primary alone writes it, and no list shows it.
+pub const DNS_COOKIE_SECRET: &str = "dns.cookie_secret";
+
 /// REQ: CLD-920, DSC-908 (ADR-1097 point 1, amended 2026-11-26) - the five names the certificate
 /// issuer keeps for itself: `acme.account`, `cert.cluster.key`, `cert.cluster.chain`, and
 /// `cert.<slug>.key` / `cert.<slug>.chain`. The public API neither writes nor deletes them, so no
-/// admin or token can plant a key a listener would load.
+/// admin or token can plant a key a listener would load. [`DNS_COOKIE_SECRET`] is kept the same
+/// way.
 pub fn is_reserved_name(name: &str) -> bool {
     name == "acme.account"
+        || name == DNS_COOKIE_SECRET
         || name.strip_prefix("cert.").is_some_and(|r| {
             r.rsplit_once('.')
                 .is_some_and(|(slug, end)| !slug.is_empty() && matches!(end, "key" | "chain"))
@@ -757,6 +763,15 @@ pub fn is_reserved_name(name: &str) -> bool {
 /// What the public API refuses before any gate or store: a reserved name (either write). The
 /// `pem` kind itself is allowed for an admin (the gate and the PEM check are in the backend).
 pub fn public_refusal(name: &str) -> Option<Problem> {
+    if name == DNS_COOKIE_SECRET {
+        return Some(
+            Problem::new(
+                Code::Conflict,
+                format!("`{name}` is a name the cluster keeps for its DNS cookies"),
+            )
+            .hint("The primary makes this secret and replaces it every day."),
+        );
+    }
     if is_reserved_name(name) {
         return Some(
             Problem::new(

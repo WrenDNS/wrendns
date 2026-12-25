@@ -29,8 +29,9 @@ pub enum Cookie {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Secrets {
     current: [u8; 16],
-    /// Still accepted for one period after a rotation (RFC 9018 §5).
-    previous: Option<[u8; 16]>,
+    /// Still accepted for one period after a rotation (RFC 9018 §5): the secret before, and the
+    /// one this node used itself when a shared one took its place.
+    previous: [Option<[u8; 16]>; 2],
 }
 
 impl std::fmt::Debug for Secrets {
@@ -42,13 +43,32 @@ impl std::fmt::Debug for Secrets {
 impl Secrets {
     #[must_use]
     pub const fn new(current: [u8; 16], previous: Option<[u8; 16]>) -> Self {
-        Self { current, previous }
+        Self {
+            current,
+            previous: [previous, None],
+        }
     }
 
     /// `current` in place of the secret in use, which is accepted until the next rotation.
     #[must_use]
     pub const fn rotated(&self, current: [u8; 16]) -> Self {
         Self::new(current, Some(self.current))
+    }
+
+    /// The secrets a cluster shares, in place of these: the one in use here until now is accepted
+    /// too, until the next change. The same secrets again change nothing.
+    #[must_use]
+    pub fn shared(&self, current: [u8; 16], previous: [u8; 16]) -> Self {
+        if self.current == current && self.previous[0] == Some(previous) {
+            return *self;
+        }
+        Self {
+            current,
+            previous: [
+                Some(previous),
+                Some(self.current).filter(|c| *c != current && *c != previous),
+            ],
+        }
     }
 
     /// Judges the option `value` of a query from `ip` at `now` (Unix seconds, low 32 bits).
@@ -70,7 +90,7 @@ impl Secrets {
             return Cookie::Invalid;
         }
         let good = |key: &[u8; 16]| same(digest(key, head, ip), *hash);
-        if good(&self.current) || self.previous.as_ref().is_some_and(good) {
+        if good(&self.current) || self.previous.iter().flatten().any(good) {
             Cookie::Valid
         } else {
             Cookie::Invalid
