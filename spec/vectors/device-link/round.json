@@ -1,0 +1,177 @@
+{
+  "answers": [
+    {
+      "body": {
+        "code": "unauthorized",
+        "detail": "this link token or code is not accepted",
+        "status": 401,
+        "title": "Authentication required",
+        "type": "https://wrendns.com/problems/unauthorized"
+      },
+      "contentType": "application/problem+json",
+      "counts": true,
+      "name": "counting-401",
+      "retryAfter": null,
+      "status": 401,
+      "trustedConnection": true
+    },
+    {
+      "body": {
+        "code": "unavailable",
+        "detail": "this node has not heard from the cluster's primary",
+        "reason": "identities_stale",
+        "status": 503,
+        "title": "Temporarily unavailable",
+        "type": "https://wrendns.com/problems/unavailable"
+      },
+      "contentType": "application/problem+json",
+      "counts": false,
+      "name": "identities-stale",
+      "retryAfter": null,
+      "status": 503,
+      "trustedConnection": true
+    },
+    {
+      "body": {
+        "code": "not_found",
+        "detail": "no API route `/api/v1/self`",
+        "hint": "See /api/v1/openapi.json for every route.",
+        "status": 404,
+        "title": "Not found",
+        "type": "https://wrendns.com/problems/not_found"
+      },
+      "contentType": "application/problem+json",
+      "counts": false,
+      "name": "older-member",
+      "retryAfter": null,
+      "status": 404,
+      "trustedConnection": true
+    },
+    {
+      "body": {
+        "code": "forbidden",
+        "detail": "only a linked computer reads its own state here",
+        "hint": "Sign in and open the device's page instead.",
+        "status": 403,
+        "title": "Not allowed",
+        "type": "https://wrendns.com/problems/forbidden"
+      },
+      "contentType": "application/problem+json",
+      "counts": false,
+      "name": "forbidden",
+      "retryAfter": null,
+      "status": 403,
+      "trustedConnection": true
+    },
+    {
+      "body": {
+        "code": "rate_limited",
+        "detail": "too many calls with this link token",
+        "status": 429,
+        "title": "Too many attempts",
+        "type": "https://wrendns.com/problems/rate_limited"
+      },
+      "contentType": "application/problem+json",
+      "counts": false,
+      "name": "rate-limited",
+      "retryAfter": 30,
+      "status": 429,
+      "trustedConnection": true
+    },
+    {
+      "body": null,
+      "contentType": "text/html",
+      "counts": false,
+      "name": "captive-portal-401",
+      "retryAfter": null,
+      "status": 401,
+      "trustedConnection": true
+    },
+    {
+      "body": {
+        "code": "unauthorized",
+        "detail": "this link token or code is not accepted",
+        "status": 401,
+        "title": "Authentication required",
+        "type": "https://wrendns.com/problems/unauthorized"
+      },
+      "contentType": "application/problem+json",
+      "counts": false,
+      "name": "401-over-an-untrusted-connection",
+      "retryAfter": null,
+      "status": 401,
+      "trustedConnection": false
+    }
+  ],
+  "contract": {
+    "link": 1
+  },
+  "description": "One round of a linked client's 401 schedule: which answers count toward a lost link. An answer counts when it is a 401 with exactly this problem body, over a connection that passed the pin or chain check. A round counts when it has at least one answer over a trusted connection and every one of them counts.",
+  "rounds": [
+    {
+      "answers": [
+        "counting-401",
+        "counting-401"
+      ],
+      "counts": true,
+      "name": "every address says 401"
+    },
+    {
+      "answers": [
+        "counting-401",
+        "identities-stale"
+      ],
+      "counts": false,
+      "name": "one member is stale"
+    },
+    {
+      "answers": [
+        "counting-401",
+        "older-member"
+      ],
+      "counts": false,
+      "name": "one member is older"
+    },
+    {
+      "answers": [
+        "counting-401",
+        "401-over-an-untrusted-connection"
+      ],
+      "counts": true,
+      "name": "one address is not trusted"
+    },
+    {
+      "answers": [
+        "401-over-an-untrusted-connection"
+      ],
+      "counts": false,
+      "name": "no trusted answer"
+    },
+    {
+      "answers": [],
+      "counts": false,
+      "name": "no answer"
+    },
+    {
+      "answers": [
+        "captive-portal-401"
+      ],
+      "counts": false,
+      "name": "a 401 without the body"
+    },
+    {
+      "answers": [
+        "rate-limited"
+      ],
+      "counts": false,
+      "name": "limited"
+    },
+    {
+      "answers": [
+        "forbidden"
+      ],
+      "counts": false,
+      "name": "another credential"
+    }
+  ]
+}

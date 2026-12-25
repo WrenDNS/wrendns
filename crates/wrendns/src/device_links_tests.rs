@@ -77,6 +77,7 @@ impl Node {
             install_conflict: false,
             ended: None,
             changed: Stamp::default(),
+            line: 0,
         };
         self.auth
             .links()
@@ -564,12 +565,16 @@ async fn clu_901_a_restored_primary_learns_of_the_revoke() {
     drop(st);
     let addr = url.strip_prefix("https://").unwrap().to_owned();
     let a = run(dir, TcpListener::bind(addr).await.unwrap(), &url);
+    // A write before it has heard any member takes the stamp that the revoke had.
+    let early = a.link("l2");
     let waits = |n: &Node| {
         let held = n.auth.links().held().unwrap();
         held.rows.lost.len() == 1 && held.rows.lost[0].kind == LostKind::Ended
     };
     until("the revoke waits under Conflicts on every node", 60, || {
-        [&a, &b, &c].iter().all(|n| waits(n) && n.accepts(&token))
+        [&a, &b, &c]
+            .iter()
+            .all(|n| waits(n) && n.accepts(&token) && n.accepts(&early))
     })
     .await;
     let op = LinkOp::Reapply {
@@ -582,6 +587,88 @@ async fn clu_901_a_restored_primary_learns_of_the_revoke() {
         [&a, &b, &c].iter().all(|n| !n.accepts(&token))
     })
     .await;
+}
+
+// REQ: API-907 (T42.3 AC 4) - a token sent in clear to a member: the member refuses it at once, and the
+// link ends on every node, with the reason in the audit log and never the token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_907_an_exposed_token_ends_its_link_everywhere() {
+    let [a, b, c] = three().await;
+    let token = a.link("l1");
+    until("the members take the token", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    b.auth.links().expose(&token);
+    assert!(!b.accepts(&token));
+    until("the link is over everywhere", 30, || {
+        [&a, &c].iter().all(|n| !n.accepts(&token)) && b.auth.links().still_exposed().is_empty()
+    })
+    .await;
+    let ended = a.auth.links().held().unwrap().rows.links["l1"].ended;
+    assert_eq!(
+        ended.unwrap().reason,
+        wrendns_api::device_link::rows::EndReason::Exposed
+    );
+    let log = audit(&a);
+    assert!(
+        log.contains("device.link.revoke") && log.contains("exposed"),
+        "{log}"
+    );
+    assert!(!log.contains(&token[20..]));
+}
+
+// REQ: API-907 (T42.3 AC 7) - a device's new name can't hold a character that turns the text around; one
+// that has such a name already keeps it, and can be changed in every other field.
+#[tokio::test]
+async fn api_907_a_new_device_name_reads_as_it_is_typed() {
+    let bad = "Office\u{202e}retnirp";
+    let toml = format!("[[client]]\nname = \"{bad}\"\nmatch = [\"192.0.2.70\"]\n");
+    let loaded = wrendns_config::Loader::new()
+        .toml_str("t.toml", &toml)
+        .env(Vec::<(String, String)>::new())
+        .load()
+        .unwrap();
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("client[0].name") && w.contains("direction")),
+        "{:?}",
+        loaded.warnings
+    );
+
+    let h = crate::credential_tests::harness("");
+    let api = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h.src),
+    };
+    let write = |path: &str, name: &str| {
+        wrendns_api::Backend::write_client(
+            &api,
+            wrendns_api::ClientWrite {
+                name: path.into(),
+                input: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "name": name, "match": ["192.0.2.71"]
+                    }))
+                    .unwrap(),
+                ),
+                dry_run: false,
+                expect: None,
+                by: "root".into(),
+                simulate: None,
+                origin: None,
+                id: None,
+                role: Some(Role::Admin),
+                role_name: None,
+            },
+        )
+    };
+    let p = write(bad, bad).await.unwrap_err();
+    assert_eq!((p.status, p.field_of()), (400, Some("name")));
+    write("printer", "printer").await.unwrap();
+    let p = write("printer", bad).await.unwrap_err();
+    assert_eq!((p.status, p.field_of()), (400, Some("name")));
 }
 
 // REQ: CLU-901, API-007 (T42.2) - the rows are in a backup, and in force on the node it is restored to.
@@ -618,4 +705,22 @@ fn clu_901_the_rows_are_kept_in_backups() {
     let held = LinkStore::load(&st).held().unwrap();
     assert_eq!(held.rows.devices.get(DEVICE), Some(&answers));
     assert_eq!(held.version, links.held().unwrap().version);
+}
+
+// REQ: CLU-901 - a call that fails waits before the next one, up to 8 seconds, which leaves room for three
+// tries inside the 30-second bound; one that works ends the wait.
+#[test]
+fn clu_901_failed_calls_wait_before_the_next() {
+    let mut p = Pause::default();
+    assert!(p.over());
+    let mut waits = Vec::new();
+    for _ in 0..5 {
+        p.after(false);
+        assert!(!p.over());
+        let left = p.until.unwrap().duration_since(Instant::now());
+        waits.push(left.as_millis().div_ceil(1000));
+    }
+    assert_eq!(waits, [2, 4, 8, 8, 8]);
+    p.after(true);
+    assert!(p.over());
 }

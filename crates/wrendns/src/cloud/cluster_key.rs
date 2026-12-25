@@ -30,6 +30,9 @@ pub(crate) const KEY_PENDING: &str = "key_pending";
 /// It was not accepted from this sender, or did not verify.
 pub(crate) const KEY_REFUSED: &str = "key_refused";
 
+/// `ClusterKeyResult.reason`: the register shows no majority behind this primary yet.
+pub(crate) const NOT_PRIMARY: &str = "not_primary";
+
 fn b64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
@@ -201,26 +204,33 @@ pub(crate) fn is_pinned(state: &CloudState, signer: Fingerprint) -> bool {
         .is_some_and(|k| k.pinned.as_deref() == Some(signer.to_hex().as_str()))
 }
 
-/// The panel's word for the key that signs now: `pinned`, `pending`, `refused`, or `unknown` while
-/// the cloud has not answered for it.
+/// The panel's word for the key that signs now: `pinned`, `pending`, `waiting` (the cloud does not
+/// see enough members yet), `refused`, or `unknown` while the cloud has not answered for it.
 pub(crate) fn state_word(state: &CloudState, signer: Fingerprint) -> &'static str {
     if is_pinned(state, signer) {
         return "pinned";
     }
-    match state.cluster_key.as_ref().map(|k| k.result.as_str()) {
-        Some(KEY_PENDING) => "pending",
-        Some(KEY_REFUSED) => "refused",
+    let said = state.cluster_key.as_ref();
+    match said.map(|k| (k.result.as_str(), k.reason.as_deref())) {
+        Some((KEY_PENDING, _)) => "pending",
+        Some((KEY_REFUSED, Some(NOT_PRIMARY))) => "waiting",
+        Some((KEY_REFUSED, _)) => "refused",
         _ => "unknown",
     }
 }
 
-/// What the primary has to send, read from its disk: the statements and the fingerprint of the key
-/// that signs now, or `None` when the cloud holds that key already, or the cluster is unlinking.
-pub(crate) fn due(
-    src: &Arc<Sources>,
-    cluster: &Cluster,
-    now: u64,
-) -> Result<Option<(Fingerprint, Vec<KeyStatement>)>, String> {
+/// What [`due`] found: the key that signs now, its statements, and whether the stored answer says
+/// that the cloud holds it already.
+#[derive(Debug)]
+pub(crate) struct Due {
+    pub(crate) key: Fingerprint,
+    pub(crate) statements: Vec<KeyStatement>,
+    pub(crate) pinned: bool,
+}
+
+/// What the primary has to tell the cloud, read from its disk; `None` when the cluster is
+/// unlinking.
+pub(crate) fn due(src: &Arc<Sources>, cluster: &Cluster, now: u64) -> Result<Option<Due>, String> {
     let Some(file) = sync::identity_of(src, cluster)?
         .load_binding()
         .map_err(|e| e.to_string())?
@@ -233,9 +243,10 @@ pub(crate) fn due(
     }
     let (id, key) = cluster.identity.reload_with_key();
     let signer = Fingerprint::of_spki(&signing_spki(&id).ok_or("no cluster signing key")?);
-    if is_pinned(&state, signer) {
-        return Ok(None);
-    }
     let owner = Owner::of(&state, &id.meta.cluster_id).ok_or("malformed owner")?;
-    Ok(Some((signer, statements_for(&state, &owner, &key?, now)?)))
+    Ok(Some(Due {
+        key: signer,
+        statements: statements_for(&state, &owner, &key?, now)?,
+        pinned: is_pinned(&state, signer),
+    }))
 }

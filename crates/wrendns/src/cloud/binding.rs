@@ -263,6 +263,9 @@ pub(crate) struct StoredKeyStatement {
 pub(crate) struct ClusterKeyState {
     /// `ClusterKeyResult.result` as it came; a code this build does not know is kept.
     pub result: String,
+    /// `ClusterKeyResult.reason`, if it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The fingerprint of the key that the cloud holds as this cluster's pin, if it holds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<String>,
@@ -362,6 +365,7 @@ impl CloudState {
         }
         if let Some(k) = &self.cluster_key
             && (!(1..=64).contains(&k.result.len())
+                || k.reason.as_ref().is_some_and(|r| r.len() > 64)
                 || k.pinned.as_deref().is_some_and(|p| !hex_id(p, 64)))
         {
             return Err("malformed cluster_key");

@@ -479,6 +479,20 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
     }
     let platform = Some(sources.platform.status_summary(true, now));
 
+    // REQ: CLD-926 (spec/14 §4.7) — the DNS site's certificate, read off the runtime's threads.
+    let hosted = {
+        let (src, dir) = (Arc::clone(&sources), data_dir.clone());
+        let dns_site = super::hosted_cert::site_of(&state.binding.slug, &state.binding.suffix);
+        tokio::task::spawn_blocking(move || {
+            let report = (src.cloud.hosted_report())
+                .unwrap_or_else(|| super::hosted_loop::report_from_disk(&dir, &dns_site));
+            (report, src.cloud.hosted_health(&dir))
+        })
+        .await
+        .map_err(|e| Problem::internal(format!("cloud status worker failed: {e}")))?
+    };
+    health_reasons.extend(hosted.1.map(|r| r.code));
+
     Ok(CloudStatus {
         linked: true,
         tenant_id: Some(state.binding.tenant_id),
@@ -502,6 +516,7 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         renew_at: validity
             .as_ref()
             .map(super::identity::Validity::renewal_due_at),
+        hosted_certificate: Some(hosted.0),
         lease_status,
         pending_disconnect,
         pending_move_slug,
