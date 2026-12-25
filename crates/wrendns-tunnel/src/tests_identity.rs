@@ -460,7 +460,7 @@ fn cld_902_up_queue_cap_rate_limit_and_node_names_supersede() {
     let batch1 = q2.take_due(t0, resend);
     assert_eq!(batch1.len(), MAX_UP_PER_MINUTE);
     // Even on a brand-new full tunnel 1 s later, rate limit still blocks sends until 60 s pass.
-    q2.on_new_full_tunnel();
+    q2.on_new_full_tunnel(false);
     assert!(q2.take_due(t0 + Duration::from_secs(1), resend).is_empty());
     let next_at = q2
         .next_due(t0 + Duration::from_secs(1), resend)
@@ -715,4 +715,31 @@ async fn cld_901_swappable_address_table_and_own_name_live() {
     assert_eq!(lan_r.reason.as_deref(), Some("relay_header_refused"));
     assert_eq!(lan_r.detail.as_deref(), Some(Refusal::Lan.as_str()));
     f.tunnel.stop().await;
+}
+
+// REQ: CLD-921 (§3 "The broker's features", §4.6) — a queued `ClusterKey` is replaced by a newer one,
+// is sent again on a new tunnel, and never goes to a broker that does not list the group.
+#[test]
+fn cld_921_a_queued_cluster_key_waits_for_a_broker_that_knows_it() {
+    let key = |id: u8| {
+        frame(Body::ClusterKey(crate::cloud::ClusterKey {
+            request_id: vec![id; 16],
+            statements: vec![crate::cloud::KeyStatement {
+                signed: vec![1],
+                sig: vec![2; 64],
+                old_sig: vec![],
+            }],
+        }))
+    };
+    let (now, resend) = (Instant::now(), Duration::from_secs(300));
+    let mut q = UpQueue::default();
+    q.push(key(1)).unwrap();
+    q.push(key(2)).unwrap();
+    assert_eq!(q.take_due(now, resend), [key(2)]);
+    q.on_new_full_tunnel(true);
+    assert_eq!(q.take_due(now, resend), [key(2)]);
+    q.on_new_full_tunnel(false);
+    assert_eq!(q.len(), 0);
+    let empty = frame(Body::ClusterKey(crate::cloud::ClusterKey::default()));
+    assert!(q.push(empty).is_err());
 }
