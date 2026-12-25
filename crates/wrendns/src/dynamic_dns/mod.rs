@@ -5,8 +5,8 @@
 //! - **Source.** The address comes from the router ([`wan`]). No outside service is asked.
 //! - **Refusals.** An address that is not public is never written (`wrendns_config::publishable`);
 //!   it is checked when the address is chosen and again under the write lock.
-//! - **One writer.** [`writer`]: the node `[discovery]` designates, when it is also the primary (which
-//!   holds the ownership ledger) with its lease. In doubt, no node writes.
+//! - **One writer.** [`writer`]: the primary, which holds the ownership ledger, while its lease
+//!   holds. In doubt, no node writes.
 //! - **Changes.** A new address stands for the debounce before it is written; a record is written at
 //!   most once in its minimum interval; a failure backs off.
 //! - **Writes** go through the DNS-provider engine only (ownership, dry run, limits, audit). Nothing
@@ -256,12 +256,11 @@ fn families(d: &DynamicDnsConfig) -> impl Iterator<Item = RecordType> {
         .filter_map(|(on, t)| on.then_some(t))
 }
 
-/// REQ: DSC-915 (ADR-1083 point 4 as amended, ADR-1112 point 1, ADR-1230 point 3) - whether this node
-/// writes the public records, or why not. It must be the node `[discovery]` designates and also the
-/// one that holds the ownership ledger: the primary with its lease, or a standalone node. An
-/// emergency primary never writes, because the real one may still be alive.
-pub(crate) fn writer(src: &Sources, cfg: &Config) -> Result<(), String> {
-    let own = crate::discovery::runtime::own_of(src.cluster.as_deref(), cfg);
+/// REQ: DSC-915 (owner decision 2026-12-25; ADR-1230 point 3 amends ADR-1083 point 4) - whether this
+/// node writes the public records, or why not: the primary with its lease, or a standalone node. The
+/// job moves with the primary, which inherits the ownership ledger; what the ledger does not vouch
+/// for is refused, never taken over. An emergency primary never writes: the real one may be alive.
+pub(crate) fn writer(src: &Sources) -> Result<(), String> {
     if let Some(c) = src.cluster.as_deref() {
         if c.role().0 != wrendns_cluster::node::Role::Primary {
             return Err("only the cluster's primary publishes addresses".to_owned());
@@ -278,12 +277,6 @@ pub(crate) fn writer(src: &Sources, cfg: &Config) -> Result<(), String> {
         ] {
             crate::upgrade_gate::judge(Some(c), f).map_err(|r| r.to_string())?;
         }
-    }
-    if !crate::discovery::gate::designated(&cfg.discovery, own.me()) {
-        return Err(
-            "`[discovery] node` names another node, and only the primary keeps the record of what it may change at a DNS provider: clear that setting (Settings, Network inventory) to publish addresses"
-                .to_owned(),
-        );
     }
     Ok(())
 }
@@ -319,7 +312,7 @@ fn router_of<'a>(
 /// REQ: DSC-915 - the routers whose WAN address this node needs: none unless an entry is on and this
 /// node is the writer, so nobody pays for a read that no one uses.
 pub(crate) fn routers_needed(src: &Sources, cfg: &Config) -> HashSet<String> {
-    if cfg.dynamic_dns.iter().all(|d| !d.enabled) || writer(src, cfg).is_err() {
+    if cfg.dynamic_dns.iter().all(|d| !d.enabled) || writer(src).is_err() {
         return HashSet::new();
     }
     cfg.dynamic_dns
@@ -420,7 +413,7 @@ impl Worker {
         if on.is_empty() {
             return;
         }
-        if writer(src, &cfg).is_err() {
+        if writer(src).is_err() {
             // Another node may write from here on: what this one knew is out of date.
             self.tracks().clear();
             return;
@@ -478,7 +471,7 @@ impl Worker {
                 "the entry changed before the write".to_owned(),
             ));
         }
-        writer(src, &cfg).map_err(EngineError::Refused)?;
+        writer(src).map_err(EngineError::Refused)?;
         if wanted_now(self, &cfg, d, rtype, Some(ip)) != Wanted::Address(ip) {
             return Err(EngineError::Refused(
                 "the router's address changed before the write".to_owned(),

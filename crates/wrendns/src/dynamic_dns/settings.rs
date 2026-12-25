@@ -182,7 +182,7 @@ pub(crate) fn list(src: &Sources) -> DynamicDnsList {
     } else if cfg.dynamic_dns.is_empty() {
         None
     } else {
-        super::writer(src, &cfg).err()
+        super::writer(src).err()
     };
     DynamicDnsList {
         items: cfg

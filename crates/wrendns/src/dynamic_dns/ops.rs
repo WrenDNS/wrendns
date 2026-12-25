@@ -97,7 +97,7 @@ fn find(src: &Sources, location: &str) -> Result<DynamicDnsConfig, Problem> {
 }
 
 fn may_write(src: &Sources) -> Result<(), Problem> {
-    writer(src, &src.config.load()).map_err(|why| Problem::new(Code::Conflict, why))
+    writer(src).map_err(|why| Problem::new(Code::Conflict, why))
 }
 
 fn values(s: Option<&RecordSet>) -> Vec<String> {

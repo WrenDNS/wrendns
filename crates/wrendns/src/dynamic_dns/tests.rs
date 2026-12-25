@@ -521,56 +521,173 @@ async fn dsc_915_withdraw_needs_the_entry_off_and_an_owned_record() {
     assert!(on.zone().is_some());
 }
 
-/// One writer: a node `[discovery]` does not designate publishes nothing, says why, and does not even
-/// read the router for it.
+/// One writer (owner decision, 2026-12-25): the primary writes, whatever node `[discovery]` names; the
+/// same node writes nothing, reads no router for it and says why once it is not the primary.
 #[tokio::test]
-async fn dsc_915_only_the_designated_primary_writes() {
-    let r = rig("fake-ddns-writer", "").await;
+async fn dsc_915_only_the_primary_writes() {
+    let (cluster, _dir) = lone_primary("api");
+    let text = format!(
+        "{}\n[discovery]\nnode = \"another-node\"\n",
+        toml("fake-ddns-role", "")
+    );
+    let h = harness_in(&text, Some(Arc::clone(&cluster)));
+    store_secret(&h).await;
+    let r = Rig {
+        h,
+        w: Worker::default(),
+        fake: fake::for_entry("fake-ddns-role", "example.net"),
+        t0: Instant::now(),
+    };
     let cfg = r.h.src.config.load_full();
-    assert_eq!(writer(&r.h.src, &cfg), Ok(()));
+    assert_eq!(writer(&r.h.src), Ok(()));
     assert!(routers_needed(&r.h.src, &cfg).contains("gw"));
-    let mut other = (*cfg).clone();
-    other.discovery.node = Some(wrendns_config::SafeString::new("another-node").unwrap());
-    r.h.src.config.store(Arc::new(other.clone()));
-    let why = writer(&r.h.src, &other).unwrap_err();
-    assert!(why.contains("[discovery] node"), "{why}");
-    assert!(routers_needed(&r.h.src, &other).is_empty());
     r.wan(ONE);
     r.at(0).await;
-    r.at(500).await;
-    assert_eq!(r.fake.calls().len(), 0);
-    let v = r.op(DynamicDnsAction::Status).await.unwrap();
-    assert!(
-        v["blocked"].as_str().unwrap().contains("[discovery]"),
-        "{v}"
-    );
-    let e = r
-        .op(DynamicDnsAction::Update {
-            location: "home".into(),
-            dry_run: false,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, wrendns_api::problem::Code::Conflict);
-}
-
-/// One writer: a primary writes, and the same node writes nothing once it is not the primary.
-#[tokio::test]
-async fn dsc_915_a_node_that_is_not_the_primary_never_writes() {
-    let (c, _dir) = lone_primary("api");
-    let h = harness_in(&toml("fake-ddns-role", ""), Some(Arc::clone(&c)));
-    let cfg = h.src.config.load_full();
-    let was = writer(&h.src, &cfg);
-    assert_eq!(was, Ok(()), "the primary writes");
+    r.at(120).await;
+    assert_eq!(r.zone(), Some(vec![ONE.to_owned()]));
     for role in [
         wrendns_cluster::node::Role::Replica,
         wrendns_cluster::node::Role::Emergency,
     ] {
-        c.set_role(role, c.role().1 + 1).unwrap();
-        let why = writer(&h.src, &cfg).unwrap_err();
-        assert!(why.contains("primary"), "{role:?}: {why}");
-        assert!(routers_needed(&h.src, &cfg).is_empty());
+        cluster.set_role(role, cluster.role().1 + 1).unwrap();
+        let calls = r.fake.calls().len();
+        r.wan(TWO);
+        r.at(1000).await;
+        r.at(2000).await;
+        assert_eq!(r.fake.calls().len(), calls, "{role:?}");
+        assert!(routers_needed(&r.h.src, &cfg).is_empty());
+        let v = r.op(DynamicDnsAction::Status).await.unwrap();
+        assert!(v["blocked"].as_str().unwrap().contains("primary"), "{v}");
+        let e = r
+            .op(DynamicDnsAction::Update {
+                location: "home".into(),
+                dry_run: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, wrendns_api::problem::Code::Conflict);
     }
+    assert_eq!(r.zone(), Some(vec![ONE.to_owned()]));
+}
+
+/// A primary without its lease (it lapsed, or was never given) writes nothing, not even for an admin:
+/// another node may be the primary by now.
+#[tokio::test]
+async fn dsc_915_a_primary_without_its_lease_never_writes() {
+    let (c, _dir) = crate::secrets_api_tests::primary_without_a_lease();
+    let r = Rig {
+        h: harness_in(&toml("fake-ddns-lease", ""), Some(c)),
+        w: Worker::default(),
+        fake: fake::for_entry("fake-ddns-lease", "example.net"),
+        t0: Instant::now(),
+    };
+    let why = writer(&r.h.src).unwrap_err();
+    assert!(why.contains("lost touch"), "{why}");
+    let cfg = r.h.src.config.load_full();
+    assert!(routers_needed(&r.h.src, &cfg).is_empty());
+    r.wan(ONE);
+    r.at(0).await;
+    r.at(500).await;
+    for action in [
+        DynamicDnsAction::Update {
+            location: "home".into(),
+            dry_run: false,
+        },
+        DynamicDnsAction::Update {
+            location: "home".into(),
+            dry_run: true,
+        },
+    ] {
+        let e = r.op(action).await.unwrap_err();
+        assert_eq!(e.code, wrendns_api::problem::Code::Conflict);
+    }
+    assert_eq!(r.fake.calls().len(), 0);
+}
+
+/// After a failover the new primary goes on only with what it inherited: with the ledger row and its
+/// digest it follows the address; without the row, or with a row that has no digest, it refuses.
+#[tokio::test]
+async fn dsc_915_a_new_primary_never_takes_over_what_its_ledger_does_not_vouch_for() {
+    use crate::dns_provider::ledger::{KIND, Ledger};
+    let old = rig("fake-ddns-failover", "").await;
+    old.wan(ONE);
+    old.at(0).await;
+    old.at(120).await;
+    assert_eq!(old.zone(), Some(vec![ONE.to_owned()]));
+    let row = Ledger(old.h.auth.state())
+        .get("fake-ddns-failover", RecordType::A, NAME)
+        .unwrap();
+    assert!(row.wrote.is_some());
+    // The row as the published node-managed blob carries it.
+    let blob = crate::node_managed::encode(&[(
+        KIND.to_owned(),
+        format!("fake-ddns-failover/A/{NAME}"),
+        serde_json::to_string(&row).unwrap(),
+    )]);
+    let carried = crate::node_managed::parse(&blob).unwrap();
+    let carried: crate::dns_provider::ledger::Owned = serde_json::from_value(
+        serde_json::to_value(&carried.iter().find(|e| e.kind == KIND).unwrap().body).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(carried, row, "the digest replicates with the row");
+
+    let without_digest = crate::dns_provider::ledger::Owned {
+        wrote: None,
+        ..row.clone()
+    };
+    for (inherits, follows) in [
+        (None, false),
+        (Some(without_digest.clone()), false),
+        (Some(carried), true),
+    ] {
+        let new = rig("fake-ddns-failover", "").await;
+        if let Some(r) = &inherits {
+            Ledger(new.h.auth.state()).put(r).unwrap();
+        }
+        new.wan(TWO);
+        new.at(0).await;
+        new.at(120).await;
+        let (state, zone) = if follows {
+            ("published", TWO)
+        } else {
+            ("not_owned", ONE)
+        };
+        assert_eq!(new.zone(), Some(vec![zone.to_owned()]), "{inherits:?}");
+        assert_eq!(new.status().await["state"], state, "{inherits:?}");
+    }
+    // A row without a digest counts again once the record reads back as the node would write it.
+    let same = rig("fake-ddns-failover", "").await;
+    Ledger(same.h.auth.state()).put(&without_digest).unwrap();
+    same.wan(TWO);
+    same.at(0).await;
+    same.at(120).await;
+    assert_eq!(same.status().await["state"], "published");
+    let healed = Ledger(same.h.auth.state())
+        .get("fake-ddns-failover", RecordType::A, NAME)
+        .unwrap();
+    assert!(healed.wrote.is_some());
+}
+
+/// A read that fails or comes back empty changes nothing that is already public.
+#[tokio::test]
+async fn dsc_915_a_lost_read_leaves_the_public_record_as_it_is() {
+    let r = rig("fake-ddns-lost", "").await;
+    r.wan(ONE);
+    r.at(0).await;
+    r.at(120).await;
+    let calls = r.fake.calls().len();
+    for lost in [
+        Err("timed out".to_owned()),
+        Ok(Vec::new()),
+        read(vec![link("wan1", None, &[])]),
+    ] {
+        r.router(lost);
+        r.at(1000).await;
+        r.at(9000).await;
+        assert_eq!(r.status().await["state"], "no_read");
+    }
+    assert_eq!(r.fake.calls().len(), calls, "the provider was not asked");
+    assert_eq!(r.zone(), Some(vec![ONE.to_owned()]));
 }
 
 /// Off by default: with no entry, or one that is off, no router is read for its WAN address.
