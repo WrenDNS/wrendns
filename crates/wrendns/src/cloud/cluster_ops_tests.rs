@@ -266,6 +266,7 @@ async fn accept_full_tunnel(
             slug: SLUG.into(),
             ca_rollover: None,
             renew_only: false,
+            ..Default::default()
         })),
     })
     .await;

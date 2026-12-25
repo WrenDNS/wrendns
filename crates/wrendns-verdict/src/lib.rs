@@ -16,6 +16,7 @@
 pub mod answer;
 mod filter;
 mod order;
+mod safe_search;
 mod schedule;
 
 use std::net::IpAddr;
@@ -25,6 +26,7 @@ pub use order::{
     Action, Block, Cause, Rules, Verdict, decide, dns64_reverse_target, identify, inspect,
     safe_search_target,
 };
+pub use safe_search::{SafeSearch, SafeSearchError};
 pub use schedule::ScheduleNow;
 
 /// Who sent a query, as far as identification needs (carried into deferred answers).

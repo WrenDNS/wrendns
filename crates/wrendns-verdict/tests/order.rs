@@ -7,15 +7,16 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use wrendns_config::Config;
+use wrendns_config::safesearch::Engine;
+use wrendns_config::{Config, YoutubeRestrict};
 use wrendns_filter::compile::{CompileOptions, ListData, ListInput, compile};
 use wrendns_filter::matcher::{Lookup, Matcher};
 use wrendns_filter::rewrite::ListRewrite;
 use wrendns_policy::{ClientTable, Neighbors, Pause, QuickRules, Workloads};
 use wrendns_proto::{NameBuf, ResponseBuilder, build_query, parse_query, rcode, rtype};
 use wrendns_verdict::{
-    Action, Block, Cause, FilterState, Rules, ScheduleNow, Verdict, Who, answer, decide, identify,
-    inspect, unix_now,
+    Action, Block, Cause, FilterState, Rules, SafeSearch, SafeSearchError, ScheduleNow, Verdict,
+    Who, answer, decide, identify, inspect, safe_search_target, unix_now,
 };
 
 /// The name every step below has an opinion on (safe search included).
@@ -33,6 +34,7 @@ struct Policy {
     filter: Option<FilterState>,
     pause: Pause,
     neighbors: Neighbors,
+    safe_search: SafeSearch,
 }
 
 /// A policy with `group` lines in the `default` group, other TOML, and one list `ads`.
@@ -71,6 +73,7 @@ fn policy(group: &str, rest: &str, list: &str) -> Policy {
         filter,
         pause: Pause::default(),
         neighbors: Neighbors::default(),
+        safe_search: SafeSearch::builtin().clone(),
     }
 }
 
@@ -99,6 +102,7 @@ impl Policy {
             pause: &self.pause,
             neighbors: &self.neighbors,
             workloads: Workloads::none(),
+            safe_search: &self.safe_search,
         }
     }
 
@@ -124,6 +128,10 @@ const REWRITE: &str = "rewrite = [{ domain = \"www.google.com\", answer = \"203.
 const BEDTIME: &str = "schedules = [\"bed\"]";
 const BED: &str = "[[schedule]]\nname = \"bed\"\naction = \"block_all\"\n\
                    window = [{ days = [\"daily\"], start = \"00:00\", end = \"24:00\" }]\n";
+
+fn is_resolve(v: &Verdict<'_>) -> bool {
+    matches!(v.action, Action::Resolve)
+}
 
 fn is_alias(v: &Verdict<'_>, to: &str) -> bool {
     matches!(&v.action, Action::Alias(t) if *t == NameBuf::from_presentation(to).unwrap())
@@ -384,4 +392,181 @@ fn nfr_002_the_verdict_does_not_allocate() {
     run(); // the per-thread scratch
     let used = allocation_counter::measure(run);
     assert_eq!(used.count_total, 0);
+}
+
+fn engine(id: &str, target: &str, domains: &[&str]) -> Engine {
+    Engine {
+        id: id.into(),
+        name: id.into(),
+        target: target.into(),
+        moderate: None,
+        domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+    }
+}
+
+// REQ: FLT-011, CLD-922 (spec/14 §6.4) - safe search answers from the caller's table: another target there
+// wins over the built-in one, an engine that is missing there is not rewritten, and a name that
+// only the caller's table covers is.
+#[test]
+fn flt_011_safe_search_answers_from_the_callers_table() {
+    let mut p = policy("safe_search = true", "", "");
+    assert!(is_alias(&p.a(), "forcesafesearch.google.com"));
+    let bing = |p: &Policy| is_resolve(&p.verdict("www.bing.com", rtype::A, &lan(), false));
+    assert!(!bing(&p));
+    p.safe_search = SafeSearch::new(vec![
+        engine("google", "safe.example.net", &["google.*", "www.google.*"]),
+        engine("other", "calm.example.net", &["search.example"]),
+    ])
+    .unwrap();
+    assert!(is_alias(&p.a(), "safe.example.net"));
+    assert!(bing(&p), "no engine in this table");
+    let v = p.verdict("Search.Example", rtype::A, &lan(), false);
+    assert!(is_alias(&v, "calm.example.net"));
+    // The group's own list of engines still decides which of them count.
+    let mut p = policy(
+        "safe_search = true\nsafe_search_engines = [\"bing\"]",
+        "",
+        "",
+    );
+    p.safe_search = SafeSearch::new(vec![
+        engine("google", "safe.example.net", &["www.*", "www.google.*"]),
+        engine("bing", "calm.example.net", &["www.google.com"]),
+    ])
+    .unwrap();
+    assert!(
+        is_alias(&p.a(), "calm.example.net"),
+        "an engine that the group leaves out does not hide one that it uses"
+    );
+}
+
+// REQ: FLT-011, FLT-902 - the node's answers are those of the built-in table for every engine and
+// domain, at each YouTube level.
+#[test]
+fn flt_011_the_nodes_table_is_the_built_in_one() {
+    let engines = wrendns_config::safesearch::engines();
+    assert!(engines.len() >= 6);
+    for (level, youtube) in [
+        ("strict", YoutubeRestrict::Strict),
+        ("moderate", YoutubeRestrict::Moderate),
+        ("off", YoutubeRestrict::Off),
+    ] {
+        let p = policy(
+            &format!("safe_search = true\nyoutube_restrict = \"{level}\""),
+            "",
+            "",
+        );
+        for e in engines {
+            for d in &e.domains {
+                for tld in ["com", "de", "co.uk"] {
+                    let name = d.replace('*', tld);
+                    let v = p.verdict(&name, rtype::A, &lan(), false);
+                    let want = match youtube {
+                        _ if e.id != "youtube" => Some(&e.target),
+                        YoutubeRestrict::Strict => Some(&e.target),
+                        YoutubeRestrict::Moderate => e.moderate.as_ref(),
+                        YoutubeRestrict::Off => None,
+                    };
+                    match want {
+                        Some(t) => assert!(is_alias(&v, t), "{name} {level}"),
+                        None => assert!(is_resolve(&v), "{name} {level}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+// REQ: FLT-011, CLD-922 - a table that could leave a name without its safe answer is refused when it is
+// built, so no query ever falls through to the real name because of it.
+#[test]
+fn flt_011_a_table_that_cannot_answer_is_refused() {
+    let new = |e: Engine| SafeSearch::new(vec![e]).map(|_| ());
+    let ok = engine("x", "safe.example.net", &["search.example", "find.*"]);
+    assert_eq!(new(ok.clone()), Ok(()));
+    let long = format!("{}.example", "a".repeat(64));
+    let whole = ["abcdefgh"; 30].join(".");
+    for t in [
+        "",
+        ".",
+        "a..b",
+        "safe.example.net.",
+        "a b",
+        "a\\.b",
+        "SAFE.example",
+        &long,
+        &whole,
+    ] {
+        let mut e = ok.clone();
+        e.target = t.into();
+        assert_eq!(new(e), Err(SafeSearchError::Target("x".into())), "{t:?}");
+        let mut e = ok.clone();
+        e.moderate = Some(t.into());
+        assert_eq!(new(e), Err(SafeSearchError::Target("x".into())), "{t:?}");
+    }
+    // The real name as the safe one, also through another engine or a country domain.
+    for t in ["search.example", "find.de"] {
+        let mut e = ok.clone();
+        e.target = t.into();
+        assert_eq!(new(e), Err(SafeSearchError::Covered("x".into())), "{t}");
+    }
+    for d in [
+        "",
+        "*",
+        ".*",
+        "Search.example",
+        "search.example.",
+        "a*",
+        "*.example",
+        "a_b.example",
+    ] {
+        let mut e = ok.clone();
+        e.domains.push(d.into());
+        assert_eq!(new(e), Err(SafeSearchError::Domain("x".into())), "{d:?}");
+    }
+    let mut none = ok;
+    none.domains.clear();
+    let why = new(none).unwrap_err();
+    assert_eq!(
+        why.to_string(),
+        "safe search engine `x`: a domain can match no name"
+    );
+}
+
+// REQ: NFR-001, FLT-011 - no allocation for a query with safe search, a country domain included.
+#[test]
+fn nfr_001_safe_search_does_not_allocate() {
+    let p = policy("safe_search = true", "", "");
+    for name in [
+        "www.google.com",
+        "www.google.co.uk",
+        "www.youtube.com",
+        "shop.example",
+    ] {
+        let msg = query(name, rtype::A);
+        let q = parse_query(&msg).unwrap();
+        let group = p.clients.groups().first().unwrap();
+        let n = allocation_counter::measure(|| {
+            std::hint::black_box(safe_search_target(&q, group, &p.safe_search));
+        });
+        assert_eq!(n.count_total, 0, "{name}");
+    }
+}
+
+/// A measurement tool, not a gate: what the verdict costs with safe search on. Counted as in the
+/// binary's `measure_handle_cost`: `scripts/callgrind-per-query.sh BIN measure_safe_search_cost 2000
+/// 6000 3`, with `COUNT_NAME` as the name (the default is a country domain that is rewritten).
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_safe_search_cost() {
+    let p = policy("safe_search = true", "", "");
+    let name = std::env::var("COUNT_NAME").unwrap_or_else(|_| "www.google.co.uk".into());
+    let msg = query(&name, rtype::A);
+    let q = parse_query(&msg).unwrap();
+    let who = lan();
+    let ident = identify(&p.clients, &who, &p.neighbors, Workloads::none());
+    let rules = p.rules();
+    let n: u64 = std::env::var("COUNT_N").map_or(1, |n| n.parse().unwrap());
+    for _ in 0..n {
+        std::hint::black_box(decide(&rules, &p.schedules, &q, ident, &who, false));
+    }
 }

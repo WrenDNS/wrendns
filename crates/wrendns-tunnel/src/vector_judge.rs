@@ -9,6 +9,11 @@
 use prost::Message as _;
 use serde_json::{Value, json};
 
+use crate::cloud::{
+    AcceptedStatement, CloudSyncOff, CloudSyncOffResult, CloudViewStatus, ClusterKey,
+    ClusterKeyResult, DeviceKeyEntry, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked,
+    KeyStatement, ListBlobRequest, ListBlobResult, check_cloud_frame,
+};
 use crate::frame::Decoder;
 use crate::proto::{
     BlobDone, BlobOffer, Body, BrokerHello, CaRollover, CertIds, Close, Dir, Fault, Heartbeat,
@@ -187,6 +192,8 @@ pub(crate) fn body_from_fields(frame: &str, f: &Value) -> Body {
             ca_rollover: signed_pair(f, "ca_rollover")
                 .map(|(signed, sig)| CaRollover { signed, sig }),
             renew_only: b(f, "renew_only"),
+            features: str_list(f, "features"),
+            view_revision: u32f(f, "view_revision"),
         }),
         "Heartbeat" => Body::Heartbeat(Heartbeat {
             seq: u(f, "seq"),
@@ -294,7 +301,7 @@ pub(crate) fn body_from_fields(frame: &str, f: &Value) -> Body {
                 .collect(),
             recorded_seq: u(f, "recorded_seq"),
         }),
-        other => panic!("unknown frame {other}"),
+        other => cloud_body(other, f),
     }
 }
 
@@ -302,6 +309,106 @@ fn array<'a>(f: &'a Value, k: &str) -> &'a [Value] {
     f.get(k)
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
+}
+
+fn str_list(f: &Value, k: &str) -> Vec<String> {
+    array(f, k)
+        .iter()
+        .map(|x| x.as_str().expect("string").to_owned())
+        .collect()
+}
+
+/// The frames of `device-keys-v1` and `cloud-view-v1` ([`crate::cloud`]).
+fn cloud_body(frame: &str, f: &Value) -> Body {
+    match frame {
+        "DeviceKeyRegistered" => Body::DeviceKeyRegistered(DeviceKeyRegistered {
+            request_id: h(f, "request_id"),
+            generation: u(f, "generation"),
+            seq: u(f, "seq"),
+            replace_all: b(f, "replace_all"),
+            entries: array(f, "entries")
+                .iter()
+                .map(|e| DeviceKeyEntry {
+                    key_id: h(e, "key_id"),
+                    dot_label: s(e, "dot_label"),
+                })
+                .collect(),
+        }),
+        "DeviceKeyRevoked" => Body::DeviceKeyRevoked(DeviceKeyRevoked {
+            request_id: h(f, "request_id"),
+            generation: u(f, "generation"),
+            seq: u(f, "seq"),
+            key_ids: hex_list(f, "key_ids"),
+        }),
+        "DeviceKeyResult" => Body::DeviceKeyResult(DeviceKeyResult {
+            request_id: h(f, "request_id"),
+            result: s(f, "result"),
+            reason: s(f, "reason"),
+            limit_value: u(f, "limit_value"),
+            held_generation: u(f, "held_generation"),
+            held_seq: u(f, "held_seq"),
+            revoked_key_ids: hex_list(f, "revoked_key_ids"),
+        }),
+        "ListBlobRequest" => Body::ListBlobRequest(ListBlobRequest {
+            request_id: h(f, "request_id"),
+            generation: u(f, "generation"),
+            epoch: u(f, "epoch"),
+            seq: u(f, "seq"),
+            source_sha256: h(f, "source_sha256"),
+        }),
+        "ListBlobResult" => Body::ListBlobResult(ListBlobResult {
+            request_id: h(f, "request_id"),
+            source_sha256: h(f, "source_sha256"),
+            result: s(f, "result"),
+            retry_after_s: u32f(f, "retry_after_s"),
+        }),
+        "ClusterKey" => Body::ClusterKey(ClusterKey {
+            request_id: h(f, "request_id"),
+            statements: array(f, "statements")
+                .iter()
+                .map(|e| KeyStatement {
+                    signed: h(e, "signed_hex"),
+                    sig: h(e, "sig_hex"),
+                    old_sig: h(e, "old_sig_hex"),
+                })
+                .collect(),
+        }),
+        "ClusterKeyResult" => Body::ClusterKeyResult(ClusterKeyResult {
+            request_id: h(f, "request_id"),
+            result: s(f, "result"),
+            pinned_spki_sha256: h(f, "pinned_spki_sha256"),
+        }),
+        "CloudViewStatus" => Body::CloudViewStatus(CloudViewStatus {
+            generation: u(f, "generation"),
+            epoch: u(f, "epoch"),
+            seq: u(f, "seq"),
+            view_sha256: h(f, "view_sha256"),
+            result: s(f, "result"),
+            reason: s(f, "reason"),
+            limit: s(f, "limit"),
+            limit_value: u(f, "limit_value"),
+            actual_value: u(f, "actual_value"),
+            detail: s(f, "detail"),
+            held_generation: u(f, "held_generation"),
+            held_epoch: u(f, "held_epoch"),
+            held_seq: u(f, "held_seq"),
+            revoked_key_ids: hex_list(f, "revoked_key_ids"),
+        }),
+        "AcceptedStatement" => Body::AcceptedStatement(AcceptedStatement {
+            signed: h(f, "signed_hex"),
+            sig: h(f, "sig_hex"),
+        }),
+        "CloudSyncOff" => Body::CloudSyncOff(CloudSyncOff {
+            request_id: h(f, "request_id"),
+            signed: h(f, "signed_hex"),
+            sig: h(f, "sig_hex"),
+        }),
+        "CloudSyncOffResult" => Body::CloudSyncOffResult(CloudSyncOffResult {
+            request_id: h(f, "request_id"),
+            result: s(f, "result"),
+        }),
+        other => panic!("unknown frame {other}"),
+    }
 }
 
 fn hex_list(f: &Value, k: &str) -> Vec<Vec<u8>> {
@@ -338,6 +445,17 @@ pub(crate) fn payload_of(body: &Body, appended: &[u8]) -> Vec<u8> {
         Body::MoveSlugResult(m) => (24, m.encode_to_vec()),
         Body::NodeNames(m) => (25, m.encode_to_vec()),
         Body::NodeNamesResult(m) => (26, m.encode_to_vec()),
+        Body::DeviceKeyRegistered(m) => (36, m.encode_to_vec()),
+        Body::DeviceKeyRevoked(m) => (37, m.encode_to_vec()),
+        Body::DeviceKeyResult(m) => (38, m.encode_to_vec()),
+        Body::ListBlobRequest(m) => (52, m.encode_to_vec()),
+        Body::ListBlobResult(m) => (53, m.encode_to_vec()),
+        Body::ClusterKey(m) => (72, m.encode_to_vec()),
+        Body::ClusterKeyResult(m) => (73, m.encode_to_vec()),
+        Body::CloudViewStatus(m) => (74, m.encode_to_vec()),
+        Body::AcceptedStatement(m) => (75, m.encode_to_vec()),
+        Body::CloudSyncOff(m) => (76, m.encode_to_vec()),
+        Body::CloudSyncOffResult(m) => (77, m.encode_to_vec()),
     };
     inner.extend_from_slice(appended);
     let mut out = Vec::new();
@@ -406,7 +524,7 @@ pub(crate) fn judge_frame(direction: &str, frame_name: &str, framed: &[u8], ctx:
         Body::BlobOffer(m) => fault(check_blob_offer(&m)),
         Body::BlobDone(m) => fault(check_blob_done(&m)),
         // T36.5's group: every fault of a field is `Close{protocol_error}` (Appendix A).
-        other => fault(check_identity_frame(&other)),
+        other => fault(check_identity_frame(&other).and_then(|()| check_cloud_frame(&other))),
     }
 }
 
