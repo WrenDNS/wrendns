@@ -543,7 +543,7 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16, dynamic DNS 32, the home address 64, the policy sync 128). The
+/// companions 16, dynamic DNS 32, the home address 64, the policy sync 256; 128 is for published names). The
 /// set is this process's own and is never stored or sent.
 const fn bit(f: Feature) -> u16 {
     match f {
@@ -554,7 +554,7 @@ const fn bit(f: Feature) -> u16 {
         Feature::Companions => 16,
         Feature::DynamicDns => 32,
         Feature::CloudHomeAddresses => 64,
-        Feature::CloudSync => 128,
+        Feature::CloudSync => 256,
         _ => 0,
     }
 }
