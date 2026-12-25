@@ -1977,6 +1977,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
+    // REQ: CLD-929 (T36.7) — the certificates that the members of this home asked for.
+    tokio::spawn(crate::cloud::own_certs::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: API-016 (T23.11) — event sinks follow the configuration without a restart.
     tokio::spawn(crate::sinks::run(
         Arc::clone(&sources),

@@ -282,6 +282,18 @@ impl HostedFiles {
         CertificateDer::from_pem_file(&self.in_use).ok()
     }
 
+    /// The public key and the certificate in use, DER.
+    pub(crate) fn pair_in_use(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let key = self.key_in_use()?.subject_public_key_info();
+        Some((key, self.leaf_in_use()?.to_vec()))
+    }
+
+    /// REQ: CLD-929 — writes `key` down in the home's record, with the certificate that came for it.
+    pub(crate) fn record(&self, site: &str, key: &KeyPair, leaf: Option<&[u8]>, now: u64) {
+        let file = self.in_use.with_file_name(super::own_certs::FILE);
+        super::own_certs::note(&file, site, &key.subject_public_key_info(), leaf, now);
+    }
+
     /// Where the certificate goes.
     pub(crate) fn shared(&self) -> Arc<HostedCert> {
         Arc::clone(&self.shared)
@@ -353,6 +365,7 @@ impl HostedFiles {
         pem.push_str(&Zeroizing::new(key.serialize_pem()));
         let stored = write_atomic(&self.in_use, pem.as_bytes())
             .and_then(|()| self.shared.load(&self.in_use));
+        self.record(site, &key, Some(leaf.as_slice()), now);
         stored.map_err(|e| {
             warn!("the new certificate of this node's DNS site can't be stored: {e}");
             ChainFault::Store
@@ -393,6 +406,12 @@ fn pem_block(label: &str, der: &[u8]) -> String {
     out.push_str(label);
     out.push_str("-----\n");
     out
+}
+
+/// The dates of the certificate `der`.
+pub(crate) fn dates(der: &[u8]) -> Option<Validity> {
+    let (_, cert) = X509Certificate::from_der(der).ok()?;
+    Some(dates_of(&cert))
 }
 
 fn dates_of(cert: &X509Certificate<'_>) -> Validity {

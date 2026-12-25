@@ -497,6 +497,51 @@ pub struct CloudHostedDevices {
     pub missing_nodes: Vec<String>,
 }
 
+/// REQ: CLD-929 (T36.7, ADR-1183) — a certificate for a hosted name that a node of this home asked
+/// WrenDNS Cloud for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudCertificate {
+    /// The node that made the key, 16 hexadecimal characters.
+    pub node_id: String,
+    /// Its name, as it was last known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// `true`: the node is not in the cluster any more. Its certificate stays good until `notAfter`, and
+    /// whoever has the node can pose as this home's DNS site until then.
+    pub removed: bool,
+    /// The site that the certificate is for, `<slug>-dns.<suffix>`; it is good for the names one label
+    /// below it too.
+    pub site: String,
+    /// The SHA-256 of the public key (`SubjectPublicKeyInfo`), 64 hexadecimal characters.
+    pub key_sha256: String,
+    /// The SHA-256 of the certificate; absent while none has come for the key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+    /// When the node first asked with the key, Unix seconds.
+    pub asked_at: u64,
+    /// When this node last heard of the key, to the day, Unix seconds.
+    pub heard_at: u64,
+    /// The first moment that the certificate is good, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<u64>,
+    /// The last moment that the certificate is good, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<u64>,
+}
+
+/// The home's own record of those certificates (`GET /api/v1/cloud/certificates`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCertificates {
+    /// The one that ends last comes first, after the keys that have no certificate yet. A certificate
+    /// stays for a week after its end, and a key without one for 100 days.
+    pub certificates: Vec<CloudCertificate>,
+    /// Members that did not answer, so that their newest keys can be missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_nodes: Vec<String>,
+}
+
 /// Response body for `POST /api/v1/cloud/unlink`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -765,6 +810,7 @@ pub(crate) fn read_routes(backend: Arc<dyn Backend>) -> Router {
     Router::new()
         .route("/api/v1/cloud/status", get(cloud_status))
         .route("/api/v1/cloud/hosted-devices", get(cloud_hosted_devices))
+        .route("/api/v1/cloud/certificates", get(cloud_certificates))
         .with_state(backend)
 }
 
@@ -916,6 +962,39 @@ pub async fn cloud_hosted_devices(
     })
     .await
     .map_err(|e| Problem::internal(format!("the list of devices failed: {e}")))
+}
+
+/// List the certificates that this home's nodes asked WrenDNS Cloud for.
+///
+/// The home's own record, kept by the nodes themselves: which node made which key, the certificate that
+/// came for it and its dates. A node that was removed stays in the list with `removed`, until its
+/// certificate has ended. Compare it with what a public search of the Certificate Transparency logs
+/// shows for the site: a certificate there whose key is not in this list was not asked for by this home
+/// (the cloud resolver of WrenDNS Cloud has certificates of its own). Readable by viewers and by agents
+/// with the `cloud:read` scope (MCP `cloud_status`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/cloud/certificates",
+    tag = "cloud",
+    responses(
+        (status = 200, body = CloudCertificates, description = "The certificates and keys."),
+        (status = 401, body = Problem, description = "Authentication required."),
+        (status = 403, body = Problem, description = "Agent token lacks the `cloud:read` scope."),
+    )
+)]
+pub async fn cloud_certificates(
+    State(backend): State<Arc<dyn Backend>>,
+) -> Result<Json<CloudCertificates>, Problem> {
+    let b = crate::request_backend(&backend);
+    tokio::task::spawn_blocking(move || {
+        let certificates = b.own_certificates();
+        Json(CloudCertificates {
+            certificates,
+            missing_nodes: b.missing_nodes(),
+        })
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("the list of certificates failed: {e}")))
 }
 
 /// Start an RFC 8628 device-code link attempt with WrenDNS Cloud.

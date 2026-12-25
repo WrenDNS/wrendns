@@ -1041,9 +1041,9 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             "/api/v1/sinks" | "/api/v1/otlp" => RoutePerm::Exact(ObjectKind::Telemetry, Verb::Read),
             "/api/v1/pihole-api" => RoutePerm::Exact(ObjectKind::Pihole, Verb::Read),
             "/api/v1/updates" => RoutePerm::Exact(ObjectKind::Updates, Verb::Read),
-            "/api/v1/cloud/status" | "/api/v1/cloud/hosted-devices" => {
-                RoutePerm::Exact(ObjectKind::Cloud, Verb::Read)
-            }
+            "/api/v1/cloud/status"
+            | "/api/v1/cloud/hosted-devices"
+            | "/api/v1/cloud/certificates" => RoutePerm::Exact(ObjectKind::Cloud, Verb::Read),
             "/api/v1/discovery/status" | "/api/v1/discovery/health" => {
                 RoutePerm::Exact(ObjectKind::Discovery, Verb::Read)
             }
