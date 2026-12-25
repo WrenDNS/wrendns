@@ -8347,3 +8347,19 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 5. **Home is back** when the broker acknowledges the first ready heartbeat of a member it may route to. The cloud closes a held connection when it is idle, at the latest 110 s after that. The node counts its 120 s from the moment it receives that acknowledgement, on the broker's clock.
 
 **Consequences.** Devices return home in under 2 minutes, and a busy connection is cut once. The alert finds a routing fault, not a broker that also withholds the events; ADR-1064 point 8 is to be read with that limit. Rejected: 110 s from the node's own readiness (a false alert after each restart), and keeping 5 minutes with a longer grace (it would double the time in which a wrong route goes unseen).
+
+## ADR-1210 — DHCP boot and vendor options are typed and matched by client, and DHCPv6 begins stateless (Proposed 2026-12-25; OPS-906 to OPS-909, OPS-008, OPS-905, CLU-903, CLU-010; GitHub issue 316; M52, T52.1; implements ADR-1138 point 5; design `docs/design/dhcp-options-and-v6.md`)
+
+**Context.** ADR-1138 point 5 ended ADR-1132's deferral of PXE, vendor options and DHCPv6. A wrong DHCP answer can take a network down or make a device run foreign code, and existing DHCPv4 users must see no change until they set an option. ADR-1132 point 9 already asked for a typed, admin-only list.
+
+**Decision (Proposed; the owner's choices are in section 8 of the design).**
+1. **Boot options** are entries per pool, one per client type, each with a server and a file or a URL. No boot file server and no proxyDHCP.
+2. **Vendor options** are entries per vendor class with typed values for options 43, 66 and 150. No raw bytes, and no entry for every client.
+3. **A client that matches nothing gets the reply it got before,** byte for byte. Options are added after the lease decision, so no failover rule changes.
+4. **The guard is a pool's:** admin only, no agent, dry run, audit, with a warning in the preview.
+5. **DHCPv6 begins stateless:** DNS servers and search list only, answered by the active node, off by default, with its own guarded switch-on and listen-only.
+6. **Stateful DHCPv6 waits for its own decision.** If it is built, addresses computed from a cluster secret (RFC 7943) are preferred over a second lease database.
+7. **No prefix delegation and no router advertisements:** both belong to the router.
+8. **"Check now" for DHCPv6** sends one Information-request per press by an administrator. This would extend ADR-1132's one exception to ADR-907.
+
+**Consequences.** Two version gates for the new configuration fields. Networks that need boot answers beside another DHCP server, or prefixes for devices, are not served. Rejected: raw option bytes (they could replace the mask, the DNS servers or the lease time), an entry that applies to every client, a built-in TFTP server (an unauthenticated service on the DNS host), and one server identifier shared by the cluster (it changes who answers a renewal, which the simulator has not covered).
