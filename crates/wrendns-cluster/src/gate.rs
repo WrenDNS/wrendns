@@ -97,6 +97,8 @@ pub enum Feature {
     DhcpBoot,
     /// REQ: OPS-907, CLU-010 (T52.3; ADR-1210) — `vendor` on `[[dhcp.pool]]`, for the same reason.
     DhcpVendor,
+    /// REQ: OPS-908, CLU-010 (T52.4; ADR-1210) — `[dhcp.v6]`, for the same reason.
+    DhcpV6,
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
     /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
     /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
@@ -166,7 +168,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 38] = [
+    pub const ALL: [Feature; 39] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -190,6 +192,7 @@ impl Feature {
         Self::DhcpRelay,
         Self::DhcpBoot,
         Self::DhcpVendor,
+        Self::DhcpV6,
         Self::Cloud,
         Self::Companions,
         Self::CustomRoles,
@@ -233,6 +236,7 @@ impl Feature {
             Self::DhcpRelay => "dhcp_relay",
             Self::DhcpBoot => "dhcp_boot",
             Self::DhcpVendor => "dhcp_vendor",
+            Self::DhcpV6 => "dhcp_v6",
             Self::Cloud => "cloud",
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
@@ -279,6 +283,7 @@ impl Feature {
             Self::DhcpRelay => "relayed DHCP pools",
             Self::DhcpBoot => "DHCP boot options",
             Self::DhcpVendor => "DHCP vendor options",
+            Self::DhcpV6 => "DHCPv6",
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
             Self::CustomRoles => "custom roles",
@@ -316,7 +321,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 38] = [
+const ANNOUNCED: [Feature; 39] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -340,6 +345,7 @@ const ANNOUNCED: [Feature; 38] = [
     Feature::DhcpRelay,
     Feature::DhcpBoot,
     Feature::DhcpVendor,
+    Feature::DhcpV6,
     Feature::Cloud,
     Feature::Companions,
     Feature::CustomRoles,
@@ -505,6 +511,7 @@ mod tests {
                 "dhcp_relay".to_owned(),
                 "dhcp_boot".to_owned(),
                 "dhcp_vendor".to_owned(),
+                "dhcp_v6".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),

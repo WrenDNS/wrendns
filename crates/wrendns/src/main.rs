@@ -63,6 +63,7 @@ mod device_last_seen;
 mod device_links;
 mod devices;
 mod dhcp;
+mod dhcp6;
 mod discovery;
 mod dns_provider;
 #[cfg(test)]

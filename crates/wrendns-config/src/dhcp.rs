@@ -68,6 +68,27 @@ pub struct DhcpConfig {
     pub pool: Vec<DhcpPoolConfig>,
     /// Fixed addresses by MAC.
     pub reservation: Vec<DhcpReservation>,
+    /// REQ: OPS-908 (T52.4, ADR-1210) — DHCPv6. Left out while it is at its defaults, so an older
+    /// member still reads the section.
+    #[serde(skip_serializing_if = "DhcpV6Config::is_default")]
+    pub v6: DhcpV6Config,
+}
+
+/// REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. In this version a node only
+/// listens: it records other DHCPv6 servers and answers nothing. It gives no addresses.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct DhcpV6Config {
+    /// Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of
+    /// `[dhcp] enabled`.
+    pub enabled: bool,
+}
+
+impl DhcpV6Config {
+    /// True when nothing is set.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl DhcpConfig {
