@@ -133,6 +133,15 @@ async fn until_word(p: &NodeHarness, word: &str) {
     .await;
 }
 
+/// The broker's hello and its answer to the first heartbeat have arrived.
+async fn until_lease(p: &NodeHarness, group: &str) {
+    wait_until("the lease", Duration::from_secs(5), || {
+        let s = p.src.cloud.status_snapshot();
+        s.is_some_and(|s| s.lease_status == "ok" && s.broker_features.iter().any(|f| f == group))
+    })
+    .await;
+}
+
 fn order(b: &Body) -> (u64, u64) {
     match b {
         Body::DeviceKeyRegistered(m) => (m.generation, m.seq),
@@ -156,6 +165,8 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
 
     // A broker from before the group: nothing.
     let (conn, mut ctrl) = accept(&mut net, &["cloud-view-v1"], now).await;
+    // With the lease confirmed the group alone holds the keys back.
+    until_lease(&p, "cloud-view-v1").await;
     reload(&p);
     assert!(quiet(&mut ctrl, now).await);
     assert!(stored(&p).device_keys.is_none(), "no order is used up");
@@ -163,11 +174,7 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
 
     let mut cloud = Broker::default();
     let (conn, mut ctrl) = accept(&mut net, &[DEVICE_KEYS_V1], now).await;
-    wait_until("the lease", Duration::from_secs(5), || {
-        let s = p.src.cloud.status_snapshot();
-        s.is_some_and(|s| s.lease_status == "ok" && !s.broker_features.is_empty())
-    })
-    .await;
+    until_lease(&p, DEVICE_KEYS_V1).await;
     reload(&p);
     let first = next(&mut ctrl, now).await;
     answer(&mut ctrl, cloud.take(&first)).await;
@@ -176,8 +183,8 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
         cloud.set,
         BTreeMap::from([(id.clone(), label.value.clone())])
     );
-    let e = p.cluster.role().1 << 32;
-    assert_eq!(order(&first), (now, e + 2));
+    let floor = p.cluster.role().1 << 32;
+    assert_eq!(order(&first), (now, floor + 2));
     until_word(&p, "recorded").await;
     reload(&p);
     assert!(quiet(&mut ctrl, now).await, "nothing changed");
@@ -186,7 +193,7 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     let second = make(&p, &s, TABLET, Transport::Dot);
     reload(&p);
     let b = next(&mut ctrl, now).await;
-    assert_eq!(order(&b), (now, e + 4));
+    assert_eq!(order(&b), (now, floor + 4));
     answer(&mut ctrl, cloud.take(&b)).await;
     assert_eq!(cloud.set.len(), 2);
     until_word(&p, "recorded").await;
@@ -195,14 +202,17 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     device_keys::revoke(&s, &id, 6, "admin").unwrap();
     device_keys::revoke(&s, &doh.info.key_id, 6, "admin").unwrap();
     reload(&p);
-    let r = next(&mut ctrl, now).await;
-    let Body::DeviceKeyRevoked(m) = &r else {
-        panic!("the set came first: {r:?}");
+    let gone = next(&mut ctrl, now).await;
+    let Body::DeviceKeyRevoked(m) = &gone else {
+        panic!("the set came first: {gone:?}");
     };
     assert_eq!(m.key_ids.len(), 1, "not a word about the DoH key");
     let set = next(&mut ctrl, now).await;
-    assert_eq!((order(&r), order(&set)), ((now, e + 5), (now, e + 6)));
-    answer(&mut ctrl, cloud.take(&r)).await;
+    assert_eq!(
+        (order(&gone), order(&set)),
+        ((now, floor + 5), (now, floor + 6))
+    );
+    answer(&mut ctrl, cloud.take(&gone)).await;
     // The set from before the revocation arrives only now.
     assert_eq!(cloud.take(&b).result, "keys_stale");
     assert!(!cloud.set.contains_key(&id));
@@ -212,9 +222,9 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     until_word(&p, "recorded").await;
 
     // The capture of everything that the node sent.
-    let sent = conn.wire().from_node;
+    let wire = conn.wire().from_node;
     let hash = crate::key_gate::doh_sha256(&doh.value);
-    assert!(contains(&sent, label.value.as_bytes()), "the capture works");
+    assert!(contains(&wire, label.value.as_bytes()), "the capture works");
     for secret in [
         doh.value.as_bytes(),
         &hash,
@@ -225,7 +235,7 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
         PHONE.as_bytes(),
     ] {
         assert!(
-            !contains(&sent, secret),
+            !contains(&wire, secret),
             "{}",
             String::from_utf8_lossy(secret)
         );
@@ -234,13 +244,9 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     // A new tunnel: the same frames, the same numbers and the same IDs.
     drop((conn, ctrl));
     let (_conn, mut ctrl) = accept(&mut net, &[DEVICE_KEYS_V1], now).await;
-    wait_until("the lease again", Duration::from_secs(5), || {
-        let s = p.src.cloud.status_snapshot();
-        s.is_some_and(|s| s.lease_status == "ok" && !s.broker_features.is_empty())
-    })
-    .await;
+    until_lease(&p, DEVICE_KEYS_V1).await;
     reload(&p);
-    assert_eq!(next(&mut ctrl, now).await, r);
+    assert_eq!(next(&mut ctrl, now).await, gone);
     let again = next(&mut ctrl, now).await;
     assert_eq!(again, set);
     assert_eq!(cloud.take(&again).result, "keys_recorded");

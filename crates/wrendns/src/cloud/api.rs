@@ -404,13 +404,11 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
     let unsupported = lacks(wrendns_tunnel::cloud::CLOUD_VIEW_V1);
     // REQ: CLD-923 (spec/14 §6.6).
     let device_keys_state = if lacks(wrendns_tunnel::cloud::DEVICE_KEYS_V1) {
-        Some("unsupported".to_owned()).filter(|_| {
-            state.device_keys.is_some()
-                || cfg
-                    .device_key
-                    .iter()
-                    .any(|k| matches!(k.secret, wrendns_config::device_key::KeySecret::Label(_)))
-        })
+        let label = |k: &wrendns_config::device_key::DeviceKey| {
+            matches!(k.secret, wrendns_config::device_key::KeySecret::Label(_))
+        };
+        let has_keys = state.device_keys.is_some() || cfg.device_key.iter().any(label);
+        has_keys.then(|| "unsupported".to_owned())
     } else {
         super::device_key_sync::state_word(&state).map(str::to_owned)
     };

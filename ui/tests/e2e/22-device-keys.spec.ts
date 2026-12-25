@@ -127,7 +127,8 @@ test('cld_923 the panel stops at 8 keys', async () => {
 
 // REQ: CLD-923 (spec/14 §6.6) — a key that the cloud has as revoked is named at the device, with what to do.
 test('cld_923 a key revoked in the cloud is named', async () => {
-  await page.route(/\/api\/v1\/clients\/[^/]+\/keys$/, async (route) => {
+  const keys = /\/api\/v1\/clients\/[^/]+\/keys$/;
+  await page.route(keys, async (route) => {
     const r = await route.fetch();
     const body = await r.json();
     body.keys[0].revokedInCloud = true;
@@ -138,5 +139,5 @@ test('cld_923 a key revoked in the cloud is named', async () => {
   const panel = page.getByTestId('device-keys');
   await expect(panel.getByTestId('device-key-cloud')).toHaveCount(1);
   await expect(panel.getByTestId('device-key-cloud')).toContainText('revoke it here too');
-  await page.unrouteAll();
+  await page.unroute(keys);
 });

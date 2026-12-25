@@ -9622,6 +9622,12 @@ export interface components {
              * @description Broker clock minus this node's clock in seconds (display only; never used to sign).
              */
             clockOffsetSecs?: number | null;
+            /**
+             * @description What the cloud knows of the device keys (`spec/14` §6.6): `recorded`, `waiting`, `stale` (it
+             *     holds a newer set, for example after a restore here), `limit`, `refused` or `unsupported`
+             *     (this cloud does not take them yet). Absent while no device ever had a DoT label.
+             */
+            deviceKeysState?: string | null;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
             /**
@@ -11482,6 +11488,12 @@ export interface components {
              * @example a0a1a2a3a4a5a6a7a8a9aaabacadaeaf
              */
             keyId: string;
+            /**
+             * @description WrenDNS Cloud holds this key as revoked, so it does not work away from home (`spec/14`
+             *     §6.6). This happens after a restore from a backup that is older than the revocation:
+             *     revoke it here too, or the node goes on accepting it.
+             */
+            revokedInCloud?: boolean;
             transport: components["schemas"]["DeviceKeyTransport"];
             /**
              * Format: int64
