@@ -2198,7 +2198,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     let cmdb = Arc::clone(&sources.cmdb);
     let _ = tokio::task::spawn_blocking(move || cmdb.stop()).await;
     // REQ: OPS-008 (T51.3 stage 2) — stop the DHCP thread cleanly before draining.
-    let _ = tokio::task::spawn_blocking(|| crate::dhcp::runtime::global().stop()).await;
+    let _ = tokio::task::spawn_blocking(|| {
+        crate::dhcp6::global().stop();
+        crate::dhcp::runtime::global().stop();
+    })
+    .await;
     // REQ: CLD-901 — drain and close the outbound cloud tunnel cleanly (no-op when unlinked).
     sources.cloud.stop().await;
     // REQ: CLU-009 — a resolver pod leaves the cluster now rather than showing as down until
@@ -2365,6 +2369,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_v6(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
@@ -2847,6 +2852,19 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let rt = crate::dhcp::runtime::global();
     let generation = rt.next_generation();
     drop(tokio::task::spawn_blocking(move || {
+        // REQ: OPS-908 (T52.4) - the DHCPv6 listener follows the same roles and reload order.
+        let eligible = feeds
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.identity.meta.eligible && !c.identity.meta.witness);
+        crate::dhcp6::global().reconcile(
+            generation,
+            &cfg_clone,
+            &own,
+            eligible,
+            crate::dhcp6::listen_addr(),
+            crate::dhcp6::from_lan,
+        );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
 }
@@ -2959,7 +2977,7 @@ pub(crate) fn changed_paths(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use wrendns_net::{QueryHandler, RequestMeta, Response, Transport};
     use wrendns_proto::{EdnsOut, NameBuf, build_query, records, rtype};
 
@@ -3102,6 +3120,37 @@ mod tests {
             window_cancelled: false,
             after_close: None,
         }
+    }
+
+    /// DoT, DoH and plain TCP listeners on free ports of this host, answering from `cfg`; the two
+    /// encrypted ones have no certificate files. They run as long as the first value is kept.
+    pub(crate) async fn listeners_without_files(
+        cfg: &Config,
+    ) -> (impl Sized, [Listener; 3], [u16; 3]) {
+        let mut all = test_listeners();
+        all.handler = Arc::new(Handler(crate::pipeline::tests_support::pipeline_from(cfg)));
+        let on = |proto| Listener {
+            proto,
+            addr: "127.0.0.1:0".parse().unwrap(),
+            path: None,
+            tls: None,
+            proxy_protocol: false,
+            max_connections: None,
+            max_connections_per_address: None,
+            require_client_id: Some(false),
+        };
+        let wanted = [ListenProto::Dot, ListenProto::Doh, ListenProto::Tcp].map(on);
+        all.apply(&wanted).await.unwrap();
+        let port = |proto: ListenProto| {
+            let (_, s) = all.streams.iter().find(|(l, _)| l.proto == proto).unwrap();
+            match s {
+                Stream::Tcp(s, _) => s.local_addr().port(),
+                Stream::Doh(s, _) => s.local_addr().port(),
+                Stream::Doq(..) | Stream::Doh3(..) => unreachable!("neither is asked for"),
+            }
+        };
+        let ports = wanted.each_ref().map(|l| port(l.proto));
+        (all, wanted, ports)
     }
 
     fn dot_port(l: &Listeners) -> u16 {

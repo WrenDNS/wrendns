@@ -140,6 +140,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dhcp6_packet"
+path = "fuzz_targets/dhcp6_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dhcp_packet"
 path = "fuzz_targets/dhcp_packet.rs"
 test = false

@@ -459,6 +459,43 @@ async fn dsc_917_only_configured_names_are_published() {
     }
 }
 
+/// An admin confirms only what a check showed: with the check's MAC and address sent back, a record or a
+/// device that an operator changed in between is refused, and nothing is stored. A followed device's
+/// check has no address, so it stays followed.
+#[tokio::test]
+async fn dsc_917_a_save_confirms_only_what_the_check_showed() {
+    let p = "fake-pn-seen";
+    let r = Rig::new(p, "").await;
+    let check = async |body: &Value| {
+        let (s, _, v) =
+            r.h.call("PUT", &format!("{URI}?dryRun=true"), Some(body))
+                .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["after"].clone()
+    };
+    let refused = async |body: &Value, says: &str| {
+        let (s, _, v) = r.h.call("PUT", URI, Some(body)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {v}");
+        assert!(v.to_string().contains(says), "{says}: {v}");
+        assert_eq!(r.h.src.config.load().public_name.len(), 0);
+    };
+    let record = json!({"provider": p, "record": "nas.lan"});
+    let seen = check(&record).await;
+    assert_eq!(seen["address6"], ONE);
+    let to = json!({"records": [{"type": "AAAA", "value": TWO}]});
+    as_other(&r, false, "/api/v1/records/nas.lan", &to).await;
+    refused(&seen, "holds the address in `address6`").await;
+    assert_eq!(check(&record).await["address6"], TWO);
+
+    let device = json!({"provider": p, "device": "nas"});
+    let seen = check(&device).await;
+    assert_eq!(seen["mac"], MAC);
+    assert!(seen.get("address6").is_none(), "followed: {seen}");
+    r.put("/api/v1/clients/nas", &json!({"match": [MAC2]}))
+        .await;
+    refused(&seen, "does not have the MAC").await;
+}
+
 /// What an admin could not have meant for certain is refused when it is saved: a record of one node only,
 /// a device without a MAC address, and one with several until the admin names one.
 #[tokio::test]

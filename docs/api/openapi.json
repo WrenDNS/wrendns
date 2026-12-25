@@ -18678,7 +18678,7 @@
           "config"
         ],
         "summary": "Publish a local name in a public zone, or change how it is published.",
-        "description": "DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them\nup. The body has the fields of `[[public_name]]` (the public name comes from the path):\n`provider`, one of `device` (a configured device, whose address the routers report) and `record`\n(a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,\n`debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without\n`mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they\nare now. When someone changes them later, nothing more is written until an admin saves the entry\nagain. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a\nprivate location, is refused (422). Saving it writes nothing by itself: the record follows after the\ndebounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,\nnever agents (403). An entry the config files define is read-only here (409 `set_by_file`). The\nfirst entry waits until every cluster member's build knows the table (409 `upgrade_required`;\ndry runs too).",
+        "description": "DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them\nup. The body has the fields of `[[public_name]]` (the public name comes from the path):\n`provider`, one of `device` (a configured device, whose address the routers report) and `record`\n(a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,\n`debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without\n`mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they\nare now. So that an admin confirms only what they saw, check with `dryRun` first and send the\n`mac`, `address4` and `address6` of its `after` back with the write: when the device or record\nchanged in between, the write is refused (422). Leave out a field that `after` does not have: a\ndevice without a picked address is followed. When someone changes them later, nothing more is\nwritten until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a\nprivate location, is refused (422). Saving it writes nothing by itself: the record follows after the\ndebounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,\nnever agents (403). An entry the config files define is read-only here (409 `set_by_file`). The\nfirst entry waits until every cluster member's build knows the table (409 `upgrade_required`;\ndry runs too).",
         "operationId": "put_public_name",
         "parameters": [
           {
@@ -37322,6 +37322,17 @@
               "null"
             ],
             "description": "Why cluster DHCP serving is currently refused (e.g., manual pair with `< 3` voters or an\nolder member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`)."
+          },
+          "v6": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DhcpV6Status",
+                "description": "REQ: OPS-908 (T52.4) - the DHCPv6 listener; left out while `[dhcp.v6]` is not set."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -37378,6 +37389,118 @@
             "format": "int32",
             "description": "A number of one byte.",
             "minimum": 0
+          }
+        }
+      },
+      "DhcpV6Link": {
+        "type": "object",
+        "description": "One interface of the DHCPv6 listener.",
+        "required": [
+          "name",
+          "listening",
+          "routerFlag"
+        ],
+        "properties": {
+          "listening": {
+            "type": "boolean",
+            "description": "Whether the node hears DHCPv6 messages on it."
+          },
+          "name": {
+            "type": "string",
+            "description": "The interface's name."
+          },
+          "routerFlag": {
+            "type": "string",
+            "description": "Whether the router tells devices to ask for DHCPv6 settings: `set`, `not_set`, or `unknown`\n(no advertisement was taken by this host)."
+          }
+        }
+      },
+      "DhcpV6Server": {
+        "type": "object",
+        "description": "Another DHCPv6 server, known by its identifier.",
+        "required": [
+          "identifier",
+          "lastSeenSecsAgo"
+        ],
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "description": "The server's DHCP unique identifier, in hexadecimal."
+          },
+          "lastSeenSecsAgo": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since a device last named it.",
+            "minimum": 0
+          }
+        }
+      },
+      "DhcpV6Status": {
+        "type": "object",
+        "description": "REQ: OPS-908 (T52.4) - DHCPv6 on this node. It only listens: nothing is answered.",
+        "required": [
+          "enabled",
+          "state",
+          "links",
+          "messages",
+          "serversSeenCount",
+          "serversSeen"
+        ],
+        "properties": {
+          "bindError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why port 547 could not be opened. DNS and DHCPv4 are not affected."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "`[dhcp.v6] enabled`."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpV6Link"
+            },
+            "description": "The LAN interfaces with IPv6."
+          },
+          "listenOnlySecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long the node has listened, in seconds.",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "object",
+            "description": "Messages heard since the start, by type (`unreadable` for those that do not parse,\n`not_local` for those that do not come from a device on a LAN link, which are not read).",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "serversSeen": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpV6Server"
+            },
+            "description": "Those servers; empty at privacy level 2 and above."
+          },
+          "serversSeenCount": {
+            "type": "integer",
+            "description": "How many other DHCPv6 servers devices named in the last 24 hours.",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`off` (not enabled, or not on this node), `listen_only`, or `bind_failed`."
           }
         }
       },

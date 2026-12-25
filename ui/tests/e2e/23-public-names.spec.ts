@@ -96,6 +96,15 @@ test.describe('dsc_917 published names in the UI', () => {
     await page.getByTestId('pn-edit').click();
     await form.getByRole('button', { name: 'Check' }).click();
     await expect(page.getByTestId('pn-preview')).toContainText('2606:4700:4700::1001');
+    // It changes once more between Check and Save: the admin never saw that address, so the save is refused.
+    await record('2606:4700:4700::64');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByTestId('public-names')).toContainText('holds the address in `address6`');
+    await expect(form).toBeVisible();
+    const kept = await (await api.request.get('/api/v1/public-names', { headers })).json();
+    expect(kept.items[0].definition.address6).toBe(PUBLIC);
+    await form.getByRole('button', { name: 'Check' }).click();
+    await expect(page.getByTestId('pn-preview')).toContainText('2606:4700:4700::64');
     // Off: only then can the public record be removed.
     await expect(page.getByTestId('pn-withdraw')).toHaveCount(0);
     await form.getByTestId('pn-enabled').uncheck();

@@ -1414,8 +1414,11 @@ pub(crate) async fn delete_dynamic_dns(
 /// (a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
 /// `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
 /// `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
-/// are now. When someone changes them later, nothing more is written until an admin saves the entry
-/// again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a
+/// are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
+/// `mac`, `address4` and `address6` of its `after` back with the write: when the device or record
+/// changed in between, the write is refused (422). Leave out a field that `after` does not have: a
+/// device without a picked address is followed. When someone changes them later, nothing more is
+/// written until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a
 /// private location, is refused (422). Saving it writes nothing by itself: the record follows after the
 /// debounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,
 /// never agents (403). An entry the config files define is read-only here (409 `set_by_file`). The

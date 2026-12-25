@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // REQ: DSC-917 (T36.10f; ADR-1097, ADR-1231) — the local names published in a public zone: one entry each, with where
-  // its records stand and why. An admin adds a name (checked first), publishes it now, or takes it away. Saving
-  // confirms the device's MAC or the record's address as they are now, so an edit never sends the old ones back.
+  // its records stand and why. An admin adds a name (checked first), publishes it now, or takes it away. Checking
+  // asks what the device's MAC or the record's address is now, and Save sends exactly what Check showed: when it
+  // changed in between, the node refuses and the admin checks again.
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import { poll } from '../poll';
@@ -55,7 +56,7 @@
         ? { ...d, isNew: false, source: d.device ? `d:${d.device}` : `r:${d.record}` }
         : { isNew: true, source: '', name: '', provider: providers[0] ?? '', enabled: true, ipv4: false, ipv6: true, ttl: 60, debounce_secs: 120, min_interval_secs: 60 };
     });
-  // The MAC is always confirmed anew, and so is a record's address.
+  // Check leaves the MAC and a record's address out, so the node answers with what they are now.
   const body = (f: Form) => {
     const device = f.source.startsWith('d:') ? f.source.slice(2) : undefined;
     const { provider, enabled, ipv4, ipv6, ttl, debounce_secs, min_interval_secs } = f;
@@ -65,7 +66,10 @@
     run(async () => {
       if (!form) return;
       const of = JSON.stringify(form);
-      const change = await api.putPublicName(form.name.trim().toLowerCase(), body(form), dryRun);
+      // REQ: DSC-917 (ADR-1231 point 3) — a followed device has no address here, so it stays followed.
+      const { mac, address4, address6 } = (dryRun ? {} : (checked?.change.after ?? {})) as Partial<Def>;
+      const seen = dryRun ? {} : { mac, address4, address6 };
+      const change = await api.putPublicName(form.name.trim().toLowerCase(), { ...body(form), ...seen }, dryRun);
       if (dryRun) checked = { of, change };
       else form = checked = null;
     });
