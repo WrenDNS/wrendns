@@ -27,6 +27,7 @@
 
 mod build;
 pub mod consts;
+pub mod cookie;
 mod edns;
 pub mod header;
 mod name;
