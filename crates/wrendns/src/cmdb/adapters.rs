@@ -464,7 +464,7 @@ pub(crate) fn batch_from_observations_with_topology(
 
 /// Whether an address is in a container, cluster or Docker range (the overlap warnings of
 /// `[discovery]`, ADR-907): a pod or a service, not a device.
-fn is_container_range(ip: Ipv4Addr) -> bool {
+pub(crate) fn is_container_range(ip: Ipv4Addr) -> bool {
     wrendns_config::discovery::OVERLAP_WARNINGS
         .iter()
         .filter_map(|(net, _)| wrendns_config::Cidr::parse(net).ok())
