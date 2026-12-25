@@ -867,7 +867,7 @@ async fn dsc_915_the_wan_read_runs_on_its_own_thread_and_only_when_needed() {
         }
     });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
+    let url = format!("http://router.test:{}", l.local_addr().unwrap().port());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("key");
