@@ -3442,7 +3442,7 @@
       "summary": "A companion granted the block:write scope can add and remove time-limited DNS block rules immediately without waiting for approval. Every entry is an ordinary quick rule carrying the companion ID, a required reason, and an expiry timestamp.",
       "when": "You want a security companion (such as WrenXDR) to contain suspicious domains immediately, or you need to inspect or clear entries a companion added.",
       "example": "Grant block:write during guarded registration; while the companion has active entries its row shows a banner with View blocks and Remove all, and Explain names the companion, reason, and expiry.",
-      "caution": "block:write is never granted by default and widening to it requires the guarded confirmation phrase. Entries are block-only (never allow), capped at 500 per companion, expire in 1 minute to 30 days (default 24 hours), refuse the root, public suffixes, localhost, wrendns.internal, and node or cluster names, and are removed automatically if you remove the companion. Every add, removal, and expiry is written to the audit log.",
+      "caution": "block:write is never granted by default and widening to it requires the guarded confirmation phrase. Entries are block-only (never allow), capped at 500 per companion, expire in 1 minute to 30 days (default 24 hours), refuse the root, public suffixes, localhost, wrendns.internal, node, cluster, cloud and API certificate names, take at most 32 devices and groups each, and are removed automatically if you remove the companion. Every add, removal, and expiry is written to the audit log.",
       "docs": "companions"
     },
     {
