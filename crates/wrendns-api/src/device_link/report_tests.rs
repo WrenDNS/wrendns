@@ -9,8 +9,15 @@ const T0: u64 = 1_800_000_000;
 const INSTALL: &str = "aa11";
 const MAC: &str = "02005e005301";
 
+/// What is stored of `v`. Cleaned again, on its way to the primary or from the store, it stays the same.
 fn clean(v: &Value) -> Value {
     let r = read(v.to_string().as_bytes()).unwrap();
+    let text = serde_json::to_string(&r).unwrap();
+    assert_eq!(
+        serde_json::from_str::<DeviceReport>(&text).unwrap(),
+        r,
+        "{text}"
+    );
     serde_json::to_value(r).unwrap()
 }
 
@@ -565,4 +572,25 @@ fn dsc_922_times_are_shown_by_the_nodes_clock() {
             json!("2026-11-29T12:00:00Z")
         )
     );
+}
+
+// REQ: DSC-922, CLU-901 (ADR-1123 point 4) - a report that a member passes on without cleaning it is cleaned by the
+// node that takes it, and one of a wrong form is not taken.
+#[test]
+fn dsc_922_the_primary_cleans_a_forwarded_report_itself() {
+    let mut w = serde_json::to_value(put("a", Some(INSTALL), report(MAC, ""))).unwrap();
+    let r = &mut w["op"]["report"];
+    assert_eq!(r["adapters"][0]["mac"]["value"], MAC);
+    r["hostName"] = json!({ "value": "a\u{202e}b" });
+    r["encryptedDns"] = json!({ "os": { "server": "https://user:key@dns.example/x" } });
+    let back: LinkWrite = serde_json::from_value(w.clone()).unwrap();
+    let LinkOp::Report { report: r, .. } = back.op else {
+        panic!()
+    };
+    let r = serde_json::to_value(r).unwrap();
+    assert_eq!(r["hostName"]["value"], "ab");
+    assert_eq!(r["encryptedDns"]["os"]["server"], "dns.example");
+    w["op"]["report"]["adapters"] = json!("PLANTED");
+    let e = serde_json::from_value::<LinkWrite>(w).unwrap_err();
+    assert!(!e.to_string().contains("PLANTED"), "{e}");
 }

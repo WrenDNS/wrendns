@@ -41,14 +41,14 @@ const MAX_CONFLICTS: usize = 16;
 const MAX_HISTORY: usize = 128;
 
 /// A claimed text, and since when.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportText {
     pub value: Option<String>,
     pub since: Option<String>,
 }
 
 /// The operating system.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportOs {
     /// `windows`, `macos`, `linux` or `other`.
     pub family: Option<String>,
@@ -57,7 +57,7 @@ pub struct ReportOs {
 }
 
 /// An adapter's MAC address.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportMac {
     /// 12 lower-case hexadecimal digits.
     #[schema(example = "02005e005301")]
@@ -68,14 +68,14 @@ pub struct ReportMac {
 }
 
 /// Whether an adapter is up.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportUp {
     pub value: Option<bool>,
     pub since: Option<String>,
 }
 
 /// An address of an adapter.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportAddress {
     /// Without brackets and without a zone.
@@ -86,7 +86,7 @@ pub struct ReportAddress {
 }
 
 /// A network adapter.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportAdapter {
     /// The system's name of it, at most 64 characters. Never the name of a Wi-Fi network.
     #[schema(example = "en0")]
@@ -101,7 +101,7 @@ pub struct ReportAdapter {
 }
 
 /// A DNS server that the computer uses.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportResolver {
     #[schema(example = "192.0.2.1")]
     pub address: Option<String>,
@@ -113,7 +113,7 @@ pub struct ReportResolver {
 }
 
 /// The system's own encrypted DNS.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportSystemDns {
     /// `off`, `on` or `unknown`.
     pub state: Option<String>,
@@ -124,7 +124,7 @@ pub struct ReportSystemDns {
 }
 
 /// A browser's encrypted DNS.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportBrowserDns {
     /// `chrome`, `edge`, `firefox`, `brave` or `other`.
@@ -140,7 +140,7 @@ pub struct ReportBrowserDns {
 }
 
 /// Encrypted DNS that goes around the computer's own resolver.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ReportEncryptedDns {
     pub os: Option<ReportSystemDns>,
     /// At most 8.
@@ -149,7 +149,7 @@ pub struct ReportEncryptedDns {
 
 /// `PUT /api/v1/self/report`: what the app says of its computer's network side. Every member but `schema`
 /// may be absent or null, which means unknown. The node checks none of it.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceReport {
     /// `1`.
@@ -379,10 +379,22 @@ pub fn read(body: &[u8]) -> Result<DeviceReport, Problem> {
     }
     let v: Value =
         serde_json::from_slice(body).map_err(|_| wrong("", "the JSON of a device report"))?;
+    clean(&v)
+}
+
+/// The primary cleans what a member passes on again, and so does a node that reads a kept report: none of
+/// them relies on the one before. A report that was cleaned stays as it is.
+impl<'de> Deserialize<'de> for DeviceReport {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        clean(&Value::deserialize(d)?).map_err(|p| serde::de::Error::custom(p.detail))
+    }
+}
+
+fn clean(v: &Value) -> Result<DeviceReport, Problem> {
     if !v.is_object() {
         return Err(wrong("", "an object"));
     }
-    let r = Part::of(String::new(), &v)?;
+    let r = Part::of(String::new(), v)?;
     if r.get("schema").and_then(Value::as_u64) != Some(1) {
         return Err(wrong("schema", "1"));
     }
@@ -721,7 +733,7 @@ pub fn sweep(state: &State, rows: &Rows) {
 }
 
 /// An address that earlier reports named.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportedAddress {
     pub address: String,
@@ -730,7 +742,7 @@ pub struct ReportedAddress {
 }
 
 /// `GET /api/v1/clients/{id}/links/{linkId}/report`. All of `claimed` is what the app says.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceLinkReport {
     /// When the node got it.
