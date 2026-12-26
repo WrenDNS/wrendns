@@ -8,15 +8,18 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
-use wrendns_api::auth::Auth;
+use wrendns_api::auth::{Auth, Role};
 use wrendns_api::companions_api::CompanionBlockInput;
 use wrendns_api::problem::Code;
+use wrendns_api::{Backend, ManagedKind, ManagedWrite};
+use wrendns_cluster::net::Cluster;
+use wrendns_cluster::node::Identity;
 use wrendns_config::{CompanionConfig, Config, SafeString};
 
 use crate::companion_blocks::{
-    MAX_COMPANION_BLOCKS, delete_all_blocks, delete_block, list_blocks, owned_by_companion,
-    protected_names, put_block, run_cluster_blocks_for_test, validate_block_domain,
-    validate_expiry, validate_reason,
+    MAX_BLOCK_TARGETS, MAX_COMPANION_BLOCKS, delete_all_blocks, delete_block, list_blocks,
+    owned_by_companion, protected_names, put_block, read_reply_for_test,
+    run_cluster_blocks_for_test, validate_block_domain, validate_expiry, validate_reason,
 };
 use crate::http::Sources;
 use crate::pipeline::Policy;
@@ -56,13 +59,22 @@ struct BlockFixture {
 
 impl BlockFixture {
     fn new(prepare: impl FnOnce(&mut Config)) -> Self {
+        Self::in_cluster(prepare, |_| None)
+    }
+
+    fn in_cluster(
+        prepare: impl FnOnce(&mut Config),
+        cluster: impl FnOnce(&std::path::Path) -> Option<Arc<Cluster>>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (reload_tx, mut reload_rx) = tokio::sync::mpsc::channel(8);
         let mut src = crate::http::tests::sources_in(dir.path());
         src.reload = reload_tx;
+        src.cluster = cluster(dir.path());
         let mut file_cfg = (**src.file_config.load()).clone();
         file_cfg.local.device_domain = Some(SafeString::new("home.example.net").unwrap());
         file_cfg.node.name = SafeString::new("pi-01").unwrap();
+        file_cfg.node.data_dir = SafeString::new(dir.path().to_str().unwrap()).unwrap();
         file_cfg.api.public_url = Some(SafeString::new("https://console.example.org").unwrap());
         file_cfg
             .api
@@ -624,4 +636,211 @@ async fn api_912_explain_audit_remove_all_and_companion_removal() {
         }),
         "missing companion.removed audit record: {audit:?}"
     );
+}
+
+fn xdr_only(cfg: &mut Config) {
+    cfg.companion.push(companion(
+        "xdr",
+        "xdr.home.example.net",
+        &["companion:self", "block:write"],
+    ));
+}
+
+fn lone_cluster(dir: &std::path::Path, authority: &str) -> Arc<Cluster> {
+    let id = Identity::init(dir, "home", vec!["https://127.0.0.1:1".into()], "attic").unwrap();
+    id.save_authority(authority).unwrap();
+    Cluster::new(id, crate::build_info::VERSION)
+}
+
+async fn put(fx: &BlockFixture, entry: &str, domain: &str) -> Result<(), Code> {
+    let block = input(domain, "r", Some(30));
+    put_block(&fx.src, "xdr".into(), entry.into(), block, true)
+        .await
+        .map(|_| ())
+        .map_err(|p| p.code)
+}
+
+// REQ: API-912 (T55.2 AC 3, ADR-1139 point 4) — the rule write itself lets a built-in
+// administrator change a companion's rule, and nobody else.
+#[tokio::test]
+async fn api_912_rule_write_on_a_companion_id_is_for_administrators() {
+    let fx = BlockFixture::new(xdr_only);
+    put(&fx, "a", "evil.example").await.unwrap();
+    let backend = crate::api_backend::ApiBackend {
+        src: Arc::clone(&fx.src),
+    };
+    let delete = |role, role_name: &str, agent: Option<&str>| ManagedWrite {
+        session: true,
+        kind: ManagedKind::Rule,
+        name: "c-xdr-a".into(),
+        body: None,
+        dry_run: false,
+        expect: None,
+        by: "someone".into(),
+        simulate: None,
+        role: Some(role),
+        role_name: Some(role_name.into()),
+        agent: agent.map(Into::into),
+        origin: None,
+        node_view: None,
+    };
+    for refused in [
+        delete(Role::Operator, "operator", None),
+        delete(Role::Admin, "net-admins", None),
+        delete(Role::Admin, "admin", Some("bot")),
+    ] {
+        let err = backend.write_managed(refused).await.unwrap_err();
+        assert_eq!(err.code, Code::Forbidden, "{err:?}");
+    }
+    assert_eq!(fx.src.config.load().rule.len(), 1);
+    backend
+        .write_managed(delete(Role::Admin, "admin", None))
+        .await
+        .unwrap();
+    assert_eq!(fx.src.config.load().rule.len(), 0);
+}
+
+// REQ: API-912 (T55.2 AC 4) — `devices` and `groups` together are capped on one entry.
+#[tokio::test]
+async fn api_912_block_targets_are_capped() {
+    let fx = BlockFixture::new(xdr_only);
+    let mut block = input("evil.example", "r", Some(30));
+    block.devices = (0..MAX_BLOCK_TARGETS)
+        .map(|i| format!("192.0.2.{i}"))
+        .collect();
+    put_block(&fx.src, "xdr".into(), "a".into(), block.clone(), true)
+        .await
+        .unwrap();
+    block.groups.push("default".into());
+    let err = put_block(&fx.src, "xdr".into(), "b".into(), block, true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::InvalidConfig);
+    assert!(err.detail.contains("32"), "{err:?}");
+}
+
+// REQ: API-912 (T55.2 AC 4) — a linked node's cloud names, and their parents, are never blocked.
+#[tokio::test]
+async fn api_912_cloud_names_are_refused() {
+    let fx = BlockFixture::in_cluster(xdr_only, |dir| Some(lone_cluster(dir, "api")));
+    let data_dir = fx.src.config.load().node.data_dir.to_string();
+    let data_dir = std::path::Path::new(&data_dir);
+    let now = u64::try_from(now_i64()).unwrap_or(0);
+    crate::companions_tests::write_test_cloud_binding(
+        data_dir,
+        "0123456789abcdef0123456789abcdef",
+        now,
+    );
+    let node_site =
+        crate::cloud::hosted_cert::own_ui_site(data_dir, "home-lab", "wrendns.net").unwrap();
+    let node_id = &fx.src.cluster.as_deref().unwrap().identity.meta.node_id;
+    let by_id = format!("{node_id}.home-lab.wrendns.net");
+    for name in [
+        "wrendns.net",
+        "home-lab.wrendns.net",
+        "home-lab-dns.wrendns.net",
+        node_site.as_str(),
+        by_id.as_str(),
+    ] {
+        assert_eq!(
+            put(&fx, "a", name).await,
+            Err(Code::InvalidConfig),
+            "{name}"
+        );
+    }
+    put(&fx, "a", "other.wrendns.net").await.unwrap();
+}
+
+// REQ: API-912 (T55.2 AC 4) — a name that is only in the API certificate is never blocked;
+// wildcard names protect nothing.
+#[tokio::test]
+async fn api_912_certificate_names_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec![
+        "UI.example.io".to_owned(),
+        "*.wild.example.io".to_owned(),
+    ])
+    .unwrap();
+    let path = dir.path().join("api-cert.pem");
+    std::fs::write(&path, cert.cert.pem()).unwrap();
+    let fx = BlockFixture::new(|cfg| {
+        xdr_only(cfg);
+        cfg.api.tls = Some(wrendns_config::ApiTls {
+            self_signed: false,
+            cert: Some(SafeString::new(path.to_str().unwrap()).unwrap()),
+            key: Some(SafeString::new("/unused/key.pem").unwrap()),
+        });
+    });
+    for name in ["ui.example.io", "example.io"] {
+        assert_eq!(
+            put(&fx, "a", name).await,
+            Err(Code::InvalidConfig),
+            "{name}"
+        );
+    }
+    put(&fx, "a", "wild.example.io").await.unwrap();
+}
+
+/// Every block write is refused with `code`, on this node and as a replica reads the answer.
+async fn assert_all_writes_refused(fx: &BlockFixture, code: Code) {
+    assert_eq!(put(fx, "a", "evil.example").await, Err(code));
+    let one = delete_block(&fx.src, "xdr".into(), "a".into(), true).await;
+    assert_eq!(one.unwrap_err().code, code);
+    let all = delete_all_blocks(&fx.src, "xdr".into()).await;
+    assert_eq!(all.unwrap_err().code, code);
+    let block = json!({"domain": "evil.example", "reason": "r"});
+    for op in [
+        json!({"op": "put", "companion_id": "xdr", "entry": "a", "input": block,
+               "as_companion": true}),
+        json!({"op": "delete_one", "companion_id": "xdr", "entry": "a", "as_companion": true}),
+        json!({"op": "delete_all", "companion_id": "xdr"}),
+    ] {
+        let reply = run_cluster_blocks_for_test(&fx.src, &serde_json::to_vec(&op).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(read_reply_for_test(&reply).unwrap_err().code, code, "{op}");
+    }
+    assert_eq!(crate::managed::entries(&fx.state).rules.len(), 0);
+}
+
+// REQ: API-912, CLU-005 (T55.2) — a primary without its lease takes no block write.
+#[tokio::test]
+async fn api_912_no_lease_refuses_block_writes() {
+    let (c, _dir) = crate::secrets_api_tests::primary_without_a_lease();
+    let fx = BlockFixture::in_cluster(xdr_only, |_| Some(c));
+    assert_all_writes_refused(&fx, Code::Unavailable).await;
+}
+
+// REQ: API-912, CLU-003 (T55.2, ADR-048) — configuration from Git takes no block write.
+#[tokio::test]
+async fn api_912_gitops_refuses_block_writes() {
+    let fx = BlockFixture::in_cluster(xdr_only, |dir| Some(lone_cluster(dir, "gitops")));
+    assert_all_writes_refused(&fx, Code::GitopsManaged).await;
+}
+
+// REQ: API-912, CLU-010, CLU-013 (T55.2) — a pinned refusal keeps its code and hint through a
+// replica.
+#[tokio::test]
+async fn api_912_pinned_refusal_keeps_its_code_through_a_replica() {
+    let fx = BlockFixture::in_cluster(xdr_only, |dir| Some(lone_cluster(dir, "api")));
+    let data_dir = fx.src.config.load().node.data_dir.to_string();
+    let cluster_dir = wrendns_cluster::node::dir_of(std::path::Path::new(&data_dir));
+    crate::rollout::State {
+        active: None,
+        pinned: Some(wrendns_cluster::sync::PinInfo {
+            to: (1, 2),
+            since_ms: 1,
+            by: "root".into(),
+            reason: "hold".into(),
+        }),
+    }
+    .save(&cluster_dir)
+    .unwrap();
+    let op = json!({"op": "delete_all", "companion_id": "xdr"});
+    let reply = run_cluster_blocks_for_test(&fx.src, &serde_json::to_vec(&op).unwrap())
+        .await
+        .unwrap();
+    let err = read_reply_for_test(&reply).unwrap_err();
+    assert_eq!(err.code, Code::ClusterPinned, "{err:?}");
+    assert!(err.hint.is_some(), "{err:?}");
 }

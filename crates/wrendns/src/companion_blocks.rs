@@ -38,6 +38,8 @@ pub(crate) const MIN_EXPIRY_SECS: u64 = 60;
 pub(crate) const MAX_EXPIRY_SECS: u64 = 30 * 86_400;
 /// Maximum reason length in Unicode scalar characters (ADR-1139 point 3).
 pub(crate) const MAX_REASON_CHARS: usize = 200;
+/// Maximum `devices` plus `groups` on one entry (ADR-1160 point 7).
+pub(crate) const MAX_BLOCK_TARGETS: usize = 32;
 
 /// Two-label ccTLD second-level labels that behave as public suffixes (e.g. `co.uk`, `com.au`).
 const SECOND_LEVEL_PUBLIC: &[&str] = &[
@@ -334,6 +336,22 @@ pub(crate) fn protected_names(
     set.into_iter().collect()
 }
 
+/// [`protected_names`] plus the cloud names and API certificate names (ADR-1160 point 5).
+fn all_protected_names(src: &Sources, cfg: &Config) -> Vec<String> {
+    let mut set: BTreeSet<String> = protected_names(cfg, src.cluster.as_deref())
+        .into_iter()
+        .collect();
+    let home = cfg
+        .local
+        .device_domain
+        .as_deref()
+        .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase());
+    for name in crate::companion_keys::ui_names_of(src) {
+        push_name(&mut set, &name, home.as_deref());
+    }
+    set.into_iter().collect()
+}
+
 /// Validates a domain name requested by a companion block entry.
 pub(crate) fn validate_block_domain(
     raw: &str,
@@ -515,30 +533,33 @@ enum ClusterBlockOp {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct ClusterBlockReply {
     ok: bool,
     #[serde(default)]
-    code: Option<String>,
-    #[serde(default)]
-    detail: Option<String>,
+    refused: Option<crate::forward::WireProblem>,
     #[serde(default)]
     entry: Option<CompanionBlockEntry>,
     #[serde(default)]
     removed: Option<CompanionBlocksRemoved>,
 }
 
-fn code_from_wire(code: Option<&str>) -> Code {
-    match code {
-        Some("InvalidParameter") => Code::InvalidParameter,
-        Some("Forbidden") => Code::Forbidden,
-        Some("CompanionTokenRefused") => Code::CompanionTokenRefused,
-        Some("NotFound") => Code::NotFound,
-        Some("CompanionNotFound") => Code::CompanionNotFound,
-        Some("SetByFile") => Code::SetByFile,
-        Some("RateLimited") => Code::RateLimited,
-        _ => Code::InvalidConfig,
+/// The primary's reply, or its refusal with the same code, detail and hint.
+fn read_reply(bytes: &[u8]) -> Result<ClusterBlockReply, Problem> {
+    let mut reply: ClusterBlockReply = serde_json::from_slice(bytes)
+        .map_err(|e| Problem::internal(format!("bad companion block reply: {e}")))?;
+    if reply.ok {
+        return Ok(reply);
     }
+    Err(reply.refused.take().map_or_else(
+        || Problem::internal("the primary refused the companion block update"),
+        Problem::from,
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn read_reply_for_test(bytes: &[u8]) -> Result<(), Problem> {
+    read_reply(bytes).map(|_| ())
 }
 
 async fn forward_block_op(
@@ -561,17 +582,7 @@ async fn forward_block_op(
                 format!("the primary did not accept the companion block update: {e}"),
             )
         })?;
-    let reply: ClusterBlockReply = serde_json::from_slice(&reply_bytes)
-        .map_err(|e| Problem::internal(format!("bad companion block reply: {e}")))?;
-    if reply.ok {
-        return Ok(reply);
-    }
-    Err(Problem::new(
-        code_from_wire(reply.code.as_deref()),
-        reply
-            .detail
-            .unwrap_or_else(|| "the primary refused the companion block update".to_owned()),
-    ))
+    read_reply(&reply_bytes)
 }
 
 async fn wait_rule_match(src: &Arc<Sources>, saved: &CompanionBlockEntry) {
@@ -754,6 +765,12 @@ fn build_companion_rule(
     let reason = validate_reason(&input.reason)?;
     let (expires, _) = validate_expiry(input.expires.as_deref(), input.for_minutes, now)?;
     let domain = validate_block_domain(&input.domain, protected)?;
+    if input.devices.len() + input.groups.len() > MAX_BLOCK_TARGETS {
+        return Err(Problem::new(
+            Code::InvalidConfig,
+            format!("at most {MAX_BLOCK_TARGETS} `devices` and `groups` together per block entry"),
+        ));
+    }
     let devices: Vec<SafeString> = input
         .devices
         .iter()
@@ -821,6 +838,19 @@ fn build_companion_rule(
     Ok((rule_id, owner, rule))
 }
 
+/// Why this primary takes no configuration write now, as for a rule write: the cluster is pinned,
+/// the lease is lapsed, or the configuration comes from Git.
+fn write_refusal(src: &Sources) -> Option<Problem> {
+    if let Some(p) = crate::rollout::surface::pinned_problem(src) {
+        return Some(p);
+    }
+    let c = src.cluster.as_deref()?;
+    if c.is_primary() && !c.may_publish() {
+        return Some(crate::federated::no_lease());
+    }
+    (c.identity.reload().meta.config_authority == "gitops").then(crate::api_backend::gitops_problem)
+}
+
 async fn apply_put_local(
     src: &Arc<Sources>,
     companion_id: &str,
@@ -829,7 +859,7 @@ async fn apply_put_local(
     as_companion: bool,
 ) -> Result<CompanionBlockEntry, Problem> {
     let _guard = src.config_writes.lock().await;
-    if let Some(p) = crate::rollout::surface::pinned_problem(src) {
+    if let Some(p) = write_refusal(src) {
         return Err(p);
     }
     let state = src
@@ -845,7 +875,7 @@ async fn apply_put_local(
     let now = unix_now_i64();
     let now_u64 = u64::try_from(now).unwrap_or(0);
     crate::api_backend::refuse_unadopted(src, &state)?;
-    let protected = protected_names(&before_cfg, src.cluster.as_deref());
+    let protected = all_protected_names(src, &before_cfg);
     let mut entries = crate::managed::entries(&state);
     let (rule_id, owner, rule) = build_companion_rule(
         &protected,
@@ -927,7 +957,7 @@ async fn apply_delete_one_local(
     as_companion: bool,
 ) -> Result<CompanionBlockEntry, Problem> {
     let _guard = src.config_writes.lock().await;
-    if let Some(p) = crate::rollout::surface::pinned_problem(src) {
+    if let Some(p) = write_refusal(src) {
         return Err(p);
     }
     let state = src
@@ -1003,7 +1033,7 @@ async fn apply_delete_all_local(
     companion_id: &str,
 ) -> Result<CompanionBlocksRemoved, Problem> {
     let _guard = src.config_writes.lock().await;
-    if let Some(p) = crate::rollout::surface::pinned_problem(src) {
+    if let Some(p) = write_refusal(src) {
         return Err(p);
     }
     let state = src
@@ -1116,66 +1146,39 @@ pub(crate) async fn handle_cluster_blocks(
 async fn run_cluster_blocks(src: &Arc<Sources>, body: &[u8]) -> Result<Vec<u8>, String> {
     let op: ClusterBlockOp =
         serde_json::from_slice(body).map_err(|e| format!("bad companion block body: {e}"))?;
-    let reply = match op {
+    let done = match op {
         ClusterBlockOp::Put {
             companion_id,
             entry,
             input,
             as_companion,
-        } => match apply_put_local(src, &companion_id, &entry, &input, as_companion).await {
-            Ok(saved) => ClusterBlockReply {
-                ok: true,
-                code: None,
-                detail: None,
-                entry: Some(saved),
-                removed: None,
-            },
-            Err(p) => ClusterBlockReply {
-                ok: false,
-                code: Some(format!("{:?}", p.code)),
-                detail: Some(p.detail),
-                entry: None,
-                removed: None,
-            },
-        },
+        } => apply_put_local(src, &companion_id, &entry, &input, as_companion)
+            .await
+            .map(|saved| (Some(saved), None)),
         ClusterBlockOp::DeleteOne {
             companion_id,
             entry,
             as_companion,
-        } => match apply_delete_one_local(src, &companion_id, &entry, as_companion).await {
-            Ok(removed) => ClusterBlockReply {
-                ok: true,
-                code: None,
-                detail: None,
-                entry: Some(removed),
-                removed: None,
-            },
-            Err(p) => ClusterBlockReply {
-                ok: false,
-                code: Some(format!("{:?}", p.code)),
-                detail: Some(p.detail),
-                entry: None,
-                removed: None,
-            },
+        } => apply_delete_one_local(src, &companion_id, &entry, as_companion)
+            .await
+            .map(|removed| (Some(removed), None)),
+        ClusterBlockOp::DeleteAll { companion_id } => apply_delete_all_local(src, &companion_id)
+            .await
+            .map(|removed| (None, Some(removed))),
+    };
+    let reply = match done {
+        Ok((entry, removed)) => ClusterBlockReply {
+            ok: true,
+            refused: None,
+            entry,
+            removed,
         },
-        ClusterBlockOp::DeleteAll { companion_id } => {
-            match apply_delete_all_local(src, &companion_id).await {
-                Ok(removed) => ClusterBlockReply {
-                    ok: true,
-                    code: None,
-                    detail: None,
-                    entry: None,
-                    removed: Some(removed),
-                },
-                Err(p) => ClusterBlockReply {
-                    ok: false,
-                    code: Some(format!("{:?}", p.code)),
-                    detail: Some(p.detail),
-                    entry: None,
-                    removed: None,
-                },
-            }
-        }
+        Err(p) => ClusterBlockReply {
+            ok: false,
+            refused: Some(p.into()),
+            entry: None,
+            removed: None,
+        },
     };
     serde_json::to_vec(&reply).map_err(|e| e.to_string())
 }

@@ -8906,7 +8906,7 @@ fn plan_managed(
             // REQ: API-912 (T55.2, ADR-1139 point 4) — defence in depth: only full admins (or the
             // node's own expiry sweeper) may touch `c-*` or `companion:*` rules via `/api/v1/rules`.
             let is_full_admin = w.role == Some(wrendns_api::auth::Role::Admin)
-                && w.role_name.is_none()
+                && custom_role_name(w.role_name.as_deref()).is_none()
                 && w.agent.is_none();
             crate::companion_blocks::check_managed_rule_write(
                 &name,
@@ -11199,7 +11199,7 @@ impl ApiBackend {
 }
 
 /// REQ: CLU-003, ADR-048 - the refusal of a configuration write under the Git authority.
-fn gitops_problem() -> Problem {
+pub(crate) fn gitops_problem() -> Problem {
     Problem::new(
         wrendns_api::problem::Code::GitopsManaged,
         "this cluster's configuration comes from Git",
