@@ -5,6 +5,7 @@
 //! dropped block). See [`format`] for the layout, [`writer`] for the write path, and
 //! [`search`] for queries.
 
+pub mod device;
 pub mod format;
 pub mod reader;
 pub mod retention;

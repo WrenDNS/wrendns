@@ -90,7 +90,7 @@ fn backend(
     geo: &Arc<GeoIp>,
 ) -> (ApiBackend, Option<Box<dyn Sink>>) {
     let cfg = cfg_in(dir, toml);
-    let (sink, stats) = crate::server::query_log(&cfg);
+    let (sink, stats) = crate::server::query_log(&cfg, None);
     let mut src = crate::http::tests::sources_in(dir);
     src.qlog = stats;
     src.geoip = Arc::clone(geo);

@@ -426,7 +426,7 @@ fn ops_011_the_answer_address_is_redacted_like_the_client() {
     cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
     cfg.telemetry.qlog.enabled = true;
     src.config.store(Arc::new(cfg.clone()));
-    let (qlog, stats) = crate::server::query_log(&cfg);
+    let (qlog, stats) = crate::server::query_log(&cfg, None);
     src.qlog = stats;
     let ts = crate::annotations::now_ms() * 1_000 - 30_000_000;
     let mut sink = qlog.unwrap();
