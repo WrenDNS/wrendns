@@ -14,6 +14,7 @@
     type MacdListResponse,
     type MacdRecord,
     type PlanListResponse,
+    type PlanPreview,
     type Status,
   } from './api';
   import HelpButton from './HelpButton.svelte';
@@ -72,6 +73,44 @@
     } finally {
       loading = false;
     }
+  }
+
+  const ciLabel = (name?: string | null, uid?: string | null) =>
+    name && name !== uid ? `${name} (${uid})` : (uid ?? '');
+  const recordLabel = (r: { source_system?: string; source_instance?: string; source_record_id?: string }) =>
+    `${r.source_system}:${r.source_instance}/${r.source_record_id}`;
+  const linkedTo = (uid?: string | null, name?: string | null, state?: string | null) =>
+    uid ? `now on ${ciLabel(name, uid)}${state && state !== 'active' ? `, ${state}` : ''}` : 'not linked now';
+
+  // What the plan changes, in words: each CI and each record it touches, and the values it replaces.
+  function planLines(p: AgentPlan): [string, string][] {
+    const v: PlanPreview = p.preview;
+    const out: [string, string][] = [];
+    if (v.secondary_uid) {
+      out.push(['Merged away', ciLabel(v.secondary_name, v.secondary_uid)]);
+      out.push(['Kept', ciLabel(v.target_name, v.target_uid)]);
+    } else if (v.target_uid) {
+      out.push(['CI', ciLabel(v.target_name, v.target_uid)]);
+    } else if (v.uid) {
+      out.push(['CI', ciLabel(v.ci_name, v.uid)]);
+    }
+    if (v.attribute) {
+      const cur = v.current;
+      out.push(['Attribute', v.attribute]);
+      out.push(['Value now', cur?.value ?? 'none']);
+      if (v.clear_manual) out.push(['Manual value', `${cur?.manual_value ?? 'none'} → cleared`]);
+      else if (v.manual_value != null) out.push(['Manual value', `${cur?.manual_value ?? 'none'} → ${v.manual_value}`]);
+      if (v.clear_pin) out.push(['Pinned source', `${cur?.pin_source ?? 'none'} → cleared`]);
+      else if (v.pin_source != null) out.push(['Pinned source', `${cur?.pin_source ?? 'none'} → ${v.pin_source}`]);
+    }
+    if (v.source_record_id) {
+      const now = p.action === 'link' ? `, ${linkedTo(v.previous_uid, v.previous_name, v.previous_state)}` : '';
+      out.push(['Record', `${recordLabel(v)}${now}`]);
+    }
+    for (const r of v.records ?? []) {
+      out.push(['Record', `${recordLabel(r)}, ${linkedTo(r.current_uid, r.current_name, r.current_state)}`]);
+    }
+    return out;
   }
 
   async function loadPlans() {
@@ -302,8 +341,14 @@
             {#if p.decided_by}
               <p class="small muted">Decided by {p.decided_by} at {when(p.decided_at ?? null)}</p>
             {/if}
+            <dl class="kv small" data-testid="cmdb-plan-preview">
+              {#each planLines(p) as [label, value], i (i)}
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              {/each}
+            </dl>
             <details>
-              <summary class="small muted">Preview diff</summary>
+              <summary class="small muted">Preview as JSON</summary>
               <pre class="raw-json">{JSON.stringify(p.preview, null, 2)}</pre>
             </details>
             {#if p.state === 'pending'}

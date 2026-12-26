@@ -512,6 +512,8 @@ export interface SilentFinding {
 
 export interface ConflictsResponse {
   items: ConflictItem[];
+  next_cursor: number | null;
+  total: number;
   total_open: number;
   total_muted: number;
   mute_cap: number;
@@ -606,6 +608,8 @@ export interface ClientPolicyItem {
   detail?: string;
   summary?: string;
   value?: string;
+  from?: string;
+  untilUnixSeconds?: number | null;
 }
 
 export interface ClientPolicySection {
@@ -638,6 +642,39 @@ export interface ClientPolicyResponse {
   missingNodes?: string[];
 }
 
+export interface PlanRecord {
+  source_system: string;
+  source_instance: string;
+  source_record_id: string;
+  current_uid?: string | null;
+  current_name?: string | null;
+  current_state?: string | null;
+}
+
+/** What a plan will change, as the companion resolved it when the plan was made. */
+export interface PlanPreview {
+  uid?: string;
+  ci_name?: string;
+  attribute?: string;
+  manual_value?: string | null;
+  clear_manual?: boolean;
+  pin_source?: string | null;
+  clear_pin?: boolean;
+  current?: { value: string | null; manual_value: string | null; pin_source: string | null };
+  source_system?: string;
+  source_instance?: string;
+  source_record_id?: string;
+  previous_uid?: string | null;
+  previous_name?: string | null;
+  previous_state?: string | null;
+  target_uid?: string;
+  target_name?: string;
+  secondary_uid?: string;
+  secondary_name?: string;
+  records?: PlanRecord[];
+  [key: string]: unknown;
+}
+
 export interface AgentPlan {
   id: string;
   plan_id: string;
@@ -645,7 +682,7 @@ export interface AgentPlan {
   action: string;
   summary: string;
   target_uid: string | null;
-  preview: Record<string, unknown>;
+  preview: PlanPreview;
   reason: string;
   requested_by: string;
   state: 'pending' | 'applied' | 'discarded' | 'expired';

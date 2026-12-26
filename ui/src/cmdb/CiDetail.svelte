@@ -105,26 +105,31 @@
     'port',
   ];
 
-  async function loadPolicy(targetUid: string) {
+  // The page is reused from one CI to the next: only the newest load may write.
+  let loadSeq = 0;
+
+  async function loadPolicy(targetUid: string, seq: number) {
     policyLoading = true;
-    policyErr = '';
     try {
-      policy = await getJson<ClientPolicyResponse>(`/api/v1/cis/${encodeURIComponent(targetUid)}/policy`);
+      const p = await getJson<ClientPolicyResponse>(`/api/v1/cis/${encodeURIComponent(targetUid)}/policy`);
+      if (seq === loadSeq) policy = p;
     } catch (e) {
-      policy = null;
-      policyErr = e instanceof ApiError ? e.message : String(e);
+      if (seq === loadSeq) policyErr = e instanceof ApiError ? e.message : String(e);
     } finally {
-      policyLoading = false;
+      if (seq === loadSeq) policyLoading = false;
     }
   }
 
   async function load() {
     loading = true;
     err = '';
+    const seq = ++loadSeq;
     policy = null;
     policyErr = '';
+    policyLoading = false;
     try {
       const d = await getJson<CiDetailResponse>(`/api/v1/cis/${encodeURIComponent(uid)}`);
+      if (seq !== loadSeq) return;
       detail = d;
       confirmName = d.ci.confirmed_name ?? d.ci.observed_name ?? '';
       confirmClass = d.ci.confirmed_class ?? d.ci.class ?? 'unknown';
@@ -143,13 +148,14 @@
       rawMap = {};
       splitSelected = {};
       if (d.policy) {
-        void loadPolicy(d.ci.uid);
+        void loadPolicy(d.ci.uid, seq);
       }
     } catch (e) {
+      if (seq !== loadSeq) return;
       detail = null;
       err = e instanceof ApiError ? e.message : String(e);
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -942,12 +948,14 @@
                 </div>
                 {#if sec.items?.length}
                   {#each sec.items as item, iidx (iidx)}
-                    <div class="timeline-row small" style="padding-left: var(--space-3);">
+                    <div class="timeline-row small" style="padding-left: var(--space-3);" data-testid="cmdb-ci-policy-item">
                       <span>{item.label ?? item.name ?? item.value ?? ''}</span>
                       {#if item.state}
                         <span class={`badge ${policyStateClass[item.state] ?? ''}`}>{policyStateText[item.state] ?? item.state}</span>
                       {/if}
+                      {#if item.untilUnixSeconds}<span class="muted">until {whenSec(item.untilUnixSeconds)}</span>{/if}
                       {#if item.summary ?? item.detail}<span class="muted">{item.summary ?? item.detail}</span>{/if}
+                      {#if item.from}<span class="muted">· {item.from}</span>{/if}
                     </div>
                   {/each}
                 {/if}

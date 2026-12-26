@@ -49,6 +49,7 @@ const POLICY_PAYLOAD = {
       summary: '2 lists enabled',
       items: [
         { label: 'family-safe', state: 'on', summary: 'default blocklist' },
+        { label: 'homework', state: 'in_effect', from: 'group kids', untilUnixSeconds: 1_900_000_000 },
       ],
     },
     {
@@ -301,6 +302,10 @@ test('OpenAPI 3.1, MCP 15 tools, policy panel, plans apply/discard, Status card,
   await expect(page.getByTestId('cmdb-ci-policy-group')).toContainText('kids');
   await expect(page.getByTestId('cmdb-ci-policy-sections')).toContainText('Block lists');
   await expect(page.getByTestId('cmdb-ci-policy-sections')).toContainText('Blocked services');
+  const expiring = page.getByTestId('cmdb-ci-policy-item').filter({ hasText: 'homework' });
+  await expect(expiring).toContainText('until ');
+  await expect(expiring).toContainText('2030');
+  await expect(expiring).toContainText('group kids');
   await page.locator('[data-help="cmdb-companion-ci-policy"]').click();
   await expect(page.getByTestId('help-panel')).toContainText('Effective DNS policy');
   await page.keyboard.press('Escape');
@@ -310,6 +315,34 @@ test('OpenAPI 3.1, MCP 15 tools, policy panel, plans apply/discard, Status card,
   await page.goto(`${CMDB}/#/ci/${encodeURIComponent(unjoinedUid)}`);
   await expect(page.getByTestId('cmdb-ci-detail')).toBeVisible();
   await expect(page.getByTestId('cmdb-ci-policy')).toHaveCount(0);
+
+  // A slow policy answer of the CI just left never lands on the next CI's page.
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  let answered = false;
+  await page.route(`**/api/v1/cis/${joinedUid}/policy`, async (route) => {
+    await held;
+    await route.fulfill({ json: { ...POLICY_PAYLOAD, group: 'late-answer' } });
+    answered = true;
+  });
+  await page.route(`**/api/v1/cis/${unjoinedUid}`, async (route) => {
+    const resp = await route.fetch();
+    const json = (await resp.json()) as Record<string, unknown>;
+    json.policy = { registry_device_id: DEV_ID, node_path: '/p', href: '/h' };
+    await route.fulfill({ response: resp, json });
+  });
+  await page.route(`**/api/v1/cis/${unjoinedUid}/policy`, (route) =>
+    route.fulfill({ json: { ...POLICY_PAYLOAD, group: 'right-group' } }),
+  );
+  await page.goto(`${CMDB}/#/ci/${encodeURIComponent(joinedUid)}`);
+  await expect(page.getByTestId('cmdb-ci-policy')).toContainText('Loading');
+  await page.goto(`${CMDB}/#/ci/${encodeURIComponent(unjoinedUid)}`);
+  await expect(page.getByTestId('cmdb-ci-policy-group')).toContainText('right-group');
+  release();
+  await expect.poll(() => answered).toBe(true);
+  await page.waitForTimeout(200);
+  await expect(page.getByTestId('cmdb-ci-policy-group')).toContainText('right-group');
+  await page.unrouteAll({ behavior: 'wait' });
 
   // 3. Changes page shows Pending agent plans card, preview diff, Apply and Discard + help topic.
   await page.goto(`${CMDB}/#/changes`);
@@ -321,10 +354,17 @@ test('OpenAPI 3.1, MCP 15 tools, policy panel, plans apply/discard, Status card,
   await expect(page.getByTestId('help-panel')).toHaveCount(0);
 
   const applyRow = page.locator(`[data-plan-id="${planApplyId}"]`);
+  const shown = applyRow.getByTestId('cmdb-plan-preview');
+  await expect(shown).toContainText('solo-printer.example.test');
+  await expect(shown).toContainText('none → office-printer.example.test');
   await applyRow.locator('summary').click();
-  await expect(applyRow).toContainText('office-printer.example.test');
+  await expect(applyRow.locator('pre')).toContainText('office-printer.example.test');
   await applyRow.getByTestId('cmdb-plan-apply').click();
   await expect(page.getByTestId('cmdb-plans-msg')).toContainText('Applied plan');
+
+  // The other plan was made for the old value, so the page says why it no longer applies.
+  await page.locator(`[data-plan-id="${planDiscardId}"]`).getByTestId('cmdb-plan-apply').click();
+  await expect(page.getByTestId('cmdb-plans-msg')).toContainText('changed since plan');
 
   const discardRow = page.locator(`[data-plan-id="${planDiscardId}"]`);
   await discardRow.getByTestId('cmdb-plan-discard').click();
