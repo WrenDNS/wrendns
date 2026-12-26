@@ -349,6 +349,8 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     const unlinkBox = card().getByTestId('cloud-unlink-confirm-box');
     await expect(unlinkBox).toContainText('Disconnect');
     const moving = unlinkBox.getByTestId('cloud-hosted-devices');
+    // REQ: CLD-926 (ADR-1188) — an unlink takes no certificate back.
+    await expect(moving).toContainText('The certificate stays good until then.');
     await expect(moving).toContainText('example-dns.wrendns.net');
     await expect(moving.locator('li')).toHaveCount(2);
     await expect(moving.locator('li').first()).toContainText('Kim <b>phone</b> · at home');
