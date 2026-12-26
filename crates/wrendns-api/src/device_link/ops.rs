@@ -131,7 +131,12 @@ pub enum LinkOp {
     /// A node passes on the calls it answered.
     Used { uses: Vec<Use> },
     /// The computer reports what its network side looks like.
-    Report { token: TokenOf },
+    Report {
+        token: TokenOf,
+        /// The SHA-256 of the install ID that the call named.
+        install: Option<String>,
+        report: Box<super::report::DeviceReport>,
+    },
     /// A member hands over writes that this primary never saw. No person did this.
     KeepLost { lost: Vec<Lost> },
     /// The primary writes down where the members are reached.
@@ -203,7 +208,7 @@ impl LinkWrite {
                     role: Role::Admin, ..
                 },
             ) => Ok(()),
-            (LinkOp::Unlink { token } | LinkOp::Report { token }, Caller::Device { name })
+            (LinkOp::Unlink { token } | LinkOp::Report { token, .. }, Caller::Device { name })
                 if *name == device_actor(&token.device, &token.link) =>
             {
                 Ok(())
@@ -247,7 +252,7 @@ pub struct Entry {
 /// write made with it: it exists, its link is not over, and the link's state, its managed flag and
 /// the finding of two installs allow the write.
 pub fn recheck(rows: &Rows, op: &LinkOp) -> Result<(), Problem> {
-    let (LinkOp::Unlink { token } | LinkOp::Report { token } | LinkOp::Expose { token }) = op
+    let (LinkOp::Unlink { token } | LinkOp::Report { token, .. } | LinkOp::Expose { token }) = op
     else {
         return Ok(());
     };
@@ -275,7 +280,9 @@ pub fn recheck(rows: &Rows, op: &LinkOp) -> Result<(), Problem> {
             Problem::new(Code::LinkNotActive, "this link is being removed").reason("removing"),
         );
     }
-    if link.install_conflict {
+    // Another install, or none, is a finding too: `Used` brings it, and maybe after this.
+    let other = matches!(op, LinkOp::Report { install, .. } if install.is_none() || *install != link.install);
+    if link.install_conflict || other {
         return Err(Problem::new(
             Code::Forbidden,
             "this link is used by two installs of the app; an administrator must look at it",
@@ -529,9 +536,7 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
                 ..Outcome::default()
             })
         }
-        LinkOp::Report { .. } => Err(Problem::unavailable(
-            "this node does not take device reports yet",
-        )),
+        LinkOp::Report { .. } => Err(Problem::internal("a report is taken by `report::accept`")),
         LinkOp::Members { members } => {
             rows.members.clone_from(members);
             Ok(Outcome::default())

@@ -6993,6 +6993,15 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::device_links::facts(&src, &device, from).await })
     }
 
+    fn device_link_report(
+        &self,
+        device: String,
+        link: String,
+    ) -> BoxFuture<Result<Option<wrendns_api::device_link::report::Stored>, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_links::report(&src, device, link).await })
+    }
+
     // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
     // refuses it.
     fn device_link_write(

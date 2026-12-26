@@ -6,6 +6,7 @@
   import { api, ApiError, type S } from '../api';
   import { ago } from '../format';
   import CopyBox from './CopyBox.svelte';
+  import DeviceReport from './DeviceReport.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
@@ -22,6 +23,8 @@
     silent: 'No call for 24 hours, while the computer made DNS queries. The app may be stopped, removed or linked again.',
     unseen: 'Not seen for 90 days. Remove it if the profile is gone.',
     maker_gone: 'The administrator who made or confirmed it is disabled or gone. Check that you still want it.',
+    report_conflict: 'Its app reported what belongs to another device. That can be a dock or an adapter that moved, or a false report. WrenDNS changed nothing.',
+    other_mac: 'The app reports another MAC address than the one WrenDNS sees at the address that used the code, so no match is offered. Check that this is the computer you meant.',
   };
   const END: Record<string, string> = {
     revoked: 'revoked',
@@ -222,6 +225,7 @@
           {#each l.findings as f (f)}
             <p class="notice warn small" data-testid="device-link-finding">
               {FINDING[f]}
+              {#if f === 'report_conflict'}{#each l.reportConflicts ?? [] as c (c.field + c.device)}{' '}The {c.field === 'mac' ? 'MAC address' : 'serial number'} is also that of <b>{c.name ?? c.device}</b>.{/each}{/if}
               {#if f === 'two_installs' && canChange}<button type="button" class="link small" disabled={busy} onclick={() => (ask = { link: l.id, act: 'revoke' })}>Revoke</button> <button type="button" class="link small" disabled={busy} onclick={() => run(() => api.clearDeviceLinkInstalls(id, l.id))}>I know why: clear this</button>{/if}
             </p>
           {/each}
@@ -234,6 +238,7 @@
               {/each}
             </dl>
           {/if}
+          {#if l.reportedAt && !over}<DeviceReport {id} link={l} />{/if}
           {#if l.state === 'pending'}
             {#each l.sources ?? [] as s (s.address + s.at)}
               <p class="small" data-testid="device-link-source">Code used from <span class="mono">{s.address}</span> {ago_(s.at)}: {s.attributed ? "this computer's address" : "not known as this computer's"}</p>
@@ -260,6 +265,7 @@
               <div class="notice warn small" data-testid="device-link-ask">
                 {#if ask.act === 'adopt' && l.offeredMatcher}
                   <p>The computer at <span class="mono">{l.offeredMatcher.matcher}</span> will get {name}'s rules. Adopt only if that is the computer you meant.</p>
+                  <p>WrenDNS saw this itself. {l.offeredMatcher.reported ? 'The app reports the same MAC address.' : 'The app has not confirmed it.'}</p>
                   {#if isAddress(l.offeredMatcher.matcher)}<p>The address is marked as fixed to this computer. Give the computer that address for good, for example with a DHCP reservation.</p>{/if}
                   {#if l.offeredMatcher.randomised}<p>This MAC address is one the computer makes up and may change. Turn off random addresses for this network on the computer first.</p>{/if}
                   <button type="button" disabled={busy} onclick={() => adopt(l.offeredMatcher!.matcher)}>Adopt the match</button>

@@ -12,6 +12,7 @@ fn link(state: LinkState) -> Link {
             hash: "00".into(),
         }),
         code: None,
+        install: Some(INSTALL.into()),
         changed: Stamp::default(),
         line: 0,
         ..Link::offered(
@@ -87,7 +88,11 @@ fn code(r: Result<(), Problem>) -> (u16, Option<Code>, Option<String>) {
 #[test]
 fn clu_901_primary_rechecks_the_link() {
     let unlink = |t| LinkOp::Unlink { token: t };
-    let report = |t| LinkOp::Report { token: t };
+    let report = |t| LinkOp::Report {
+        token: t,
+        install: Some(INSTALL.into()),
+        report: Box::default(),
+    };
     let active = with(link(LinkState::Active));
     assert_eq!(code(recheck(&active, &unlink(own()))).0, 200);
     assert_eq!(code(recheck(&active, &report(own()))).0, 200);
@@ -386,6 +391,8 @@ fn api_909_repeat_rules() {
     assert_eq!((l.linked, l.sources.len()), (T0 + 10, 2));
     let old = LinkOp::Report {
         token: token("dev_1", "l1", "t1"),
+        install: None,
+        report: Box::default(),
     };
     assert_eq!(status(act(&mut r, &old, T0 + 501)).0, 401);
     let other = open("l1", &INSTALL.replace('7', "8"), "t3");

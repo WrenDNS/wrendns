@@ -887,3 +887,6 @@ async fn api_908_only_a_signed_in_administrator_changes_the_key() {
     );
     assert!(!v.to_string().contains("PRIVATE") && !log.contains("PRIVATE"));
 }
+
+#[path = "device_report_tests.rs"]
+mod report_tests;

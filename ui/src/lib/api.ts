@@ -948,6 +948,7 @@ export const api = {
     post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/confirm`, { fingerprint }),
   removeDeviceLink: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/remove`),
   revokeDeviceLink: (id: string, link: string) => call<S['DeviceLinkInfo']>('DELETE', `/clients/${enc(id)}/links/${enc(link)}`),
+  deviceLinkReport: (id: string, link: string) => call<S['DeviceLinkReport']>('GET', `/clients/${enc(id)}/links/${enc(link)}/report`),
   clearDeviceLinkInstalls: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/clear-installs`),
   // REQ: API-908 (T42.5) — the keys of this node's API certificate.
   apiKey: () => get<S['ApiKey']>('/api-key'),

@@ -21,6 +21,7 @@ use tracing::{debug, warn};
 use wrendns_api::auth::{Auth, crypto};
 use wrendns_api::device_link::api::{Addresses, LinkDevice, SelfFacts, SourceView, join_addresses};
 use wrendns_api::device_link::ops::{self, Caller, LinkNow, LinkOp, LinkWrite};
+use wrendns_api::device_link::report::{self, KnownMac, Stored};
 use wrendns_api::device_link::rows::{Lost, Stamp, add_lost};
 use wrendns_api::device_link::store::{Currency, LinkStore, unknown};
 use wrendns_api::problem::{Code, Problem};
@@ -30,6 +31,7 @@ use wrendns_cluster::wire::DEVICE_LINKS_FETCH;
 use wrendns_store::state::State;
 
 use crate::cloud::sync::{current_primary_epoch, is_full_member, write_epoch};
+use crate::discovery::thread::RETENTION_SECS;
 use crate::http::Sources;
 use crate::link_seen::Host;
 
@@ -122,11 +124,22 @@ pub(crate) async fn write(src: &Arc<Sources>, w: LinkWrite) -> Result<Option<Lin
         .cloned()
         .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
     let cluster = src.cluster.clone();
+    let known = if matches!(w.op, LinkOp::Report { .. }) {
+        known_macs(&src.config.load())
+    } else {
+        Vec::new()
+    };
     tokio::task::spawn_blocking(move || {
         let now = wrendns_verdict::unix_now();
         let epoch = epoch(cluster.as_ref())?;
         let out = auth.links().change(auth.state(), epoch, |rows| {
-            let out = ops::perform(rows, &w, now)?;
+            let out = if let LinkOp::Report { token, report, .. } = &w.op {
+                let out = report::accept(rows, &w, &known, now)?;
+                report::keep(auth.state(), &token.link, report, now, RETENTION_SECS)?;
+                out
+            } else {
+                ops::perform(rows, &w, now)?
+            };
             rows.rotate_keys(now, hour_key);
             Ok(out)
         })?;
@@ -439,6 +452,94 @@ pub(crate) fn source(src: &Sources, id: &str, ip: IpAddr) -> SourceView {
 /// The device's one mark is its client ID, which a call to the API does not carry.
 fn by_id_alone(h: &Host) -> bool {
     h.by_id && h.macs.is_empty() && h.fixed.is_empty()
+}
+
+/// REQ: DSC-922 (T42.7) - the MACs that the configured devices are matched by, to compare a report with.
+fn known_macs(cfg: &wrendns_config::Config) -> Vec<KnownMac> {
+    let mut out = Vec::new();
+    for h in cfg.client.iter().map(|c| Host::of(c, cfg)) {
+        if h.id.is_empty() {
+            continue;
+        }
+        out.extend(h.macs.iter().map(|m| {
+            let mac = wrendns_observation::normalise::Mac(*m).to_string();
+            (mac, h.id.to_string())
+        }));
+    }
+    out
+}
+
+/// The cluster RPC by which a full member reads a linked computer's last report from the primary.
+pub(crate) const KIND_REPORT: &str = "device.links.report";
+
+/// REQ: DSC-922 (T42.7) - the last report of the link `link` of `device`. The node that takes the writes has it;
+/// another asks that node.
+pub(crate) async fn report(
+    src: &Arc<Sources>,
+    device: String,
+    link: String,
+) -> Result<Option<Stored>, Problem> {
+    let Some(c) = src.cluster.as_ref().filter(|c| !c.is_primary()) else {
+        return own_report(src, device, link).await;
+    };
+    let away =
+        || no_primary("the primary, which keeps what a linked computer reported, can't be read");
+    let c2 = Arc::clone(c);
+    let primary = tokio::task::spawn_blocking(move || live_primary(&c2))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(away)?;
+    let ask = serde_json::to_vec(&(device, link)).map_err(|e| Problem::internal(e.to_string()))?;
+    let raw = c
+        .call(&primary.node_id, KIND_REPORT, ask, FETCH_DEADLINE)
+        .await
+        .map_err(|_| away())?;
+    serde_json::from_slice(&raw).map_err(|_| away())
+}
+
+async fn own_report(
+    src: &Sources,
+    device: String,
+    link: String,
+) -> Result<Option<Stored>, Problem> {
+    let auth = src
+        .auth
+        .get()
+        .cloned()
+        .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
+    tokio::task::spawn_blocking(move || {
+        let held = auth.links().held()?;
+        let now = wrendns_verdict::unix_now();
+        report::last(
+            auth.state(),
+            &held.rows,
+            &device,
+            &link,
+            now,
+            RETENTION_SECS,
+        )
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
+}
+
+/// The primary's answer to [`KIND_REPORT`]: to a full member only.
+pub(crate) async fn answer_report(
+    src: &Sources,
+    cluster: &Cluster,
+    peer: &str,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if !cluster.is_primary() {
+        return Err("only the primary keeps the device reports".into());
+    }
+    if !is_full_member(cluster, peer) {
+        return Err("only a full member reads a device report".into());
+    }
+    let (device, link) = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let r = own_report(src, device, link).await.map_err(|p| p.detail)?;
+    serde_json::to_vec(&r).map_err(|e| e.to_string())
 }
 
 /// The cluster RPC by which a node asks another what it saw of a device.
@@ -936,6 +1037,15 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
     let every = if cluster.is_some() { TICK } else { TICK_ALONE };
     tokio::spawn(async move {
         let mut st = Progress::default();
+        // REQ: DSC-922 (T42.7) - a stop between a link's end and this may have left its report.
+        if let Some(auth) = src.auth.get().cloned() {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(held) = auth.links().held() {
+                    report::sweep(auth.state(), &held.rows);
+                }
+            })
+            .await;
+        }
         loop {
             match &cluster {
                 Some(c) => tick(&src, c, &mut st).await,

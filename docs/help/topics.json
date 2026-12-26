@@ -307,6 +307,16 @@
       "docs": "linking-a-computer"
     },
     {
+      "id": "device-report",
+      "title": "What the app reports",
+      "term": "Device report",
+      "summary": "The Wren app tells WrenDNS what the computer's network side looks like: its adapters, addresses, DNS servers, encrypted DNS and serial number. All of it is a claim. WrenDNS checks none of it, and never uses it to recognise a device, to choose a group or to answer a query.",
+      "when": "You want to see whether a computer uses another DNS server or a VPN, or compare its MAC address before you confirm a link.",
+      "example": "The report names a DNS server that is not WrenDNS: look at that computer's network settings.",
+      "caution": "A program on the computer can report anything. A MAC address or serial number that belongs to another device is shown as a finding, and nothing changes. The report stays on your nodes: it is not in a support package and never goes to the cloud, but a backup holds it.",
+      "docs": "linking-a-computer"
+    },
+    {
       "id": "device-id",
       "title": "The device's ID",
       "term": "Device ID",

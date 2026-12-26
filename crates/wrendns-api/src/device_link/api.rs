@@ -13,10 +13,10 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,13 +30,13 @@ use super::ops::{
     lost_version,
 };
 use super::rows::{
-    Claimed, CodeHash, DeviceAnswers, EndReason, LAPSE_SECS, Link, LinkState, LostKind, MAX_LINKS,
-    ManagedReason, REMOVAL_SECS, Rows, TokenHash,
+    Claimed, CodeHash, ConflictField, DeviceAnswers, EndReason, LAPSE_SECS, Link, LinkState,
+    LostKind, MAX_LINKS, ManagedReason, REMOVAL_SECS, Rows, TokenHash,
 };
 use super::store::Linked;
 use crate::Shared;
 use crate::auth::routes::{body, now, principal, refuse_relayed, remote};
-use crate::auth::{Auth, Role, crypto};
+use crate::auth::{Auth, Principal, Role, crypto};
 use crate::problem::{Code, Problem};
 use crate::time::format_us;
 
@@ -145,6 +145,11 @@ pub enum DeviceLinkFinding {
     Unseen,
     /// The administrator who made or confirmed it is disabled or gone.
     MakerGone,
+    /// Its app reported a MAC or a serial that belongs to another device. Operators and administrators only.
+    ReportConflict,
+    /// The app reports other MACs than the one the node sees at the address that used the code. Operators
+    /// and administrators only.
+    OtherMac,
 }
 
 /// One use of a link's code.
@@ -179,8 +184,22 @@ pub struct DeviceLinkMatcher {
     /// A MAC, or the address when the node holds no MAC for it.
     #[schema(example = "02:00:5e:00:53:01")]
     pub matcher: String,
+    /// The app reported this MAC too.
+    pub reported: bool,
     /// The MAC is one that the computer makes up and may change.
     pub randomised: bool,
+}
+
+/// A claimed value that another device has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DeviceReportConflict {
+    /// `mac` or `serial`.
+    #[schema(value_type = String)]
+    pub field: ConflictField,
+    /// The other device's registry ID.
+    pub device: String,
+    /// Its name here, unless it is gone.
+    pub name: Option<String>,
 }
 
 /// A device link, as the device's page shows it.
@@ -223,6 +242,11 @@ pub struct DeviceLinkInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
     pub findings: Vec<DeviceLinkFinding>,
+    /// When the app last reported about its computer.
+    pub reported_at: Option<String>,
+    /// What its last report shares with other devices. Operators and administrators only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub report_conflicts: Vec<DeviceReportConflict>,
     /// Operators and administrators only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_source: Option<String>,
@@ -444,7 +468,7 @@ pub struct SelfState {
     pub link: SelfLink,
     pub device: SelfDevice,
     /// The versions this node serves of each contract, by its name.
-    #[schema(example = json!({"link": [1]}))]
+    #[schema(example = json!({"link": [1], "report": [1]}))]
     pub contracts: std::collections::BTreeMap<String, Vec<u32>>,
     /// Every member's API address, to try in order.
     pub api_addresses: Vec<String>,
@@ -543,6 +567,15 @@ enum Reader {
     Admin,
 }
 
+fn reader(p: &Principal) -> Reader {
+    match p.role {
+        _ if p.agent.is_some() || p.is_custom_role => Reader::Plain,
+        Role::Admin => Reader::Admin,
+        Role::Operator => Reader::Operator,
+        Role::Viewer => Reader::Plain,
+    }
+}
+
 /// What an administrator should know of `l`.
 fn findings(
     l: &Link,
@@ -577,26 +610,55 @@ fn findings(
     .collect()
 }
 
-/// What the list says of one link. `see` is what this node sees of an address.
+/// What the list says of one link. `see` is what this node sees of an address, and `name` gives a
+/// device's name by its ID.
 fn info(
     now_link: &LinkNow,
     d: &LinkDevice,
     reader: Reader,
     maker_gone: bool,
     see: &dyn Fn(IpAddr) -> SourceView,
+    name: &dyn Fn(&str) -> Option<String>,
     t: u64,
 ) -> DeviceLinkInfo {
     let (l, managed) = (&now_link.link, now_link.managed);
     let shown = reader >= Reader::Operator;
     let pending = l.state == LinkState::Pending;
+    let macs = l.report.as_ref().map_or(&[][..], |r| &r.macs);
+    // REQ: DSC-922 (design section 3, Confirmation) - whether the app reported the MAC `m`, which the node saw
+    // itself; `None`: it reported none.
+    let agrees = |m: &str| {
+        let m = m.replace(':', "");
+        (!macs.is_empty()).then(|| macs.contains(&m))
+    };
+    let other_mac = shown
+        && pending
+        && l.sources
+            .last()
+            .and_then(|s| see(s.from.parse().ok()?).mac)
+            .is_some_and(|m| agrees(&m) == Some(false));
+    let conflicts: Vec<_> = l
+        .report
+        .iter()
+        .filter(|_| shown)
+        .flat_map(|r| &r.conflicts)
+        .collect();
+    let mut found = findings(l, managed.is_some(), d, maker_gone, t);
+    if !conflicts.is_empty() {
+        found.push(DeviceLinkFinding::ReportConflict);
+    }
+    if other_mac {
+        found.push(DeviceLinkFinding::OtherMac);
+    }
     let offered_matcher = (reader == Reader::Admin && pending)
         .then(|| l.sources.last()?.from.parse::<IpAddr>().ok())
         .flatten()
         .and_then(|ip| {
             let s = see(ip);
             // A device that is matched already gets no second computer, and no address of another device
-            // is offered.
-            (!s.other && !s.per_host).then(|| DeviceLinkMatcher {
+            // is offered. The app's own word can only take the offer away.
+            (!s.other && !s.per_host && !other_mac).then(|| DeviceLinkMatcher {
+                reported: s.mac.as_deref().and_then(agrees) == Some(true),
                 matcher: s.mac.clone().unwrap_or_else(|| ip.to_string()),
                 randomised: s.randomised,
             })
@@ -622,7 +684,16 @@ fn info(
             .flatten(),
         ended_at: l.ended.map(|e| at(e.at)),
         end_reason: l.ended.and_then(|e| word(&e.reason)),
-        findings: findings(l, managed.is_some(), d, maker_gone, t),
+        findings: found,
+        reported_at: l.report.as_ref().map(|r| at(r.at)),
+        report_conflicts: conflicts
+            .into_iter()
+            .map(|c| DeviceReportConflict {
+                field: c.field,
+                device: c.device.clone(),
+                name: name(&c.device),
+            })
+            .collect(),
         last_source: l.used.as_ref().filter(|_| shown).map(|u| u.from.clone()),
         claimed: l
             .claimed
@@ -694,17 +765,13 @@ pub(crate) async fn list_device_links(
     ext: axum::http::Extensions,
 ) -> Result<Json<DeviceLinks>, Problem> {
     let p = principal(&ext)?;
-    let reader = match p.role {
-        _ if p.agent.is_some() || p.is_custom_role => Reader::Plain,
-        Role::Admin => Reader::Admin,
-        Role::Operator => Reader::Operator,
-        Role::Viewer => Reader::Plain,
-    };
+    let reader = reader(&p);
     crate::auth::routes::blocking(move || {
         let d = backend.device_link_device(&id).ok_or_else(no_device)?;
         let held = auth.links().held()?;
         let rows = &held.rows;
         let see = |ip| backend.device_link_source(&d.id, ip);
+        let name = |id: &str| backend.device_link_device(id).map(|d| d.name);
         let t = now();
         let mut links: Vec<_> = rows
             .links
@@ -721,7 +788,7 @@ pub(crate) async fn list_device_links(
                 .into_iter()
                 .map(|(id, l)| {
                     let gone = l.live() && maker_gone(&auth, l);
-                    info(&now_of(rows, id, l), &d, reader, gone, &see, t)
+                    info(&now_of(rows, id, l), &d, reader, gone, &see, &name, t)
                 })
                 .collect(),
             conflicts: rows
@@ -795,7 +862,8 @@ async fn change(
         last_query: None,
     });
     let see = |ip| ctx.0.device_link_source(&d.id, ip);
-    Ok(done.map(|l| info(&l, &d, Reader::Admin, false, &see, now())))
+    let name = |id: &str| ctx.0.device_link_device(id).map(|d| d.name);
+    Ok(done.map(|l| info(&l, &d, Reader::Admin, false, &see, &name, now())))
 }
 
 fn stated<T>(v: Option<T>, field: &str) -> Result<T, Problem> {
@@ -938,7 +1006,7 @@ pub(crate) async fn create_device_link(
     let made = NewDeviceLink {
         link_string: string,
         code,
-        info: info(&l, &d, Reader::Admin, false, &see, t),
+        info: info(&l, &d, Reader::Admin, false, &see, &|_| None, t),
     };
     Ok(no_store(StatusCode::CREATED, Json(made)))
 }
@@ -1180,6 +1248,10 @@ pub(crate) async fn settle_device_link_conflict(
 pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
         .route("/api/v1/clients/{id}/links", get(list_device_links))
+        .route(
+            "/api/v1/clients/{id}/links/{link_id}/report",
+            get(read_device_link_report),
+        )
         .with_state((backend, auth))
 }
 
@@ -1210,6 +1282,7 @@ pub(crate) fn own_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
         .route("/api/v1/auth/link", post(exchange_link_code))
         .route("/api/v1/self", get(read_self).delete(unlink_self))
+        .route("/api/v1/self/report", put(report_self))
         .with_state((
             Arc::clone(&backend),
             Arc::clone(&auth),
@@ -1502,7 +1575,7 @@ pub(crate) async fn read_self(
     let mut out = SelfState {
         link: self_link(&l.link, &l.id, managed),
         device: SelfDevice { id: None, name },
-        contracts: [("link".to_owned(), vec![1])].into(),
+        contracts: ["link", "report"].map(|c| (c.to_owned(), vec![1])).into(),
         api_addresses: at.api,
         api_pins: at.pins,
         group: None,
@@ -1583,6 +1656,89 @@ pub(crate) async fn unlink_self(
         .device_link_write(write(LinkOp::Unlink { token }, caller, ip))
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Report this computer's network side (the app on the computer).
+///
+/// DSC-922. With the link token, over HTTPS; also while the link waits for its confirmation. Replaces the
+/// link's last report. The report is a claim: an administrator sees it marked as such, and it never becomes
+/// a matcher, moves the device to another group or changes a DNS answer. Values are cleaned and cut, never
+/// refused; only the size, the JSON, `schema` and the type of a member can refuse a report. At most one
+/// report a minute for each link.
+#[utoipa::path(put, path = "/api/v1/self/report", tag = "auth", request_body = super::report::DeviceReport,
+    responses(
+        (status = 204, description = "Kept as this link's last report."),
+        (status = 400, body = Problem, description = "No JSON, another `schema`, or a member of a wrong type; `field` names it."),
+        (status = 401, body = Problem, description = "The token is not accepted. The answer never says why."),
+        (status = 403, body = Problem, description = "`link_not_active` with `reason: removing`; `forbidden` with `reason: install_conflict`; or not a link token, or `insecure_transport`."),
+        (status = 413, body = Problem, description = "`too_large`: more than 16 KiB."),
+        (status = 429, body = Problem, description = "A second report within a minute; `Retry-After` says when."),
+        (status = 503, body = Problem, description = "`reason: primary_unreachable` or `identities_stale`."),
+    ))]
+pub(crate) async fn report_self(
+    State((backend, auth, _)): State<OwnCtx>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    req: Request,
+) -> Result<StatusCode, Problem> {
+    let l = ext.get::<Linked>().ok_or_else(super::store::unknown)?;
+    let bytes = axum::body::to_bytes(req.into_body(), super::report::MAX_BODY)
+        .await
+        .map_err(|_| super::report::too_large())?;
+    let report = Box::new(super::report::read(&bytes)?);
+    let token = TokenOf::from(l);
+    let caller = Caller::Device {
+        name: device_actor(&token.device, &token.link),
+    };
+    let install = headers
+        .get("wren-install-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(install_hash);
+    let op = LinkOp::Report {
+        token,
+        install,
+        report,
+    };
+    let ip = remote(&auth, &ext, &headers);
+    backend.device_link_write(write(op, caller, ip)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What a linked computer last reported.
+///
+/// DSC-922. For operators and administrators, on the local network. All of `claimed` is what the app on the
+/// computer says; the node checks none of it and uses none of it as a matcher. The primary keeps the report,
+/// so after a failover there is none until the computer reports again (within 6 hours).
+#[utoipa::path(get, path = "/api/v1/clients/{id}/links/{link_id}/report", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID, or its configured name."),
+        ("link_id" = String, Path, description = "The link's ID.")),
+    responses(
+        (status = 200, body = super::report::DeviceLinkReport, description = "The last report, and the addresses reported in the last 7 days."),
+        (status = 403, body = Problem, description = "Not an operator or administrator, an agent, or a call through the cloud."),
+        (status = 404, body = Problem, description = "The device has no such link, or there is no report of it here."),
+        (status = 503, body = Problem, description = "`reason: primary_unreachable`."),
+    ))]
+pub(crate) async fn read_device_link_report(
+    State((backend, _)): State<Ctx>,
+    Path((id, link)): Path<(String, String)>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    refuse_relayed(&ext, "reading what a linked computer reported")?;
+    if reader(&principal(&ext)?) < Reader::Operator {
+        return Err(Problem::new(
+            Code::Forbidden,
+            "what a linked computer reported is for operators and administrators",
+        ));
+    }
+    let d = backend.device_link_device(&id).ok_or_else(no_device)?;
+    let r = backend
+        .device_link_report(d.id, link)
+        .await?
+        .ok_or_else(|| {
+            Problem::not_found("there is no report of this link")
+                .hint("After a change of the primary the computer reports again within 6 hours.")
+        })?;
+    Ok(no_store(StatusCode::OK, Json(super::report::view(r))))
 }
 
 /// REQ: API-907 (ADR-1123 point 6) - the hash of the code in a request that came over plain HTTP, if it

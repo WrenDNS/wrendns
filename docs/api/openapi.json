@@ -6245,6 +6245,78 @@
         }
       }
     },
+    "/api/v1/clients/{id}/links/{link_id}/report": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "What a linked computer last reported.",
+        "description": "DSC-922. For operators and administrators, on the local network. All of `claimed` is what the app on the\ncomputer says; the node checks none of it and uses none of it as a matcher. The primary keeps the report,\nso after a failover there is none until the computer reports again (within 6 hours).",
+        "operationId": "read_device_link_report",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "The link's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The last report, and the addresses reported in the last 7 days.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkReport"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator or administrator, an agent, or a call through the cloud.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device has no such link, or there is no report of it here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: primary_unreachable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/clients/{id}/policy": {
       "get": {
         "tags": [
@@ -22594,6 +22666,91 @@
         }
       }
     },
+    "/api/v1/self/report": {
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Report this computer's network side (the app on the computer).",
+        "description": "DSC-922. With the link token, over HTTPS; also while the link waits for its confirmation. Replaces the\nlink's last report. The report is a claim: an administrator sees it marked as such, and it never becomes\na matcher, moves the device to another group or changes a DNS answer. Values are cleaned and cut, never\nrefused; only the size, the JSON, `schema` and the type of a member can refuse a report. At most one\nreport a minute for each link.",
+        "operationId": "report_self",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Kept as this link's last report."
+          },
+          "400": {
+            "description": "No JSON, another `schema`, or a member of a wrong type; `field` names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not accepted. The answer never says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`link_not_active` with `reason: removing`; `forbidden` with `reason: install_conflict`; or not a link token, or `insecure_transport`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`too_large`: more than 16 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A second report within a minute; `Retry-After` says when.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: primary_unreachable` or `identities_stale`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/services": {
       "get": {
         "tags": [
@@ -34726,6 +34883,7 @@
           "pass_expired",
           "pass_other_node",
           "bad_path",
+          "too_large",
           "body_too_large",
           "upgrade_unsupported",
           "redirect_off_companion",
@@ -37583,7 +37741,9 @@
           "two_installs",
           "silent",
           "unseen",
-          "maker_gone"
+          "maker_gone",
+          "report_conflict",
+          "other_mac"
         ]
       },
       "DeviceLinkInfo": {
@@ -37717,6 +37877,20 @@
             ],
             "description": "In a removal: when the node completes it by itself."
           },
+          "reportConflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceReportConflict"
+            },
+            "description": "What its last report shares with other devices. Operators and administrators only."
+          },
+          "reportedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the app last reported about its computer."
+          },
           "sources": {
             "type": "array",
             "items": {
@@ -37797,6 +37971,7 @@
         "description": "A matcher the administrator may give the device, from what the node itself saw.",
         "required": [
           "matcher",
+          "reported",
           "randomised"
         ],
         "properties": {
@@ -37808,6 +37983,10 @@
           "randomised": {
             "type": "boolean",
             "description": "The MAC is one that the computer makes up and may change."
+          },
+          "reported": {
+            "type": "boolean",
+            "description": "The app reported this MAC too."
           }
         }
       },
@@ -37823,6 +38002,32 @@
           }
         },
         "additionalProperties": false
+      },
+      "DeviceLinkReport": {
+        "type": "object",
+        "description": "`GET /api/v1/clients/{id}/links/{linkId}/report`. All of `claimed` is what the app says.",
+        "required": [
+          "receivedAt",
+          "claimed",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportedAddress"
+            },
+            "description": "Every address that this link's reports named in the last 7 days."
+          },
+          "claimed": {
+            "$ref": "#/components/schemas/DeviceReport",
+            "description": "The report. Each `since` is corrected by the difference between the computer's clock and the node's."
+          },
+          "receivedAt": {
+            "type": "string",
+            "description": "When the node got it."
+          }
+        }
       },
       "DeviceLinkSource": {
         "type": "object",
@@ -37907,6 +38112,130 @@
               "null"
             ],
             "description": "More than one person uses this computer. Null before its first link."
+          }
+        }
+      },
+      "DeviceReport": {
+        "type": "object",
+        "description": "`PUT /api/v1/self/report`: what the app says of its computer's network side. Every member but `schema`\nmay be absent or null, which means unknown. The node checks none of it.",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "adapters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ReportAdapter"
+            },
+            "description": "At most 16."
+          },
+          "appVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 32 characters."
+          },
+          "encryptedDns": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportEncryptedDns"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hostName": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportText",
+                "description": "At most 253 characters."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "os": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportOs"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reportedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The computer's clock when it sent this (RFC 3339)."
+          },
+          "resolvers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ReportResolver"
+            },
+            "description": "At most 16."
+          },
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`1`.",
+            "example": 1,
+            "minimum": 0
+          },
+          "serial": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportText",
+                "description": "The hardware's serial number, at most 64 characters."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The app left out a part to keep the report small."
+          }
+        }
+      },
+      "DeviceReportConflict": {
+        "type": "object",
+        "description": "A claimed value that another device has.",
+        "required": [
+          "field",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The other device's registry ID."
+          },
+          "field": {
+            "type": "string",
+            "description": "`mac` or `serial`."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name here, unless it is gone."
           }
         }
       },
@@ -53640,6 +53969,323 @@
           }
         }
       },
+      "ReportAdapter": {
+        "type": "object",
+        "description": "A network adapter.",
+        "properties": {
+          "addresses": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ReportAddress"
+            },
+            "description": "At most 16."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`ethernet`, `wifi`, `vpn`, `cellular`, `virtual` or `other`."
+          },
+          "mac": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportMac"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The system's name of it, at most 64 characters. Never the name of a Wi-Fi network.",
+            "example": "en0"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "up": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportUp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ReportAddress": {
+        "type": "object",
+        "description": "An address of an adapter.",
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Without brackets and without a zone.",
+            "example": "2001:db8::53"
+          },
+          "prefixLength": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReportBrowserDns": {
+        "type": "object",
+        "description": "A browser's encrypted DNS.",
+        "properties": {
+          "browser": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`chrome`, `edge`, `firefox`, `brave` or `other`."
+          },
+          "byPolicy": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Set by a policy of the computer."
+          },
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The resolver's host only.",
+            "example": "dns.example"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`off`, `on` or `unknown`."
+          }
+        }
+      },
+      "ReportEncryptedDns": {
+        "type": "object",
+        "description": "Encrypted DNS that goes around the computer's own resolver.",
+        "properties": {
+          "browsers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ReportBrowserDns"
+            },
+            "description": "At most 8."
+          },
+          "os": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReportSystemDns"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ReportMac": {
+        "type": "object",
+        "description": "An adapter's MAC address.",
+        "properties": {
+          "randomised": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The system makes it up and may change it; null when the app can't tell."
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "12 lower-case hexadecimal digits.",
+            "example": "02005e005301"
+          }
+        }
+      },
+      "ReportOs": {
+        "type": "object",
+        "description": "The operating system.",
+        "properties": {
+          "family": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`windows`, `macos`, `linux` or `other`."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 64 characters."
+          }
+        }
+      },
+      "ReportResolver": {
+        "type": "object",
+        "description": "A DNS server that the computer uses.",
+        "properties": {
+          "adapter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The place of its adapter in `adapters`, from 0.",
+            "minimum": 0
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "192.0.2.1"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`dhcp`, `ra`, `static`, `vpn` or `unknown`."
+          }
+        }
+      },
+      "ReportSystemDns": {
+        "type": "object",
+        "description": "The system's own encrypted DNS.",
+        "properties": {
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The resolver's host only.",
+            "example": "dns.example"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`off`, `on` or `unknown`."
+          }
+        }
+      },
+      "ReportText": {
+        "type": "object",
+        "description": "A claimed text, and since when.",
+        "properties": {
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReportUp": {
+        "type": "object",
+        "description": "Whether an adapter is up.",
+        "properties": {
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReportedAddress": {
+        "type": "object",
+        "description": "An address that earlier reports named.",
+        "required": [
+          "address",
+          "firstReportedAt",
+          "lastReportedAt"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "firstReportedAt": {
+            "type": "string"
+          },
+          "lastReportedAt": {
+            "type": "string"
+          }
+        }
+      },
       "RewriteInfo": {
         "type": "object",
         "description": "A group's rewrite: `domain` (or `*.domain`) answered with `answer`.",
@@ -55161,6 +55807,9 @@
             },
             "example": {
               "link": [
+                1
+              ],
+              "report": [
                 1
               ]
             }

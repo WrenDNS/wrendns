@@ -145,6 +145,9 @@ pub struct Link {
     /// The last call with its token, as the nodes passed it on (at most once a minute).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<LastUse>,
+    /// REQ: DSC-922 (T42.7) - its last report, as far as every node needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<Reported>,
     /// Two installs used the token: its reports are refused until an administrator clears this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub install_conflict: bool,
@@ -198,6 +201,44 @@ pub struct LastUse {
     pub from: String,
     /// Whether the address was this device's.
     pub attributed: bool,
+}
+
+/// What a report shares with another device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictField {
+    Mac,
+    Serial,
+}
+
+/// REQ: DSC-922 (T42.7) - a report named what is another device's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportConflict {
+    pub field: ConflictField,
+    /// The other device's registry ID.
+    pub device: String,
+}
+
+/// The last report of a link: when the primary got it, and what the app claimed there that is compared
+/// with other devices. None of it is ever a matcher. The report itself is on the primary only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reported {
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macs: Vec<String>,
+    /// A digest of the serial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<ReportConflict>,
+}
+
+impl std::fmt::Debug for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reported")
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One use of a code.
@@ -259,6 +300,7 @@ impl Link {
             user_may_stop_dns: false,
             late_repeat: false,
             used: None,
+            report: None,
             install_conflict: false,
             ended: None,
             changed: Stamp::default(),
@@ -304,6 +346,7 @@ impl Link {
         self.claimed = None;
         self.sources.clear();
         self.used = None;
+        self.report = None;
         self.ended = Some(Ended { at, reason });
     }
 }

@@ -8899,3 +8899,26 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 **Rejected.** Revoking after an unlink: it would cut off phones at home that check, against a promise. Revoking by the home itself with the certificate's key: a removed node will not do it, and the others do not have the key. Waiting with the removal until the authority has answered.
 
 **Tests** (in the service's repository, with a fake authority): each row of point 1; a removal after a renewal revokes both certificates; one that an order brings after the removal; an authority that is away, that refuses, and that says it was revoked already; a crash between the removal and the request; the key of a revoked certificate is refused after Undo removal. In this one: `cld_926_a_refusal_waits_and_keeps_the_certificate` has the node's side of point 4.
+
+## ADR-1226 — The report of a linked computer: where it is kept, what every node knows of it, and what a conflict is (Proposed 2026-12-26; T42.7, DSC-922; completes ADR-1123 point 9)
+
+**Context.** The contract (`docs/design/device-link.md` §2) says what a report holds, how each value is cleaned and when it is refused. It leaves open where the last report is kept, who shows it, and what counts as the same MAC or serial. The document with the links is at most 900 KiB and goes whole to every member at every change (ADR-1220). Reports of up to 16 KiB do not fit there.
+
+**Decision (Proposed).**
+1. **The text of the report stays on the primary,** in `state.db` beside the links, one entry for each link. Another member reads it from the primary when an administrator or operator opens it. After a change of the primary there is none until the computer sends the next one, within 6 hours; a report that an earlier primary kept is not shown as the last one.
+2. **The link's row holds what every member needs:** when the last report came, its MACs, a digest of its serial, and what it shares with another device. So the time, the finding and the pace of one report a minute survive a change of the primary, and the serial, the host name and the servers are in no replicated document.
+3. **A link that ends takes its report with it,** the addresses included.
+4. **A route of its own for the report:** `GET /api/v1/clients/{id}/links/{linkId}/report`, for operators and administrators. Viewers, custom roles and agents get 403, and so does a call through the cloud relay: a report never goes to the cloud. A viewer sees the time in the list, and not that there is a conflict.
+5. **What is compared.** MACs in any spelling. Addresses that belong to no single device (all zeros, multicast, the shared addresses of virtual routers) and serials that makers leave as a placeholder are stored or dropped by the rules of `wrendns-observation` and never compared. The matchers are those of configured devices. Two links on one device are the same computer. A conflict is audited once, and again only after a report without it.
+6. **The kind of adapter does not matter.** Two computers with the same virtual network can report the same MAC and get a finding that means nothing. The contract names no exception, and the app's own word on the kind could hide a real one.
+7. **Another install is refused at its first report,** by the primary, although the finding of two installs is written a moment later.
+8. **The offered matcher:** the app's MAC only confirms the one that the node saw, or takes the offer away with the finding `other_mac`. If the node sees no MAC there is nothing to compare, and the page says that the app has not confirmed the match.
+9. **A `server` with another scheme** than `https`, `http`, `h3`, `tls` or `quic` is stored as null. A DNS stamp is one: its text holds the path and more.
+10. **The support package** holds no report at any level, which is more than the contract asks. **A backup holds it,** as it holds the links.
+11. **The address history** is that of the link: at most 128 addresses, each for 7 days after the last report that named it, the inventory's retention.
+
+**Consequences.** A new route and the code `too_large`. A forwarded write keeps `Retry-After` now. No setting, and nothing on the DNS path. The report to the CMDB companion waits for its feed (T31.9).
+
+**Rejected.** Reports in the replicated document (size, and every serial on every node); a second replicated store for data that the computer sends again by itself; refusing a report whose MAC is another device's (a dock moves between computers, and the refusal would tell a child which MACs are known).
+
+**Tests.** `dsc_922_*`.

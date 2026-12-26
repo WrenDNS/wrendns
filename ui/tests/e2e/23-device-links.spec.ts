@@ -423,3 +423,57 @@ test('api_908 resolvers and group display name settings', async () => {
   const bad = await api('PUT', '/groups/default', { name: 'default', display_name: 'a\u202eb' });
   expect(bad.status).toBe(422);
 });
+
+test('dsc_922 claimed report on the device page', async () => {
+  await device('Den PC', '127.0.0.11', true);
+  await device('Printer', '02:00:5e:00:53:02');
+  await open('Den PC');
+  const id = install();
+  const token = await redeem(await make('Jo', { shared: false }), id);
+  const l = row('Jo');
+  await expect(l).toContainText('waits for you', { timeout: 15_000 });
+  await expect(l.getByTestId('device-report')).toHaveCount(0);
+  const r = await fetch(`${NODE}/api/v1/self/report`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${token}`, 'wren-install-id': id, 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+    body: JSON.stringify({
+      schema: 1,
+      reportedAt: new Date().toISOString(),
+      truncated: true,
+      appVersion: '0.1.0',
+      os: { family: 'windows', version: '11' },
+      hostName: { value: '<b>DEN-PC</b>' },
+      serial: { value: 'SN-12345' },
+      adapters: [{ name: 'Ethernet', kind: 'ethernet', mac: { value: '02005e005302' }, up: { value: true }, addresses: [{ address: '192.0.2.70', prefixLength: 24 }] }],
+      resolvers: [{ address: '198.51.100.53', adapter: 0, source: 'static' }],
+      encryptedDns: { os: { state: 'on', server: 'https://user:key@dns.example/dns-query?x=1' }, browsers: [{ browser: 'firefox', state: 'off', byPolicy: true }] },
+    }),
+  });
+  expect(r.status).toBe(204);
+
+  // The open page shows it by itself, with what it shares with another device.
+  const box = l.getByTestId('device-report');
+  await expect(box).toContainText('The app reported about its computer', { timeout: 15_000 });
+  const finding = l.getByTestId('device-link-finding').filter({ hasText: 'belongs to another device' });
+  await expect(finding).toContainText('The MAC address is also that of Printer.');
+  await expect(finding).toContainText('WrenDNS changed nothing');
+  await expect(box.locator('dl')).toHaveCount(0);
+  await box.getByRole('button', { name: 'Show the report' }).click();
+  await expect(box).toContainText('Claimed by the Wren app on Jo');
+  await expect(box).toContainText("The app sent part of this computer's adapters.");
+  await expect(box.locator('dd')).toHaveText([
+    'windows 11', '0.1.0', '<b>DEN-PC</b>', 'SN-12345',
+    'Ethernet, ethernet, up', '02:00:5e:00:53:02', '192.0.2.70/24',
+    '198.51.100.53', 'static on adapter 1', 'on, dns.example', 'off', 'by policy',
+  ]);
+  for (const t of await box.locator('dt').allInnerTexts()) expect(t).toContain('claimed');
+  await expect(box).not.toContainText('user:key');
+  const panel = page.getByTestId('device-links');
+  expect(await panel.evaluate((e) => e.parentElement!.scrollWidth - e.parentElement!.clientWidth)).toBe(0);
+  await box.getByRole('button', { name: 'Help: What the app reports' }).click();
+  await expect(page.getByText('All of it is a claim.')).toBeVisible();
+
+  // The device is matched as before.
+  const d = await api('GET', '/clients/Den%20PC');
+  expect(d.json.match).toEqual(['127.0.0.11']);
+});
