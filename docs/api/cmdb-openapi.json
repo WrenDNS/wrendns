@@ -101,6 +101,7 @@
             "type": "string"
           },
           "attribute": {
+            "maxLength": 255,
             "type": "string"
           },
           "clear_manual": {
@@ -110,9 +111,11 @@
             "type": "boolean"
           },
           "manual_value": {
+            "maxLength": 255,
             "type": "string"
           },
           "pin_source": {
+            "maxLength": 255,
             "type": "string"
           },
           "reason": {
@@ -126,15 +129,19 @@
             "type": "integer"
           },
           "source_instance": {
+            "maxLength": 255,
             "type": "string"
           },
           "source_record_id": {
+            "maxLength": 255,
             "type": "string"
           },
           "source_system": {
+            "maxLength": 255,
             "type": "string"
           },
           "uid": {
+            "maxLength": 255,
             "type": "string"
           }
         },
@@ -679,11 +686,24 @@
             }
           },
           {
-            "description": "Badge filter (conflict, quarantined, review, protected, macd).",
+            "description": "Badge filter. An unknown badge answers 422.",
             "in": "query",
             "name": "badge",
             "required": false,
             "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "quarantine",
+                "review",
+                "randomised",
+                "confirmed",
+                "conflict",
+                "fallback",
+                "protected",
+                "macd",
+                "flagged"
+              ],
               "type": "string"
             }
           },
@@ -715,7 +735,7 @@
             "name": "limit",
             "required": false,
             "schema": {
-              "default": 100,
+              "default": 50,
               "maximum": 500,
               "minimum": 1,
               "type": "integer"
@@ -758,6 +778,16 @@
               }
             },
             "description": "Sign in required"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unknown badge"
           }
         },
         "security": [
@@ -4562,7 +4592,7 @@
             }
           },
           {
-            "description": "Maximum items per page (1..=200).",
+            "description": "Maximum items per page (1..=200; serialized page body capped at 256 KiB).",
             "in": "query",
             "name": "limit",
             "required": false,
@@ -4627,7 +4657,7 @@
         ]
       },
       "post": {
-        "description": "Creates a 10-minute pending plan backed by a read-only dry-run preview without mutating CMDB state. Human review is required to apply (`POST /api/v1/plans/{id}/apply`).",
+        "description": "Creates a 10-minute pending plan backed by a read-only dry-run preview without mutating CMDB state. Human review is required to apply (`POST /api/v1/plans/{id}/apply`). An agent token may have 10 pending plans and make 20 an hour; past that the answer is 429 with Retry-After.",
         "operationId": "create_plan",
         "parameters": [
           {
@@ -4696,7 +4726,7 @@
                 }
               }
             },
-            "description": "Insufficient role or agent_not_allowed for human-only mutations"
+            "description": "Operator role required, or agent_not_allowed for a protected CI or attribute"
           },
           "404": {
             "content": {
@@ -4716,7 +4746,7 @@
                 }
               }
             },
-            "description": "Conflict or expired plan"
+            "description": "Review item is no longer open, or a cap is reached"
           },
           "422": {
             "content": {
@@ -4726,7 +4756,17 @@
                 }
               }
             },
-            "description": "Invalid parameter or request body"
+            "description": "Invalid or oversized field"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too many plans (see Retry-After)"
           }
         },
         "security": [
@@ -4812,7 +4852,7 @@
     },
     "/api/v1/plans/{id}/apply": {
       "post": {
-        "description": "Human-only. Atomically executes the stored plan and records audit attribution. Agent tokens always receive 403 agent_not_allowed.",
+        "description": "Human-only. Atomically executes the stored plan and records audit attribution. Answers 409 when the CMDB no longer matches the plan's preview. Agent tokens always receive 403 agent_not_allowed.",
         "operationId": "apply_plan",
         "parameters": [
           {
@@ -5214,7 +5254,9 @@
               "default": "open",
               "enum": [
                 "open",
-                "resolved",
+                "accept_replacement",
+                "split",
+                "reject",
                 "all"
               ],
               "type": "string"
@@ -5442,6 +5484,7 @@
               "enum": [
                 "open",
                 "resolved",
+                "dismissed",
                 "expired",
                 "withdrawn",
                 "all"

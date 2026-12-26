@@ -950,6 +950,7 @@ async fn dsc_907_plan_lifecycle_and_owner_isolation() {
         .unwrap()
         .unwrap();
     assert_eq!(disc["state"], "discarded");
+    assert_eq!(disc["decided_by"], "agent:agent-two (owner: bob)");
 
     // Backup omits agent_plan and force-restore wipes existing rows in agent_plan.
     let _ = &dir;
@@ -1191,7 +1192,21 @@ async fn dsc_907_mcp_streamable_http_and_tools() {
         Some(json!({"jsonrpc":"2.0","id":20,"method":"resources/list"}).to_string()),
     )
     .await;
-    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        res_list["result"]["resources"].as_array().unwrap().len(),
+        1,
+        "the OpenAPI document is served by REST only, it is far over the 32 KiB cap"
+    );
+    let (_, _, no_openapi) = req_json(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&op_tok),
+        &[],
+        Some(json!({"jsonrpc":"2.0","id":24,"method":"resources/read","params":{"uri":"wrendns-cmdb://openapi"}}).to_string()),
+    )
+    .await;
+    assert_eq!(no_openapi["error"]["code"], -32602);
     let (_, _, res_read) = req_json(
         &addr,
         "POST",
@@ -1444,4 +1459,762 @@ async fn dsc_907_dry_run_query_and_x_reason_header() {
     .await;
     assert_eq!(sp, 201, "{vp}");
     assert_eq!(vp["reason"], "header reason");
+}
+
+fn link_action(uid: &str, sys: &str, inst: &str, rec: &str) -> PlanAction {
+    PlanAction::Link {
+        uid: uid.into(),
+        source_system: sys.into(),
+        source_instance: inst.into(),
+        source_record_id: rec.into(),
+    }
+}
+
+fn name_action(uid: &str, value: &str) -> PlanAction {
+    PlanAction::Value {
+        uid: uid.into(),
+        attribute: "name".into(),
+        manual_value: Some(value.into()),
+        clear_manual: false,
+        pin_source: None,
+        clear_pin: false,
+    }
+}
+
+fn review_action(
+    id: i64,
+    action: &str,
+    a: Option<&str>,
+    b: Option<&str>,
+    m: &[&str],
+) -> PlanAction {
+    PlanAction::ReviewResolution {
+        review_id: id,
+        resolution: PlanReviewResolution {
+            action: action.into(),
+            target_uid: a.map(Into::into),
+            secondary_uid: b.map(Into::into),
+            members: m
+                .iter()
+                .map(|r| crate::review::MemberRef {
+                    source_system: "import".into(),
+                    source_instance: "file".into(),
+                    source_record_id: (*r).into(),
+                })
+                .collect(),
+        },
+    }
+}
+
+fn plan(
+    db: &Db,
+    action: PlanAction,
+    who: &Principal,
+    now_ms: i64,
+) -> Result<Value, plans::PlanError> {
+    let input = CreatePlanInput {
+        action,
+        reason: "test plan".into(),
+    };
+    db.write(|tx| plans::create_plan(tx, &input, who, None, now_ms))
+        .unwrap()
+}
+
+fn apply(db: &Db, plan: &Value, who: &Principal, now_ms: i64) -> Result<Value, plans::PlanError> {
+    let id = plan["id"].as_str().unwrap();
+    // A dry run and a real apply answer the same refusal.
+    let dry = db
+        .read(|tx| plans::apply_plan(tx, id, who, true, now_ms))
+        .unwrap();
+    let got = db
+        .write(|tx| plans::apply_plan(tx, id, who, false, now_ms))
+        .unwrap();
+    assert_eq!(
+        dry.as_ref().err().map(|e| e.status),
+        got.as_ref().err().map(|e| e.status)
+    );
+    got
+}
+
+/// `n` CIs named `host-<i>`, each from one unifi record `dev-<i>`; returns their uids.
+fn seed_cis(db: &Db, n: usize, now_ms: i64) -> Vec<String> {
+    let window = now_ms / 1_000 / 3_600 * 3_600;
+    let list = (0..n)
+        .map(|i| {
+            let mut o = obs("unifi", "site-a", &format!("dev-{i}"), window, now_ms);
+            o.macs = vec![mac(i + 1)];
+            o.name = Some(format!("host-{i:03}.example.test"));
+            o
+        })
+        .collect();
+    ingest_at(db, now_ms, list);
+    (0..n)
+        .map(|i| uid_of(db, "unifi", "site-a", &format!("dev-{i}")))
+        .collect()
+}
+
+fn add_review(db: &Db, kind: &str, rec: &str, cands: &[&str], members: usize, now_ms: i64) -> i64 {
+    db.write(|tx| {
+        tx.c.execute(
+            "INSERT INTO review (kind, reason, source_system, source_instance, source_record_id,
+                                 candidates, state, first_seen, last_seen)
+             VALUES (?1, 'mac_review_band', 'import', 'file', ?2, ?3, 'open', ?4, ?4)",
+            rusqlite::params![kind, rec, serde_json::to_string(cands).unwrap(), now_ms],
+        )?;
+        let id = tx.c.last_insert_rowid();
+        for i in 0..members {
+            tx.c.execute(
+                "INSERT INTO review_member (review_id, source_system, source_instance,
+                                            source_record_id, first_seen, last_seen)
+                 VALUES (?1, 'import', 'file', ?2, ?3, ?3)",
+                rusqlite::params![id, format!("m-{i:03}"), now_ms],
+            )?;
+        }
+        Ok(id)
+    })
+    .unwrap()
+}
+
+fn plan_rows(db: &Db) -> i64 {
+    db.read(|tx| {
+        Ok(tx
+            .c
+            .query_row("SELECT COUNT(*) FROM agent_plan", [], |r| r.get(0))?)
+    })
+    .unwrap()
+}
+
+#[test]
+fn dsc_907_oversized_plan_refused_and_not_stored() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let uid = seed_cis(&store, 1, now_ms).remove(0);
+    let bot = agent("agent-one", "tok:1", "alice", Role::Operator);
+    let long = "x".repeat(plans::MAX_FIELD_BYTES + 1);
+    let many = vec!["m-000"; plans::MAX_MEMBERS + 1];
+    let long_rec = "r".repeat(plans::MAX_FIELD_BYTES);
+    let heavy = vec![long_rec.as_str(); plans::MAX_MEMBERS];
+    for action in [
+        link_action(&long, "import", "file", "r"),
+        link_action(&uid, &long, "file", "r"),
+        link_action(&uid, "import", &long, "r"),
+        link_action(&uid, "import", "file", &long),
+        name_action(&uid, &long),
+        review_action(1, &long, None, None, &[]),
+        review_action(1, "merge", Some(&long), None, &[]),
+        review_action(1, "merge", None, Some(&long), &[]),
+        review_action(1, "dismiss", None, None, &[&long]),
+        review_action(1, "dismiss", None, None, &many),
+        review_action(1, "dismiss", None, None, &heavy),
+    ] {
+        let e = plan(&store, action.clone(), &bot, now_ms).unwrap_err();
+        assert_eq!(e.status, 422, "{action:?}: {}", e.detail);
+        assert!(e.detail.len() < 200, "the refusal repeats the input");
+    }
+    assert_eq!(plan_rows(&store), 0);
+    // A whole group over the cap needs its records named.
+    let big = add_review(
+        &store,
+        "address_group",
+        "g",
+        &[],
+        plans::MAX_MEMBERS + 1,
+        now_ms,
+    );
+    let e = plan(
+        &store,
+        review_action(big, "dismiss", None, None, &[]),
+        &bot,
+        now_ms,
+    )
+    .unwrap_err();
+    assert_eq!(e.status, 422);
+    plan(
+        &store,
+        review_action(big, "dismiss", None, None, &["m-001"]),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn dsc_907_agent_plan_caps_answer_429() {
+    let (dir, store) = db();
+    let now_ms = crate::now_ms();
+    let uid = seed_cis(&store, 1, now_ms).remove(0);
+    let (one, two) = (token_shaped('r'), token_shaped('s'));
+    let node_addr = serve(mock_introspect_router(
+        one.clone(),
+        two.clone(),
+        token_shaped('t'),
+        None,
+    ))
+    .await;
+    let store = Arc::new(store);
+    let (si, feed) = pair_mock(dir.path(), Arc::clone(&store), node_addr);
+    let addr = start_cmdb_arc(Arc::clone(&store), Some(si), Some(feed), Some(DEV_TOKEN)).await;
+    let body = json!({"action":"value","uid":uid,"attribute":"name","manual_value":"n.example.test","reason":"r"}).to_string();
+    let post = |tok: &str| {
+        let sock: std::net::SocketAddr = addr.parse().unwrap();
+        let extra = format!("authorization: Bearer {tok}\r\ncontent-type: application/json\r\n");
+        let body = body.clone();
+        async move { raw(sock, "POST", "/api/v1/plans", &extra, &body).await }
+    };
+    for _ in 0..plans::MAX_AGENT_OPEN {
+        assert_eq!(post(&one).await.0, 201);
+    }
+    let (st, head, _) = post(&one).await;
+    assert_eq!(st, 429);
+    assert!(
+        head.to_ascii_lowercase().contains("retry-after: "),
+        "{head}"
+    );
+    assert_eq!(plan_rows(&store), plans::MAX_AGENT_OPEN);
+    // Another token and a person are not held up by it.
+    assert_eq!(post(&two).await.0, 201);
+    assert_eq!(post(DEV_TOKEN).await.0, 201);
+}
+
+#[test]
+fn dsc_907_agent_hourly_plan_cap_counts_discarded_plans() {
+    let (_dir, store) = db();
+    let t0 = crate::now_ms();
+    let uid = seed_cis(&store, 1, t0).remove(0);
+    let bot = agent("agent-one", "tok:1", "alice", Role::Operator);
+    for i in 0..plans::MAX_AGENT_PER_HOUR {
+        let p = plan(&store, name_action(&uid, "n.example.test"), &bot, t0 + i).unwrap();
+        store
+            .write(|tx| plans::discard_plan(tx, p["id"].as_str().unwrap(), &bot, t0 + i))
+            .unwrap()
+            .unwrap();
+    }
+    let e = plan(
+        &store,
+        name_action(&uid, "n.example.test"),
+        &bot,
+        t0 + 60_000,
+    )
+    .unwrap_err();
+    assert_eq!(e.status, 429);
+    assert_eq!(e.retry_after, Some(3_540));
+    plan(
+        &store,
+        name_action(&uid, "n.example.test"),
+        &bot,
+        t0 + 3_600_001,
+    )
+    .unwrap();
+}
+
+#[test]
+fn dsc_907_pending_plan_never_evicted_and_upkeep_prunes() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let uid = seed_cis(&store, 1, now_ms).remove(0);
+    let fill = |state: &str, n: usize| {
+        store
+            .write(|tx| {
+                for i in 0..n {
+                    tx.c.execute(
+                        "INSERT INTO agent_plan (id, tool, summary, action, payload_json, preview_json, reason, requested_by, owner_key, created_at, expires_at, state)
+                         VALUES (?1, 't', 's', 'link', '{}', '{}', 'r', 'x', 'token:other', ?2, ?3, ?4)",
+                        rusqlite::params![format!("pln_{state}_{i}"), now_ms - 1_000, now_ms + 60_000, state],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    };
+    let count = |state: &str| -> i64 {
+        store
+            .read(|tx| {
+                Ok(tx.c.query_row(
+                    "SELECT COUNT(*) FROM agent_plan WHERE state = ?1 AND owner_key = 'token:other'",
+                    [state],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+    };
+    let bot = agent("agent-two", "tok:2", "bob", Role::Operator);
+    let pending = plans::MAX_PLANS - 1;
+    fill("pending", pending);
+    fill("discarded", 1);
+    // The finished plan makes room; after that nothing may.
+    plan(&store, name_action(&uid, "n.example.test"), &bot, now_ms).unwrap();
+    assert_eq!(count("discarded"), 0);
+    let e = plan(&store, name_action(&uid, "n.example.test"), &bot, now_ms).unwrap_err();
+    assert_eq!((e.status, e.retry_after), (429, Some(60)));
+    assert_eq!(count("pending"), i64::try_from(pending).unwrap());
+
+    // The upkeep alone expires and drops old plans.
+    let later = now_ms + TTL_MS + 1;
+    store
+        .write(|tx| crate::store::maintain(tx, later, 0))
+        .unwrap();
+    assert_eq!(count("expired"), i64::try_from(pending).unwrap());
+    store
+        .write(|tx| crate::store::maintain(tx, later + plans::KEEP_MS, 0))
+        .unwrap();
+    assert_eq!(plan_rows(&store), 0);
+}
+
+#[test]
+fn dsc_907_plan_list_pages_and_filters() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let uid = seed_cis(&store, 1, now_ms).remove(0);
+    let bot = agent("agent-one", "tok:1", "alice", Role::Operator);
+    let person = human("alice", Role::Admin);
+    for i in 0..5 {
+        plan(
+            &store,
+            name_action(&uid, "n.example.test"),
+            &bot,
+            now_ms + i,
+        )
+        .unwrap();
+    }
+    plan(&store, name_action(&uid, "n.example.test"), &person, now_ms).unwrap();
+    let list = |who: &Principal, f: PlanFilter, at: i64| {
+        store.read(|tx| plans::list_plans(tx, &f, who, at)).unwrap()
+    };
+    let mut seen = BTreeSet::new();
+    let mut cursor = Some(0);
+    while let Some(c) = cursor {
+        let f = PlanFilter {
+            limit: Some(2),
+            cursor: Some(c),
+            ..PlanFilter::default()
+        };
+        let v = list(&bot, f, now_ms);
+        assert_eq!((&v["total"], &v["pending_count"]), (&json!(5), &json!(5)));
+        for p in v["items"].as_array().unwrap() {
+            assert!(seen.insert(p["id"].as_str().unwrap().to_owned()));
+        }
+        cursor = v["next_cursor"]
+            .as_u64()
+            .map(|n| usize::try_from(n).unwrap());
+    }
+    assert_eq!(seen.len(), 5);
+    let of = |state: &str, tool: &str| PlanFilter {
+        state: Some(state.into()),
+        tool: Some(tool.into()),
+        ..PlanFilter::default()
+    };
+    assert_eq!(list(&person, of("all", ""), now_ms)["total"], 6);
+    assert_eq!(
+        list(&person, of("all", "plan_cmdb_link"), now_ms)["total"],
+        0
+    );
+    // An overdue plan reads as expired before the upkeep has marked it.
+    let late = now_ms + TTL_MS + 10;
+    assert_eq!(list(&person, of("expired", ""), late)["total"], 6);
+    assert_eq!(list(&person, of("pending", ""), late)["total"], 0);
+}
+
+#[test]
+fn dsc_907_review_plan_preview_names_every_ci_and_record() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let u = seed_cis(&store, 3, now_ms);
+    let bot = agent("agent-one", "tok:1", "alice", Role::Operator);
+    let person = human("alice", Role::Admin);
+
+    // A merge names both CIs, and may join only the item's candidates.
+    let item = add_review(&store, "single", "dup", &[&u[0], &u[1]], 0, now_ms);
+    let e = plan(
+        &store,
+        review_action(item, "merge", Some(&u[0]), Some(&u[2]), &[]),
+        &bot,
+        now_ms,
+    )
+    .unwrap_err();
+    assert_eq!(e.status, 422, "{}", e.detail);
+    let e = plan(
+        &store,
+        review_action(item, "merge", Some(&u[0]), Some(&u[0]), &[]),
+        &bot,
+        now_ms,
+    )
+    .unwrap_err();
+    assert_eq!(e.status, 422, "{}", e.detail);
+    let p = plan(
+        &store,
+        review_action(item, "merge", None, None, &[]),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+    assert_eq!(p["preview"]["target_uid"], u[0]);
+    assert_eq!(p["preview"]["target_name"], "host-000.example.test");
+    assert_eq!(p["preview"]["secondary_uid"], u[1]);
+    assert_eq!(p["preview"]["secondary_name"], "host-001.example.test");
+    let summary = p["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("merge host-001.example.test") && summary.contains("into host-000"),
+        "{summary}"
+    );
+    apply(&store, &p, &person, now_ms).unwrap();
+    let left = store
+        .read(|tx| crate::identity::resolve(tx, &u[1]))
+        .unwrap();
+    assert_eq!(left, u[0]);
+
+    // A group lists each record; a record of no open member is refused, for a person too.
+    let group = add_review(&store, "address_group", "lab", &[], 2, now_ms);
+    let link = |m: &[&str]| review_action(group, "link", Some(&u[2]), None, m);
+    let e = plan(&store, link(&["not-a-member"]), &bot, now_ms).unwrap_err();
+    assert_eq!(e.status, 422, "{}", e.detail);
+    let direct = store
+        .write(|tx| {
+            crate::review::resolve_review(
+                tx,
+                group,
+                &serde_json::from_value(json!({"action": "not_a_device", "members": [
+                    {"source_system": "unifi", "source_instance": "site-a", "source_record_id": "dev-2"}
+                ]}))
+                .unwrap(),
+                "alice",
+                now_ms,
+            )
+        })
+        .unwrap();
+    assert_eq!(direct.unwrap_err().0, 422);
+    let p = plan(&store, link(&[]), &bot, now_ms).unwrap();
+    let recs: Vec<&str> = p["preview"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["source_record_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(recs, ["m-000", "m-001"]);
+    assert_eq!(p["preview"]["target_name"], "host-002.example.test");
+    let e = plan(
+        &store,
+        review_action(group, "link", Some("ci_none"), None, &[]),
+        &bot,
+        now_ms,
+    )
+    .unwrap_err();
+    assert_eq!(e.status, 404);
+}
+
+#[test]
+fn dsc_907_value_plan_preview_shows_current_value() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let uid = seed_cis(&store, 1, now_ms).remove(0);
+    let bot = agent("agent-one", "tok:1", "alice", Role::Operator);
+    let person = human("alice", Role::Admin);
+    let p = plan(
+        &store,
+        name_action(&uid, "first.example.test"),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+    assert_eq!(p["preview"]["current"]["value"], "host-000.example.test");
+    assert_eq!(p["preview"]["current"]["manual_value"], Value::Null);
+    apply(&store, &p, &person, now_ms).unwrap();
+    let clear = PlanAction::Value {
+        uid: uid.clone(),
+        attribute: "name".into(),
+        manual_value: None,
+        clear_manual: true,
+        pin_source: None,
+        clear_pin: false,
+    };
+    let p = plan(&store, clear, &bot, now_ms).unwrap();
+    assert_eq!(
+        p["preview"]["current"]["manual_value"],
+        "first.example.test"
+    );
+    assert_eq!(p["preview"]["clear_manual"], true);
+    apply(&store, &p, &person, now_ms).unwrap();
+}
+
+#[test]
+fn agt_007_apply_refuses_a_changed_state() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let u = seed_cis(&store, 3, now_ms);
+    let bot = agent("agent-one", "tok:1", "alice", Role::Operator);
+    let person = human("alice", Role::Admin);
+    let relink = |uid: &str, sys: &str, inst: &str, rec: &str| {
+        store
+            .write(|tx| {
+                crate::identity::manual_link(tx, uid, sys, inst, rec, "manual", "bob", "r", now_ms)
+            })
+            .unwrap();
+    };
+    let owner = |sys: &str, inst: &str, rec: &str| uid_of(&store, sys, inst, rec);
+    let stale = |p: &Value| {
+        let e = apply(&store, p, &person, now_ms).unwrap_err();
+        assert_eq!(e.status, 409, "{}", e.detail);
+        assert!(e.detail.contains("changed since"), "{}", e.detail);
+        let got = store
+            .read(|tx| plans::get_plan(tx, p["id"].as_str().unwrap(), &person, now_ms))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got["state"], "pending");
+    };
+
+    // Link: the record got an owner after the plan was made.
+    let p = plan(
+        &store,
+        link_action(&u[0], "import", "file", "rec-9"),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+    assert_eq!(p["preview"]["previous_uid"], Value::Null);
+    relink(&u[1], "import", "file", "rec-9");
+    stale(&p);
+    assert_eq!(owner("import", "file", "rec-9"), u[1]);
+
+    // Unlink: the record moved to another CI, and no false rejection is written.
+    let unlink = PlanAction::Unlink {
+        uid: u[1].clone(),
+        source_system: "import".into(),
+        source_instance: "file".into(),
+        source_record_id: "rec-9".into(),
+    };
+    let p = plan(&store, unlink, &bot, now_ms).unwrap();
+    relink(&u[2], "import", "file", "rec-9");
+    stale(&p);
+    let rejects: i64 = store
+        .read(|tx| {
+            Ok(tx
+                .c
+                .query_row("SELECT COUNT(*) FROM ci_reject", [], |r| r.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(rejects, 0);
+
+    // Value: a person set the value in the meantime.
+    let p = plan(
+        &store,
+        name_action(&u[0], "agent.example.test"),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+    let q = plan(
+        &store,
+        name_action(&u[0], "person.example.test"),
+        &person,
+        now_ms,
+    )
+    .unwrap();
+    apply(&store, &q, &person, now_ms).unwrap();
+    stale(&p);
+
+    // Review: a member joined the group, and a record of the item was linked.
+    let group = add_review(&store, "address_group", "lab", &[], 1, now_ms);
+    let p = plan(
+        &store,
+        review_action(group, "not_a_device", None, None, &[]),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+    store
+        .write(|tx| {
+            tx.c.execute(
+                "INSERT INTO review_member (review_id, source_system, source_instance, source_record_id, first_seen, last_seen)
+                 VALUES (?1, 'import', 'file', 'm-new', 0, 0)",
+                [group],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    stale(&p);
+    let item = add_review(&store, "single", "solo", &[&u[0]], 0, now_ms);
+    let p = plan(
+        &store,
+        review_action(item, "link", None, None, &[]),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+    store
+        .write(|tx| {
+            tx.c.execute(
+                "UPDATE review SET candidates = ?2 WHERE id = ?1",
+                rusqlite::params![item, json!([u[2]]).to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    stale(&p);
+
+    // A label that drifts does not block the plan.
+    let p = plan(
+        &store,
+        link_action(&u[0], "import", "file", "rec-10"),
+        &bot,
+        now_ms,
+    )
+    .unwrap();
+    store
+        .write(|tx| {
+            tx.c.execute("UPDATE ci SET name = 'renamed' WHERE uid = ?1", [&u[0]])?;
+            Ok(())
+        })
+        .unwrap();
+    apply(&store, &p, &person, now_ms).unwrap();
+    assert_eq!(owner("import", "file", "rec-10"), u[0]);
+
+    // A rebuild gives review ids out again, so it drops the plans.
+    crate::rebuild::rebuild(&store, now_ms).unwrap();
+    assert_eq!(plan_rows(&store), 0);
+}
+
+async fn mcp_tool(addr: &str, name: &str, args: Value) -> Value {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let (s, _, v) = req_json(
+        addr,
+        "POST",
+        "/mcp",
+        Some(DEV_TOKEN),
+        &[],
+        Some(body.to_string()),
+    )
+    .await;
+    assert_eq!(s, 200);
+    v["result"].clone()
+}
+
+#[tokio::test]
+async fn agt_009_mcp_pages_fit_the_cap_and_the_cursor_visits_every_ci() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let want: BTreeSet<String> = seed_cis(&store, 130, now_ms).into_iter().collect();
+    let addr = start_cmdb(store, None, None, Some(DEV_TOKEN)).await;
+    for first in [json!({}), json!({ "limit": 200 })] {
+        let mut seen = BTreeSet::new();
+        let mut args = first;
+        let mut pages = 0;
+        loop {
+            let r = mcp_tool(&addr, "search_cmdb_cis", args.clone()).await;
+            let text = r["content"][0]["text"].as_str().unwrap();
+            assert!(text.len() <= mcp::MAX_BYTES, "{} bytes", text.len());
+            let v: Value = serde_json::from_str(text).expect("whole JSON");
+            assert_eq!(v, r["structuredContent"]);
+            assert_eq!(v["total"], 130);
+            for i in v["items"].as_array().unwrap() {
+                assert!(
+                    seen.insert(i["uid"].as_str().unwrap().to_owned()),
+                    "seen twice"
+                );
+            }
+            pages += 1;
+            if v["next_cursor"].is_null() {
+                break;
+            }
+            args["cursor"] = v["next_cursor"].clone();
+        }
+        assert_eq!(seen, want);
+        assert!(pages > 1);
+    }
+}
+
+#[tokio::test]
+async fn agt_009_large_ci_is_trimmed_with_a_marker() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let uid = seed_cis(&store, 1, now_ms).remove(0);
+    store
+        .write(|tx| {
+            for i in 0..300 {
+                tx.c.execute(
+                    "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative, method, first_seen, last_seen, state)
+                     VALUES (?1, 'import', 'file', ?2, 0, 'manual', 0, 0, 'active')",
+                    rusqlite::params![uid, format!("rec-{i}")],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let addr = start_cmdb(store, None, None, Some(DEV_TOKEN)).await;
+    let r = mcp_tool(&addr, "get_cmdb_ci", json!({ "uid": uid })).await;
+    let text = r["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= mcp::MAX_BYTES, "{} bytes", text.len());
+    let v: Value = serde_json::from_str(text).expect("whole JSON");
+    let cut = &v["truncated"]["/sources"];
+    assert_eq!(cut["total"], 301);
+    assert_eq!(cut["shown"], v["sources"].as_array().unwrap().len());
+    assert!(cut["shown"].as_u64().unwrap() > 10);
+    assert_eq!(v["ci"]["uid"], uid);
+    assert!(v["truncated"].get("/attributes").is_none());
+}
+
+#[tokio::test]
+async fn dsc_907_unknown_badge_is_refused() {
+    let (_dir, store) = db();
+    seed_cis(&store, 2, crate::now_ms());
+    let addr = start_cmdb(store, None, None, Some(DEV_TOKEN)).await;
+    let get = |badge: &str| {
+        let (addr, path) = (addr.clone(), format!("/api/v1/cis?badge={badge}"));
+        async move { req_json(&addr, "GET", &path, Some(DEV_TOKEN), &[], None).await }
+    };
+    let (s, _, v) = get("quarantined").await;
+    assert_eq!((s, &v["code"]), (422, &json!("invalid_parameter")));
+    let r = mcp_tool(&addr, "search_cmdb_cis", json!({ "badge": "quarantined" })).await;
+    assert_eq!(r["isError"], true);
+    for badge in queries::BADGES {
+        let (s, _, v) = get(badge).await;
+        assert_eq!(s, 200, "{badge}");
+        assert_eq!(v["total"], if badge == "all" { 2 } else { 0 }, "{badge}");
+    }
+    assert_eq!(get("").await.2["total"], 2);
+}
+
+#[tokio::test]
+async fn dsc_907_policy_follows_the_joined_registry_record() {
+    let (_dir, store) = db();
+    let now_ms = crate::now_ms();
+    let uid = seed_cis(&store, 1, now_ms).remove(0);
+    let (a, b) = (
+        format!("dev_{}", "a".repeat(32)),
+        format!("dev_{}", "b".repeat(32)),
+    );
+    store
+        .write(|tx| {
+            for d in [&a, &b] {
+                crate::identity::manual_link(
+                    tx,
+                    &uid,
+                    "wrendns_registry",
+                    "node-a",
+                    d,
+                    "manual",
+                    "t",
+                    "r",
+                    now_ms,
+                )?;
+            }
+            crate::identity::unlink(tx, &uid, "wrendns_registry", "node-a", &a, "t", "r", now_ms)
+        })
+        .unwrap();
+    let policy = |store: &Db| {
+        store
+            .read(|tx| queries::get_ci(tx, &uid, false))
+            .unwrap()
+            .unwrap()["policy"]
+            .clone()
+    };
+    assert_eq!(policy(&store)["registry_device_id"], b);
+    store
+        .write(|tx| {
+            crate::identity::unlink(tx, &uid, "wrendns_registry", "node-a", &b, "t", "r", now_ms)
+        })
+        .unwrap();
+    assert_eq!(policy(&store), Value::Null);
+    let addr = start_cmdb(store, None, None, Some(DEV_TOKEN)).await;
+    let path = format!("/api/v1/cis/{uid}/policy");
+    let (s, _, _) = req_json(&addr, "GET", &path, Some(DEV_TOKEN), &[], None).await;
+    assert_eq!(s, 404);
 }

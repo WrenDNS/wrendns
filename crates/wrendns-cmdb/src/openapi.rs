@@ -120,6 +120,13 @@ pub fn generated_openapi_document() -> serde_json::Value {
             json!({ "type": "integer", "minimum": 1, "maximum": 500, "default": 100 }),
         )
     };
+    let limit_50 = |max: usize| {
+        q_param(
+            "limit",
+            &format!("Maximum items per page (1..={max}; serialized page body capped at 256 KiB)."),
+            json!({ "type": "integer", "minimum": 1, "maximum": max, "default": 50 }),
+        )
+    };
     let cursor_param = || {
         q_param(
             "cursor",
@@ -172,16 +179,6 @@ pub fn generated_openapi_document() -> serde_json::Value {
         "total": 0
     });
     let std_read_errs: &[(&str, &str)] = &[("401", "Sign in required")];
-    let std_write_errs: &[(&str, &str)] = &[
-        ("401", "Sign in required"),
-        (
-            "403",
-            "Insufficient role or agent_not_allowed for human-only mutations",
-        ),
-        ("404", "Target resource not found"),
-        ("409", "Conflict or expired plan"),
-        ("422", "Invalid parameter or request body"),
-    ];
     let human_write_errs: &[(&str, &str)] = &[
         ("401", "Sign in required"),
         (
@@ -390,10 +387,10 @@ pub fn generated_openapi_document() -> serde_json::Value {
                     q_param("location", "Location filter.", json!({ "type": "string" })),
                     q_param("source", "Source system filter.", json!({ "type": "string" })),
                     q_param("state", "CI state filter.", json!({ "type": "string", "enum": ["active", "merged", "retired", "all"], "default": "active" })),
-                    q_param("badge", "Badge filter (conflict, quarantined, review, protected, macd).", json!({ "type": "string" })),
+                    q_param("badge", "Badge filter. An unknown badge answers 422.", json!({ "type": "string", "enum": crate::queries::BADGES, "default": "all" })),
                     q_param("sort", "Sort column.", json!({ "type": "string" })),
                     q_param("dir", "Sort direction.", json!({ "type": "string", "enum": ["asc", "desc"] })),
-                    limit_param(),
+                    limit_50(500),
                     cursor_param(),
                 ]),
                 None,
@@ -401,7 +398,7 @@ pub fn generated_openapi_document() -> serde_json::Value {
                 "Paginated CI list",
                 json!({ "$ref": "#/components/schemas/CiList" }),
                 paged_ok.clone(),
-                std_read_errs,
+                &[("401", "Sign in required"), ("422", "Unknown badge")],
             )
         }),
     );
@@ -756,7 +753,7 @@ pub fn generated_openapi_document() -> serde_json::Value {
                 "Returns open or historical review queue items with cursor pagination and 256 KiB page cap.",
                 sec_auth.clone(),
                 json!([
-                    q_param("state", "Review state filter.", json!({ "type": "string", "enum": ["open", "resolved", "expired", "withdrawn", "all"], "default": "open" })),
+                    q_param("state", "Review state filter.", json!({ "type": "string", "enum": ["open", "resolved", "dismissed", "expired", "withdrawn", "all"], "default": "open" })),
                     q_param("reason", "Filter by review reason.", json!({ "type": "string" })),
                     q_param("location", "Filter by location.", json!({ "type": "string" })),
                     limit_param(),
@@ -805,7 +802,7 @@ pub fn generated_openapi_document() -> serde_json::Value {
                 "Returns held/quarantined records with cursor pagination and 256 KiB page cap.",
                 sec_auth.clone(),
                 json!([
-                    q_param("state", "Quarantine state filter.", json!({ "type": "string", "enum": ["open", "resolved", "all"], "default": "open" })),
+                    q_param("state", "Quarantine state filter.", json!({ "type": "string", "enum": ["open", "accept_replacement", "split", "reject", "all"], "default": "open" })),
                     limit_param(),
                     cursor_param(),
                 ]),
@@ -1372,7 +1369,7 @@ pub fn generated_openapi_document() -> serde_json::Value {
                 json!([
                     q_param("state", "Plan state filter.", json!({ "type": "string", "enum": ["pending", "applied", "discarded", "expired", "all"], "default": "pending" })),
                     q_param("tool", "Optional tool name filter.", json!({ "type": "string" })),
-                    q_param("limit", "Maximum items per page (1..=200).", json!({ "type": "integer", "minimum": 1, "maximum": 200, "default": 50 })),
+                    limit_50(200),
                     cursor_param(),
                 ]),
                 None,
@@ -1386,7 +1383,7 @@ pub fn generated_openapi_document() -> serde_json::Value {
                 "plans",
                 "create_plan",
                 "Create a pending plan-only write proposal",
-                "Creates a 10-minute pending plan backed by a read-only dry-run preview without mutating CMDB state. Human review is required to apply (`POST /api/v1/plans/{id}/apply`).",
+                "Creates a 10-minute pending plan backed by a read-only dry-run preview without mutating CMDB state. Human review is required to apply (`POST /api/v1/plans/{id}/apply`). An agent token may have 10 pending plans and make 20 an hour; past that the answer is 429 with Retry-After.",
                 sec_auth.clone(),
                 json!([reason_param()]),
                 body_json(
@@ -1412,7 +1409,14 @@ pub fn generated_openapi_document() -> serde_json::Value {
                     "human_apply_required": true,
                     "ttl_seconds": 600
                 }),
-                std_write_errs,
+                &[
+                    ("401", "Sign in required"),
+                    ("403", "Operator role required, or agent_not_allowed for a protected CI or attribute"),
+                    ("404", "Target resource not found"),
+                    ("409", "Review item is no longer open, or a cap is reached"),
+                    ("422", "Invalid or oversized field"),
+                    ("429", "Too many plans (see Retry-After)"),
+                ],
             )
         }),
     );
@@ -1447,7 +1451,7 @@ pub fn generated_openapi_document() -> serde_json::Value {
                 "plans",
                 "apply_plan",
                 "Apply a pending plan (human-only)",
-                "Human-only. Atomically executes the stored plan and records audit attribution. Agent tokens always receive 403 agent_not_allowed.",
+                "Human-only. Atomically executes the stored plan and records audit attribution. Answers 409 when the CMDB no longer matches the plan's preview. Agent tokens always receive 403 agent_not_allowed.",
                 sec_auth.clone(),
                 json!([path_param("id", "Plan ID (pln_...).", json!({ "type": "string" })), dry_run_param()]),
                 body_json(
@@ -1698,15 +1702,15 @@ pub fn generated_openapi_document() -> serde_json::Value {
             "required": ["action", "reason"],
             "properties": {
                 "action": { "type": "string", "enum": ["link", "unlink", "value", "review_resolution"] },
-                "uid": { "type": "string" },
-                "attribute": { "type": "string" },
-                "manual_value": { "type": "string" },
+                "uid": { "type": "string", "maxLength": crate::plans::MAX_FIELD_BYTES },
+                "attribute": { "type": "string", "maxLength": crate::plans::MAX_FIELD_BYTES },
+                "manual_value": { "type": "string", "maxLength": crate::plans::MAX_FIELD_BYTES },
                 "clear_manual": { "type": "boolean" },
-                "pin_source": { "type": "string" },
+                "pin_source": { "type": "string", "maxLength": crate::plans::MAX_FIELD_BYTES },
                 "clear_pin": { "type": "boolean" },
-                "source_system": { "type": "string" },
-                "source_instance": { "type": "string" },
-                "source_record_id": { "type": "string" },
+                "source_system": { "type": "string", "maxLength": crate::plans::MAX_FIELD_BYTES },
+                "source_instance": { "type": "string", "maxLength": crate::plans::MAX_FIELD_BYTES },
+                "source_record_id": { "type": "string", "maxLength": crate::plans::MAX_FIELD_BYTES },
                 "review_id": { "type": "integer" },
                 "resolution": { "type": "object" },
                 "reason": { "type": "string", "maxLength": 256 }

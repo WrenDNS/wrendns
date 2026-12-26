@@ -40,6 +40,46 @@ pub fn paginate_values(rows: &[Value], cursor: usize, limit: usize) -> (Vec<Valu
     (out, next_cursor)
 }
 
+/// The badges `list_cis` can filter on (`all` is no filter).
+pub const BADGES: [&str; 10] = [
+    "all",
+    "quarantine",
+    "review",
+    "randomised",
+    "confirmed",
+    "conflict",
+    "fallback",
+    "protected",
+    "macd",
+    "flagged",
+];
+
+/// Refuses an unknown badge, so a typo cannot widen the result.
+pub fn check_badge(badge: Option<&str>) -> std::result::Result<(), String> {
+    match badge.filter(|b| !b.is_empty()) {
+        Some(b) if !BADGES.contains(&b) => Err(format!(
+            "unknown badge `{}`: use one of {}",
+            wrendns_observation::clean_text(b, 64),
+            BADGES.join(", ")
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The registry device a CI is joined to: an unlinked record no longer joins it.
+pub fn joined_registry_id(tx: &Tx<'_>, uid: &str) -> Result<Option<String>> {
+    Ok(tx
+        .c
+        .query_row(
+            "SELECT source_record_id FROM xwalk
+             WHERE uid = ?1 AND source_system = 'wrendns_registry' AND state IN ('active', 'gone')
+             ORDER BY source_record_id ASC LIMIT 1",
+            [uid],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 struct CiRow {
     uid: String,
     category: String,
@@ -484,7 +524,7 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
                 "protected" => protected,
                 "macd" => macd_open > 0,
                 "flagged" => unexpected_flags > 0,
-                _ => true,
+                _ => false,
             };
             if !ok {
                 continue;
@@ -982,6 +1022,7 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
     let macd_rows = crate::macd::list_ci_macd(tx, &uid)?;
     let history_rows = crate::macd::list_ci_history(tx, &uid, 100)?;
     let unexpected_flags = crate::macd::flagged_attrs(tx, &uid)?;
+    let policy_device_id = joined_registry_id(tx, &uid)?;
 
     Ok(Some(json!({
         "ci": {
@@ -1026,7 +1067,7 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
         "macd": macd_rows,
         "history": history_rows,
         "unexpected_flags": unexpected_flags,
-        "policy": registry_device_id.as_ref().map(|dev_id| json!({
+        "policy": policy_device_id.as_ref().map(|dev_id| json!({
             "registry_device_id": dev_id,
             "node_path": format!("/api/v1/clients/{}/policy", crate::client::enc(dev_id)),
             "href": format!("/api/v1/cis/{}/policy", crate::client::enc(&uid)),

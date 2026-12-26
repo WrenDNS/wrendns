@@ -8,7 +8,7 @@
 //! agent token with `403 agent_not_allowed`, and there are no tools to approve, merge, split,
 //! clear a flag, edit precedence, edit protection, or configure alert destinations.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,7 +18,6 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use ring::rand::{SecureRandom as _, SystemRandom};
-use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use crate::api::{App, signed_in, status_value};
@@ -151,33 +150,145 @@ fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Value {
     })
 }
 
-fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text.to_owned(), false);
-    }
-    let notice = "\n... [truncated to 32 KiB limit]";
-    let keep = max_bytes.saturating_sub(notice.len());
-    let mut end = keep.min(text.len());
+const CUT_NOTICE: &str =
+    "\n... [cut at the 32 KiB limit: narrow the filters, or page with limit and cursor]";
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    let mut end = max_bytes.saturating_sub(CUT_NOTICE.len()).min(text.len());
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    let mut out = String::with_capacity(end + notice.len());
-    out.push_str(&text[..end]);
-    out.push_str(notice);
-    (out, true)
+    format!("{}{CUT_NOTICE}", &text[..end])
 }
 
-fn tool_ok(value: Value) -> Value {
-    let raw = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into());
-    let (text, truncated) = truncate_utf8(&raw, MAX_BYTES);
-    let mut result = json!({
-        "content": [{ "type": "text", "text": text }],
-        "isError": false,
-    });
-    if !truncated {
-        result["structuredContent"] = value;
+fn json_len(v: &Value) -> usize {
+    serde_json::to_string(v).map_or(usize::MAX, |s| s.len())
+}
+
+/// Finds the largest array under `v` with more than `min` entries: `(bytes, JSON pointer)`.
+fn largest_array(v: &Value, min: usize, at: &str, best: &mut (usize, String)) {
+    match v {
+        Value::Array(a) => {
+            let n = json_len(v);
+            if a.len() > min && n > best.0 {
+                *best = (n, at.to_owned());
+            }
+            for (i, x) in a.iter().enumerate() {
+                largest_array(x, min, &format!("{at}/{i}"), best);
+            }
+        }
+        Value::Object(o) => {
+            for (k, x) in o {
+                let k = k.replace('~', "~0").replace('/', "~1");
+                largest_array(x, min, &format!("{at}/{k}"), best);
+            }
+        }
+        _ => {}
     }
-    result
+}
+
+/// Cuts the longest arrays of an object until it fits `max` bytes, and names each cut array
+/// under `truncated` as `{pointer: {shown, total}}`.
+fn trim_arrays(v: &mut Value, max: usize) {
+    let mut cut: BTreeMap<String, usize> = BTreeMap::new();
+    loop {
+        let marks = |v: &Value| -> serde_json::Map<String, Value> {
+            cut.iter()
+                .filter_map(|(p, total)| {
+                    let shown = v.pointer(p)?.as_array()?.len();
+                    Some((p.clone(), json!({ "shown": shown, "total": total })))
+                })
+                .collect()
+        };
+        let m = marks(v);
+        let extra = if m.is_empty() {
+            0
+        } else {
+            json_len(&json!({ "truncated": m }))
+        };
+        let size = json_len(v).saturating_add(extra);
+        let mut best = (0, String::new());
+        if size > max {
+            // The merged attributes of a CI are cut only when the rest was not enough, and the
+            // last entry of an array only when no longer array is left.
+            let attributes = v.get_mut("attributes").map(Value::take);
+            largest_array(v, 1, "", &mut best);
+            if let Some(a) = attributes {
+                v["attributes"] = a;
+            }
+            if best.0 == 0 {
+                largest_array(v, 1, "", &mut best);
+            }
+            if best.0 == 0 {
+                largest_array(v, 0, "", &mut best);
+            }
+        }
+        if best.0 == 0 {
+            if !m.is_empty() {
+                v["truncated"] = Value::Object(m);
+            }
+            return;
+        }
+        let Some(a) = v.pointer_mut(&best.1).and_then(Value::as_array_mut) else {
+            return;
+        };
+        cut.entry(best.1).or_insert(a.len());
+        a.truncate(a.len() - a.len().div_ceil(4));
+    }
+}
+
+/// REQ: AGT-009 - makes an answer fit [`MAX_BYTES`] as whole JSON. A page keeps the items that fit
+/// and gets the `next_cursor` that follows them.
+fn fit(mut v: Value, cursor: usize) -> Value {
+    if json_len(&v) <= MAX_BYTES {
+        return v;
+    }
+    let Some(items) = v
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .filter(|a| !a.is_empty())
+        .map(std::mem::take)
+    else {
+        trim_arrays(&mut v, MAX_BYTES);
+        return v;
+    };
+    trim_arrays(&mut v, MAX_BYTES / 2);
+    // 32 bytes for a longer `next_cursor`.
+    let mut room = MAX_BYTES.saturating_sub(json_len(&v) + 32);
+    let total = items.len();
+    let mut kept = Vec::new();
+    for mut item in items {
+        if kept.is_empty() {
+            trim_arrays(&mut item, room);
+        }
+        let n = json_len(&item) + 1;
+        if n > room && !kept.is_empty() {
+            break;
+        }
+        room = room.saturating_sub(n);
+        kept.push(item);
+    }
+    if kept.len() < total {
+        v["next_cursor"] = json!(cursor + kept.len());
+    }
+    v["items"] = Value::Array(kept);
+    v
+}
+
+fn tool_ok(value: Value, cursor: usize) -> Value {
+    let value = fit(value, cursor);
+    let raw = serde_json::to_string(&value).unwrap_or_else(|_| "{}".into());
+    if raw.len() > MAX_BYTES {
+        return json!({
+            "content": [{ "type": "text", "text": truncate_utf8(&raw, MAX_BYTES) }],
+            "isError": false,
+        });
+    }
+    json!({
+        "content": [{ "type": "text", "text": raw }],
+        "structuredContent": value,
+        "isError": false,
+    })
 }
 
 fn tool_err(p: &Problem) -> Value {
@@ -186,6 +297,7 @@ fn tool_err(p: &Problem) -> Value {
         "code": p.code,
         "detail": p.detail,
         "hint": p.hint,
+        "retry_after": p.retry_after,
     });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| p.detail.clone());
     json!({
@@ -374,7 +486,7 @@ fn handle_initialize(state: &McpState, req_id: &Value, params: &Value) -> (Value
             "version": env!("CARGO_PKG_VERSION"),
         },
         "instructions": format!(
-            "WrenDNS CMDB companion MCP server. {UNTRUSTED_NOTE} All CMDB edits from agents are plan-only: create a plan with plan_cmdb_* and ask a person to review and apply it in Changes -> Pending agent plans. apply_plan refuses agent tokens (403 agent_not_allowed)."
+            "WrenDNS CMDB companion MCP server. {UNTRUSTED_NOTE} All CMDB edits from agents are plan-only: create a plan with plan_cmdb_* and ask a person to review and apply it in Changes -> Pending agent plans. apply_plan refuses agent tokens (403 agent_not_allowed). The REST API is described at GET /api/v1/openapi.json."
         ),
     });
     (rpc_ok(req_id, &result), sid)
@@ -406,16 +518,6 @@ async fn handle_resource_read(
             }
             Err(p) => rpc_err(req_id, -32603, p.detail),
         },
-        "wrendns-cmdb://openapi" => rpc_ok(
-            req_id,
-            &json!({
-                "contents": [{
-                    "uri": uri,
-                    "mimeType": "application/json",
-                    "text": crate::openapi::openapi_document(),
-                }]
-            }),
-        ),
         other => rpc_err(req_id, -32602, format!("unknown resource URI `{other}`")),
     }
 }
@@ -529,12 +631,6 @@ fn resources_list_result() -> Value {
                 "name": "CMDB companion status",
                 "description": "Counts of CIs, source records, review/quarantine/conflicts/MACD/pending plans, pull state, and sign-in reachability.",
                 "mimeType": "application/json",
-            },
-            {
-                "uri": "wrendns-cmdb://openapi",
-                "name": "CMDB companion OpenAPI 3.1 document",
-                "description": "Committed OpenAPI 3.1 specification for the CMDB companion REST API.",
-                "mimeType": "application/json",
             }
         ]
     })
@@ -581,6 +677,9 @@ async fn call_tool(
                 limit: Some(opt_limit(args, 50)),
                 cursor: Some(opt_cursor(args)),
             };
+            if let Err(e) = queries::check_badge(q.badge.as_deref()) {
+                return tool_err(&Problem::invalid(e));
+            }
             let db = app.db.clone();
             blocking(move || db.read(|tx| queries::list_cis(tx, &q, viewer))).await
         }
@@ -598,16 +697,7 @@ async fn call_tool(
                         return Ok(None);
                     };
                     let resolved = identity::resolve(tx, &uid_for_db)?;
-                    let reg_id: Option<String> =
-                        tx.c.query_row(
-                            "SELECT source_record_id FROM xwalk
-                             WHERE uid = ?1 AND source_system = 'wrendns_registry'
-                               AND state IN ('active', 'gone')
-                             ORDER BY source_record_id ASC LIMIT 1",
-                            [&resolved],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
+                    let reg_id = queries::joined_registry_id(tx, &resolved)?;
                     Ok(Some((ci, reg_id)))
                 })
             })
@@ -943,7 +1033,7 @@ async fn call_tool(
     };
 
     match res {
-        Ok(v) => tool_ok(v),
+        Ok(v) => tool_ok(v, opt_cursor(args)),
         Err(p) => tool_err(&p),
     }
 }
@@ -988,7 +1078,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "search_cmdb_cis",
-            "description": format!("Read-only. Search and filter configuration items with cursor pagination (at most 200 items / 256 KiB per page). {UNTRUSTED_NOTE}"),
+            "description": format!("Read-only. Search and filter configuration items with cursor pagination (at most 200 items / 32 KiB per page). {UNTRUSTED_NOTE}"),
             "annotations": read_annotations(),
             "inputSchema": {
                 "type": "object",
@@ -1000,17 +1090,17 @@ pub fn tool_definitions() -> Value {
                     "location": { "type": "string", "description": "Location filter." },
                     "source": { "type": "string", "description": "Source system filter." },
                     "state": { "type": "string", "description": "CI state (active, merged, retired, or all)." },
-                    "badge": { "type": "string", "description": "Badge filter (e.g. conflict, quarantined, review, protected, macd)." },
+                    "badge": { "type": "string", "enum": queries::BADGES, "description": "Badge filter (default all)." },
                     "sort": { "type": "string", "description": "Sort column." },
                     "dir": { "type": "string", "enum": ["asc", "desc"], "description": "Sort direction." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50). A page also ends at 32 KiB: continue with next_cursor." },
                     "cursor": { "type": "integer", "minimum": 0, "description": "Zero-based pagination offset." }
                 }
             }
         },
         {
             "name": "get_cmdb_ci",
-            "description": format!("Read-only. Fetch one configuration item by UID or alias, including merged attributes, deciding sources, source records, aliases, relations, and policy link metadata. Set include_policy=true to also proxy the node's effective DNS policy when joined. {UNTRUSTED_NOTE}"),
+            "description": format!("Read-only. Fetch one configuration item by UID or alias, including merged attributes, deciding sources, source records, aliases, relations, and policy link metadata. An answer over 32 KiB has its longest arrays cut and named in `truncated`. Set include_policy=true to also proxy the node's effective DNS policy when joined. {UNTRUSTED_NOTE}"),
             "annotations": read_annotations(),
             "inputSchema": {
                 "type": "object",
@@ -1034,7 +1124,7 @@ pub fn tool_definitions() -> Value {
                     "attribute": { "type": "string", "description": "Attribute name filter." },
                     "ci_type": { "type": "string", "description": "CI type filter." },
                     "source": { "type": "string", "description": "Source system filter." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50). A page also ends at 32 KiB: continue with next_cursor." },
                     "cursor": { "type": "integer", "minimum": 0, "description": "Zero-based pagination offset." }
                 }
             }
@@ -1052,7 +1142,7 @@ pub fn tool_definitions() -> Value {
                     "observed": { "type": "string", "enum": ["detected", "planned"], "description": "Whether the MACD was detected from observations or planned." },
                     "uid": { "type": "string", "description": "Filter by CI UID or alias." },
                     "q": { "type": "string", "description": "Search text." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50). A page also ends at 32 KiB: continue with next_cursor." },
                     "cursor": { "type": "integer", "minimum": 0, "description": "Zero-based pagination offset." }
                 }
             }
@@ -1088,10 +1178,10 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "state": { "type": "string", "enum": ["open", "resolved", "expired", "withdrawn", "all"], "description": "Review state filter (default open)." },
+                    "state": { "type": "string", "enum": ["open", "resolved", "dismissed", "expired", "withdrawn", "all"], "description": "Review state filter (default open)." },
                     "reason": { "type": "string", "description": "Review reason filter." },
                     "location": { "type": "string", "description": "Location filter." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50). A page also ends at 32 KiB: continue with next_cursor." },
                     "cursor": { "type": "integer", "minimum": 0, "description": "Zero-based pagination offset." }
                 }
             }
@@ -1106,59 +1196,59 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "state": { "type": "string", "enum": ["pending", "applied", "discarded", "expired", "all"], "description": "Plan state filter (default pending)." },
                     "tool": { "type": "string", "description": "Filter by plan tool name." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50). A page also ends at 32 KiB: continue with next_cursor." },
                     "cursor": { "type": "integer", "minimum": 0, "description": "Zero-based pagination offset." }
                 }
             }
         },
         {
             "name": "plan_cmdb_link",
-            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose linking a source record to a CI. Does not modify the CMDB.",
+            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose linking a source record to a CI. Does not modify the CMDB. At most 10 pending and 20 an hour per agent token.",
             "annotations": write_annotations(false),
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["uid", "source_system", "source_instance", "source_record_id", "reason"],
                 "properties": {
-                    "uid": { "type": "string", "description": "Target CI UID or alias." },
-                    "source_system": { "type": "string", "description": "Source system name." },
-                    "source_instance": { "type": "string", "description": "Source instance name." },
-                    "source_record_id": { "type": "string", "description": "Record identifier in that source." },
+                    "uid": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Target CI UID or alias." },
+                    "source_system": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source system name." },
+                    "source_instance": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source instance name." },
+                    "source_record_id": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Record identifier in that source." },
                     "reason": { "type": "string", "description": "Why this source record belongs on the target CI." }
                 }
             }
         },
         {
             "name": "plan_cmdb_unlink",
-            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose unlinking a source record from a CI. Does not modify the CMDB.",
+            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose unlinking a source record from a CI. Does not modify the CMDB. At most 10 pending and 20 an hour per agent token.",
             "annotations": write_annotations(false),
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["uid", "source_system", "source_instance", "source_record_id", "reason"],
                 "properties": {
-                    "uid": { "type": "string", "description": "Target CI UID or alias." },
-                    "source_system": { "type": "string", "description": "Source system name." },
-                    "source_instance": { "type": "string", "description": "Source instance name." },
-                    "source_record_id": { "type": "string", "description": "Record identifier in that source." },
+                    "uid": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Target CI UID or alias." },
+                    "source_system": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source system name." },
+                    "source_instance": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source instance name." },
+                    "source_record_id": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Record identifier in that source." },
                     "reason": { "type": "string", "description": "Why this source record should be unlinked." }
                 }
             }
         },
         {
             "name": "plan_cmdb_value",
-            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose setting or clearing a manual value or pinned source for one CI attribute. `protected` and protected CIs/attributes are refused for agents (403 agent_not_allowed).",
+            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose setting or clearing a manual value or pinned source for one CI attribute. `protected` and protected CIs/attributes are refused for agents (403 agent_not_allowed). At most 10 pending and 20 an hour per agent token.",
             "annotations": write_annotations(false),
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["uid", "attribute", "reason"],
                 "properties": {
-                    "uid": { "type": "string", "description": "Target CI UID or alias." },
-                    "attribute": { "type": "string", "description": "Attribute name to update." },
-                    "manual_value": { "type": "string", "description": "New manual value to set." },
+                    "uid": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Target CI UID or alias." },
+                    "attribute": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Attribute name to update." },
+                    "manual_value": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "New manual value to set." },
                     "clear_manual": { "type": "boolean", "description": "Clear the manual value." },
-                    "pin_source": { "type": "string", "description": "Source spec to pin." },
+                    "pin_source": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source spec to pin." },
                     "clear_pin": { "type": "boolean", "description": "Clear the pinned source." },
                     "reason": { "type": "string", "description": "Why this value change is proposed." }
                 }
@@ -1166,7 +1256,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "plan_cmdb_review_resolution",
-            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose resolving an open review queue item. Does not modify the CMDB.",
+            "description": "Plan-only (expires in 10 min; human applies in Changes -> Pending agent plans). Propose resolving an open review queue item. Does not modify the CMDB. At most 10 pending and 20 an hour per agent token.",
             "annotations": write_annotations(false),
             "inputSchema": {
                 "type": "object",
@@ -1179,19 +1269,20 @@ pub fn tool_definitions() -> Value {
                         "enum": ["link", "create_ci", "merge", "split", "not_a_device", "dismiss"],
                         "description": "Resolution action matching review::resolve_review."
                     },
-                    "target_uid": { "type": "string", "description": "Target CI UID for link/merge." },
-                    "secondary_uid": { "type": "string", "description": "Secondary CI UID for merge." },
+                    "target_uid": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Target CI UID for link/merge." },
+                    "secondary_uid": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "CI UID merged into the target. A merge may only join two candidates of the item." },
                     "members": {
                         "type": "array",
-                        "description": "Optional subset of address_group members.",
+                        "maxItems": plans::MAX_MEMBERS,
+                        "description": "Optional subset of the item's open address_group members. Name them when the item has more than 64.",
                         "items": {
                             "type": "object",
                             "additionalProperties": false,
                             "required": ["source_system", "source_instance", "source_record_id"],
                             "properties": {
-                                "source_system": { "type": "string", "description": "Source system name." },
-                                "source_instance": { "type": "string", "description": "Source instance name." },
-                                "source_record_id": { "type": "string", "description": "Source record ID." }
+                                "source_system": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source system name." },
+                                "source_instance": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source instance name." },
+                                "source_record_id": { "type": "string", "maxLength": plans::MAX_FIELD_BYTES, "description": "Source record ID." }
                             }
                         }
                     },
@@ -1220,7 +1311,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "apply_plan",
-            "description": "Human-only. Apply a pending plan by ID. Always refuses agent tokens with 403 agent_not_allowed; a person must apply plans in Changes -> Pending agent plans.",
+            "description": "Human-only. Apply a pending plan by ID. Answers 409 when the CMDB changed since the plan was made. Always refuses agent tokens with 403 agent_not_allowed; a person must apply plans in Changes -> Pending agent plans.",
             "annotations": write_annotations(true),
             "inputSchema": {
                 "type": "object",

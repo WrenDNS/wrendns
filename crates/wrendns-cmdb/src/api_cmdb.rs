@@ -277,6 +277,9 @@ async fn get_cis(State(app): State<App>, h: HeaderMap, Query(q): Query<CiQuery>)
         Ok(p) => p,
         Err(p) => return p.into_response(),
     };
+    if let Err(e) = queries::check_badge(q.badge.as_deref()) {
+        return Problem::invalid(e).into_response();
+    }
     let viewer = who.role == Role::Viewer;
     let db = app.db.clone();
     match blocking(move || db.read(|tx| queries::list_cis(tx, &q, viewer))).await {
@@ -2466,16 +2469,7 @@ async fn get_ci_policy(State(app): State<App>, h: HeaderMap, Path(uid): Path<Str
             if !exists {
                 return Ok(None);
             }
-            let reg_id: Option<String> =
-                tx.c.query_row(
-                    "SELECT source_record_id FROM xwalk
-                     WHERE uid = ?1 AND source_system = 'wrendns_registry'
-                       AND state IN ('active', 'gone')
-                     ORDER BY source_record_id ASC LIMIT 1",
-                    [&resolved],
-                    |r| r.get(0),
-                )
-                .optional()?;
+            let reg_id = queries::joined_registry_id(tx, &resolved)?;
             Ok(Some((resolved, reg_id)))
         })
     })
