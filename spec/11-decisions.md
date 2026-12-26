@@ -8796,7 +8796,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (a decision of its own), those that another node ships included. The per-upstream counts have the same fault: an upstream's ID is its place in the configuration.
 
-## ADR-1209 — An upstream group keeps its cache view by its name (Proposed 2026-12-26; DNS-006, UPS-007, DNS-009, OPS-009)
+## ADR-1209 — An upstream group keeps its cache view by its name (Accepted 2026-12-26, owner decision; DNS-006, UPS-007, DNS-009, OPS-009)
 
 **Context.** The cache keeps the answers of different upstream groups apart by a view in the key (`spec/03` section 4), so that children behind a filtering upstream and adults do not share answers. The view was the group's place in the configuration, and a reload keeps the cache. After a reload that added, removed or moved an `[[upstream_group]]`, the clients of one group got the cached answers of another, for as long as an answer lives (its TTL, and longer as a stale answer): names that the filtering upstream blocks, or the answers of an internal server. A query that was waiting for an upstream at that moment could be sent to the group that took the place. The dump that a restart reads was guarded against another configuration, but it was written with the same places after such a reload.
 
