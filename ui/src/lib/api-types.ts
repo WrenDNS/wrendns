@@ -10323,7 +10323,7 @@ export interface components {
         };
         /**
          * @description The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
-         *     §4.7). The private key never leaves the node.
+         *     §4.7), or for the web UI's names (§4.8). The private key never leaves the node.
          */
         CloudHostedCertificate: {
             /**
@@ -10340,6 +10340,11 @@ export interface components {
              */
             nextRequestAt?: number | null;
             /**
+             * @description Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never
+             *     shows the node's configured name, because certificates are public.
+             */
+            nodeSite?: string | null;
+            /**
              * Format: int64
              * @description `notAfter` of the certificate in use, Unix seconds.
              */
@@ -10354,7 +10359,7 @@ export interface components {
              * @description When the node renews it, Unix seconds.
              */
             renewAt?: number | null;
-            /** @description The DNS site's name. */
+            /** @description The name that all nodes of the cluster share: the DNS site's, or the web UI's. */
             site: string;
             /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
             state: string;
@@ -10719,8 +10724,8 @@ export interface components {
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
             /**
-             * @description Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
-             *     severe; plain DNS is not affected.
+             * @description Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and
+             *     `hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected.
              */
             healthReasons: string[];
             /**
@@ -10729,6 +10734,7 @@ export interface components {
              */
             homeAddresses?: string[];
             hostedCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
+            hostedUiCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
             /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
             keyFingerprint?: string | null;
             /** @description Configured `[cloud] lan_networks` CIDRs refused on relayed streams. */
@@ -15392,7 +15398,8 @@ export interface components {
              *     `discovery_agent_failing`,
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
              *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
-             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
+             *     `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
              *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
