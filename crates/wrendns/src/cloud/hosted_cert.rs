@@ -12,6 +12,8 @@
 //!   link names another one, they are deleted and the certificate is out of use at once. After an unlink
 //!   the certificate is served until it ends (ADR-1051 point 4), and nothing renews it. A key is never
 //!   asked with for another site.
+//! * REQ: CLD-930 (ADR-1185; spec/14 §4.8) — the certificate of the web UI's names is a second one of the
+//!   same form ([`Kind::Ui`]), with files, a key and a place of its own.
 //! * What is in use stays until something better has passed every check. Its dates are never a reason
 //!   to stop using it: a node whose clock is wrong after a power cut would lose it.
 
@@ -41,6 +43,50 @@ use super::identity::{Identity, NodeKind, write_atomic};
 const IN_USE: &str = "hosted-tls.pem";
 /// The key that a certificate is asked for with, while there is none for it.
 const NEXT_KEY: &str = "hosted-tls-next-key.pem";
+/// The same for the web UI's names.
+const UI_IN_USE: &str = "hosted-ui-tls.pem";
+const UI_NEXT_KEY: &str = "hosted-ui-tls-next-key.pem";
+
+/// Which of the node's two certificates. A key is made for one of them and never used for the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// The DNS site's (spec/14 §4.7). Its site is `<slug>-dns.<suffix>`.
+    Dns,
+    /// The web UI's (§4.8). Its site is the node's own name, `<label>.<slug>.<suffix>`.
+    Ui,
+}
+
+impl Kind {
+    /// What a person calls it.
+    pub(crate) fn what(self) -> &'static str {
+        match self {
+            Self::Dns => "the certificate of this node's DNS site",
+            Self::Ui => "the certificate of the web UI's names",
+        }
+    }
+
+    /// The two names of a certificate for `site`, as they are asked for.
+    fn names(self, site: &str) -> [String; 2] {
+        match self {
+            Self::Dns => [site.to_owned(), format!("*.{site}")],
+            Self::Ui => [self.main(site).to_owned(), site.to_owned()],
+        }
+    }
+
+    /// The name that all nodes of the cluster share.
+    pub(crate) fn main(self, site: &str) -> &str {
+        match self {
+            Self::Dns => site,
+            Self::Ui => site.split_once('.').map_or(site, |(_, main)| main),
+        }
+    }
+}
+
+/// The certificate for the web UI's names, wherever this process serves the UI.
+pub(crate) fn shared_ui() -> Arc<HostedCert> {
+    static SHARED: LazyLock<Arc<HostedCert>> = LazyLock::new(Arc::default);
+    Arc::clone(&SHARED)
+}
 
 /// The certificate that this process's listeners share.
 pub(crate) fn shared() -> Arc<HostedCert> {
@@ -56,11 +102,11 @@ pub(crate) fn waits(l: &Listener) -> bool {
 /// Puts the stored certificate in use, if there is one, before the listeners start. It is used
 /// whatever its dates say. An unreadable one is a warning: DNS starts without it.
 pub(crate) fn load_at_start(data_dir: &Path) {
-    let files = HostedFiles::new(data_dir, shared());
-    files.settle(data_dir, crate::pipeline::unix_now());
-    match files.load() {
-        Ok(_) => {}
-        Err(e) => warn!("the certificate of this node's DNS site can't be used: {e}"),
+    for files in HostedFiles::both(data_dir) {
+        files.settle(data_dir, crate::pipeline::unix_now());
+        if let Err(e) = files.load() {
+            warn!("{} can't be used: {e}", files.kind.what());
+        }
     }
 }
 
@@ -80,7 +126,7 @@ impl std::fmt::Display for ChainFault {
         f.write_str(match self {
             Self::Malformed => "it is not a chain of certificates",
             Self::WrongKey => "it is for a key that this node did not ask with",
-            Self::Names => "it does not name exactly this node's DNS site and the names below it",
+            Self::Names => "it does not name exactly the two names that it was asked for",
             Self::Dates => "it is not valid at this node's time",
             Self::Untrusted => {
                 "it does not lead to a public certificate authority that this node trusts"
@@ -117,6 +163,7 @@ pub(crate) struct Validity {
 
 /// The two files, and where the certificate goes that they hold.
 pub(crate) struct HostedFiles {
+    kind: Kind,
     in_use: PathBuf,
     next_key: PathBuf,
     shared: Arc<HostedCert>,
@@ -131,10 +178,26 @@ pub(crate) fn site_of(slug: &str, suffix: &str) -> String {
     format!("{slug}-dns.{suffix}").to_ascii_lowercase()
 }
 
-/// The PKCS#10 request for `site` with `key`, DER, in the one form of spec/14 §4.7: no subject, the
-/// two names, and nothing else.
-pub(crate) fn request(key: &KeyPair, site: &str) -> Result<Vec<u8>, rcgen::Error> {
-    let mut p = CertificateParams::new(vec![site.to_owned(), format!("*.{site}")])?;
+/// `<label>.<slug>.<suffix>` for the node with these IDs.
+pub(crate) fn ui_site_of(slug: &str, suffix: &str, cluster: &[u8; 8], node: &[u8; 8]) -> String {
+    let label = wrendns_tunnel::hosted::node_label(cluster, node);
+    format!("{label}.{slug}.{suffix}").to_ascii_lowercase()
+}
+
+/// REQ: CLD-930 — [`ui_site_of`] for the node whose data directory this is; `None`: it has no IDs.
+pub(crate) fn own_ui_site(data_dir: &Path, slug: &str, suffix: &str) -> Option<String> {
+    let me = wrendns_cluster::node::Identity::load(data_dir)
+        .ok()
+        .flatten()?;
+    let id = super::runtime::decode_hex_8;
+    let (cluster, node) = (id(&me.meta.cluster_id)?, id(&me.meta.node_id)?);
+    Some(ui_site_of(slug, suffix, &cluster, &node))
+}
+
+/// The PKCS#10 request for `site` with `key`, DER, in the one form of spec/14 §4.7 and §4.8: no
+/// subject, the two names, and nothing else.
+pub(crate) fn request(kind: Kind, key: &KeyPair, site: &str) -> Result<Vec<u8>, rcgen::Error> {
+    let mut p = CertificateParams::new(kind.names(site))?;
     p.distinguished_name = DistinguishedName::new();
     Ok(p.serialize_request(key)?.der().to_vec())
 }
@@ -159,6 +222,7 @@ impl HostedFiles {
     ) -> Self {
         let dir = data_dir.join(super::identity::layout::DIR);
         Self {
+            kind: Kind::Dns,
             in_use: dir.join(IN_USE),
             next_key: dir.join(NEXT_KEY),
             shared,
@@ -167,13 +231,40 @@ impl HostedFiles {
         }
     }
 
+    /// The same for the web UI's names, in files of their own beside the others.
+    #[must_use]
+    pub(crate) fn for_ui(mut self) -> Self {
+        self.kind = Kind::Ui;
+        self.in_use.set_file_name(UI_IN_USE);
+        self.next_key.set_file_name(UI_NEXT_KEY);
+        self
+    }
+
+    /// The files of both certificates below `data_dir`, for this process's listeners.
+    pub(crate) fn both(data_dir: &Path) -> [Self; 2] {
+        [
+            Self::new(data_dir, shared()),
+            Self::new(data_dir, shared_ui()).for_ui(),
+        ]
+    }
+
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Puts the certificate of the file in use, with its dates.
+    fn publish(&self) -> io::Result<()> {
+        let dates = self.validity().map(|v| (v.not_before, v.not_after));
+        self.shared.load_dated(&self.in_use, dates)
+    }
+
     /// Puts the stored certificate in use. `false`: there is none. A key that is still waiting though
     /// its certificate is in use (a crash between the two steps of [`Self::install`]) goes.
     pub(crate) fn load(&self) -> io::Result<bool> {
         if !self.in_use.exists() {
             return Ok(false);
         }
-        self.shared.load(&self.in_use)?;
+        self.publish()?;
         let spki = |k: Option<KeyPair>| k.map(|k| k.subject_public_key_info());
         let used = spki(self.key_in_use());
         if used.is_some() && used == spki(read_key(&self.next_key)) {
@@ -196,7 +287,7 @@ impl HostedFiles {
         let link = match Identity::open(data_dir, kind).and_then(|id| id.load_binding()) {
             Ok(link) => link.map(|l| l.state),
             Err(e) => {
-                warn!("the certificate of this node's DNS site is kept: {e}");
+                warn!("{} is kept: {e}", self.kind.what());
                 return;
             }
         };
@@ -204,7 +295,17 @@ impl HostedFiles {
             Some(l) if l.unlink.as_ref().map(|u| u.reason) == Some(UnlinkReason::SlugMoved) => {
                 self.keep_for(None);
             }
-            Some(l) => self.keep_for(Some(&site_of(&l.binding.slug, &l.binding.suffix))),
+            Some(l) => {
+                let (slug, suffix) = (&l.binding.slug, &l.binding.suffix);
+                let site = match self.kind {
+                    Kind::Dns => Some(site_of(slug, suffix)),
+                    Kind::Ui => own_ui_site(data_dir, slug, suffix),
+                };
+                match site {
+                    Some(site) => self.keep_for(Some(&site)),
+                    None => warn!("{} is kept: this node's ID can't be read", self.kind.what()),
+                }
+            }
             None if self
                 .validity()
                 .is_some_and(|v| v.not_after > now.cast_signed()) =>
@@ -222,10 +323,11 @@ impl HostedFiles {
         if self.in_use.exists() && site.is_none_or(|s| self.validity_for(s).is_none()) {
             self.shared.clear();
             match std::fs::remove_file(&self.in_use) {
-                Ok(()) => {
-                    info!("deleted the certificate of a DNS site that is not this node's any more");
-                }
-                Err(e) => warn!("the certificate of a former DNS site can't be deleted: {e}"),
+                Ok(()) => info!("deleted {}: the name is not its any more", self.kind.what()),
+                Err(e) => warn!(
+                    "{} is out of use and can't be deleted: {e}",
+                    self.kind.what()
+                ),
             }
         }
         if self.next_key.exists() && site.is_none_or(|s| self.waiting_key(s).is_none()) {
@@ -235,7 +337,10 @@ impl HostedFiles {
 
     fn drop_waiting(&self) {
         if let Err(e) = self.drop_next_key() {
-            warn!("the key for a former DNS site can't be deleted: {e}");
+            warn!(
+                "a waiting key for {} can't be deleted: {e}",
+                self.kind.what()
+            );
         }
     }
 
@@ -291,7 +396,13 @@ impl HostedFiles {
     /// REQ: CLD-929 — writes `key` down in the home's record, with the certificate that came for it.
     pub(crate) fn record(&self, site: &str, key: &KeyPair, leaf: Option<&[u8]>, now: u64) {
         let file = self.in_use.with_file_name(super::own_certs::FILE);
-        super::own_certs::note(&file, site, &key.subject_public_key_info(), leaf, now);
+        super::own_certs::note(
+            &file,
+            self.kind.main(site),
+            &key.subject_public_key_info(),
+            leaf,
+            now,
+        );
     }
 
     /// Where the certificate goes.
@@ -306,22 +417,24 @@ impl HostedFiles {
         Some(dates_of(&cert))
     }
 
-    /// The DNS site that the certificate in use names.
+    /// The site that the certificate in use names.
     pub(crate) fn site_in_use(&self) -> Option<String> {
         let der = self.leaf_in_use()?;
         let (_, cert) = X509Certificate::from_der(&der).ok()?;
         let names = cert.subject_alternative_name().ok()??;
-        (names.value.general_names.iter()).find_map(|n| match n {
+        let plain = names.value.general_names.iter().filter_map(|n| match n {
             GeneralName::DNSName(n) if !n.starts_with("*.") => Some(n.to_ascii_lowercase()),
             _ => None,
-        })
+        });
+        // The node's own name is below the one that all share.
+        plain.max_by_key(String::len)
     }
 
     /// The dates of the certificate in use, when it is one for `site`.
     pub(crate) fn validity_for(&self, site: &str) -> Option<Validity> {
         let der = self.leaf_in_use()?;
         let (_, cert) = X509Certificate::from_der(&der).ok()?;
-        names_exactly(&cert, site).then(|| dates_of(&cert))
+        names_exactly(&cert, self.kind.names(site)).then(|| dates_of(&cert))
     }
 
     /// Checks `chain` (DER, the certificate first) for `site` at `now` (Unix seconds) and the key that
@@ -354,7 +467,7 @@ impl HostedFiles {
         check_chain(
             chain,
             &key.subject_public_key_info(),
-            site,
+            (self.kind.names(site), site),
             now,
             &self.roots,
         )?;
@@ -363,11 +476,10 @@ impl HostedFiles {
             pem.push_str(&pem_block("CERTIFICATE", der));
         }
         pem.push_str(&Zeroizing::new(key.serialize_pem()));
-        let stored = write_atomic(&self.in_use, pem.as_bytes())
-            .and_then(|()| self.shared.load(&self.in_use));
+        let stored = write_atomic(&self.in_use, pem.as_bytes()).and_then(|()| self.publish());
         self.record(site, &key, Some(leaf.as_slice()), now);
         stored.map_err(|e| {
-            warn!("the new certificate of this node's DNS site can't be stored: {e}");
+            warn!("{} can't be stored anew: {e}", self.kind.what());
             ChainFault::Store
         })?;
         // From here on the key is in the other file too; if this fails, `load` takes it away.
@@ -421,8 +533,8 @@ fn dates_of(cert: &X509Certificate<'_>) -> Validity {
     }
 }
 
-/// Whether `cert` names `site` and the names one label below it, and nothing else.
-fn names_exactly(cert: &X509Certificate<'_>, site: &str) -> bool {
+/// Whether `cert` names `want` and nothing else.
+fn names_exactly(cert: &X509Certificate<'_>, mut want: [String; 2]) -> bool {
     let Ok(Some(san)) = cert.subject_alternative_name() else {
         return false;
     };
@@ -434,13 +546,14 @@ fn names_exactly(cert: &X509Certificate<'_>, site: &str) -> bool {
         names.push(n.to_ascii_lowercase());
     }
     names.sort_unstable();
-    names == [format!("*.{site}"), site.to_owned()]
+    want.sort_unstable();
+    names == want
 }
 
 fn check_chain(
     chain: &[Vec<u8>],
     spki: &[u8],
-    site: &str,
+    (names, site): ([String; 2], &str),
     now: u64,
     roots: &Arc<RootCertStore>,
 ) -> Result<(), ChainFault> {
@@ -453,7 +566,7 @@ fn check_chain(
     if cert.public_key().raw != spki {
         return Err(ChainFault::WrongKey);
     }
-    if !names_exactly(&cert, site) {
+    if !names_exactly(&cert, names) {
         return Err(ChainFault::Names);
     }
     // The path to a root, the dates of every certificate on it, and its use for a server.

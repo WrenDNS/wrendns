@@ -390,6 +390,7 @@ async fn cld_901_relayed_ui_and_dns_end_to_end() {
                 ui_tls: Some(ApiTlsSetup {
                     store: Arc::clone(&inner_store),
                     hsts: true,
+                    ui_names: Arc::default(),
                 }),
                 dns_tls: Some(inner_store),
                 ..RuntimeOptions::default()
@@ -1082,6 +1083,7 @@ async fn cld_901_relayed_ui_http2_alpn_multiplexed_and_http11_enforces_through_t
                     ui_tls: Some(ApiTlsSetup {
                         store: Arc::clone(&inner_store),
                         hsts: true,
+                        ui_names: Arc::default(),
                     }),
                     dns_tls: Some(inner_store),
                     ..RuntimeOptions::default()
@@ -1735,6 +1737,7 @@ async fn cld_902_t36_6_ac7_hosted_signin_completes_through_fake_broker_and_on_la
                     ui_tls: Some(ApiTlsSetup {
                         store: Arc::clone(&inner_store),
                         hsts: true,
+                        ui_names: Arc::default(),
                     }),
                     dns_tls: Some(inner_store),
                     ..RuntimeOptions::default()

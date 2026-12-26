@@ -222,6 +222,7 @@ fn sample_linked_status() -> CloudStatus {
         cert_not_after: Some(1_802_592_000),
         renew_at: Some(1_801_728_000),
         hosted_certificate: None,
+        hosted_ui_certificate: None,
         lease_status: Some("ok".into()),
         pending_disconnect: false,
         pending_move_slug: Some(CloudPendingMoveSlug {

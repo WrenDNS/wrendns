@@ -30747,7 +30747,7 @@
       },
       "CloudHostedCertificate": {
         "type": "object",
-        "description": "The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`\n§4.7). The private key never leaves the node.",
+        "description": "The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`\n§4.7), or for the web UI's names (§4.8). The private key never leaves the node.",
         "required": [
           "site",
           "state"
@@ -30775,6 +30775,13 @@
             "format": "int64",
             "description": "The earliest time of the next request, Unix seconds.",
             "minimum": 0
+          },
+          "nodeSite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never\nshows the node's configured name, because certificates are public."
           },
           "notAfter": {
             "type": [
@@ -30805,7 +30812,7 @@
           },
           "site": {
             "type": "string",
-            "description": "The DNS site's name."
+            "description": "The name that all nodes of the cluster share: the DNS site's, or the web UI's."
           },
           "state": {
             "type": "string",
@@ -31626,7 +31633,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is\nsevere; plain DNS is not affected."
+            "description": "Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and\n`hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected."
           },
           "homeAddresses": {
             "type": "array",
@@ -31640,6 +31647,17 @@
               {
                 "$ref": "#/components/schemas/CloudHostedCertificate",
                 "description": "The certificate for this node's DNS site, when linked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hostedUiCertificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudHostedCertificate",
+                "description": "The certificate for the web UI's names, when linked. `unsupported`: this cloud does not offer\nit yet, and browsers warn at the names away from home."
               },
               {
                 "type": "null"
@@ -42874,7 +42892,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
+            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,\n`hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
             "example": "upstream_down"
           },
           "level": {

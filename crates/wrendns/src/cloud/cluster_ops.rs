@@ -36,7 +36,7 @@ use x509_parser::certification_request::X509CertificationRequest;
 use x509_parser::prelude::FromDer as _;
 
 use super::binding::{BindingFile, Removal, UnlinkMarker, UnlinkReason};
-use super::hosted_cert::{self, HostedFiles};
+use super::hosted_cert::HostedFiles;
 use super::identity::{Clock, Identity, IdentityError, NodeKind, check_chain};
 use super::link::{LinkMember, shown};
 use super::requests::PendingDisconnect;
@@ -899,12 +899,16 @@ pub(crate) async fn handle_binding_applied(
             // Disconnect (§4.5, §9); stop any active tunnel.
             let hosted = src.cloud.hosted();
             src.cloud.stop().await;
-            // REQ: CLD-926 — the DNS site is the other cluster's now, and its certificate goes.
+            // REQ: CLD-926, CLD-930 — the names are the other cluster's now, and the certificates go.
             let dir = src.config.load().node.data_dir.as_str().to_owned();
             let _ = tokio::task::spawn_blocking(move || match hosted {
-                Some(h) => h.files().keep_for(None),
-                None => HostedFiles::new(Path::new(&dir), hosted_cert::shared())
-                    .settle(Path::new(&dir), crate::pipeline::unix_now()),
+                Some(both) => both.iter().for_each(|h| h.files().keep_for(None)),
+                None => {
+                    let dir = Path::new(&dir);
+                    for f in HostedFiles::both(dir) {
+                        f.settle(dir, crate::pipeline::unix_now());
+                    }
+                }
             })
             .await;
             return;

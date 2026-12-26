@@ -123,6 +123,18 @@
           'cloud-cert',
           S,
         ],
+        !!s.hostedUiCertificate && [
+          'Web UI names',
+          join([
+            s.hostedUiCertificate.site,
+            s.hostedUiCertificate.nodeSite && `this node: ${s.hostedUiCertificate.nodeSite}`,
+            s.hostedUiCertificate.notAfter != null
+              ? `certificate until ${dateTime(s.hostedUiCertificate.notAfter)}`
+              : s.hostedUiCertificate.state === 'unsupported' ? 'no certificate: not offered yet' : 'waiting for a certificate',
+          ]),
+          'cloud-ui-names',
+          M,
+        ],
         !!p && [
           'Platform keys',
           join([
@@ -400,6 +412,9 @@
               {:else}<div>No device used these names since {dateTime(hosted.since)}.</div>{/if}
               {#if hosted.missingNodes?.length}<div>Not asked: {hosted.missingNodes.join(', ')}.</div>{/if}
             </div>
+          {/if}
+          {#if confirmAction === 'unlink' && status?.slug}
+            <div class="mt2">Bookmarks to <code class="mono">{status.slug}.{status.suffix}</code> stop working too, and a passkey made there works under no other name.</div>
           {/if}
           <div class="row mt2">
             <button type="button" class="danger" disabled={busy} onclick={confirmRun} data-testid="cloud-{confirmAction}-confirm">{CONFIRM[confirmAction][0]}</button>
