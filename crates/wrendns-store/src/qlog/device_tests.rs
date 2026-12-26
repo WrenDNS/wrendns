@@ -147,24 +147,29 @@ fn api_908_a_mark_leaves_the_row_as_it_was() {
     let t = H * HOUR_US;
     let e = QueryEvent {
         qtype: u16::MAX,
+        qclass: u16::MAX,
         ..row(t, 1)
     };
     let dir = log(&[(e, "ads.example")], 0);
-    let f = Filter {
+    let one = Filter {
         client_ref: Some(1),
         ..Filter::default()
     };
-    let page = search(dir.path(), &f, 10, None).unwrap();
-    assert_eq!((page.rows[0].client_ref, page.rows[0].rule), (1, e.rule));
+    let page = search(dir.path(), &one, 10, None).unwrap();
+    let read = &page.rows[0];
+    assert_eq!(
+        (read.client_ref, read.qclass, read.rule),
+        (1, u16::MAX, e.rule)
+    );
     assert_eq!(of(dir.path(), PC, false)[0].3, u32::from(u16::MAX));
     // How a build of before reads the same columns.
     let m = Mark::new(PC, (1 << REASON_BITS) - 1).unwrap();
-    let (client, list) = (7 | m.client_bits(), 65_536 | m.list_bits());
+    let (class, list) = (1 | m.class_bits(), 65_536 | m.list_bits());
     #[allow(clippy::cast_possible_truncation)] // as it did
-    let old = (client as u32, (list - 1) as u16);
-    assert_eq!(old, (7, 65_535));
-    assert_eq!(Mark::read(client, list), Some(m));
-    assert_eq!(Mark::read(7, 65_536), None, "a row without one");
+    let old = (class as u16, (list - 1) as u16);
+    assert_eq!(old, (1, 65_535));
+    assert_eq!(Mark::read(class, list), Some(m));
+    assert_eq!(Mark::read(1, 65_536), None, "a row without one");
 }
 
 // REQ: API-908 (AC 3) - in whole hours, the same rows in any order inside the hour give the same answer: no time and no
@@ -220,4 +225,55 @@ fn api_908_many_names_are_cut_at_a_time() {
     assert_eq!(b.names.len(), MAX_NAMES);
     assert_eq!(b.names[0].count, 2, "both hours count");
     assert!(b.names.last().unwrap().at_us > b.cut_us && b.cut_us > t);
+}
+
+// REQ: API-908, OBS-003 (ADR-1225 point 3) - a filter by client finds that client's rows whether they have a mark or not,
+// alone and with the other filters that compare a column.
+#[test]
+fn api_908_a_filter_by_client_finds_marked_and_unmarked_rows() {
+    let t = H * HOUR_US;
+    let answered = |ts, client| QueryEvent {
+        status: Status::Forwarded,
+        rule: None,
+        ..row(ts, client)
+    };
+    let dir = log(
+        &[
+            (row(t + 1, 1), "marked.example"),
+            (answered(t + 2, 1), "answered.example"),
+            (row(t + 3, 2), "tv.example"),
+            (row(t + 4, 3), "blocked-of-nobody.example"),
+            (answered(t + 5, 3), "answered-of-nobody.example"),
+            (row(t + 6, 1), "marked-too.example"),
+        ],
+        0,
+    );
+    // Both kinds are there: client 1 has marked rows, client 3 has a blocked one without a mark.
+    assert_eq!(of(dir.path(), PC, false).len(), 2);
+    let names = |f: Filter| -> Vec<String> {
+        let page = search(dir.path(), &f, 10, None).unwrap();
+        page.rows.into_iter().map(|r| r.name).collect()
+    };
+    let by = |client: u32| Filter {
+        client_ref: Some(client),
+        ..Filter::default()
+    };
+    assert_eq!(
+        names(by(1)),
+        ["marked-too.example", "answered.example", "marked.example"]
+    );
+    assert_eq!(
+        names(by(3)),
+        ["answered-of-nobody.example", "blocked-of-nobody.example"]
+    );
+    let all = Filter {
+        qtype: vec![1],
+        rcode: vec![0],
+        group: Some(0),
+        upstream: Some(0),
+        min_total_us: Some(5),
+        status: vec![Status::Blocked],
+        ..by(1)
+    };
+    assert_eq!(names(all), ["marked-too.example", "marked.example"]);
 }

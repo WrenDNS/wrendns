@@ -1085,7 +1085,7 @@ fn select(
         let alive = match col {
             Col::ClientRef => {
                 let v = one(f.client_ref.map(u64::from));
-                keep(seg, cols, col, &|x| x & u64::from(u32::MAX) == v)?
+                keep(seg, cols, col, &|x| x == v)?
             }
             Col::Group => {
                 let v = one(f.group.map(u64::from));

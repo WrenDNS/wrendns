@@ -7,8 +7,10 @@
 //! therefore also has a [`Mark`]: a hash of the device and of the matcher that recognised it, and a
 //! reason that names no place. Only a row whose mark is asked for is given out; one without is nobody's.
 //!
-//! The mark is in the unused high bits of two columns, which a reader of before cuts off. The format so
-//! keeps its version, and an older node reads the segments.
+//! The mark is in the unused high bits of two columns, the query class and the list. An earlier build cuts
+//! them off when it reads a row, and no filter compares either column, so it finds and shows the rows as
+//! before. The format keeps its version. The column of the client's place would not do: a filter by
+//! client compares its whole value.
 
 use std::collections::HashMap;
 use std::io;
@@ -25,6 +27,8 @@ pub const DEVICE_BITS: u32 = 55;
 pub const REASON_BITS: u32 = 20;
 /// A list's place and one more, as the column always held it.
 const LIST_BITS: u32 = 17;
+/// The query class, as the column always held it.
+const CLASS_BITS: u32 = 16;
 const LOW_BITS: u32 = DEVICE_BITS - 31;
 /// Names added up for one read; from more on, only the newest are kept.
 pub const MAX_NAMES: usize = 5_000;
@@ -46,8 +50,8 @@ impl Mark {
         })
     }
 
-    pub(super) const fn client_bits(self) -> u64 {
-        (self.device >> LOW_BITS) << 32
+    pub(super) const fn class_bits(self) -> u64 {
+        (self.device >> LOW_BITS) << CLASS_BITS
     }
 
     pub(super) const fn list_bits(self) -> u64 {
@@ -56,10 +60,10 @@ impl Mark {
     }
 
     #[allow(clippy::cast_possible_truncation)] // masked to 20 bits
-    fn read(client: u64, list: u64) -> Option<Self> {
+    fn read(class: u64, list: u64) -> Option<Self> {
         let low = (list >> (LIST_BITS + REASON_BITS)) & ((1 << LOW_BITS) - 1);
         let reason = (list >> LIST_BITS) as u32;
-        Self::new((client >> 32) << LOW_BITS | low, reason)
+        Self::new((class >> CLASS_BITS) << LOW_BITS | low, reason)
     }
 
     /// The bloom key by which blocks without this device are passed over.
@@ -218,9 +222,9 @@ fn in_segment(
             (h.rows as usize, h.min_ts)
         };
         let mut c = Columns::new(rows);
-        seg.load(i, &mut c, &[Col::ClientRef, Col::RuleList])?;
+        seg.load(i, &mut c, &[Col::Qclass, Col::RuleList])?;
         let own = |c: &Columns, r: usize| {
-            Mark::read(c.get(Col::ClientRef, r), c.get(Col::RuleList, r))
+            Mark::read(c.get(Col::Qclass, r), c.get(Col::RuleList, r))
                 .filter(|m| ask.devices.contains(&m.device))
         };
         if !(0..rows).any(|r| own(&c, r).is_some()) {

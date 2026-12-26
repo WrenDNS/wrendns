@@ -10,10 +10,10 @@ Fixed-size, `Copy`, ~128 bytes, written into a per-worker ring buffer.
 | `node_id` | u16 | Cluster node |
 | `proto` | u8 | udp/tcp/dot/doh/doh3/doq |
 | `client_ip` | [u8;16] | v4-mapped |
-| `client_ref` | u32 | Resolved client ID (0 = unknown). In a stored blocked row, the bits above it and above the list's number hold the mark of the device (ADR-1225) |
+| `client_ref` | u32 | Resolved client ID (0 = unknown) |
 | `group_ids` | [u16;2] | Primary group(s) |
 | `qname` | interned u32 (+ inline 64-byte copy into the ring slot for the interner) | Interned by the aggregator, not on the hot path |
-| `qtype`, `qclass` | u16, u16 | |
+| `qtype`, `qclass` | u16, u16 | In a stored blocked row, the bits above `qclass` and above the number of the list hold the mark of the device (ADR-1225) |
 | `rcode` | u8 | |
 | `status` | u8 | `allowed_forwarded`, `cached`, `stale`, `prefetch`, `local`, `rewritten`, `blocked_list`, `blocked_regex`, `blocked_cname`, `blocked_ip`, `blocked_schedule`, `blocked_service`, `rate_limited`, `refused`, `servfail_upstream`, `bogus`, `paused`, `malformed` |
 | `rule` | (u16 list_id, u32 rule_idx) | For block/allow attribution |
