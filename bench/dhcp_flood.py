@@ -608,22 +608,39 @@ def cpu_model() -> str:
     return m[1] if m else "unknown"
 
 
+def dhcp_policies(pid: int) -> str:
+    """The scheduling policy in force for each DHCP thread; `idle` is what the node asks for."""
+    names = {0: "other", 1: "fifo", 2: "rr", 3: "batch", 5: "idle", 6: "deadline"}
+    out = []
+    for task in pathlib.Path(f"/proc/{pid}/task").glob("*"):
+        try:
+            name = (task / "comm").read_text().strip()
+            if name.startswith("wrendns-dhcp"):
+                policy = os.sched_getscheduler(int(task.name))
+                out.append(f"{name}={names.get(policy, policy)}")
+        except OSError:
+            continue
+    return ", ".join(sorted(out)) or "none"
+
+
 def sched_snapshot(pid: int | None, cpus: str | None) -> dict[str, float]:
     """Milliseconds since boot, to explain a slow window: how long the node's DNS workers waited for a
-    core although they could run, how long its DHCP threads ran, how long anything waited on the
-    benchmark's cores, and what the hypervisor took."""
-    out = {"dns_wait_ms": 0.0, "dhcp_run_ms": 0.0, "steal_ms": 0.0}
+    core although they could run, how long and how often its DHCP threads ran, how long the kernel
+    handled packets (softirq) and anything waited on the benchmark's cores, and what the hypervisor
+    took."""
+    out = {"dns_wait_ms": 0.0, "dhcp_run_ms": 0.0, "dhcp_runs": 0.0, "softirq_ms": 0.0, "steal_ms": 0.0}
     if pid is not None:
         for task in pathlib.Path(f"/proc/{pid}/task").glob("*"):
             try:
                 name = (task / "comm").read_text().strip()
-                run_ns, wait_ns, _ = (int(v) for v in (task / "schedstat").read_text().split())
+                run_ns, wait_ns, runs = (int(v) for v in (task / "schedstat").read_text().split())
             except (OSError, ValueError):
                 continue  # the thread ended, or the kernel keeps no such figures
             if name.startswith("udp-"):
                 out["dns_wait_ms"] += wait_ns / 1e6
             elif name.startswith("wrendns-dhcp"):
                 out["dhcp_run_ms"] += run_ns / 1e6
+                out["dhcp_runs"] += runs
     wanted = {f"cpu{c}" for c in parse_cpu_list(cpus)} if cpus else None
     try:
         for line in pathlib.Path("/proc/schedstat").read_text().splitlines():
@@ -636,6 +653,7 @@ def sched_snapshot(pid: int | None, cpus: str | None) -> dict[str, float]:
     for line in pathlib.Path("/proc/stat").read_text().splitlines():
         f = line.split()
         if f and re.fullmatch(r"cpu\d+", f[0]) and (wanted is None or f[0] in wanted):
+            out["softirq_ms"] += int(f[7]) * tick_ms
             out["steal_ms"] += int(f[8]) * tick_ms
     return out
 
@@ -792,6 +810,8 @@ def main() -> int:
     sink = socket.socket(socket.AF_INET6 if args.v6 else socket.AF_INET, socket.SOCK_DGRAM)
     sink.bind(("::1" if args.v6 else "127.0.0.1", 0))
     print(f"processor: {cpu_model()}, kernel {os.uname().release}", file=sys.stderr)
+    if server:
+        print(f"DHCP threads: {dhcp_policies(server.pid)}", file=sys.stderr)
     try:
         # Warm DNS cache.
         bench.measure(
