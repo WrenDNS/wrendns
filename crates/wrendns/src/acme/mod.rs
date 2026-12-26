@@ -121,7 +121,9 @@ impl Track {
 
     /// The orders that still count, and whether one more is allowed.
     fn may_order(&mut self, now: i64, staging: bool) -> Result<(), String> {
-        self.orders.retain(|t| *t > now - 7 * DAY && *t <= now);
+        // One that is a little ahead counts: the clock was set back since.
+        self.orders
+            .retain(|t| *t > now - 7 * DAY && *t <= now + DAY);
         let most = if staging { WEEKLY_STAGING } else { WEEKLY };
         match self.orders.first() {
             Some(first) if self.orders.len() >= most => Err(format!(
@@ -180,6 +182,20 @@ pub(crate) fn issuer(src: &Sources) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The time that goes on from a given moment, as the system's clock does.
+#[derive(Debug, Clone, Copy)]
+struct Clock(i64);
+
+impl Clock {
+    fn at(now: i64) -> Self {
+        Self(now - unix_now())
+    }
+
+    fn now(self) -> i64 {
+        unix_now() + self.0
+    }
 }
 
 /// Why a certificate is to be ordered now, if it is.
@@ -306,9 +322,12 @@ impl Worker {
             return;
         }
         *lock(&self.running) = Some(name.to_owned());
+        let clock = Clock::at(now);
         let r = self
-            .obtain(src, cfg, e, &ca, &names, have.as_ref(), &mut t, now)
+            .obtain(src, cfg, e, &ca, &names, have.as_ref(), &mut t, clock)
             .await;
+        // An order takes minutes.
+        let now = clock.now();
         *lock(&self.running) = None;
         let actor = wrendns_api::auth::Actor::system("certificates");
         let (outcome, error) = match &r {
@@ -348,30 +367,45 @@ impl Worker {
         names: &[String],
         have: Option<&Facts>,
         t: &mut Track,
-        now: i64,
+        clock: Clock,
     ) -> Result<Facts, String> {
         let name = e.name.as_str();
         store::room(src, name)?;
         let account = account(src, ca).await?;
         // Counted before it is made, and kept: a crash must not make the node forget it.
-        t.orders.push(now);
+        t.orders.push(clock.now());
         self.keep(src, name, t.clone());
         let place = |d: &str| e.challenge(cfg, d);
         let order = order::Order {
             src,
             account: &account,
             names,
-            // Only a certificate of this authority can be named.
+            // Only a certificate of this authority can be named, and not after a failure: one that this
+            // account can't replace would be refused each time.
             replaces: have
-                .filter(|f| f.trusted != e.staging && f.names == names)
+                .filter(|f| t.failures == 0 && f.trusted != e.staging && f.names == names)
                 .map(|f| f.leaf.as_slice()),
             who: Who::System {
                 cause: format!("the certificate {name}"),
             },
             place: &place,
         };
-        let got = order.run().await?;
-        let f = store::judge(&got.chain, &got.key, names, now, e.staging, &ca.roots)?;
+        let mut again = || {
+            let now = clock.now();
+            t.may_order(now, e.staging)?;
+            t.orders.push(now);
+            self.keep(src, name, t.clone());
+            Ok(())
+        };
+        let got = order.run(&mut again).await?;
+        let f = store::judge(
+            &got.chain,
+            &got.key,
+            names,
+            clock.now(),
+            e.staging,
+            &ca.roots,
+        )?;
         // An order takes minutes: only what is still wanted, and only on the node that still orders.
         let live = src.config.load();
         if issuer(src).is_err() || !live.certificate.contains(e) || e.order_names(&live) != names {

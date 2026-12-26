@@ -303,7 +303,9 @@ async fn cld_903_a_failed_renewal_never_affects_an_answer() {
         let s = r.state(60 * DAY);
         assert_eq!(s["state"], "failed", "{what}: {s}");
         assert!(s["reason"].as_str().unwrap().contains(says), "{what}: {s}");
-        assert_eq!(s["nextTry"], r.t0 + 61 * DAY, "{what}");
+        // A day from the end of the order, which takes a moment.
+        let late = s["nextTry"].as_i64().unwrap() - (r.t0 + 61 * DAY);
+        assert!((0..60).contains(&late), "{what}: {late}");
         assert_eq!(r.stored().unwrap(), have, "{what}: the one in use stays");
         ask(&mut open).await.unwrap();
         let mut new = dial(&r.ca, &slug, port).await.unwrap();
@@ -348,7 +350,7 @@ async fn cld_903_failures_wait_and_the_weekly_limit_stands() {
     assert_eq!(left(), 19);
     r.at(DAY - 10).await;
     assert_eq!(left(), 19, "still waiting");
-    r.at(DAY).await;
+    r.at(DAY + 10).await;
     assert_eq!(left(), 18);
     r.at(3 * DAY - 10).await;
     assert_eq!(left(), 18, "the wait doubled");
@@ -383,6 +385,82 @@ async fn cld_903_failures_wait_and_the_weekly_limit_stands() {
     assert_eq!(left(&r), 15, "the limit stands");
     r.at(15 * DAY).await;
     assert_eq!(left(&r), 14, "and ends");
+}
+
+/// A refused `replaces` is the only error after which an order is asked for again, and the second one
+/// counts too. After a limit or any other error one request was made and one is counted; the next
+/// try names no old certificate, so that one which can't be replaced does not refuse it for ever.
+#[tokio::test]
+async fn cld_903_a_second_order_is_asked_for_only_when_the_old_certificate_is_refused() {
+    for (what, kind, again) in [
+        ("replaced", "alreadyReplaced", true),
+        ("badid", "malformed", true),
+        ("limited", "rateLimited", false),
+        ("broken", "serverInternal", false),
+        ("denied", "unauthorized", false),
+    ] {
+        let slug = format!("second-{what}");
+        let r = rig(&slug, LIVE).await;
+        let asked = || {
+            let mut n = 0;
+            r.ca.set(|k| n = k.asked);
+            n
+        };
+        let counted = || super::lock(&r.w.tracks)[slug.as_str()].orders.len();
+        r.at(0).await;
+        assert_eq!((asked(), counted()), (1, 1), "{what}");
+        let refuse = || {
+            r.ca.set(|k| k.refuse.push_back((409, kind, "no".to_owned())));
+        };
+        refuse();
+        r.ca.set(|k| k.window = Some((r.t0 - DAY, r.t0 - HOUR)));
+        r.renew(false, 10).unwrap();
+        r.at(10).await;
+        if again {
+            assert_eq!((asked(), counted()), (3, 3), "{what}");
+            assert_eq!(r.state(10)["state"], "valid", "{what}");
+            assert_eq!(r.ca.orders()[1].1, None, "{what}: an ordinary order");
+            // The fifth of the week is refused, and there is no room for a sixth.
+            r.renew(false, 20).unwrap();
+            r.at(20).await;
+            assert_eq!((asked(), counted()), (4, 4), "{what}");
+            refuse();
+            r.renew(false, 30).unwrap();
+            r.at(30).await;
+            assert_eq!((asked(), counted()), (5, 5), "{what}");
+            let s = r.state(30);
+            assert!(s["reason"].as_str().unwrap().contains("last 7 days"), "{s}");
+        } else {
+            assert_eq!((asked(), counted()), (2, 2), "{what}");
+            assert_eq!(r.state(10)["state"], "failed", "{what}");
+            r.renew(false, 20).unwrap();
+            r.at(20).await;
+            assert_eq!((asked(), counted()), (3, 3), "{what}");
+            assert_eq!(r.ca.orders()[1].1, None, "{what}");
+        }
+    }
+}
+
+/// An order takes minutes: its certificate is judged by the time when it arrives, not when the order
+/// began.
+#[tokio::test]
+async fn cld_903_the_chain_is_judged_by_the_time_it_arrives() {
+    let r = rig("later", LIVE).await;
+    r.ca.set(|k| k.no_backdate = true);
+    r.fake.set_latency(Duration::from_millis(1200));
+    r.w.tick(&r.h.src, unix_now()).await;
+    let s = r.state(300);
+    assert_eq!(s["state"], "valid", "{s}");
+    // An order made just before the clock was set back still counts.
+    let mut t = super::Track {
+        orders: vec![r.t0; super::WEEKLY],
+        ..super::Track::default()
+    };
+    assert!(t.may_order(r.t0 - HOUR, false).is_err());
+    assert!(
+        t.may_order(r.t0 - 2 * DAY, false).is_ok(),
+        "a clock that was far off"
+    );
 }
 
 /// The staging service first: its certificate is a test one that nothing trusts; leaving staging orders

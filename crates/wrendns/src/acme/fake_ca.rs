@@ -53,6 +53,10 @@ pub(super) struct Knobs {
     pub(super) ended: bool,
     /// It signs from the root that nothing trusts, whatever was asked.
     pub(super) untrusted: bool,
+    /// Its certificates start at the moment they are signed, not an hour before.
+    pub(super) no_backdate: bool,
+    /// How many orders were asked for, refused ones included.
+    pub(super) asked: usize,
     /// The zone's name servers don't show the proof (the authority would see the same).
     pub(super) hidden: bool,
     /// Names whose proof is a CNAME: where it leads.
@@ -341,6 +345,7 @@ impl FakeCa {
 
     fn new_order(&self, public: bool, p: &Value) -> Result<usize, Refusal> {
         let mut g = self.knobs();
+        g.knobs.asked += 1;
         if let Some((s, t, d)) = g.knobs.refuse.pop_front() {
             return Err((StatusCode::from_u16(s).unwrap(), t, d));
         }
@@ -511,7 +516,8 @@ impl FakeCa {
             csr.params.subject_alt_names.truncate(1);
         }
         let at = |s: i64| time::OffsetDateTime::from_unix_timestamp(s).unwrap();
-        csr.params.not_before = at(now - 3600 - if g.knobs.ended { 90 * DAY } else { 0 });
+        let back = if g.knobs.no_backdate { 0 } else { 3600 };
+        csr.params.not_before = at(now - back - if g.knobs.ended { 90 * DAY } else { 0 });
         csr.params.not_after = at(now - 3600 + if g.knobs.ended { 0 } else { 90 * DAY });
         csr.params.use_authority_key_identifier_extension = true;
         let s = if public && !g.knobs.untrusted {

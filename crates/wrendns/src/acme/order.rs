@@ -132,8 +132,12 @@ pub(super) struct Got {
 }
 
 impl Order<'_> {
-    /// Orders the certificate. The proofs are taken away again on every path.
-    pub(super) async fn run(&self) -> Result<Got, Fault> {
+    /// Orders the certificate. The proofs are taken away again on every path. `again` counts a second
+    /// request for an order, or says why there may be none.
+    pub(super) async fn run(
+        &self,
+        again: &mut (dyn FnMut() -> Result<(), Fault> + Send),
+    ) -> Result<Got, Fault> {
         let ids: Vec<Identifier> = self.names.iter().cloned().map(Identifier::Dns).collect();
         let old = self.replaces.map(|l| CertificateDer::from(l.to_vec()));
         let mut new = NewOrder::new(&ids);
@@ -144,8 +148,16 @@ impl Order<'_> {
             new = new.replaces(id);
         }
         let mut order = match self.account.new_order(&new).await {
-            // Without ARI, or when the old certificate was already replaced: an ordinary order.
-            Err(_) if old.is_some() => self.account.new_order(&NewOrder::new(&ids)).await,
+            // The authority has no ARI: nothing was sent yet.
+            Err(Error::Unsupported(_)) if old.is_some() => {
+                self.account.new_order(&NewOrder::new(&ids)).await
+            }
+            // It refuses the naming of the old certificate, not the order. After any other error (a
+            // limit, an answer that was lost) a second request could be one too many.
+            Err(e) if old.is_some() && refuses_the_old(&e) => {
+                again()?;
+                self.account.new_order(&NewOrder::new(&ids)).await
+            }
             r => r,
         }
         .map_err(|e| words(&e))?;
@@ -347,6 +359,14 @@ impl Order<'_> {
         .map_err(|e| e.to_string())?;
         judge(&reports, &place.record, values)
     }
+}
+
+/// Whether the authority refused the certificate that an order says it replaces (RFC 9773 section 5):
+/// it was replaced already, or its identifier is not one the authority can read.
+fn refuses_the_old(e: &Error) -> bool {
+    matches!(e, Error::Api(p) if p.r#type.as_deref().is_some_and(|t| {
+        ["alreadyReplaced", "malformed"].contains(&t.trim_start_matches("urn:ietf:params:acme:error:"))
+    }))
 }
 
 /// Whether every name server shows every value: a server counts when one of its addresses does and
