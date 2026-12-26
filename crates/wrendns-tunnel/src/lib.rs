@@ -70,6 +70,7 @@ mod pipe_body;
 pub mod proto;
 pub mod relay;
 pub mod requests;
+pub mod roaming;
 mod special;
 pub mod status;
 mod streams;
@@ -99,6 +100,8 @@ mod tests_inbound;
 mod tests_relay;
 #[cfg(test)]
 mod tests_reset;
+#[cfg(test)]
+mod tests_roaming;
 #[cfg(test)]
 mod tests_session;
 #[cfg(test)]

@@ -8967,3 +8967,16 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 12. **A call from an address that is not the computer's** (`attribution.matched: false`) gets the list all the same: the token says which computer it is, and the rows are its own.
 
 **Consequences.** After the update the list fills from then on. A blocked row of a device that is known as one computer grows by a few bytes before compression; no other row does. The administrator's pages still name lists and groups of old rows by the places of now.
+
+## ADR-1193 — What a sealed batch of roaming events may hold, and how the shared verdict cases are written (Proposed 2026-12-26; completes ADR-1178 and ADR-1173; CLD-925, CLD-922; T36.12a)
+
+**Context.** `spec/14` §14.10 asks for `roaming_events.json` and `verdict.json`, so that both sides can check sealing, opening and verdicts. Neither was written. The field tables of Appendix A leave open what the node does with a value outside them inside a sealed batch, and the form of the verdict cases is not fixed.
+
+**Decision.**
+1. **A batch is taken whole or not at all.** A field of the batch or of an event outside its range in Appendix A makes it `blob_invalid`: a `transport` over 2, a `rule_ref` over 256 bytes, a `qname` over 255, a `key_id` that is neither empty nor 16 bytes, a `batch_seq` of 0, a `resolver_instance` of another length, and more than 5,000 events. An unknown field is skipped. An unknown `status` or `rule_kind` is taken and shown as "unknown", as Appendix A says.
+2. **The events are counted before they are decoded.** The broker knows the public key and can seal a batch itself (§6.7). An empty event is two bytes on the wire and much more in memory, so the count is the bound, not the size of the blob.
+3. **Opening uses the HPKE of the TLS library that the node has.** It adds no dependency. The vectors are sealed by other code, so the two check each other. An ephemeral key of small order does not open.
+4. **`verdict.json` holds whole views,** as the node's own builder makes them, with the texts of their lists. A case names the device by what it sends (its DoH key or DoT label), the time, and the query, and gives the action, the block answer with its extended error, and what decided. The text of the extended error is part of the verdict, because a person reads it.
+5. **Each case also says what home gives, where that differs.** The reasons are the ones of §6.4: no internal answer leaves the home, and the cloud refuses a private address in an answer for every group.
+
+**Consequences.** A newer cloud that adds a transport must wait until the nodes know it, or the batch is refused; a new number is a change of Appendix A. A change of the safe-search table or of a category's list makes `verdict.json` stale, and a test says so. The node does not list `roaming-events-v1` yet, so it gets no such blob before T36.12a.

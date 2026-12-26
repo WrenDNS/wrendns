@@ -42,6 +42,8 @@ pub(crate) mod sync;
 pub(crate) mod sync_ops;
 #[cfg(test)]
 mod sync_ops_tests;
+#[cfg(test)]
+mod verdict_vectors;
 pub(crate) mod view;
 pub(crate) mod view_send;
 #[cfg(test)]
