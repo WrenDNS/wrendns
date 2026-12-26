@@ -148,21 +148,51 @@ async fn connection(
             .await
             .map_err(|_| io::ErrorKind::TimedOut)??;
         let hsts = tls.hsts_for(s.get_ref().1.server_name());
-        serve_http1(
-            TokioIo::new(s),
-            peer,
-            app,
-            true,
-            true,
+        let door = Door {
+            tls: true,
             hsts,
             companions,
-            stop,
-        )
-        .await;
+            ..Door::default()
+        };
+        serve_http1(TokioIo::new(s), peer, app, door, stop).await;
     } else {
-        serve_http1(TokioIo::new(tcp), peer, app, false, true, false, None, stop).await;
+        let door = Door {
+            redirect: true,
+            ..Door::default()
+        };
+        serve_http1(TokioIo::new(tcp), peer, app, door, stop).await;
     }
     Ok(())
+}
+
+/// By which way a connection reached the web UI and API.
+#[derive(Clone, Default)]
+pub(crate) struct Door {
+    /// Over TLS.
+    pub(crate) tls: bool,
+    /// Plain HTTP on the TLS listener: everything but the health probes is sent to `https://`.
+    pub(crate) redirect: bool,
+    pub(crate) hsts: bool,
+    pub(crate) companions: Option<Arc<crate::http::Sources>>,
+    /// REQ: CLD-931 (ADR-1185 point 6) — behind a DoH listener: the TLS server name, which every request must
+    /// name as its host, and DoH's path is not found.
+    pub(crate) only: Option<Arc<str>>,
+    /// What the listener is, when it is not the API's own.
+    pub(crate) meta: Option<wrendns_api::auth::ListenerMeta>,
+}
+
+/// REQ: CLD-931 — whether `req` is for `name` on port 443 and for nothing else.
+fn is_for<B>(req: &Request<B>, name: &str) -> bool {
+    let of_name = |authority: &str| {
+        let port = authority.rsplit_once(':').map(|(_, port)| port);
+        port.is_none_or(|p| p == "443")
+            && wrendns_net::host_of(authority).eq_ignore_ascii_case(name)
+    };
+    let mut hosts = req.headers().get_all(header::HOST).iter();
+    let host = hosts.next().and_then(|h| h.to_str().ok());
+    host.is_some_and(of_name)
+        && hosts.next().is_none()
+        && req.uri().authority().is_none_or(|a| of_name(a.as_str()))
 }
 
 /// REQ: API-906 (T31.27, §8.6) — ONE outermost HTTP/1.1 service wrapper shared by every listener
@@ -172,24 +202,36 @@ async fn connection(
 /// `/c` and `/c/...` go exclusively to [`crate::companion_proxy::handle_c_request`] (or a sealed
 /// 404 on listeners without companions) and leave through [`crate::companion_proxy::seal::seal`].
 /// Only the HSTS line runs after it, never touching any sealed header.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_http1<I>(
     io: I,
     peer: SocketAddr,
     app: HttpRouter,
-    tls: bool,
-    redirect_plain_to_https: bool,
-    hsts: bool,
-    companions: Option<Arc<crate::http::Sources>>,
+    door: Door,
     mut stop: watch::Receiver<bool>,
 ) where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
     let svc = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         let app = TowerToHyperService::new(app.clone());
-        let comp = companions.clone();
+        let Door {
+            tls,
+            redirect: to_https,
+            hsts,
+            companions: comp,
+            only,
+            meta,
+        } = door.clone();
         async move {
-            if !tls && redirect_plain_to_https && !PLAIN_PATHS.contains(&req.uri().path()) {
+            if let Some(name) = only {
+                if !is_for(&req, &name) {
+                    return Ok::<_, Infallible>(StatusCode::MISDIRECTED_REQUEST.into_response());
+                }
+                let path = req.uri().path();
+                if path == "/dns-query" || path.starts_with("/dns-query/") {
+                    return Ok(StatusCode::NOT_FOUND.into_response());
+                }
+            }
+            if !tls && to_https && !PLAIN_PATHS.contains(&req.uri().path()) {
                 return Ok::<_, Infallible>(redirect(&req));
             }
             // REQ: API-906 (T31.27, §8.6) — pre-router `/c/` choke point on the raw path.
@@ -215,6 +257,9 @@ pub(crate) async fn serve_http1<I>(
                 return Ok::<_, Infallible>(resp);
             }
             req.extensions_mut().insert(ConnectInfo(peer));
+            if let Some(meta) = meta {
+                req.extensions_mut().insert(meta);
+            }
             if tls {
                 req.extensions_mut().insert(TlsConnection);
             }

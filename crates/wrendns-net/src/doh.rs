@@ -129,12 +129,13 @@ pub trait UiBehind: std::fmt::Debug + Send + Sync + 'static {
     fn admits(&self, peer: IpAddr) -> bool;
     /// The TLS settings for the UI's names; `None`: the UI is not up.
     fn tls(&self) -> Option<Arc<rustls::ServerConfig>>;
-    /// Serves one connection that asked for `name`, until it ends or `stop` turns true.
+    /// Serves one connection that asked for `name`, until it ends or
+    /// `stop` turns true. `ends`: the address that the listener is bound to, and the client.
     fn serve(
         &self,
         tls: tokio_rustls::server::TlsStream<TcpStream>,
         name: String,
-        peer: SocketAddr,
+        ends: (SocketAddr, SocketAddr),
         stop: watch::Receiver<bool>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
@@ -425,7 +426,7 @@ async fn serve_ui(
         return true;
     };
     stats.ui_connections.fetch_add(1, Ordering::Relaxed);
-    let serving = ui.serve(tls, name, peer, stop.clone());
+    let serving = ui.serve(tls, name, (cfg.addr, peer), stop.clone());
     tokio::pin!(serving);
     // Not in the `select`: what it gives is not `Send`.
     let stopped = async {

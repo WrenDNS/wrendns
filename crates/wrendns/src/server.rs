@@ -860,6 +860,11 @@ impl Listeners {
                 cfg.proxy_protocol = l.proxy_protocol;
                 cfg.require_client_id = gated;
                 cfg.alt_svc = alt_svc.map(str::to_owned);
+                // REQ: CLD-931 (ADR-1185 points 5 and 6)
+                cfg.ui_names = Some(crate::cloud::hosted_cert::shared_ui());
+                if crate::cloud::ui_at_home::passes(l, gated) {
+                    cfg.ui = Some(crate::cloud::ui_at_home::shared());
+                }
                 if let Some(n) = l.max_connections {
                     cfg.max_connections = n as usize;
                 }
@@ -871,7 +876,9 @@ impl Listeners {
                 Ok(Stream::Doh(s, watch_cert(store)))
             }
             (ListenProto::Doh3, Some(store)) => {
-                let mut cfg = wrendns_net::Doh3Config::new(l.addr, Arc::clone(&store));
+                // REQ: CLD-931 (ADR-1185 point 7) — the web UI has no HTTP/3.
+                let no_ui = store.never_for(crate::cloud::hosted_cert::shared_ui());
+                let mut cfg = wrendns_net::Doh3Config::new(l.addr, no_ui);
                 cfg.require_client_id = gated;
                 if let Some(p) = &l.path {
                     p.as_str().trim_end_matches('/').clone_into(&mut cfg.path);
@@ -1454,6 +1461,11 @@ async fn start_http(
                 }
             },
         };
+        // REQ: CLD-931 (ADR-1185 point 5) — and behind a DoH listener with `ui`, by its hosted names; only
+        // where the admin has the UI on the network with HTTPS already.
+        if tls.is_some() && !addr.ip().to_canonical().is_loopback() {
+            crate::cloud::ui_at_home::shared().open(app.clone(), Some(Arc::clone(sources)));
+        }
         let bound = match &tls {
             Some(t) => {
                 crate::api_tls::serve_api(addr, app, t, Arc::clone(sources), stopped(stop.clone()))
@@ -1991,6 +2003,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     ));
     // REQ: CLD-903 (T36.7) — the devices that use the names of the DNS site.
     tokio::spawn(crate::cloud::hosted_use::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
+    // REQ: CLD-931 (T36.7) — whether the other members serve the web UI at home.
+    tokio::spawn(crate::cloud::ui_at_home::run(
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
@@ -3080,6 +3097,7 @@ pub(crate) mod tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: gate,
+            ui: false,
         };
         let yes = HostFacts {
             public_ipv4: Some(true),
@@ -3167,6 +3185,7 @@ pub(crate) mod tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: gate,
+            ui: false,
         };
         (dir, cert, listen)
     }
@@ -3203,6 +3222,7 @@ pub(crate) mod tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: Some(false),
+            ui: false,
         };
         let wanted = [ListenProto::Dot, ListenProto::Doh, ListenProto::Tcp].map(on);
         all.apply(&wanted).await.unwrap();

@@ -1086,6 +1086,7 @@ mod tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: flag,
+            ui: false,
         };
         let no = wrendns_config::HostFacts {
             public_ipv4: Some(false),
@@ -1158,6 +1159,7 @@ mod tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: flag,
+            ui: false,
         };
         let private = wrendns_config::HostFacts {
             public_ipv4: Some(false),

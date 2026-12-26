@@ -2122,6 +2122,7 @@ async fn api_902_failed_start_leaves_no_udp_workers_behind() {
         max_connections: None,
         max_connections_per_address: None,
         require_client_id: None,
+        ui: false,
     }];
     let r = Box::pin(crate::server::serve(Vec::new(), cfg)).await;
     let e = r.expect_err("the metrics listener can't bind");
@@ -2166,6 +2167,7 @@ async fn api_902_restart_exits_75_after_drain() {
         max_connections: None,
         max_connections_per_address: None,
         require_client_id: None,
+        ui: false,
     };
     cfg.listen = vec![plain(ListenProto::Udp), plain(ListenProto::Tcp)];
 

@@ -39,6 +39,7 @@ pub(crate) mod requests;
 #[allow(dead_code)]
 pub(crate) mod runtime;
 pub(crate) mod sync;
+pub(crate) mod ui_at_home;
 
 #[cfg(test)]
 mod binding_tests;

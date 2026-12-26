@@ -57,7 +57,7 @@ impl UiBehind for Fake {
         &self,
         mut tls: tokio_rustls::server::TlsStream<TcpStream>,
         name: String,
-        peer: SocketAddr,
+        (_, peer): (SocketAddr, SocketAddr),
         _stop: watch::Receiver<bool>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         self.served.lock().unwrap().push((name, peer));

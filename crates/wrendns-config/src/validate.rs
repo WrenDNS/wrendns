@@ -2304,7 +2304,15 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
             );
         }
         if l.ui {
-            listener_ui(cfg, l, host, &p, r);
+            if let Some(why) = listener_ui_refused(cfg, l) {
+                r.err(format!("{p}.ui"), why);
+            } else if l.gated(host) {
+                // What a wildcard faces can change with the host's addresses, and must not stop a start.
+                r.warn(format!(
+                    "{p}.ui has no effect: the listener answers only a known device key ({})",
+                    l.default_gate(host).describe()
+                ));
+            }
         }
         // REQ: DNS-901 (T36.2, ADR-1090 points 1 and 2, spec/08 §6) — the startup check: see
         // `gate::listener_warnings` (the node runs the same function on the effective settings).
@@ -2331,38 +2339,41 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
     }
 }
 
-/// REQ: CLD-931 (ADR-1185 point 5) — `ui` only where the client's address is its own, the listener does not
-/// face the internet, and the admin has the web UI on the network already.
-fn listener_ui(
-    cfg: &Config,
-    l: &crate::Listener,
-    host: crate::gate::HostFacts,
-    p: &str,
-    r: &mut Report<'_>,
-) {
-    let why = if l.proto != crate::ListenProto::Doh {
-        "only valid for doh listeners"
+/// REQ: CLD-931 (ADR-1185 point 5) — why `ui` is refused on `l`, if it is: only where the client's address is
+/// its own, the listener does not face the internet, and the admin has the web UI on the network already.
+#[must_use]
+pub fn listener_ui_refused(cfg: &Config, l: &crate::Listener) -> Option<&'static str> {
+    if l.proto != crate::ListenProto::Doh {
+        Some("only valid for doh listeners")
     } else if l.proxy_protocol {
-        "not valid with proxy_protocol: the address would be what a proxy says, and the web UI at home goes by it"
+        Some(
+            "not valid with proxy_protocol: the address would be what a proxy says, and the web UI at home goes by it",
+        )
     } else if l.require_client_id == Some(true)
         || (l.require_client_id.is_none() && crate::is_public_address(l.addr.ip()))
     {
-        "not valid on a listener that answers only a known device key (require_client_id): it faces the internet"
+        Some(
+            "not valid on a listener that answers only a known device key (require_client_id): it faces the internet",
+        )
     } else if !cfg.api.enabled || cfg.api.listen.ip().to_canonical().is_loopback() {
-        "needs the web UI on the network: [api] listen is a loopback address, or the API is off"
+        Some(
+            "needs the web UI on the network: [api] listen is a loopback address, or the API is off",
+        )
     } else if cfg.api.tls.is_none() {
-        "needs HTTPS on the web UI's own listener ([api] tls)"
+        Some("needs HTTPS on the web UI's own listener ([api] tls)")
     } else {
-        // What a wildcard faces can change with the host's addresses, and must not stop a start.
-        if l.gated(host) {
-            r.warn(format!(
-                "{p}.ui has no effect: the listener answers only a known device key ({})",
-                l.default_gate(host).describe()
-            ));
-        }
-        return;
-    };
-    r.err(format!("{p}.ui"), why);
+        None
+    }
+}
+
+/// REQ: CLD-931 — turns `ui` off where [`listener_ui_refused`] refuses it: after values from the web UI were
+/// put over the files', of which one can take away what another one needs.
+pub fn settle_listener_ui(cfg: &mut Config) {
+    let mut listen = std::mem::take(&mut cfg.listen);
+    for l in &mut listen {
+        l.ui = l.ui && listener_ui_refused(cfg, l).is_none();
+    }
+    cfg.listen = listen;
 }
 
 /// REQ: DNS-902, DNS-015 — a recursive upstream talks to authoritative servers, which never get

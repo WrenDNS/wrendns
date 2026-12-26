@@ -196,7 +196,7 @@ pub(crate) struct State<'a> {
     /// REQ: DNS-023 — the device names answered in DNS (`None`: off).
     pub(crate) devices: Option<&'a crate::device_dns::DeviceNames>,
     /// REQ: CLD-927 — the names of this node's DNS site at home (`None`: none).
-    pub(crate) hosted: Option<&'a crate::cloud::hosted_names::Site>,
+    pub(crate) hosted: Option<&'a crate::cloud::hosted_names::Sites>,
 }
 
 /// Explains `req` against `st`, reading list sources through `source(list name)`.
@@ -735,7 +735,7 @@ pub(crate) fn answered_early(
     client: IpAddr,
     groups: &[Box<str>],
     devices: Option<&crate::device_dns::DeviceNames>,
-    hosted: Option<&crate::cloud::hosted_names::Site>,
+    hosted: Option<&crate::cloud::hosted_names::Sites>,
 ) -> Result<Option<Special>, (Outcome, String)> {
     if !wrendns_policy::is_allowed(&policy.allowed, client) {
         return Err((

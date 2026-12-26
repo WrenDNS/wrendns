@@ -1687,7 +1687,7 @@ fn build_relay_acceptor(
     // UI/API/MCP streams so one browser holds one relayed stream per host name.
     let ui_tls = ui_setup.and_then(|s| {
         // REQ: CLD-930 — for the web UI's names their own certificate, once there is one.
-        let s = s.with_ui_names(hosted_ui);
+        let s = s.with_ui_names(Arc::clone(&hosted_ui));
         s.store
             .server_config(&[b"h2", b"http/1.1"])
             .map(|sc| (tokio_rustls::TlsAcceptor::from(sc), s))
@@ -1718,6 +1718,8 @@ fn build_relay_acceptor(
                 .ok();
 
             let mut doh_cfg = DohConfig::new(SocketAddr::from(([0, 0, 0, 0], 443)), store);
+            // REQ: CLD-931 (ADR-1185 point 6) — a UI name never reaches DoH.
+            doh_cfg.ui_names = Some(Arc::clone(&hosted_ui));
             doh_cfg.require_client_id = true;
             let doh = RelayedDoh::new(doh_cfg, handler)
                 .map(Arc::new)
