@@ -11064,7 +11064,7 @@ export interface components {
             reason?: string | null;
             served?: components["schemas"]["CloudSyncVersion"] | null;
             /**
-             * @description `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
+             * @description `not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
              *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
              *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
              */
@@ -11109,6 +11109,11 @@ export interface components {
             lists: components["schemas"]["CloudSyncList"][];
             /** @description A configuration file sets the ticked lists, and wins. */
             listsByFile: boolean;
+            /**
+             * @description `false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent
+             *     and it cannot be turned on. Absent while the node is not connected.
+             */
+            offered?: boolean | null;
             omitted: components["schemas"]["CloudSyncOmitted"][];
             /** @description Why no view can be made on this node, in words. */
             problem?: string | null;

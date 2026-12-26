@@ -8525,6 +8525,7 @@ Known from excerpts of the operator's own API page (2026-12-25): `match_wildcard
 18. **The number of the tunnel** tells what was said on this one. The count of reconnects leaves out the first loss, so on the second tunnel the device keys did not go again.
 19. **An open set of device keys goes again on the same tunnel** only when the lease was lost and came back, after the wait, or when a member joins. An answer counts only for the set that it was given for, by its `generation` and `seq`: a late `keys_stale` says nothing about the set after "Start again".
 20. **A stored text counts only for the source that it came from.** A private list that gets a public address needs no tick, but still has its private text until the next download. Until then the list is left out as `list_unavailable`, so not even the hash and the size of the private text are told.
+21. **A cloud that does not offer the policy sync** (no `cloud-view-v1`) is said to be one. The sync cannot be turned on while the node is connected to it, a sync that a file turns on is shown as doing nothing, and turning it off leaves no copy to wait for, unless the cloud once named one.
 
 **Consequences.** The view is one pure function of the configuration in force, so two members make the same bytes. Rejected: a list of forbidden fields, which a new field would pass unseen.
 

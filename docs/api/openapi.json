@@ -32556,7 +32556,7 @@
           },
           "state": {
             "type": "string",
-            "description": "`off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),\n`checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a\nrestore), `unsupported` (the cloud does not know something in it) or `refused`."
+            "description": "`not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),\n`checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a\nrestore), `unsupported` (the cloud does not know something in it) or `refused`."
           },
           "waitingFor": {
             "type": "array",
@@ -32651,6 +32651,13 @@
           "listsByFile": {
             "type": "boolean",
             "description": "A configuration file sets the ticked lists, and wins."
+          },
+          "offered": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent\nand it cannot be turned on. Absent while the node is not connected."
           },
           "omitted": {
             "type": "array",
