@@ -213,11 +213,35 @@ test.describe('conflicts workflow', () => {
     await expect(rows).toHaveCount(total);
     await expect(page.getByTestId('cmdb-conflicts-more')).toHaveCount(0);
 
+    // The status that is read again after the action comes late: only when the filter below has changed
+    // and its first page is still on its way.
+    let release = () => {};
+    const late = new Promise<void>((done) => (release = done));
+    await page.route('**/api/v1/status', async (route) => {
+      await late;
+      await route.continue();
+    });
+
     // An action keeps the list as far open as it was; a filter change starts again.
     await rows.last().getByTestId('cmdb-conflict-keep').click();
     await expect(page.getByTestId('cmdb-conflict-msg')).toContainText('Muted');
     await expect(shown).toHaveText(`Showing ${total - 1} of ${total - 1}`);
+    let first = () => {};
+    const second = new Promise<void>((done) => (first = done));
+    let asked = 0;
+    await page.route('**/api/v1/conflicts?state=all*', async (route) => {
+      asked += 1;
+      if (asked === 1) {
+        release();
+        await second;
+      } else first();
+      await route.continue();
+    });
     await page.getByTestId('cmdb-conflict-state').selectOption('all');
+    await second;
+    await expect(page.getByTestId('cmdb-conflicts-more')).toBeEnabled();
     await expect(shown).toHaveText(/^Showing 100 of /);
+    expect(asked, 'the list was read again for the late status, one page of it').toBe(2);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 });
