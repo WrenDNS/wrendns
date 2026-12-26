@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use wrendns_api::auth::Actor;
 use wrendns_cluster::net::Cluster;
-use wrendns_tunnel::cloud::{DeviceKeyEntry, DeviceKeyRegistered, DeviceKeyRevoked};
+use wrendns_tunnel::cloud::{
+    DeviceKeyEntry, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked,
+};
 
 use super::binding::{CloudState, KeySetState};
 use super::identity::Fingerprint;
@@ -174,6 +176,32 @@ pub(crate) async fn due(
     })
     .await?;
     Ok(stored.state.device_keys.as_ref().map(|s| frames(s, &told)))
+}
+
+/// The state after the cloud's answer `res` to the set of `order` (`generation`, `seq`), or `None` when it
+/// changes nothing. An answer counts only for the set that it was given for: after "Start again", or a
+/// change of the keys, the stored state is of another set already, and a late "stale" is not about it.
+pub(crate) fn answered(
+    k: &KeySetState,
+    order: (u64, u64),
+    res: DeviceKeyResult,
+    revoked_in_cloud: Vec<String>,
+) -> Option<KeySetState> {
+    if (k.generation, k.seq) != order {
+        return None;
+    }
+    let said = KeySetState {
+        reason: (!res.reason.is_empty()).then_some(res.reason),
+        revoked_in_cloud: if res.result == RECORDED {
+            revoked_in_cloud
+        } else {
+            k.revoked_in_cloud.clone()
+        },
+        result: Some(res.result),
+        held_generation: res.held_generation,
+        ..k.clone()
+    };
+    (said != *k).then_some(said)
 }
 
 /// REQ: CLD-923 (T36.8a AC 8; §6.6) — "Start again from this cluster's policy": the whole set under a new
