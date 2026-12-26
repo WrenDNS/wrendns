@@ -57,6 +57,7 @@
     stale: ['The cloud holds a later copy than this cluster. That happens after a restore from a backup.', 'warn'],
     unsupported: ['The cloud does not know something in the newest copy yet.', 'warn'],
     refused: ['The cloud refused the newest copy.', 'warn'],
+    not_offered: ['The sync is on, but nothing is sent.', 'warn'],
   };
   const WHY: Record<string, string> = {
     view_limit: 'It is larger than the cloud takes',
@@ -200,6 +201,7 @@
         {/if}
       </div>
     {/if}
+    {#if status.offered === false}<p class="notice warn" data-testid="cloud-sync-not-offered">WrenDNS Cloud does not offer the policy sync yet. No copy of your policy is sent.</p>{/if}
     {#if status.problem}<p class="notice warn" data-testid="cloud-sync-problem">No copy can be made: {status.problem}.</p>{/if}
     {#if status.lists.length}
       <h3>Lists that your policy uses</h3>
@@ -239,7 +241,7 @@
         {:else if status.enabled}
           <button type="button" disabled={busy} onclick={() => put({ enabled: false }, 'The policy sync is off.')} data-testid="cloud-sync-off">Turn off</button>
         {:else}
-          <button type="button" class="primary" disabled={busy || !status.linked} onclick={() => look({ enabled: true })} data-testid="cloud-sync-on">Turn on…</button>
+          <button type="button" class="primary" disabled={busy || !status.linked || status.offered === false} onclick={() => look({ enabled: true })} data-testid="cloud-sync-on">Turn on…</button>
           {#if !status.linked}<span class="small muted">Link the cluster first.</span>{/if}
         {/if}
       </div>

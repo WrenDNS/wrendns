@@ -75,7 +75,7 @@ pub struct CloudSyncVersion {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSyncProgress {
-    /// `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
+    /// `not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
     /// `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
     /// restore), `unsupported` (the cloud does not know something in it) or `refused`.
     pub state: String,
@@ -134,6 +134,10 @@ pub struct CloudSyncStatus {
     /// The lists that the policy uses.
     pub lists: Vec<CloudSyncList>,
     pub omitted: Vec<CloudSyncOmitted>,
+    /// `false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent
+    /// and it cannot be turned on. Absent while the node is not connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered: Option<bool>,
     /// Where the newest copy is. Absent while the cluster is not linked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<CloudSyncProgress>,

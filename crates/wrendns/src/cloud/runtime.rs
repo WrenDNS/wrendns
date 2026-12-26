@@ -325,6 +325,10 @@ struct ActiveRuntime {
     hook_tick: Duration,
     signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
     hooks: Arc<Mutex<HookState>>,
+    /// Tests: how often the hook's loop ended a regular look, and one after a change, with no answer of the
+    /// broker waiting.
+    #[cfg(test)]
+    turns: [std::sync::atomic::AtomicU64; 2],
     cert_refused: Arc<CertRefusedCounts>,
     /// REQ: CLD-926 — the certificate of this node's DNS site.
     hosted: Arc<HostedLoop>,
@@ -358,6 +362,8 @@ pub(crate) struct CloudRuntime {
     member_retry: Mutex<CertRetryState>,
     needs_new_key_handled: Mutex<Option<(u64, u64)>>,
     rotating_key: Arc<AtomicBool>,
+    /// Held while a tunnel starts, so a key rotation begins before the start or after it, never in it.
+    pub(super) starting: Mutex<()>,
     shutdown: Mutex<Option<watch::Receiver<bool>>>,
     fallback_stop: OnceLock<watch::Sender<bool>>,
     #[cfg(test)]
@@ -493,8 +499,10 @@ impl CloudRuntime {
         true
     }
 
-    /// Marks this node as rotating its cloud key until the returned guard is dropped.
+    /// Marks this node as rotating its cloud key until the returned guard is dropped. A start that
+    /// is under way ends first, so the `stop` that follows finds its tunnel; none begins after it.
     pub(crate) fn begin_key_rotation(&self) -> KeyRotationGuard {
+        let _none_starts = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
         self.rotating_key.store(true, Ordering::Release);
         KeyRotationGuard(Arc::clone(&self.rotating_key))
     }
@@ -680,8 +688,13 @@ impl CloudRuntime {
         opts: RuntimeOptions,
         stop: watch::Receiver<bool>,
     ) -> Result<bool, String> {
+        // REQ: CLD-902 — one start at a time, and none with a key that is being replaced.
+        let _starting = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_linked() {
             return Ok(true);
+        }
+        if self.is_rotating_key() {
+            return Ok(false);
         }
         let kind = node_kind(sources, cfg);
         if kind.witness || kind.ephemeral {
@@ -884,6 +897,8 @@ impl CloudRuntime {
         let cert_refused = Arc::new(CertRefusedCounts::default());
 
         let active = Arc::new(ActiveRuntime {
+            #[cfg(test)]
+            turns: Default::default(),
             tunnel,
             identity,
             binding,
@@ -983,6 +998,14 @@ impl CloudRuntime {
     #[must_use]
     pub(crate) fn status_snapshot(&self) -> Option<Snapshot> {
         self.active().map(|a| a.tunnel.status.snapshot())
+    }
+
+    /// Tests: the turns of the hook's loop, regular and after a change.
+    #[cfg(test)]
+    pub(crate) fn turns(&self) -> [u64; 2] {
+        self.active().map_or([0; 2], |a| {
+            [0, 1].map(|i: usize| a.turns[i].load(Ordering::SeqCst))
+        })
     }
 
     /// Current standing `MoveSlugRequest`, if one is active and unexpired.
@@ -1983,9 +2006,13 @@ async fn run_identity_hooks(
             () = active.changed.notified() => {
                 let snap = active.tunnel.status.snapshot();
                 send_device_keys(&active, &sources, &snap).await;
+                #[cfg(test)]
+                active.turns[1].fetch_add(u64::from(events.is_empty()), Ordering::SeqCst);
             }
             _ = tick.tick() => {
                 periodic_hook_tick(&active, &sources).await;
+                #[cfg(test)]
+                active.turns[0].fetch_add(u64::from(events.is_empty()), Ordering::SeqCst);
             }
         }
     }
