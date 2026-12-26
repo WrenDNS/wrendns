@@ -258,7 +258,12 @@
             {/if}
           {/if}
           {#if canChange && !over}
-            {#if l.managed && l.state !== 'removing'}{@render stop(l.userMayStopDns, (b) => void run(() => api.patchDeviceLink(id, l.id, b)))}{/if}
+            {#if l.managed && l.state !== 'removing'}{@render stop(l.userMayStopDns, (b) => void run(() => api.patchDeviceLink(id, l.id, { userMayStopDns: b })))}{/if}
+            {#if !l.managed && data.sharedUse && l.state !== 'removing'}
+              <!-- REQ: API-908 (T42.6) — on a shared computer the app gets no names, unless this is on. -->
+              <label class="small"><input type="checkbox" checked={l.showNames} disabled={busy} onchange={(e) => void run(() => api.patchDeviceLink(id, l.id, { showNames: e.currentTarget.checked }))} /> Show blocked names on this profile<HelpButton id="device-link-names" /></label>
+              <p class="muted small">Off by default, because several people use this computer. This profile then sees every name that was blocked on it, whoever asked. When it is off, the app shows only categories, counts and whole hours.</p>
+            {/if}
             {#if l.state === 'active' || l.state === 'pending'}<button type="button" class="link small" disabled={busy} aria-label={`Remove the link ${l.label}`} onclick={() => (ask = { link: l.id, act: 'remove' })}>Remove</button>{/if}
             <button type="button" class="link small" disabled={busy} aria-label={`${l.state === 'removing' ? 'Complete the removal of' : 'Revoke'} the link ${l.label}`} onclick={() => (ask = { link: l.id, act: 'revoke' })}>{l.state === 'removing' ? 'Complete now' : 'Revoke'}</button>
             {#if ask?.link === l.id && ask.act !== 'drop'}

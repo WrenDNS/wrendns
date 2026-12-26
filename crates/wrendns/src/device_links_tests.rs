@@ -975,6 +975,11 @@ async fn api_908_doh_sightings_are_cluster_shared() {
     let f = facts(&a.src, DEVICE, from).await;
     assert_eq!((f.matched, f.by.as_deref()), (true, Some("client_id")));
     assert_eq!(f.recent, Ok(true), "seen by another member");
+    // Two members have no stream between them: the primary passes the question on.
+    assert_eq!(b.cluster.reachable_peers(), [a.id()]);
+    let f = facts(&b.src, DEVICE, from).await;
+    // It said "no" in this step already, so it goes on saying so (AC 5).
+    assert_eq!((f.matched, f.recent), (true, Ok(false)));
     assert!(!facts(&a.src, DEVICE, [192, 0, 2, 8].into()).await.matched);
 
     // The primary writes the addresses down, and every member has them.
@@ -996,4 +1001,98 @@ async fn api_908_doh_sightings_are_cluster_shared() {
     assert_eq!((api, known(&a)), (want.to_vec(), 3));
     let f = facts(&a.src, DEVICE, from).await;
     assert_eq!(f.recent, Err("incomplete"), "it saw the only query");
+    let f = facts(&b.src, DEVICE, from).await;
+    assert_eq!(f.recent, Err("incomplete"), "through the primary too");
+}
+
+// REQ: API-908 (T42.6 AC 4; ADR-1123 point 10) - in a cluster: every member gives the same names, with the counts of all
+// of them, and the same order of a hidden read, whose hour keys came with the link rows. A member that is
+// down is named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_908_hidden_order_is_cluster_wide() {
+    use wrendns_telemetry::event::ATTEMPTS_BY_ID;
+    let [a, b, c] = three().await;
+    let hour = wrendns_verdict::unix_now() / 3600 * 3600 - 3600;
+    let names: Vec<String> = (0..12).map(|i| format!("n{i:02}.example")).collect();
+    for (at, n) in [&a, &b, &c].into_iter().enumerate() {
+        let mut cfg = (**n.src.config.load()).clone();
+        let text = |s: &str| wrendns_config::SafeString::new(s).unwrap();
+        cfg.client = vec![wrendns_config::ClientConfig {
+            name: text("phone"),
+            match_keys: vec![text("id:phone")],
+            groups: Vec::new(),
+            kind: None,
+            location: None,
+            id: Some(text(DEVICE)),
+            owner: None,
+            fixed: Vec::new(),
+        }];
+        n.src.link_seen.reconfigure(&cfg);
+        n.src.config.store(Arc::new(cfg));
+        // Each member logged every name once, in another order and at other times of the hour.
+        let mut rows: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let second = (i * 7 + at * 100) as u64;
+                (hour + second, 1, 7, ATTEMPTS_BY_ID, name.as_str())
+            })
+            .collect();
+        rows.rotate_left(at * 3);
+        crate::device_blocks::tests::log(&n.src, &n.dir.path().join("qlog"), &rows);
+    }
+    let token = a.link("l1");
+    until("the members know the link", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    let window = (hour * 1_000_000, (hour + 3600) * 1_000_000);
+    let read = async |n: &Node, hours: bool| {
+        crate::device_blocks::blocked(&n.src, DEVICE.into(), window, hours).await
+    };
+    let mut orders = Vec::new();
+    for n in [&a, &b, &c] {
+        let f = read(n, true).await;
+        assert!(f.missing.is_empty() && f.not.is_none(), "{f:?}");
+        assert_eq!(f.rows.len(), 12);
+        assert!(
+            f.rows.iter().all(|r| r.count == 3 && r.at_us == window.0),
+            "{:?} {window:?}",
+            f.rows
+        );
+        let held = n.auth.links().held().unwrap();
+        orders.push(wrendns_api::device_link::blocked::hidden_names(f.rows, &held.rows).unwrap());
+    }
+    assert_eq!(orders[0], orders[1]);
+    assert_eq!(orders[0], orders[2]);
+    let shown = read(&b, false).await.rows;
+    let last = shown.iter().find(|r| r.name == wire_name("n00.example"));
+    assert_eq!(
+        last.unwrap().at_us,
+        (hour + 200) * 1_000_000,
+        "the latest of the three"
+    );
+
+    c.down();
+    until("the node is gone", 60, || {
+        a.cluster.reachable_peers().len() == 1
+    })
+    .await;
+    let f = read(&a, true).await;
+    assert_eq!(f.missing, ["pi-c"]);
+    assert!(f.rows.iter().all(|r| r.count == 2));
+    let f = read(&b, true).await;
+    assert_eq!(
+        f.missing.len(),
+        1,
+        "it never met that one, and names it all the same"
+    );
+    let other = serde_json::json!({ "kind": "federated", "body": "{}", "nodes": [b.id()] });
+    let e = answer_pass_on(&a.cluster, other.to_string().as_bytes()).await;
+    assert!(e.is_err(), "nothing but these reads is passed on");
+}
+
+fn wire_name(name: &str) -> Vec<u8> {
+    let n = wrendns_proto::NameBuf::from_presentation(name).unwrap();
+    n.as_wire().to_vec()
 }

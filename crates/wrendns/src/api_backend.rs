@@ -6975,6 +6975,16 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::device_links::facts(&src, &device, from).await })
     }
 
+    fn device_link_blocked(
+        &self,
+        device: String,
+        window: (u64, u64),
+        hours: bool,
+    ) -> BoxFuture<wrendns_api::device_link::blocked::BlockedNames> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_blocks::blocked(&src, device, window, hours).await })
+    }
+
     fn device_link_report(
         &self,
         device: String,
@@ -13115,7 +13125,7 @@ mod picker_clients_tests {
         cfg.telemetry.qlog.enabled = true;
         let mut src = crate::http::tests::sources();
         src.config.store(Arc::new(cfg.clone()));
-        let (qlog, stats) = crate::server::query_log(&cfg);
+        let (qlog, stats) = crate::server::query_log(&cfg, None);
         src.qlog = stats;
         let src = Arc::new(src);
         let sink = crate::tail::combine(qlog, None, None);
@@ -13220,7 +13230,7 @@ mod picker_clients_tests {
         cfg.telemetry.qlog.enabled = true;
         let mut src = crate::http::tests::sources();
         src.config.store(Arc::new(cfg.clone()));
-        let (qlog, stats) = crate::server::query_log(&cfg);
+        let (qlog, stats) = crate::server::query_log(&cfg, None);
         src.qlog = stats;
         let src = Arc::new(src);
         let t0 = crate::pipeline::unix_now() - 600;
@@ -13323,7 +13333,7 @@ mod picker_clients_tests {
         // New rows arrive in a new segment: next poll returns only the new rows.
         // Each Hub owns a single ring Drainer, so a fresh Hub writes the new segment part.
         let src2 = crate::http::tests::sources();
-        let (qlog2, _stats2) = crate::server::query_log(&cfg);
+        let (qlog2, _stats2) = crate::server::query_log(&cfg, None);
         let sink2 = crate::tail::combine(qlog2, None, None);
         emit_batch(
             &src2.pipeline.telemetry,

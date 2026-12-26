@@ -260,6 +260,28 @@ test('api_907 exposed link finding', async () => {
   await expect(finding).toContainText('a deliberate unlink from this profile');
 });
 
+test('api_908 names switch on an unmanaged link', async () => {
+  const put = await api('PUT', '/clients/Office%20PC', { match: ['127.0.0.12'], fixed: ['127.0.0.12'] });
+  expect(put.status, JSON.stringify(put.json)).toBe(200);
+  const panel = await open('Office PC');
+  const token = await redeem(await make('Lee', { shared: false }), install());
+  const l = row('Lee');
+  const box = l.getByLabel('Show blocked names on this profile');
+  await expect(l).toContainText('waits for you', { timeout: 15_000 });
+  // On a computer of one person there is nothing to hide.
+  await expect(box).toHaveCount(0);
+  await panel.getByRole('group', { name: 'Does more than one person use this computer?' }).getByRole('button', { name: 'Yes' }).click();
+  await expect(box).not.toBeChecked();
+  await expect(l).toContainText('sees every name that was blocked on it, whoever asked');
+  await box.click();
+  await expect(box).toBeChecked();
+  await open('Office PC');
+  await expect(box).toBeChecked();
+  // The app reads nothing before the link is confirmed.
+  const r = await fetch(`${NODE}/api/v1/self/blocked`, { headers: { authorization: `Bearer ${token}`, 'x-forwarded-proto': 'https' } });
+  expect([r.status, (await r.json()).reason]).toEqual([403, 'pending']);
+});
+
 test('api_909 allow the user to stop the DNS part', async () => {
   await open('Study PC');
   const label = 'Child profile';

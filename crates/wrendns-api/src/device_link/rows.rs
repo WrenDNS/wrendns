@@ -139,6 +139,9 @@ pub struct Link {
     pub ends_at: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_may_stop_dns: bool,
+    /// REQ: API-908 (T42.6) - an administrator shows this profile the names blocked on a shared computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_names: bool,
     /// The code was used again after the link was confirmed: the computer may not have its token.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late_repeat: bool,
@@ -298,6 +301,7 @@ impl Link {
             removing: 0,
             ends_at: None,
             user_may_stop_dns: false,
+            show_names: false,
             late_repeat: false,
             used: None,
             report: None,
@@ -446,6 +450,18 @@ impl Rows {
             .iter()
             .any(|(o, x)| o != id && x.device == l.device && x.managed && x.live())
             .then_some(ManagedReason::OtherLinkManaged)
+    }
+
+    /// REQ: API-908 (design section 0, Profiles) - the read of the link `id` gives no names: more than one person
+    /// uses the computer, or nobody said, and no administrator shows them on this link. They can only on
+    /// a link that is not managed.
+    #[must_use]
+    pub fn names_hidden(&self, id: &str) -> bool {
+        let Some(l) = self.links.get(id) else {
+            return true;
+        };
+        let shared = self.devices.get(&l.device).is_none_or(|a| a.shared_use);
+        shared && !(l.show_names && self.managed_reason(id).is_none())
     }
 
     /// The links of `device` whose token counts.
