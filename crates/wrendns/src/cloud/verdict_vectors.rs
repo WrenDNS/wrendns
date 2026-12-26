@@ -51,7 +51,7 @@ const SUMMER_EVENING: i64 = DAY + 181 * 24 * HOUR + 11 * HOUR;
 
 /// The home's configuration. What may not leave it (a private address, an internal name, a rule by
 /// address) is in it on purpose.
-const HOME: &str = r##"
+const HOME: &str = r#"
 [local]
 device_domain = "hearth.example"
 
@@ -201,7 +201,7 @@ name = "homework time"
 action = "enable_lists"
 lists = ["homework"]
 window = [{ days = ["mon", "tue", "wed", "thu", "fri"], start = "15:00", end = "18:00" }]
-"##;
+"#;
 
 /// The list texts. A category's list has the last one, whatever the catalog calls it.
 fn text(list: &str) -> &'static str {
@@ -314,7 +314,7 @@ struct Policy {
 }
 
 /// One list for the compiler.
-struct Text {
+struct Used {
     name: String,
     options: ListOptions,
     shadow: bool,
@@ -325,7 +325,7 @@ impl Policy {
     fn new(
         cfg: &Config,
         clients: ClientTable,
-        lists: &[Text],
+        lists: &[Used],
         safe_search: SafeSearch,
         at: i64,
     ) -> Self {
@@ -372,10 +372,10 @@ impl Policy {
         for s in &mut cfg.schedule {
             s.tz.get_or_insert(SafeString::new(ZONE).unwrap());
         }
-        let lists: Vec<Text> = categories::expand_lists(&cfg)
+        let lists: Vec<Used> = categories::expand_lists(&cfg)
             .list
             .iter()
-            .map(|l| Text {
+            .map(|l| Used {
                 name: l.name.to_string(),
                 options: ListOptions {
                     kind: l.kind,
@@ -438,13 +438,13 @@ impl Policy {
                 .extend(d.keys.iter().map(|k| key_of(k, &d.device_id)));
         }
         let word = |s: &str| json!(s);
-        let lists: Vec<Text> = v
+        let lists: Vec<Used> = v
             .lists
             .iter()
             .map(|l| {
                 let text = text(&l.name);
                 assert_eq!(sha256(text.as_bytes())[..], l.source_sha256[..]);
-                Text {
+                Used {
                     name: l.name.clone(),
                     options: ListOptions {
                         kind: serde_json::from_value(word(&l.kind)).unwrap(),
