@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: API-909, AGT-001 (T42.8; ADR-1123 point 2) - a device's links as the MCP tool `list_device_links` gives
+//! them.
+//!
+//! Only what is named here leaves: a field that the list of links gets later stays out until somebody adds
+//! it here. The rule holds for every caller. An administrator's own token also calls tools, and what a
+//! computer claims about itself or where it was is not for a model's context.
+
+use serde_json::{Map, Value, json};
+
+use super::gate::device_name;
+
+/// Times of a link: none of them says where a computer was.
+const TIMES: [&str; 8] = [
+    "createdAt",
+    "codeExpiresAt",
+    "linkedAt",
+    "lapsesAt",
+    "endsAt",
+    "removalEndsAt",
+    "lastUsedAt",
+    "endedAt",
+];
+const STATES: [&str; 5] = ["offered", "pending", "active", "removing", "ended"];
+
+/// `links`, the answer of `GET /api/v1/clients/{id}/links`, cut to IDs, labels, states, times, counts and the
+/// fingerprint of a link that an administrator confirmed.
+#[must_use]
+pub fn for_agents(links: &Value) -> Value {
+    let all = links["links"].as_array().map_or(&[][..], Vec::as_slice);
+    let count = |s: &str| all.iter().filter(|l| l["state"] == s).count();
+    let counts: Map<String, Value> = STATES
+        .iter()
+        .map(|s| ((*s).to_owned(), count(s).into()))
+        .collect();
+    json!({
+        "id": links["id"],
+        "name": text(&links["name"]),
+        "links": all.iter().map(one).collect::<Vec<_>>(),
+        "counts": counts,
+        "conflicts": links["conflicts"].as_array().map_or(0, Vec::len),
+        "max": links["max"],
+    })
+}
+
+/// A label, as any text of a device that reaches a model (DSC-015).
+fn text(v: &Value) -> Value {
+    v.as_str().map_or(Value::Null, |s| device_name(s).into())
+}
+
+fn one(l: &Value) -> Value {
+    let state = l["state"].as_str().filter(|s| STATES.contains(s));
+    let mut out = Map::new();
+    out.insert("id".into(), l["id"].clone());
+    out.insert("label".into(), text(&l["label"]));
+    out.insert("state".into(), state.into());
+    for t in TIMES {
+        if let Some(v) = l.get(t).filter(|v| v.is_string()) {
+            out.insert(t.into(), v.clone());
+        }
+    }
+    // A link that waits is confirmed with the fingerprint from the computer's screen, and from nowhere else.
+    if let Some(f) = l.get("fingerprint").filter(|f| f.is_string())
+        && matches!(state, Some("active" | "removing"))
+    {
+        out.insert("fingerprint".into(), f.clone());
+    }
+    Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: API-909, AGT-001 (AC 1, 2) - exactly the fields that are named, whatever the list holds.
+    #[test]
+    fn api_909_only_the_named_fields_leave() {
+        let link = |state: &str| {
+            json!({
+                "id": "ln_1", "label": "Sam\u{202e}'s\u{7} account", "state": state,
+                "createdAt": "2026-12-26T00:00:00Z", "endsAt": null, "fingerprint": "PLANTED-F",
+                "claimed": { "osAccount": "PLANTED" }, "lastSource": "PLANTED", "sources": ["PLANTED"],
+                "offeredMatcher": "PLANTED", "findings": ["PLANTED"], "later": "PLANTED",
+            })
+        };
+        let all = ["offered", "pending", "active", "active", "new_state"].map(link);
+        let out = for_agents(&json!({
+            "id": "dev_1", "name": "Sam's pc", "links": all, "later": "PLANTED",
+            "conflicts": [{ "label": "PLANTED" }], "max": 8, "sharedUse": true,
+        }));
+        let made = "2026-12-26T00:00:00Z";
+        let said = |state: Value| json!({ "id": "ln_1", "label": "Sam's account", "state": state, "createdAt": made });
+        let mut active = said(json!("active"));
+        active["fingerprint"] = json!("PLANTED-F");
+        assert_eq!(
+            out,
+            json!({
+                "id": "dev_1", "name": "Sam's pc",
+                "links": [said(json!("offered")), said(json!("pending")), active, active, said(Value::Null)],
+                "counts": { "offered": 1, "pending": 1, "active": 2, "removing": 0, "ended": 0 },
+                "conflicts": 1, "max": 8,
+            })
+        );
+    }
+}

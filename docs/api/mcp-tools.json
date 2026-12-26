@@ -657,6 +657,29 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. The links of one device to the Wren app: a link lets the app in one profile on that computer read the computer's own state and its own recent blocks, and nothing else. For each link: its ID, the profile's label, its state (offered: the code is not used yet; pending: it waits for an administrator; active; removing; ended), its times, and the install's fingerprint once an administrator confirmed it. With the number of links in each state, and of changes that an administrator must settle. Never what the app claims (an account, a host name), an address, or the fingerprint of a link that waits: that one is typed from the computer's own screen. Only an administrator who is signed in makes, confirms, removes or revokes a link; no tool does. Give the device's registry ID (dev_... or ci_..., from get_config with section devices). Needs config:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The device's registry ID (dev_... or ci_...).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "list_device_links"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. The content categories this node offers (adult content, gambling, malware, ad block, ...), grouped as the picker shows them, each with its description, tiers, entries and whether it is heavy; every source with its maintainer, licence (SPDX), format, size and what this node has downloaded; the presets (basic); the categories not offered and why; what each group selects now; and what all of them cost together against the node's memory limit. Use it before plan_set_group_content. Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,

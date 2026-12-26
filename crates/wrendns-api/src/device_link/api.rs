@@ -257,6 +257,9 @@ pub struct DeviceLinkConflict {
 pub struct DeviceLinks {
     /// The device's registry ID.
     pub id: String,
+    /// Its name, at most 64 characters of it.
+    #[schema(example = "Study PC")]
+    pub name: String,
     /// More than one person uses this computer. Null before its first link.
     pub shared_use: Option<bool>,
     /// A child uses this computer. Null before its first link.
@@ -736,6 +739,7 @@ pub(crate) async fn list_device_links(
                 })
                 .collect(),
             max: u32::try_from(MAX_LINKS).unwrap_or(u32::MAX),
+            name: super::gate::device_name(&d.name),
             id: d.id,
         }))
     })

@@ -13,3 +13,4 @@ pub mod keys;
 pub mod ops;
 pub mod rows;
 pub mod store;
+pub mod tool;

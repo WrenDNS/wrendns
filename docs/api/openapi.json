@@ -37880,6 +37880,7 @@
         "description": "The links of one device.",
         "required": [
           "id",
+          "name",
           "perHostMatcher",
           "links",
           "conflicts",
@@ -37914,6 +37915,11 @@
             "format": "int32",
             "description": "The most links a device may have.",
             "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, at most 64 characters of it.",
+            "example": "Study PC"
           },
           "perHostMatcher": {
             "type": "boolean",

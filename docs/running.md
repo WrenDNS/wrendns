@@ -1042,6 +1042,7 @@ A **device link** lets the Wren app in one profile on one computer read that com
 - A device has at most 8 links, unused codes included, and 5 unused codes. In a cluster, the first link waits until every node runs a version that knows device links. Links are not configuration: they work the same when the configuration comes from GitOps, and removing the device ends them.
 - **Two installs** means that two installs of the app used one token, so the token may have been copied. If you know why (the app was installed again), clear the finding; if not, revoke the link.
 - **Conflicts:** if a primary was lost before a link's change reached the others, the device shows that change and waits for you. A link that an administrator ended goes on working until you choose **End it now**.
+- **Agents** can read the links and change none: the MCP tool `list_device_links` (`config:read`) gives IDs, labels, states and times, and the fingerprint of a confirmed link. It gives no address, nothing that the app claims, and no fingerprint of a link that waits.
 - The audit log has `device.link.create`, `.open`, `.confirm`, `.update`, `.answers`, `.remove` and `.revoke`. No entry holds a code or a token.
 
 ## DNS cookies, padding and keepalive

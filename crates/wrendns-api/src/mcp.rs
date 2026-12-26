@@ -553,6 +553,23 @@ pub fn tools() -> Vec<Tool> {
                 )])
             },
         },
+        // REQ: API-909, AGT-001 (T42.8, ADR-1123)
+        Tool {
+            name: "list_device_links",
+            description: "Read-only. The links of one device to the Wren app: a link lets the app in one profile on that computer read the computer's own state and its own recent blocks, and nothing else. For each link: its ID, the profile's label, its state (offered: the code is not used yet; pending: it waits for an administrator; active; removing; ended), its times, and the install's fingerprint once an administrator confirmed it. With the number of links in each state, and of changes that an administrator must settle. Never what the app claims (an account, a host name), an address, or the fingerprint of a link that waits: that one is typed from the computer's own screen. Only an administrator who is signed in makes, confirms, removes or revokes a link; no tool does. Give the device's registry ID (dev_... or ci_..., from get_config with section devices). Needs config:read.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "The device's registry ID (dev_... or ci_...)."}
+            }, "required": ["id"], "additionalProperties": false})
+            },
+            calls: |a| {
+                let id = s(a, "id").ok_or("`id` is required")?;
+                Ok(vec![(
+                    "device".into(),
+                    format!("/api/v1/clients/{}/links", enc(&id)),
+                )])
+            },
+        },
         // REQ: FLT-901, FLT-902, AGT-001 (T24.29): the category catalog and a group's content.
         Tool {
             name: "categories_list",
@@ -3691,6 +3708,12 @@ impl Mcp {
             };
             if ok {
                 all_failed = false;
+                // REQ: API-909 (T42.8) - whoever calls: an administrator's own token reads more over REST.
+                let body = if name == "list_device_links" {
+                    crate::device_link::tool::for_agents(&body)
+                } else {
+                    body
+                };
                 out.insert(key, body);
             } else {
                 out.insert(key, json!({"error": body}));

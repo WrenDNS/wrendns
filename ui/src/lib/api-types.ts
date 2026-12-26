@@ -13130,6 +13130,11 @@ export interface components {
              * @description The most links a device may have.
              */
             max: number;
+            /**
+             * @description Its name, at most 64 characters of it.
+             * @example Study PC
+             */
+            name: string;
             /** @description The device has a matcher of one host, so that its own data can be told from others'. */
             perHostMatcher: boolean;
             /** @description More than one person uses this computer. Null before its first link. */

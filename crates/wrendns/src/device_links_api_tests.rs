@@ -887,3 +887,125 @@ async fn api_908_only_a_signed_in_administrator_changes_the_key() {
     );
     assert!(!v.to_string().contains("PRIVATE") && !log.contains("PRIVATE"));
 }
+
+/// A token of an agent that has every scope it can ask for here.
+fn agent(r: &Rig) -> String {
+    let (id, secret) = (crypto::random_id(), crypto::random_secret());
+    let state = r.h.auth.state();
+    let (hash, now) = (crypto::secret_hash(&secret), wrendns_verdict::unix_now());
+    state
+        .create_token(&id, r.h.admin_id, "bot", &hash, "admin", None, now)
+        .unwrap();
+    let scopes = "config:read config:write:clients config:write:groups analytics:read";
+    state.set_token_agent(&id, scopes, None, Some(600)).unwrap();
+    format!("tt_{id}_{secret}")
+}
+
+/// What the tool `list_device_links` says to `bearer`.
+async fn ask_tool(r: &Rig, bearer: &str, device: &str) -> Value {
+    let call = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "list_device_links", "arguments": { "id": device } },
+    });
+    let mut q = r.h.request("POST", "/mcp", Some(&call));
+    let v = format!("Bearer {bearer}").parse().unwrap();
+    q.headers_mut().insert("authorization", v);
+    let (s, v) = r.send(q).await;
+    assert_eq!(s, 200, "{v}");
+    v["result"].clone()
+}
+
+// REQ: AGT-001, API-909 (T42.8 AC 1) - the tool gives a device's links with exactly its fields; the same agent, with
+// every scope, is refused each change of a link, and nothing is changed.
+#[tokio::test]
+async fn agt_001_device_links_are_read_only() {
+    let r = rig();
+    let (id, _) = r.linked(false, true).await;
+    let bot = agent(&r);
+    let said = ask_tool(&r, &bot, PC).await;
+    assert_eq!(said["isError"], false, "{said}");
+    let device = &said["structuredContent"]["device"];
+    assert_eq!(
+        keys(device),
+        ["conflicts", "counts", "id", "links", "max", "name"]
+    );
+    assert_eq!(
+        (&device["id"], &device["name"]),
+        (&json!(PC), &json!("Sam's pc"))
+    );
+    assert_eq!(device["counts"]["active"], 1);
+    let one = &device["links"][0];
+    assert_eq!(
+        keys(one),
+        [
+            "createdAt",
+            "fingerprint",
+            "id",
+            "label",
+            "linkedAt",
+            "state"
+        ]
+    );
+    assert_eq!(
+        (&one["id"], &one["fingerprint"]),
+        (&json!(id), &json!("OURA-7ZCF"))
+    );
+    let none = ask_tool(&r, &bot, "dev_none").await;
+    assert_eq!(none["isError"], true, "{none}");
+
+    let base = format!("/clients/{PC}/links");
+    let one = format!("{base}/{id}");
+    let before = r.links().await;
+    for (m, path, b) in [
+        (
+            "POST",
+            base.clone(),
+            json!({ "label": "x", "managed": false }),
+        ),
+        ("PATCH", base, json!({ "childUse": true })),
+        ("PATCH", one.clone(), json!({ "userMayStopDns": true })),
+        ("POST", format!("{one}/confirm"), json!({})),
+        ("POST", format!("{one}/remove"), json!({})),
+        ("POST", format!("{one}/clear-installs"), json!({})),
+        (
+            "POST",
+            format!("{one}/conflict"),
+            json!({ "kind": "ended", "version": "00", "apply": true }),
+        ),
+        ("DELETE", one, json!({})),
+    ] {
+        let mut q = r.h.request(m, &format!("/api/v1{path}"), Some(&b));
+        q.extensions_mut().insert(TlsConnection);
+        let v = format!("Bearer {bot}").parse().unwrap();
+        q.headers_mut().insert("authorization", v);
+        q.headers_mut()
+            .insert("x-wrendns-reason", "a test".parse().unwrap());
+        let (s, v) = r.send(q).await;
+        assert_eq!(s, 403, "{m} {path}: {v}");
+    }
+    assert_eq!(r.links().await, before);
+}
+
+// REQ: API-909 (T42.8 AC 2) - neither an agent nor an administrator's own token gets a pending link's fingerprint, a
+// claimed value or an address from the tool, though REST gives the administrator the last two.
+#[tokio::test]
+async fn api_909_mcp_withholds_claimed_fields() {
+    let r = rig();
+    let made = r.make("Sam's account", false, true).await;
+    assert_eq!(r.open(&made["code"], INSTALL).await.0, 200);
+    let private = ["\"sam\"", "sams-pc", "192.0.2.70", "6.18"];
+    let rest = r.links().await.to_string();
+    assert!(private.iter().all(|p| rest.contains(p)), "{rest}");
+    for bearer in [agent(&r), r.h.bearer.clone()] {
+        let v = ask_tool(&r, &bearer, PC).await;
+        let l = &v["structuredContent"]["device"]["links"][0];
+        assert_eq!(l["state"], "pending", "{v}");
+        let said = v.to_string();
+        for p in private
+            .iter()
+            .chain(&["\\\"sam\\\"", "OURA", "claimed", "ources"])
+        {
+            assert!(!said.contains(p), "{p}: {said}");
+        }
+    }
+}
