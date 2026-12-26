@@ -8385,7 +8385,7 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 2. **The frames** are in `spec/14` §4.7: a request with a CSR and one answer from what is recorded. The public key names the request, so asking again is harmless, there is no frame that the cloud sends by itself, and the node never talks to the authority.
 3. **Each member has its own key** (ADR-1051 point 1 stays), a new one for each certificate. Whoever holds the VIP can answer. A key is not copied between members.
 4. **Judged at every receipt.** A node that was removed, a cluster that was unlinked and a slug that moved get nothing any more, also for a key that has a certificate.
-5. **What a stolen cloud key gives:** a certificate for that tenant's two DNS names, and with a place on a device's network path its DNS and its DoH key. No UI name and no other tenant. **A certificate that was issued is not revoked** when its node is removed, though ADR-1120 point 9 asks for it: that stays open in T36.7. It would change little, because phones seldom check, and the certificate ends by itself within its life.
+5. **What a stolen cloud key gives:** a certificate for that tenant's two DNS names, and with a place on a device's network path its DNS and its DoH key. No UI name and no other tenant. **A certificate that was issued is not revoked** when its node is removed, though ADR-1120 point 9 asks for it: that stays open in T36.7. It would change little, because phones seldom check, and the certificate ends by itself within its life. (Amended 2026-12-26, ADR-1188, Proposed: it is revoked after a removal, a move of the slug and the end of the tenant, and not after an unlink.)
 6. **Health.** This amends ADR-1051 point 2 and CLD-903 for every certificate that the node renews by itself: a warning when a renewal is overdue by more than 24 hours, whatever is left; severe at 7 days left, always, and after the end. Only a linked node has these reasons: after an unlink the certificate is served until it ends (ADR-1051 point 4), and after a slug moved it is deleted at once. There is no warning for 30 days left alone. The node serves the certificate that it has until a better one has passed every check, also when its clock is wrong, as after a power cut, and also after the end.
 7. **A DoT or DoH listener may leave out `tls`:** it then uses the DNS site's certificate, also when that comes later, without a restart, and health says that it waits. A listener with `tls` keeps its own certificate for every name but the site's. `[[listen]]` is a node's own section and is never replicated, so no upgrade gate is needed: an older build refuses such a listener in its own configuration. A change through the web UI is refused while the node has no certificate, because it could not prove itself; a file may name such a listener at any time.
 8. **At home the node answers both names itself** (ADR-1050 point 2, for the DNS site): A and AAAA with the home address, no data for every other type, HTTPS and SVCB included, and a TTL of 60 s. No PTR record is made. Before the block lists, so that no list can cut a phone off.
@@ -8824,3 +8824,31 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 7. **The routes** `/api/v1/api-key` and those under it are an administrator's. Changes need a signed-in session on the local network, and are audited.
 
 **Consequences.** A node that never runs for an hour at a time never changes its key. The date from which an administrator can install a key of their own is by the wall clock, and is only advice. A cluster in which one member serves an administrator's certificate without an announced key tells new links no pins, as before.
+
+## ADR-1188 — A removed node's certificate is revoked: which removals do it, which don't, and what it is worth (Proposed 2026-12-26; completes ADR-1120 point 9; amends ADR-1180 points 4 and 5 and ADR-1048 point 6; CLD-926, CLU-004; T36.7)
+
+**Context.** A certificate for the home's DNS site is good until its last day, also when its node was removed. Whoever has that node can pose as the home's DNS site until then: with a place on a device's network path it reads and forges the device's DNS and learns its DoH key. ADR-1120 point 9 asks for the revocation, and ADR-1180 left it open because the cloud's client for the certificate authority could not do it.
+
+**Decision.**
+1. **When the cloud asks the authority to revoke:**
+
+   | What happened | Revoked | Reason given to the authority |
+   |---|---|---|
+   | A node was removed, in the portal or from the cluster at home, once the removal takes effect (`spec/14` §9) | yes | none |
+   | The slug moved to another cluster | yes, every node's | cessation of operation |
+   | The tenant was deleted | yes, every node's | cessation of operation |
+   | The cluster was unlinked, or a node sent `Disconnect` | **no** | |
+
+   After an unlink the home serves its certificate until it ends (ADR-1051 point 4), and phones at home count on it. The unlink question says that the certificate stays good until that day. "Key compromise" is not given, because nobody said that the key was stolen; an admin who can say it is a later step.
+2. **Every certificate of the node that has not ended** is revoked, not only the newest: after a renewal the one before it is good for weeks. A certificate that comes from an order that was still running at the removal is revoked too, and is never given out.
+3. **It is written down with the removal,** in the same commit, and asked for until the authority says yes, says that it was revoked already, or the certificate has ended. A removal never waits for it: the tunnel closes within its 5 seconds whatever the authority does. The authority gets the request from the account that ordered the certificate; the home sends nothing, and no key leaves a node.
+4. **Undo removal** does not take a revocation back; nobody can. The cloud refuses the key of a revoked certificate from then on with `csr_refused`, and the node does what it does already when its key in use is refused: it serves what it has, makes a new key after 10 minutes and asks with it. The new certificate counts within the limits of `spec/14` §4.7.
+5. **The tenant's event log** has the request and how it ended.
+
+**What it is worth.** A revocation is published by the authority, and many programs never ask. Phones that check the DNS site's certificate seldom do. So the texts say that the authority was **asked to revoke** it, and never that the certificate cannot be used any more. It helps with the programs that check, and the certificate's own end stays the real limit. An admin whose node was lost or stolen should also give the devices new keys.
+
+**Consequences.** No new frame, status or setting: an older node behaves the same. The home's own record (ADR-1183 point 8) goes on listing a removed node's certificate until its end, because it can still be used against a device that does not check. The certificate watch takes no account of revocations either.
+
+**Rejected.** Revoking after an unlink: it would cut off phones at home that check, against a promise. Revoking by the home itself with the certificate's key: a removed node will not do it, and the others do not have the key. Waiting with the removal until the authority has answered.
+
+**Tests** (in the service's repository, with a fake authority): each row of point 1; a removal after a renewal revokes both certificates; one that an order brings after the removal; an authority that is away, that refuses, and that says it was revoked already; a crash between the removal and the request; the key of a revoked certificate is refused after Undo removal. In this one: `cld_926_a_refusal_waits_and_keeps_the_certificate` has the node's side of point 4.

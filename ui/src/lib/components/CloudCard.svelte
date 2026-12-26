@@ -391,7 +391,7 @@
           <div>{CONFIRM[confirmAction][1]}</div>
           {#if confirmAction === 'unlink' && hosted}
             <div class="mt2" data-testid="cloud-hosted-devices">
-              {#if hosted.site}<div><code class="mono">{hosted.site}</code> stops working away at once, and at home {hosted.worksUntil ? `on ${dateTime(hosted.worksUntil)}` : 'when the certificate ends'}.</div>{/if}
+              {#if hosted.site}<div><code class="mono">{hosted.site}</code> stops working away at once, and at home {hosted.worksUntil ? `on ${dateTime(hosted.worksUntil)}` : 'when the certificate ends'}. The certificate stays good until then.</div>{/if}
               {#if !hosted.known}<div>The privacy level keeps no list of devices. Check each phone and laptop for that name.</div>
               {:else if hosted.devices.length}
                 <div>Move these devices to another DNS setting first (used since {dateTime(hosted.since)}):</div>
