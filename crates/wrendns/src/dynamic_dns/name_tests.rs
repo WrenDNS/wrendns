@@ -167,6 +167,7 @@ impl Rig {
             &self.h.src,
             DynamicDnsOp {
                 action,
+                session: true,
                 by: "ada".to_owned(),
                 remote: None,
                 reason: None,
@@ -494,6 +495,254 @@ async fn dsc_917_a_save_confirms_only_what_the_check_showed() {
     r.put("/api/v1/clients/nas", &json!({"match": [MAC2]}))
         .await;
     refused(&seen, "does not have the MAC").await;
+}
+
+/// A published name for the location's WAN address, on a node with one UniFi router.
+async fn wan_rig(provider: &str, entry: &str) -> Rig {
+    let text = format!(
+        "{}\n[[router]]\nname = \"gw\"\ntype = \"unifi\"\nurl = \"https://192.0.2.1\"\napi_key_file = \"/nonexistent/key\"\n",
+        toml(provider, entry)
+    );
+    Rig::on(provider, harness(&text)).await
+}
+
+const WAN: &str = "location = \"home\"\nipv4 = true\nipv6 = false";
+
+/// What the router's latest WAN read said, for the rig's worker or the process's.
+fn wan_read(w: &Worker, v4: &str) {
+    let link = super::wan::WanLink {
+        id: "wan1".to_owned(),
+        up: Some(true),
+        active: false,
+        v4: Some(v4.parse().unwrap()),
+        v6: Vec::new(),
+    };
+    super::lock(&w.reads).insert("gw".to_owned(), (Ok(vec![link]), Instant::now()));
+}
+
+/// REQ: DSC-917 (ADR-1231 point 12) - a name for the location's WAN address: the router is read for it, it
+/// follows the address after the debounce, a CGNAT or private one is refused with the reason and the
+/// old record stays, and what someone else made is left alone.
+#[tokio::test]
+async fn dsc_917_a_wan_name_follows_the_router_and_keeps_every_check() {
+    let r = wan_rig("fake-pn-wan", WAN).await;
+    let cfg = r.h.src.config.load_full();
+    assert!(super::routers_needed(&r.h.src, &cfg).contains("gw"));
+    let a = |r: &Rig| r.fake.get(NAME, RecordType::A).map(|s| s.values);
+    wan_read(&r.w, "8.8.8.8");
+    r.at(0).await;
+    assert_eq!(r.fake.writes(), 0, "still standing out the debounce");
+    r.at(120).await;
+    assert_eq!(a(&r), Some(vec!["8.8.8.8".to_owned()]));
+    for (ip, says) in [
+        ("100.64.1.2", "carrier-grade NAT"),
+        ("192.168.1.2", "private"),
+        ("203.0.113.9", "documentation"),
+    ] {
+        wan_read(&r.w, ip);
+        r.at(5000).await;
+        r.at(9000).await;
+        let s = r.status().await;
+        assert_eq!(s["state"], "refused", "{s}");
+        let why = s["reason"].as_str().unwrap();
+        assert!(why.contains(says) && !why.contains(ip), "{why}");
+        assert_eq!(r.now(false).await["action"], "refused");
+        assert_eq!(a(&r), Some(vec!["8.8.8.8".to_owned()]), "kept");
+    }
+    wan_read(&r.w, "9.9.9.9");
+    r.at(20_000).await;
+    r.at(20_120).await;
+    assert_eq!(a(&r), Some(vec!["9.9.9.9".to_owned()]));
+    assert_eq!(r.fake.writes(), 2);
+
+    let r = wan_rig("fake-pn-wan-own", WAN).await;
+    r.fake.seed(RecordSet {
+        name: NAME.to_owned(),
+        rtype: RecordType::A,
+        ttl: 300,
+        values: vec!["1.1.1.1".to_owned()],
+    });
+    wan_read(&r.w, "8.8.8.8");
+    r.at(0).await;
+    r.at(200).await;
+    assert_eq!(r.status().await["state"], "not_owned");
+    assert_eq!(r.fake.writes(), 0);
+
+    let off = wan_rig("fake-pn-wan-off", &format!("{WAN}\nenabled = false")).await;
+    let cfg = off.h.src.config.load_full();
+    assert!(super::routers_needed(&off.h.src, &cfg).is_empty());
+}
+
+/// REQ: DSC-917 (ADR-1231 point 12) - only an admin's signed-in session adds, changes, publishes or removes
+/// such a name: an admin's own token is refused on every write route, dry runs too, and so are an
+/// operator and an agent. A token may not turn another entry into one either.
+#[tokio::test]
+async fn dsc_917_a_wan_name_is_never_changed_with_a_token() {
+    let provider = "fake-pn-wan-auth";
+    let rig = wan_rig(provider, "").await;
+    let h = &rig.h;
+    let body = json!({"provider": provider, "location": "home", "ipv4": true, "ipv6": false});
+    let every: Vec<&str> = auth::agent::SCOPES.iter().map(|(n, _)| *n).collect();
+    let agent = token(h, "bot-wan", Role::Admin, Some(&every.join(" ")));
+    let op = token(h, "olive-wan", Role::Operator, None);
+    let refused = async |stored: bool| {
+        for (tail, method) in [
+            ("", "PUT"),
+            ("?dryRun=true", "PUT"),
+            ("", "DELETE"),
+            ("/update", "POST"),
+            ("/update?dryRun=true", "POST"),
+            ("/withdraw", "POST"),
+        ] {
+            if !stored && method != "PUT" {
+                continue;
+            }
+            let uri = format!("{URI}{tail}");
+            let sent = (method == "PUT").then_some(&body);
+            let (s, _, v) = h.call(method, &uri, sent).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "admin token {method} {uri}: {v}");
+            assert!(v.to_string().contains("signed-in session"), "{v}");
+            for bearer in [&agent, &op] {
+                let req = req_from(bearer, [127, 0, 0, 1], method, &uri, sent);
+                let (s, _, v) = json_of(h, req).await;
+                assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {v}");
+            }
+        }
+    };
+    refused(false).await;
+    // An ordinary entry a token may write; one for the home's address it may not become.
+    rig.put(URI, &json!({"provider": provider, "device": "nas"}))
+        .await;
+    refused(false).await;
+    let (s, _, v) = h.call_session("PUT", URI, Some(&body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let impact = v["impact"].as_str().unwrap();
+    assert!(
+        impact.contains("Everyone on the internet") && impact.contains("home's own address"),
+        "{impact}"
+    );
+    refused(true).await;
+    let device = json!({"provider": provider, "device": "nas"});
+    let (s, _, v) = h.call("PUT", URI, Some(&device)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "nor changed into another: {v}");
+    assert!(
+        h.src.config.load().public_name[0].location.is_some(),
+        "nothing changed"
+    );
+    let (s, _, v) = h
+        .call_session("POST", &format!("{URI}/update?dryRun=true"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _, v) = h.call_session("DELETE", URI, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(h.audit_text().contains("public_name."));
+}
+
+/// REQ: DSC-917 (ADR-1231 point 12) - an import writes its rows itself, not through the checked save, and a
+/// token may run one: it refuses a published name, whatever the plan holds.
+#[test]
+fn dsc_917_an_import_cannot_bring_a_published_name() {
+    let w = crate::pihole_import::Write {
+        kind: crate::managed::PUBLIC_NAME,
+        name: NAME.to_owned(),
+        body: json!({"name": NAME, "provider": "p", "location": "home"}).to_string(),
+    };
+    let mut entries = crate::managed::Entries::default();
+    let e = crate::pihole_import::overlay(&mut entries, &w).unwrap_err();
+    assert!(
+        e.detail.contains("can't write a `public_name`"),
+        "{}",
+        e.detail
+    );
+    assert_eq!(entries.public_name.len(), 0);
+}
+
+/// The Rust files below `dir`, but for the test files.
+fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            sources(&path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") && !name.contains("test") {
+            out.push(path);
+        }
+    }
+}
+
+/// REQ: DSC-917 (ADR-1231 point 12) - every place that writes stored entries, so that no route brings in a
+/// name for the home's own address past the check for a signed-in session. When this fails, a new
+/// writer was added: make sure that it cannot write a `public_name` entry for a token, then list it.
+#[test]
+fn dsc_917_every_writer_of_stored_entries_is_known() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&root, &mut files);
+    let mut found = std::collections::BTreeMap::new();
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let code = text
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or_default();
+        let n: usize = [
+            ".put_managed(",
+            ".put_managed_batch(",
+            ".put_and_remove_managed(",
+            ".replace_managed(",
+            ".replace_managed_noted(",
+            ".insert_missing_managed_noted(",
+        ]
+        .iter()
+        .map(|w| code.matches(w).count())
+        .sum();
+        if n > 0 {
+            let rel = f.strip_prefix(&root).unwrap();
+            found.insert(rel.to_string_lossy().replace('\\', "/"), n);
+        }
+    }
+    let known: std::collections::BTreeMap<String, usize> = [
+        // The checked save: a published name goes through `settings::plan_name`. None of the rows
+        // it writes beside the one asked for is a published name.
+        ("api_backend.rs", 4),
+        // The import: `dsc_917_an_import_cannot_bring_a_published_name`.
+        ("pihole_import.rs", 1),
+        // What the cluster published, taken over by a promoted member: no request does it.
+        ("managed_adopt.rs", 4),
+        ("node_managed.rs", 1),
+        // The node's own repair, at its start, of names stored with HTML entities: no request does it, and a
+        // published name is not among its kinds.
+        ("names_repair.rs", 1),
+        // Each writes only kinds of its own.
+        ("client_ids.rs", 1),
+        ("cmdb_hint.rs", 2),
+        ("cloud/api.rs", 1),
+        ("companion_keys.rs", 1),
+        ("companions.rs", 4),
+        ("device_keys.rs", 4),
+        ("dns_provider/ledger.rs", 1),
+        ("guarded/store.rs", 1),
+    ]
+    .map(|(f, n)| (f.to_owned(), n))
+    .into();
+    assert_eq!(found, known);
+}
+
+/// REQ: DSC-917, CLU-010 (ADR-1231 point 12) - the first such name waits for every member's build.
+#[tokio::test]
+async fn dsc_917_the_first_wan_name_waits_for_every_members_build() {
+    let before = crate::credential_tests::config(&toml("p", DEVICE));
+    let after = crate::credential_tests::config(&toml("p", WAN));
+    let known: Vec<String> = wrendns_cluster::gate::own_features()
+        .into_iter()
+        .filter(|f| f != "public_wan_names")
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.1.0", "1.1.0-edge.40", Some(known)).await;
+    let gate = |b, a| crate::upgrade_gate::enforce_public_wan_names(Some(&old.primary), b, a);
+    let why = gate(&before, &after).unwrap_err();
+    assert!(why.contains("home's internet address"), "{why}");
+    gate(&after, &before).unwrap();
+    gate(&after, &after).unwrap();
 }
 
 /// What an admin could not have meant for certain is refused when it is saved: a record of one node only,

@@ -996,7 +996,7 @@ fn skip(kind: &'static str, name: &str, reason: &str) -> Item {
 }
 
 /// Puts one stored write into `e`, decoded as the store's reader decodes it.
-fn overlay(e: &mut Entries, w: &Write) -> Result<(), Problem> {
+pub(crate) fn overlay(e: &mut Entries, w: &Write) -> Result<(), Problem> {
     let bad =
         |err: serde_json::Error| Problem::new(Code::InvalidConfig, format!("`{}`: {err}", w.name));
     match w.kind {
