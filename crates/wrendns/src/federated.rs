@@ -140,6 +140,16 @@ pub(crate) async fn own_certificates_of(
     serde_json::from_slice(&reply).ok()
 }
 
+/// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch of `primary`; `None` as above.
+pub(crate) async fn ct_watch_of(
+    cluster: &Cluster,
+    primary: &str,
+) -> Option<wrendns_api::cloud_api::CloudCtWatch> {
+    let body = serde_json::to_vec(&Read::CtWatch).ok()?;
+    let reply = cluster.call(primary, KIND, body, DEADLINE).await.ok()?;
+    serde_json::from_slice(&reply).ok()
+}
+
 #[path = "federated_routers.rs"]
 mod routers_view;
 #[path = "federated_support.rs"]
@@ -387,6 +397,8 @@ enum Read {
     HostedUse,
     /// REQ: CLD-929 (T36.7, ADR-1183) — the certificates of the home as the peer knows them.
     OwnCertificates,
+    /// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch as the peer has it; the primary's counts.
+    CtWatch,
     /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot read
     /// from the designated node.
     InventoryAlerts {
@@ -640,6 +652,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
         Read::HostedUse => serde_json::to_vec(&b.hosted_use()),
         Read::OwnCertificates => serde_json::to_vec(&b.own_certificates()),
+        Read::CtWatch => serde_json::to_vec(&b.ct_watch()),
         // REQ: DSC-919 (T46.1, ADR-1131 point 11) - this node's privacy-filtered inventory alerts.
         Read::InventoryAlerts { min_level, now } => {
             serde_json::to_vec(&b.inventory_alerts_at(min_level, now))
@@ -4044,6 +4057,24 @@ impl Backend for Federated {
         self.record_missing(missing);
         let own = self.with_me().then(|| self.local.hosted_use());
         crate::cloud::hosted_use::merge(own.into_iter().chain(told.into_iter().map(|(_, u)| u)))
+    }
+    // REQ: CLD-929 (T36.7, ADR-1183) — each node has its copy of the watch, and the primary alone takes
+    // an acknowledgement; every member's block ends with its next copy.
+    fn ct_watch(&self) -> wrendns_api::cloud_api::CloudCtWatch {
+        self.local.ct_watch()
+    }
+    fn ct_watch_ack(
+        &self,
+        w: wrendns_api::cloud_api::CtWatchAck,
+    ) -> BoxFuture<Result<wrendns_api::cloud_api::CloudCtWatch, Problem>> {
+        if self.cluster.is_primary() {
+            return self.local.ct_watch_ack(w);
+        }
+        Box::pin(crate::forward::ct_watch_ack(
+            Arc::clone(&self.cluster),
+            self.cluster.reachable_primary(),
+            w,
+        ))
     }
     // REQ: CLD-929 (T36.7, ADR-1183) — every member keeps the others' records too; they are asked again
     // here for the keys of the last minutes. A member with an older build is named as missing.
