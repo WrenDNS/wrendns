@@ -11,7 +11,7 @@
 
 use std::convert::Infallible;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -25,12 +25,12 @@ use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::handler::{ClientId, QueryHandler, RequestMeta, Response, Transport};
-use crate::tls::CertStore;
+use crate::tls::{CertStore, HostedCert};
 
 pub(crate) const DNS_MESSAGE: &str = "application/dns-message";
 /// Largest DNS message.
@@ -121,6 +121,29 @@ const SLOT_COUNT: u64 = DEADLINE_TICKS + 2;
 #[allow(clippy::cast_possible_truncation)] // a few dozen
 const SLOTS: usize = SLOT_COUNT as usize;
 
+/// REQ: CLD-931 (ADR-1185 points 5 and 6) — the web UI behind a DoH listener, for the names of its hosted
+/// certificate. The listener reads the server name before the handshake, so a connection is the UI's or
+/// DoH's from its first byte and never changes sides.
+pub trait UiBehind: std::fmt::Debug + Send + Sync + 'static {
+    /// Whether a client at `peer` may reach the web UI here: only one in the home's own networks.
+    fn admits(&self, peer: IpAddr) -> bool;
+    /// The TLS settings for the UI's names; `None`: the UI is not up.
+    fn tls(&self) -> Option<Arc<rustls::ServerConfig>>;
+    /// Serves one connection that asked for `name`, until it ends or `stop` turns true.
+    fn serve(
+        &self,
+        tls: tokio_rustls::server::TlsStream<TcpStream>,
+        name: String,
+        peer: SocketAddr,
+        stop: watch::Receiver<bool>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+}
+
+/// Connections to the web UI that one listener holds at once, and of them from one address. They are
+/// beside the listener's own limits, so a browser never takes a place from DNS.
+pub const UI_MAX_CONNECTIONS: usize = 64;
+pub const UI_MAX_PER_ADDRESS: usize = 24;
+
 /// DoH listener settings.
 #[derive(Clone, Debug)]
 pub struct DohConfig {
@@ -141,6 +164,11 @@ pub struct DohConfig {
     pub alt_svc: Option<String>,
     /// REQ: DNS-901 (T36.2) — every request needs a known client ID (the listener is public).
     pub require_client_id: bool,
+    /// REQ: CLD-931 — the certificate of the web UI's hosted names. A request on a DoH connection whose
+    /// `Host` is one of them gets 421.
+    pub ui_names: Option<Arc<HostedCert>>,
+    /// REQ: CLD-931 — where a connection for one of those names goes; `None`: it is a DoH connection.
+    pub ui: Option<Arc<dyn UiBehind>>,
 }
 
 impl DohConfig {
@@ -155,6 +183,8 @@ impl DohConfig {
             max_connections_per_address: crate::peer_limit::DEFAULT_PER_ADDRESS,
             alt_svc: None,
             require_client_id: false,
+            ui_names: None,
+            ui: None,
         }
     }
 }
@@ -184,6 +214,10 @@ pub struct DohStats {
     /// REQ: DNS-004 (ADR-1144) — HTTP/3 only: connections from an unvalidated address answered
     /// with a QUIC Retry while at least half of the pending places were in use.
     pub retries: AtomicU64,
+    /// REQ: CLD-931 — connections passed to the web UI, and those for its names that were closed after
+    /// the `ClientHello`: from outside the home, over the UI's own limits, or while it is not up.
+    pub ui_connections: AtomicU64,
+    pub ui_refused: AtomicU64,
 }
 
 /// A running DoH listener.
@@ -244,6 +278,10 @@ async fn accept_loop<H: QueryHandler>(
 ) {
     let slots = Arc::new(Semaphore::new(cfg.max_connections));
     let per_address = crate::peer_limit::PeerLimit::new(cfg.max_connections_per_address);
+    let ui_places = Arc::new(UiPlaces {
+        slots: Arc::new(Semaphore::new(UI_MAX_CONNECTIONS)),
+        per_address: crate::peer_limit::PeerLimit::new(UI_MAX_PER_ADDRESS),
+    });
     let mut conns = tokio::task::JoinSet::new();
     loop {
         let accepted = tokio::select! {
@@ -267,23 +305,25 @@ async fn accept_loop<H: QueryHandler>(
             stop.clone(),
             Arc::clone(&stats),
         );
-        let per_address = Arc::clone(&per_address);
-        conns.spawn(async move {
-            serve_conn(
-                stream,
-                peer,
-                acceptor,
-                cfg,
-                handler,
-                (stop, stats),
-                &per_address,
-            )
-            .await;
-            drop(permit);
-        });
+        let (per_address, ui_places) = (Arc::clone(&per_address), Arc::clone(&ui_places));
+        conns.spawn(serve_conn(
+            stream,
+            peer,
+            acceptor,
+            cfg,
+            handler,
+            (stop, stats),
+            (permit, per_address, ui_places),
+        ));
         while conns.try_join_next().is_some() {}
     }
     while conns.join_next().await.is_some() {}
+}
+
+/// The places for connections to the web UI.
+struct UiPlaces {
+    slots: Arc<Semaphore>,
+    per_address: Arc<crate::peer_limit::PeerLimit>,
 }
 
 async fn serve_conn<H: QueryHandler>(
@@ -293,7 +333,11 @@ async fn serve_conn<H: QueryHandler>(
     cfg: Arc<DohConfig>,
     handler: Arc<H>,
     (stop, stats): (watch::Receiver<bool>, Arc<DohStats>),
-    per_address: &Arc<crate::peer_limit::PeerLimit>,
+    (permit, per_address, ui_places): (
+        OwnedSemaphorePermit,
+        Arc<crate::peer_limit::PeerLimit>,
+        Arc<UiPlaces>,
+    ),
 ) {
     if cfg.proxy_protocol {
         match timeout(
@@ -312,15 +356,89 @@ async fn serve_conn<H: QueryHandler>(
     }
     // REQ: DNS-003 (review 01 q2) — one client address can't hold every slot; the address is
     // the client's, after the PROXY header.
-    let Some(_place) = per_address.acquire(peer.ip()) else {
+    let Some(place) = per_address.acquire(peer.ip()) else {
         stats.rejected_per_address.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    let Ok(Ok(tls)) = timeout(cfg.handshake_timeout, acceptor.accept(stream)).await else {
+    let handshake = async {
+        let Some(ui) = &cfg.ui else {
+            return acceptor.accept(stream).await.map(Ok);
+        };
+        // REQ: CLD-931 — the server name first, before a certificate and a protocol are chosen.
+        let hello =
+            tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream);
+        let start = hello.await?;
+        let name = start.client_hello().server_name().map(str::to_owned);
+        let for_ui = name.filter(|n| cfg.ui_names.as_ref().is_some_and(|c| c.is_for(n)));
+        match for_ui {
+            Some(name) => Ok(Err((start, name, Arc::clone(ui)))),
+            None => start
+                .into_stream(Arc::clone(acceptor.config()))
+                .await
+                .map(Ok),
+        }
+    };
+    let Ok(Ok(first)) = timeout(cfg.handshake_timeout, handshake).await else {
         stats.tls_failed.fetch_add(1, Ordering::Relaxed);
         return;
     };
+    let tls = match first {
+        Ok(tls) => tls,
+        Err((start, name, ui)) => {
+            // It is no DNS connection: DNS gets its places back.
+            drop((permit, place));
+            let served = serve_ui(start, name, peer, ui, &cfg, stop, &stats, &ui_places);
+            if !served.await {
+                stats.ui_refused.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
+    };
     serve_tls(tls, peer, false, cfg, handler, (stop, stats)).await;
+}
+
+/// REQ: CLD-931 (ADR-1185 point 6) — a connection for one of the web UI's names. `false`: it was closed with
+/// no certificate sent.
+#[allow(clippy::too_many_arguments)] // what the connection has, once
+async fn serve_ui(
+    start: tokio_rustls::StartHandshake<TcpStream>,
+    name: String,
+    peer: SocketAddr,
+    ui: Arc<dyn UiBehind>,
+    cfg: &DohConfig,
+    mut stop: watch::Receiver<bool>,
+    stats: &DohStats,
+    places: &UiPlaces,
+) -> bool {
+    if !ui.admits(peer.ip().to_canonical()) {
+        return false;
+    }
+    let (Some(tls), Ok(_slot), Some(_place)) = (
+        ui.tls(),
+        places.slots.try_acquire(),
+        places.per_address.acquire(peer.ip()),
+    ) else {
+        return false;
+    };
+    let Ok(Ok(tls)) = timeout(cfg.handshake_timeout, start.into_stream(tls)).await else {
+        stats.tls_failed.fetch_add(1, Ordering::Relaxed);
+        return true;
+    };
+    stats.ui_connections.fetch_add(1, Ordering::Relaxed);
+    let serving = ui.serve(tls, name, peer, stop.clone());
+    tokio::pin!(serving);
+    // Not in the `select`: what it gives is not `Send`.
+    let stopped = async {
+        let _ = stop.wait_for(|s| *s).await;
+    };
+    tokio::select! {
+        () = serving.as_mut() => {}
+        // The listener closes: an open page must not hold it up.
+        () = stopped => {
+            let _ = timeout(LIMITS.grace, serving.as_mut()).await;
+        }
+    }
+    true
 }
 
 /// Serves the HTTP exchanges of one completed TLS session, over any byte stream (a socket, or a
@@ -351,6 +469,7 @@ pub(crate) async fn serve_tls<S, H>(
         relayed,
         sni_id,
         unnoted: AtomicBool::new(hosted),
+        ui_names: cfg.ui_names.as_ref().map_or_else(Vec::new, |c| c.names()),
         stats,
         watch: Arc::new(Watch::default()),
     });
@@ -426,6 +545,8 @@ struct Ctx<H> {
     /// REQ: CLD-903 — a connection under a hosted name whose device is not noted yet: the first
     /// request that is let in names it, for its key is in the path.
     unnoted: AtomicBool,
+    /// REQ: CLD-931 — the web UI's hosted names, as they were when the connection began.
+    ui_names: Vec<String>,
     stats: Arc<DohStats>,
     /// REQ: DNS-003 (ADR-1144) — the connection's requests, as its watch sees them.
     watch: Arc<Watch>,
@@ -441,7 +562,32 @@ fn status(code: StatusCode) -> Reply {
     r
 }
 
+/// The hosts that a request names: its `Host` headers and the authority of its URL (`:authority`).
+fn asked_hosts<B>(req: &Request<B>) -> impl Iterator<Item = &str> {
+    let headers = req.headers().get_all(hyper::header::HOST).iter();
+    let headers = headers.filter_map(|h| h.to_str().ok());
+    headers.chain(
+        req.uri()
+            .authority()
+            .map(hyper::http::uri::Authority::as_str),
+    )
+}
+
+/// `authority` without its port and a final dot.
+pub fn host_of(authority: &str) -> &str {
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    host.strip_suffix('.').unwrap_or(host)
+}
+
 impl<H: QueryHandler> Ctx<H> {
+    fn is_ui_name(&self, authority: &str) -> bool {
+        let host = host_of(authority);
+        self.ui_names.iter().any(|n| n.eq_ignore_ascii_case(host))
+    }
+
     async fn answer(&self, req: Request<Incoming>) -> HttpResponse {
         // REQ: DNS-003 (ADR-1144) — the request is open until hyper has taken all of its answer.
         let open = self.watch.open();
@@ -457,6 +603,10 @@ impl<H: QueryHandler> Ctx<H> {
     }
 
     async fn answer_inner(&self, req: Request<Incoming>) -> Reply {
+        // REQ: CLD-931 (ADR-1185 point 6) — a UI name never reaches DoH, whatever the TLS name was.
+        if !self.ui_names.is_empty() && asked_hosts(&req).any(|h| self.is_ui_name(h)) {
+            return status(StatusCode::MISDIRECTED_REQUEST);
+        }
         let path_id = match route(&self.cfg.path, req.uri().path()) {
             Ok(id) => id,
             Err(code) => return status(code),

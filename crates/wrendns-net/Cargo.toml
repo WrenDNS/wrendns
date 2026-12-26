@@ -51,6 +51,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "aws-lc-rs"] }
 
 [dev-dependencies]
+rcgen = "0.14.10"
 hyper = { version = "1.11.1", default-features = false, features = ["client", "http1", "http2"] }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros"] }

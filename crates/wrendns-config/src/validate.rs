@@ -2303,6 +2303,9 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
                 "only valid for dot, doh, doh3, and doq listeners (a plain udp or tcp query carries no client ID)",
             );
         }
+        if l.ui {
+            listener_ui(cfg, l, host, &p, r);
+        }
         // REQ: DNS-901 (T36.2, ADR-1090 points 1 and 2, spec/08 §6) — the startup check: see
         // `gate::listener_warnings` (the node runs the same function on the effective settings).
         for w in crate::gate::listener_warnings(cfg, l, host, &p) {
@@ -2326,6 +2329,40 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
             r.err(format!("{p}.max_connections"), "must be at least 1");
         }
     }
+}
+
+/// REQ: CLD-931 (ADR-1185 point 5) — `ui` only where the client's address is its own, the listener does not
+/// face the internet, and the admin has the web UI on the network already.
+fn listener_ui(
+    cfg: &Config,
+    l: &crate::Listener,
+    host: crate::gate::HostFacts,
+    p: &str,
+    r: &mut Report<'_>,
+) {
+    let why = if l.proto != crate::ListenProto::Doh {
+        "only valid for doh listeners"
+    } else if l.proxy_protocol {
+        "not valid with proxy_protocol: the address would be what a proxy says, and the web UI at home goes by it"
+    } else if l.require_client_id == Some(true)
+        || (l.require_client_id.is_none() && crate::is_public_address(l.addr.ip()))
+    {
+        "not valid on a listener that answers only a known device key (require_client_id): it faces the internet"
+    } else if !cfg.api.enabled || cfg.api.listen.ip().to_canonical().is_loopback() {
+        "needs the web UI on the network: [api] listen is a loopback address, or the API is off"
+    } else if cfg.api.tls.is_none() {
+        "needs HTTPS on the web UI's own listener ([api] tls)"
+    } else {
+        // What a wildcard faces can change with the host's addresses, and must not stop a start.
+        if l.gated(host) {
+            r.warn(format!(
+                "{p}.ui has no effect: the listener answers only a known device key ({})",
+                l.default_gate(host).describe()
+            ));
+        }
+        return;
+    };
+    r.err(format!("{p}.ui"), why);
 }
 
 /// REQ: DNS-902, DNS-015 — a recursive upstream talks to authoritative servers, which never get
