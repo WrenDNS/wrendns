@@ -595,3 +595,71 @@ fn dsc_922_the_primary_cleans_a_forwarded_report_itself() {
     let e = serde_json::from_value::<LinkWrite>(w).unwrap_err();
     assert!(!e.to_string().contains("PLANTED"), "{e}");
 }
+
+/// A write on links and a row, as a 1.1.0 node knows them: without what this version added.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum OpOf110 {
+    Report { token: TokenOf },
+}
+
+#[derive(Debug, Deserialize)]
+struct WriteOf110 {
+    op: OpOf110,
+    caller: Caller,
+}
+
+// REQ: DSC-922, CLU-010 (ADR-1226 point 12) - beside 1.1.0 members, which know no report: a primary of that version
+// reads the write that a newer member passes on (and refuses it, so the computer keeps its report), and a
+// write that it passes on without a report is not taken here.
+#[test]
+fn dsc_922_a_1_1_0_member_reads_the_write_and_sends_no_report() {
+    let new = put("a", Some(INSTALL), report(MAC, "SN-12345"));
+    let sent = serde_json::to_vec(&new).unwrap();
+    let old: WriteOf110 = serde_json::from_slice(&sent).unwrap();
+    let OpOf110::Report { token } = &old.op;
+    assert_eq!((&*token.device, &*token.link), ("dev_1", "a"));
+    assert_eq!(old.caller, new.caller);
+    let back = serde_json::to_value(&old.op).unwrap();
+    assert!(serde_json::from_value::<LinkOp>(back).is_err());
+}
+
+// REQ: DSC-922, CLU-010 (ADR-1226 point 12) - a 1.1.0 member that becomes the primary writes the rows without the
+// reports. No link is touched by that: the last report is only no longer shown, and the next one is taken at
+// once, compared again, and told again.
+#[test]
+fn dsc_922_a_1_1_0_primary_drops_only_the_report() {
+    let state = State::in_memory().unwrap();
+    let theirs = [(MAC.to_owned(), "dev_9".to_owned())];
+    let mut r = rows();
+    let rep = report(MAC, "SN-12345");
+    assert_eq!(send(&mut r, "a", rep.clone(), &theirs, T0).len(), 1);
+    keep(&state, "a", &rep, T0, 600).unwrap();
+
+    let mut doc = serde_json::to_value(&r).unwrap();
+    let gone = doc["links"]["a"].as_object_mut().unwrap().remove("report");
+    assert!(gone.is_some());
+    let mut after: Rows = serde_json::from_value(doc).unwrap();
+    let mut same = r.clone();
+    same.links.get_mut("a").unwrap().report = None;
+    assert_eq!(after, same);
+    assert_eq!(
+        after.lost_to(&r),
+        vec![],
+        "nothing for an administrator to settle"
+    );
+    assert!(
+        last(&state, &after, "dev_1", "a", T0, 600)
+            .unwrap()
+            .is_none()
+    );
+
+    let told = send(&mut after, "a", rep.clone(), &theirs, T0 + 1);
+    assert_eq!(told.len(), 1);
+    keep(&state, "a", &rep, T0 + 1, 600).unwrap();
+    assert!(
+        last(&state, &after, "dev_1", "a", T0 + 1, 600)
+            .unwrap()
+            .is_some()
+    );
+}
