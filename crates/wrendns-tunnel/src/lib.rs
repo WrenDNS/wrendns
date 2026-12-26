@@ -77,6 +77,9 @@ pub mod tls;
 
 #[cfg(any(test, feature = "fake-broker"))]
 pub mod fake_broker;
+#[cfg(any(test, feature = "fake-broker"))]
+#[allow(clippy::expect_used)] // for tests only
+pub mod view_policy;
 
 #[cfg(test)]
 mod rollover_vectors;

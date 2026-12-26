@@ -1189,6 +1189,33 @@ impl Ctl {
                         }
                         sh.emit_identity(IdentityEvent::ClusterKeyResult(r));
                     }
+                    // REQ: CLD-922 (§6.4) — the cloud sends a view's status unasked too, so there is
+                    // nothing to match: its owner knows the views by their hash.
+                    proto::Body::CloudViewStatus(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        sh.emit_identity(IdentityEvent::CloudViewStatus(r));
+                    }
+                    proto::Body::CloudSyncOffResult(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::CloudSyncOffResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
                     // REQ: CLD-923 (§6.6) — the answer to a set of device keys or to a revocation.
                     proto::Body::DeviceKeyResult(r)
                         if sh
@@ -1323,6 +1350,8 @@ impl Ctl {
         sh.status.set_renew_only(false);
         sh.status.clear_all();
         sh.status.set_error("");
+        // Before the state: whoever sees it up sees its number.
+        Metrics::bump(&sh.status.metrics.tunnels);
         sh.status.set_state(State::Up);
         sh.status
             .set_broker(h.features.clone(), h.served_view_revision());

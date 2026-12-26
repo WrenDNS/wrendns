@@ -1446,6 +1446,21 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. What WrenDNS Cloud is told about the filtering policy: whether the policy sync is on, which of the policy's lists go to the cloud and which stay home, and what is left out, counted by kind and code with the groups it touches. Also where the newest copy is (state, reason, limit, the members it waits for) and which copy the cloud serves. Never returns a device's name, an address, a key or a list's text. Turning the sync on or off, ticking a list, sending a copy again, starting again and the full preview have no MCP tool and are refused for agents. Needs cloud:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "cloud_sync_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. Lists the built-in RBAC presets (viewer, operator, admin), every custom role stored on this node (with its permissions and assignee counts), and the catalog of object kinds and verbs. Pass `name` to read one role in detail. Creating, updating, and deleting custom roles are admin-only and have no MCP tool. Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,

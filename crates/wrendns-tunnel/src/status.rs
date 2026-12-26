@@ -60,6 +60,8 @@ pub enum State {
 pub struct Metrics {
     pub up: AtomicBool,
     pub reconnects: AtomicU64,
+    /// How many tunnels came up: the number of the one that is up.
+    pub tunnels: AtomicU64,
     pub streams_dns: AtomicU64,
     pub streams_ui: AtomicU64,
     pub streams_blob: AtomicU64,
@@ -154,6 +156,9 @@ pub struct Snapshot {
     pub reasons: Vec<&'static str>,
     pub attempts: u32,
     pub reconnects: u64,
+    /// REQ: CLD-901 — the number of the tunnel that is up, or was last: what was said on another one has to
+    /// be said again. `reconnects` does not tell them apart: it leaves out the first loss.
+    pub tunnel: u64,
     pub streams_dns: u64,
     pub streams_ui: u64,
     pub streams_blob: u64,
@@ -396,6 +401,7 @@ impl Status {
             reasons,
             attempts,
             reconnects: Metrics::get(&m.reconnects),
+            tunnel: Metrics::get(&m.tunnels),
             streams_dns: Metrics::get(&m.streams_dns),
             streams_ui: Metrics::get(&m.streams_ui),
             streams_blob: Metrics::get(&m.streams_blob),

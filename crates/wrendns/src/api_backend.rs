@@ -3972,6 +3972,10 @@ impl Backend for ApiBackend {
                 .platform
                 .health_reasons(self.src.cloud.is_linked(), self.src.cloud.now_unix()),
         ));
+        // REQ: CLD-922 (`spec/14` §6.4) — the cloud cannot take this cluster's policy as it is.
+        reasons.extend(crate::health::platform_reasons(
+            crate::cloud::sync_ops::health_reasons(&self.src),
+        ));
         // REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1051 point 6) — unacknowledged CT alert raises
         // severe health and blocks relayed sign-in until acknowledged on the LAN (DNS unaffected).
         if let Some(auth) = self.src.auth.get()
@@ -7698,6 +7702,41 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
     {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::cloud::api::update_settings(src, caller, req).await })
+    }
+
+    fn cloud_sync_status(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::status(src).await })
+    }
+
+    fn cloud_sync_preview(
+        &self,
+        req: wrendns_api::cloud_sync_api::CloudSyncPreviewRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncPreview, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::preview(src, req).await })
+    }
+
+    fn cloud_sync_update(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_sync_api::CloudSyncRequest,
+        recent: bool,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::update(src, caller, req, recent).await })
+    }
+
+    fn cloud_sync_send(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_sync_api::CloudSyncSendRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::send(src, caller, req).await })
     }
 }
 

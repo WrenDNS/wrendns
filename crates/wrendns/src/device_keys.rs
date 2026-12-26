@@ -404,8 +404,9 @@ pub(crate) fn keys_of_entries(entries: &[crate::node_managed::Entry]) -> Vec<Dev
         .collect()
 }
 
-/// REQ: CLD-923 (spec/14 §6.6) - what the broker is told while sync is off, each in the order of the
-/// key IDs: the labels in force of configured devices, and the revoked keys that were labels.
+/// REQ: CLD-923 (spec/14 §6.6) - what the broker is told, each in the order of the key IDs: the labels in
+/// force of configured devices, and the revoked keys that were labels. While the policy sync is on, also
+/// the IDs of the DoH keys, with an empty label, so that a revocation reaches the cloud at once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Told {
     pub(crate) labels: Vec<([u8; 16], String)>,
@@ -415,15 +416,20 @@ pub(crate) struct Told {
 /// [`Told`] of `state` at `now`, for the devices of `cfg`.
 pub(crate) fn told(state: &State, cfg: &Config, now: u64) -> Result<Told, String> {
     let ids = registry(cfg);
+    let doh = cfg.cloud.sync.enabled;
     let mut out = Told::default();
     for (key_id, r) in rows(state).map_err(|e| format!("{e:?}"))? {
-        let Some(id) = unhex::<16>(&key_id).filter(|_| r.transport == Transport::Dot) else {
+        let Some(id) = unhex::<16>(&key_id).filter(|_| doh || r.transport == Transport::Dot) else {
             continue;
         };
         if r.revoked != 0 {
             out.revoked.push(id);
-        } else if r.live(now) && is_key(&r.value) && ids.contains(r.device.as_str()) {
-            out.labels.push((id, r.value));
+        } else if r.live(now) && ids.contains(r.device.as_str()) {
+            match r.transport {
+                Transport::Dot if is_key(&r.value) => out.labels.push((id, r.value)),
+                Transport::Doh => out.labels.push((id, String::new())),
+                Transport::Dot => {}
+            }
         }
     }
     out.labels.sort_unstable();
