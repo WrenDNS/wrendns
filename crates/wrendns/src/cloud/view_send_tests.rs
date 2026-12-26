@@ -483,7 +483,9 @@ async fn cld_922_a_refused_view_is_shown_with_its_reason_and_goes_again_when_ask
     assert_eq!(h.view(&mut conn, &mut ctrl).await.sha, g.sha);
     // Refused once more, and asked again in the same second: an admin does not wait for the pause.
     say(&mut ctrl, &g, view_sync::REFUSED, "view_limit").await;
-    h.until("refused").await;
+    // The word was the same before: only the node's turn shows that it read the answer.
+    assert!(quiet(&h, &mut ctrl).await);
+    assert_eq!(h.word(), "refused");
     send_again(&h, false, None).await.unwrap();
     assert_eq!(h.view(&mut conn, &mut ctrl).await.sha, g.sha);
     h.end();

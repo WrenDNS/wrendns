@@ -604,3 +604,48 @@ async fn cld_921_after_not_primary_the_key_is_sent_again_sooner() {
     stop.send(true).ok();
     p.stop.send(true).ok();
 }
+
+// REQ: CLD-902 — while a node replaces its cloud key, nothing starts the tunnel with the old one: the
+// background pass can have looked just before. A start that is under way ends before the rotation begins.
+#[tokio::test]
+async fn cld_902_no_tunnel_starts_while_the_cloud_key_is_replaced() {
+    let (p, _) = start_primary("pi-a").await;
+    let clock = ManualClock::new(crate::pipeline::unix_now());
+    let (broker, _stop) = tunnel_of(&p, &clock).await;
+    let (_again, rx) = watch::channel(false);
+    let start = || {
+        let opts = RuntimeOptions {
+            connect_override: Some(broker.addr.to_string()),
+            table_override: Some(AddressTable::for_tests(vec![])),
+            timeouts: Some(fast_timeouts()),
+            ..RuntimeOptions::default()
+        };
+        let cfg = p.src.config.load_full();
+        p.src
+            .cloud
+            .start_with_options(&p.src, &cfg, opts, rx.clone())
+            .unwrap()
+    };
+    let rotation = p.src.cloud.begin_key_rotation();
+    p.src.cloud.stop().await;
+    assert!(!start(), "with the key that goes");
+    assert!(!p.src.cloud.is_linked());
+    drop(rotation);
+    assert!(start());
+    p.src.cloud.stop().await;
+
+    let under_way = p.src.cloud.starting.lock().unwrap();
+    let (tx, began) = std::sync::mpsc::channel();
+    let src = Arc::clone(&p.src);
+    let rotation = std::thread::spawn(move || {
+        drop(src.cloud.begin_key_rotation());
+        tx.send(()).unwrap();
+    });
+    assert!(
+        began.recv_timeout(Duration::from_millis(300)).is_err(),
+        "in the middle of a start"
+    );
+    drop(under_way);
+    rotation.join().unwrap();
+    p.stop.send(true).ok();
+}

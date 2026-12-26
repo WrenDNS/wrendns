@@ -362,6 +362,8 @@ pub(crate) struct CloudRuntime {
     member_retry: Mutex<CertRetryState>,
     needs_new_key_handled: Mutex<Option<(u64, u64)>>,
     rotating_key: Arc<AtomicBool>,
+    /// Held while a tunnel starts, so a key rotation begins before the start or after it, never in it.
+    pub(super) starting: Mutex<()>,
     shutdown: Mutex<Option<watch::Receiver<bool>>>,
     fallback_stop: OnceLock<watch::Sender<bool>>,
     #[cfg(test)]
@@ -497,8 +499,10 @@ impl CloudRuntime {
         true
     }
 
-    /// Marks this node as rotating its cloud key until the returned guard is dropped.
+    /// Marks this node as rotating its cloud key until the returned guard is dropped. A start that
+    /// is under way ends first, so the `stop` that follows finds its tunnel; none begins after it.
     pub(crate) fn begin_key_rotation(&self) -> KeyRotationGuard {
+        let _none_starts = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
         self.rotating_key.store(true, Ordering::Release);
         KeyRotationGuard(Arc::clone(&self.rotating_key))
     }
@@ -684,8 +688,13 @@ impl CloudRuntime {
         opts: RuntimeOptions,
         stop: watch::Receiver<bool>,
     ) -> Result<bool, String> {
+        // REQ: CLD-902 — one start at a time, and none with a key that is being replaced.
+        let _starting = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_linked() {
             return Ok(true);
+        }
+        if self.is_rotating_key() {
+            return Ok(false);
         }
         let kind = node_kind(sources, cfg);
         if kind.witness || kind.ephemeral {

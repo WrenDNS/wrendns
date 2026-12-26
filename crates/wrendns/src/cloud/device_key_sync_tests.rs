@@ -283,6 +283,8 @@ async fn cld_923_refused_device_keys_go_again_and_a_stale_set_does_not() {
     for wait in [60, 120] {
         answer(&mut ctrl, refuse(&b)).await;
         until_word(&p, "waiting").await;
+        // The word is the same after the second refusal: only its turn shows that the node read it.
+        assert!(quiet(&p, &mut ctrl, now, "ok", Look::Regular).await);
         clock.advance(wait - 1);
         assert!(
             quiet(&p, &mut ctrl, now, "ok", Look::Regular).await,
