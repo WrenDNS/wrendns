@@ -8516,6 +8516,21 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 
 **Consequences.** The view is one pure function of the configuration in force, so two members make the same bytes. Rejected: a list of forbidden fields, which a new field would pass unseen.
 
+## ADR-1192 — How a list's text goes to the cloud: only what the view names, checked before it goes (Proposed 2026-12-26; completes ADR-1174; CLD-924; T36.16c)
+
+**Context:** `spec/14` §6.5 says that the cloud asks for a list's text by the hash that the signed view names, and gives the bounds. It leaves a few cases to the builder.
+
+**Decision:**
+1. **The published snapshot names the text.** The view takes a list's hash and size from the filter snapshot in use, and from the store only when the snapshot has none. A text that was fetched since is not in the published version, so one version keeps one content (ADR-1191 point 12).
+2. **A text counts only for the source that it came from.** A private list that gets a public address still has its private text until the next download. The store and the snapshot remember where a text came from (the snapshot as a hash, because an address can hold a token). When the list comes from elsewhere now, the text is not named and does not go.
+3. **The file is read once before it is offered,** a block at a time: for its own hash, and to see that it is one frame of the text that the view names, within a window of 8 MiB. A file that was replaced meanwhile, or holds something else, is never offered under that hash.
+4. **A policy that moved on answers `list_changed`,** for every hash. The node can say what the newest view names only while it can make the same view again; when it cannot, the next version's view follows. While a canary bakes this can take as long as the bake. Roaming devices keep the policy before.
+5. **`list_limit` says when to ask again:** after 60 s while another text is on its way, otherwise when the bound of the text or of the day allows it. The bounds are kept in memory, so a restart begins them anew. The cloud has bounds of its own.
+6. **Whether a list has rules for a device's name** is found once, when the text is stored, and is in the snapshot too. A promoted member makes the same view without the text.
+7. **A text or a snapshot from an older build** has none of this. The text is read when it is needed. A promoted member whose snapshot is from an older build leaves the list out, as `list_unavailable`, until it has fetched it.
+
+**Consequences.** Nothing can be asked for by name, address or path. Reading a 64 MiB list twice, once to check it and once to send it, costs the node a few seconds of one core at most every ten minutes. Rejected: trusting the stored hash, which a crash between two writes, or another program, can make wrong.
+
 ## ADR-1210 — DHCP boot and vendor options are typed and matched by client, and DHCPv6 begins stateless (Accepted 2026-12-25, owner decision; OPS-906 to OPS-909, OPS-008, OPS-905, CLU-903, CLU-010; GitHub issue 316; M52, T52.1; implements ADR-1138 point 5; design `docs/design/dhcp-options-and-v6.md`)
 
 **Context.** ADR-1138 point 5 ended ADR-1132's deferral of PXE, vendor options and DHCPv6. A wrong DHCP answer can take a network down or make a device run foreign code, and existing DHCPv4 users must see no change until they set an option. ADR-1132 point 9 already asked for a typed, admin-only list.

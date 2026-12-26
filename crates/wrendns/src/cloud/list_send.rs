@@ -120,7 +120,7 @@ fn digest(c: Context) -> [u8; 32] {
 
 /// `file` when it is one frame of the text with this hash and size; `None` when it is another text.
 /// It holds a block and the frame's window, whatever the list's size.
-fn open_as(mut file: File, text: &[u8; 32], size: u64) -> io::Result<Option<Offer>> {
+pub(super) fn open_as(mut file: File, text: &[u8; 32], size: u64) -> io::Result<Option<Offer>> {
     let mut raw = Hashed(&mut file, Context::new(&SHA256), 0);
     let mut out = Context::new(&SHA256);
     let mut seen = 0u64;

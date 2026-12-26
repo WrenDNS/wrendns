@@ -8,13 +8,14 @@ use std::io::Read as _;
 use std::sync::Arc;
 
 use wrendns_config::Config;
+use wrendns_filter::compile::{CompileOptions, ListData, ListInput, compile};
 use wrendns_filter::fetch::{ListMeta, ListSpec, SourceInfo, Store, content_hash};
 use wrendns_tunnel::cloud::{LIST_KIND, ListBlobRequest, ListBlobResult};
 use wrendns_tunnel::fake_broker::server::{BrokerConn, Control};
 use wrendns_tunnel::proto::{BlobDone, BlobOffer, Body, frame};
 
 use super::cluster_ops_tests::{NodeHarness, recv_matching};
-use super::list_send::{DAY_BYTES, Limits, SAME_SECS};
+use super::list_send::{DAY_BYTES, Limits, SAME_SECS, open_as};
 use super::runtime::hex_bytes;
 use super::view_send_tests::{Got, Home, look, publish};
 use super::view_source::unhex;
@@ -209,4 +210,100 @@ fn cld_924_the_bounds_of_a_day_and_of_one_text() {
     assert_eq!(l.room(&[9; 32], part, NOW + 86_400), Ok(()));
     l.note([9; 32], 1, NOW + 9_999_999);
     assert_eq!(l.room(&[9; 32], 1, NOW + 86_400), Ok(()));
+}
+
+// AC 2 and 5: a promoted member that never fetched the list names it by the snapshot that it took over,
+// says that it has no text, and sends it once it has; and what arrives compiles to the same rules.
+#[tokio::test]
+async fn cld_924_a_promoted_member_names_the_text_and_sends_it_once_it_has_it() {
+    let mut h = Home::new().await;
+    set(&h.p, ON);
+    let text = b"||ads.example^\n@@||ok.ads.example^\n/^ad[0-9]+\\./\n".repeat(20);
+    // The primary before it: its store, and the snapshot that it published.
+    let other = tempfile::tempdir().unwrap();
+    let store = Store::open(other.path()).unwrap();
+    store.save_source("ads", &text).unwrap();
+    let meta = ListMeta {
+        source: ListSpec::from_config(&h.p.src.config.load())[0]
+            .source
+            .key(),
+        content_hash: Some(content_hash(&text)),
+        ..ListMeta::default()
+    };
+    store.save_meta("ads", &meta).unwrap();
+    let input = |data| {
+        vec![ListInput {
+            name: "ads".into(),
+            options: wrendns_filter::parse::ListOptions::default(),
+            data,
+            source_hash: content_hash(&text),
+            size: text.len() as u64,
+        }]
+    };
+    let snapshot = h.p.dir.path().join("snapshots/1");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    let opts = CompileOptions::default();
+    let before = compile(input(ListData::Stored(store)), &snapshot, &opts).unwrap();
+    let publisher = crate::lists::Publisher::new(Arc::clone(&h.p.src.pipeline));
+    publisher.publish(snapshot);
+    super::cluster_ops_tests::wait_until("the snapshot", std::time::Duration::from_secs(5), || {
+        !super::view_source::running(&h.p.src).is_empty()
+    })
+    .await;
+
+    publish(&h.p, 1);
+    let (mut conn, mut ctrl) = h.up().await;
+    look(&h.p);
+    let g = h.view(&mut conn, &mut ctrl).await;
+    let want = sha(&text);
+    assert_eq!(g.view.lists[0].source_sha256, want);
+    assert_eq!(
+        ask(&mut ctrl, &g, &want, h.now).await.result,
+        "list_unavailable"
+    );
+
+    fetched(&h.p, &text);
+    assert_eq!(
+        ask(&mut ctrl, &g, &want, h.now).await.result,
+        "list_offered"
+    );
+    let (_, bytes) = fetch(&mut conn, &mut ctrl, h.now).await;
+    let back = zstd::stream::decode_all(bytes.as_slice()).unwrap();
+    let after = compile(input(ListData::Bytes(back)), &other.path().join("2"), &opts).unwrap();
+    let rules = |r: &wrendns_filter::compile::CompileReport| -> Vec<_> {
+        let b = r.manifest.blobs.iter();
+        b.map(|b| (b.name.clone(), b.blake3.clone())).collect()
+    };
+    assert!(!rules(&before).is_empty());
+    assert_eq!(rules(&before), rules(&after));
+    h.end();
+}
+
+// AC 6: the largest list is read through in less than 1 MiB of this program's own, and in the window of
+// the stored frame, which is 2 MiB at most. What is sent waits in frames of 16 KiB.
+#[test]
+fn cld_924_the_largest_list_is_never_held_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut text = Vec::with_capacity(64 << 20);
+    let mut n = 0u64;
+    while text.len() < (64 << 20) - 64 {
+        n = n
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        text.extend_from_slice(format!("||{n:016x}.example^\n").as_bytes());
+    }
+    store.save_source("big", &text).unwrap();
+    let want = sha(&text);
+    let size = text.len() as u64;
+    drop(text);
+    let mut done = None;
+    let info = allocation_counter::measure(|| {
+        done = open_as(store.open_stored("big").unwrap(), &want, size).unwrap();
+    });
+    assert!(done.is_some_and(|o| o.size > 8 << 20));
+    assert!(info.bytes_max < 1 << 20, "{} bytes", info.bytes_max);
+    let mut frame = zstd::stream::read::Decoder::new(store.open_stored("big").unwrap()).unwrap();
+    frame.window_log_max(21).unwrap();
+    std::io::copy(&mut frame, &mut std::io::sink()).unwrap();
 }

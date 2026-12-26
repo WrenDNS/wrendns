@@ -437,3 +437,16 @@ async fn cld_924_an_open_file_is_sent_as_it_was_offered() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+// REQ: CLD-924 — a file that is shorter than it was offered as breaks off: it never looks whole.
+#[tokio::test]
+async fn cld_924_a_file_that_got_shorter_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    std::fs::write(&path, [7u8; 40]).unwrap();
+    let file = Arc::new(std::fs::File::open(&path).unwrap());
+    let body = crate::conn::OutBody::File(file, 50);
+    assert_eq!(body.read(0, 30).await.unwrap(), [7; 30]);
+    assert!(body.read(30, 30).await.is_err(), "ten bytes are missing");
+    assert!(body.read(50, 30).await.unwrap().is_empty(), "the end");
+}
