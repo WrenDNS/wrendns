@@ -329,17 +329,14 @@ Only the files you give are read. An `include:` of any other file, an unknown op
 - `prefetch` and `serve-expired` are off in Unbound unless you turn them on, and on in WrenDNS. The import says so when the file does not set them.
 - Listeners, `auth-zone`, `rpz`, `view`, `dnstap` and rate limits are not imported; the notes say where each one is set.
 
-**Names that never leave the network.** Unbound answers a list of special names itself (RFC 6761, RFC 6303). WrenDNS does the same for `localhost`, `invalid`, `resolver.arpa` and the reverse names of private, loopback, link-local and `100.64.0.0/10` addresses. These it does **not** answer itself today, so they go upstream unless you add a rule:
+**Names that never leave the network.** Unbound answers a list of special names itself (RFC 6761, RFC 6303). WrenDNS does the same for `localhost`, `invalid`, `onion`, `resolver.arpa`, and the reverse names of private, loopback, link-local, `100.64.0.0/10` and documentation addresses, `255.255.255.255` and `::` ([Special names](#special-names)). What you configure for one of them wins. These it does **not** answer itself, because networks use them, so they go upstream unless you add a rule:
 
 | Name | RFC |
 |---|---|
-| `onion` | RFC 7686 |
 | `test` | RFC 6761 |
 | `home.arpa`, when it is not your device domain or a zone | RFC 8375 |
-| the reverse names of `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` and `255.255.255.255` | RFC 6303 |
-| the reverse names of `::` and `2001:db8::/32` | RFC 6303 |
 
-To keep one at home, add a rule to a list, for example `||onion^$dnsrewrite=NXDOMAIN;;`.
+To keep one at home, add a rule to a list, for example `||test^$dnsrewrite=NXDOMAIN;;`.
 
 ## Moving from Technitium
 `wrendns import technitium http://192.168.1.2:5380 -o technitium.toml` reads a running Technitium DNS Server through its API and writes WrenDNS configuration. In Technitium, create an API token (Administration → Sessions → Create Token). Pass it in `TECHNITIUM_TOKEN`, or in a file with `--token-file`; it's never a command-line argument, so it doesn't show up in `ps`. The output is checked to load before it's written, and the token never appears in it.
@@ -2513,15 +2510,17 @@ $ dig +nsid example.com @10.50.5.112
 ## Special names
 In the UI, **Settings → Query handling → Special names** has a switch for each of the switches below, and the encrypted DNS name (DDR). A change applies to the next query on every node, with no restart; a field the config file sets shows "set by file" and can't be changed there. The DDR name is admin-only: an operator sees it read-only, and no agent can change it. Explain names the rule that answered a query (`special`), and links to its switch and to the query log filtered to `special`. API: `PUT`/`DELETE /api/v1/special-names/default` (operator; agents with `config:write:special`, never `ddr_name`). MCP: `plan_set_special_names`.
 
-Handled before anything else. Each can be turned off under `[special]`, except `*.invalid` and `resolver.arpa`, which are always answered here:
+Handled before anything else. Each can be turned off under `[special]`, except `*.invalid`, `onion` and `resolver.arpa`, which are always answered here:
 
 | Name | Answer | Why |
 |---|---|---|
 | `localhost`, `*.localhost` | 127.0.0.1 / ::1 | RFC 6761 |
 | `*.invalid` | NXDOMAIN | RFC 6761 |
+| `onion` and `*.onion` | NXDOMAIN | Tor names: no DNS server can answer them, and asking one shows it what you wanted to visit (RFC 7686). A local record, a zone, a rewrite, or a `[[route]]` with `onion` in its `match_suffix` still wins; a route for a whole group of devices doesn't take them along |
 | `use-application-dns.net` | NXDOMAIN | stops Firefox from silently switching to its own DoH (`block_firefox_canary`) |
 | CHAOS class (`version.bind`, …) | REFUSED | no fingerprinting (`refuse_chaos`) |
-| reverse lookups for private IPs | NXDOMAIN | never leaks your LAN layout to public resolvers, unless a local record or a `[[route]]` covers it (`private_ptr_nxdomain`) |
+| reverse lookups for private IPs | NXDOMAIN | never leaks your LAN layout to public resolvers, unless a local record, a zone, a rewrite or a `[[route]]` covers it (`private_ptr_nxdomain`) |
+| reverse lookups for addresses no device has: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `255.255.255.255`, `::`, `2001:db8::/32` | NXDOMAIN | the documentation networks and the like (RFC 6303); the same rule and the same switch as the private ones |
 | `mask.icloud.com`, `mask-h2.icloud.com` | NXDOMAIN | Apple devices then turn iCloud Private Relay off on this network, so their lookups keep coming here and are filtered (`block_icloud_private_relay`) |
 | `resolver.arpa` and its subdomains | no data, or the DDR records below | never forwarded (RFC 9462): an upstream's own DDR answer would point your devices past WrenDNS |
 | single-label names (`nas`, `printer`) asked for A, AAAA, or HTTPS | NXDOMAIN | **off by default** (`single_label_nxdomain = true`, Pi-hole's "never forward non-FQDN"): bare names never leave your network. Local records, zones, device names, and a `[[route]]` that matches the name still answer it |

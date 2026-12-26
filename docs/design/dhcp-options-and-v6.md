@@ -172,6 +172,8 @@ unchecked arithmetic, at most 1,500 bytes and 64 options, a cargo-fuzz target, a
 
 ### 5.2 Stateful, if the owner asks for it (OPS-909)
 
+Left out of M52 (owner decision 2026-12-25) and kept in GitHub issue 516.
+
 Two ways keep "no address is held by two clients":
 
 - **(a) The rules of M51 on IPv6 addresses.** No new argument. The lease row, the store, the

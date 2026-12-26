@@ -38,8 +38,8 @@ pub(crate) struct Explanation {
     pub(crate) outcome: Outcome,
     /// REQ: DNS-019 (T24.12, ADR-914) — for a `special` outcome, the name of the special-name
     /// rule that answered: `private_relay`, `single_label`, `resolver_arpa`, `ddr`,
-    /// `firefox_canary`, `private_ptr`, `chaos`, or `localhost`. It is a rule's name, not a field
-    /// of `[special]`: the UI maps it to the switch that controls it.
+    /// `firefox_canary`, `private_ptr`, `chaos`, `localhost`, or `onion` (REQ: DNS-910). It is a
+    /// rule's name, not a field of `[special]`: the UI maps it to the switch that controls it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) special: Option<&'static str>,
     /// One sentence for people.
@@ -422,13 +422,18 @@ pub(crate) fn explain(
     if special == Some(Special::PrivatePtr) && !selection.as_ref().is_some_and(|s| s.routed) {
         e.outcome = Outcome::Special;
         e.special = Some("private_ptr");
-        e.summary = "private reverse lookup with no [[route]] for it: NXDOMAIN without forwarding (RFC 6303)".into();
+        e.summary = "reverse lookup of a private or reserved address with no [[route]] for it: NXDOMAIN without forwarding (RFC 6303)".into();
     } else if special == Some(Special::SingleLabel) && !selection.as_ref().is_some_and(|s| s.routed)
     {
         // REQ: DNS-019 (ADR-904)
         e.outcome = Outcome::Special;
         e.special = Some("single_label");
         e.summary = "single-label name with no local answer and no [[route]] for it: NXDOMAIN without forwarding ([special] single_label_nxdomain)".into();
+    } else if special == Some(Special::Onion) && !selection.as_ref().is_some_and(|s| s.named) {
+        // REQ: DNS-910
+        e.outcome = Outcome::Special;
+        e.special = Some("onion");
+        e.summary = "a Tor name (onion) with no local answer and no [[route]] for it: NXDOMAIN without forwarding (RFC 7686)".into();
     } else if let Some(sel) = selection {
         e.route = Some(RouteInfo {
             group: sel.group.name.clone(),
@@ -675,6 +680,7 @@ fn special_key(q: &wrendns_proto::Query<'_>, s: Special, no_ddr: bool) -> Option
         Special::PrivateRelay => "private_relay",
         Special::SingleLabel => "single_label",
         Special::PrivatePtr => "private_ptr",
+        Special::Onion => "onion",
         Special::Nxdomain => {
             if q.qname
                 .display()

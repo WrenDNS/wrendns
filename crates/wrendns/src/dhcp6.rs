@@ -462,7 +462,12 @@ impl Runtime {
         };
         let spawned = std::thread::Builder::new()
             .name("wrendns-dhcp6".to_owned())
-            .spawn(move || worker.run(&flag));
+            .spawn(move || {
+                // REQ: CLU-004 - as the DHCPv4 thread: it runs only when a core is free, so a flood
+                // of messages never takes a DNS worker's turn.
+                wrendns_net::background_thread();
+                worker.run(&flag);
+            });
         match spawned {
             Ok(thread) => Some(Running { stop, thread }),
             Err(e) => {
