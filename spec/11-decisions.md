@@ -8950,6 +8950,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 9. **A `server` with another scheme** than `https`, `http`, `h3`, `tls` or `quic` is stored as null. A DNS stamp is one: its text holds the path and more.
 10. **The support package** holds no report at any level, which is more than the contract asks. **A backup holds it,** as it holds the links.
 11. **The address history** is that of the link: at most 128 addresses, each for 7 days after the last report that named it, the inventory's retention.
+12. **Beside a member of 1.1.0,** which has device links and no reports (added 2026-12-26, before the merge): its answer to `GET /api/v1/self` lists no `report`, so the app sends it none. If it is the primary it refuses a report that a newer member passes on with 503, and the app keeps the report. If it becomes the primary, the time and the conflicts of the last report are gone until the next one, and a conflict is audited once more. No link is touched, so no upgrade gate is needed.
 
 **Consequences.** A new route and the code `too_large`. A forwarded write keeps `Retry-After` now. No setting, and nothing on the DNS path. The report to the CMDB companion waits for its feed (T31.9).
 
