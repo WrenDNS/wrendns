@@ -126,6 +126,7 @@ fn dsc_922_claimed_values_are_cleaned() {
         assert_eq!(r["resolvers"][0]["adapter"], kept, "{sent} of {adapters}");
     }
     // Every member but `schema` may be absent.
+    assert_eq!(read(b"{\"schema\":1}").unwrap(), DeviceReport::default());
     let r = clean(&json!({ "schema": 1, "later": { "x": 1 } }));
     assert!(r.get("later").is_none(), "an unknown member is not kept");
     let known = r.as_object().unwrap().values().filter(|v| !v.is_null());

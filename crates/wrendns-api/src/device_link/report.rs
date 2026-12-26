@@ -149,7 +149,7 @@ pub struct ReportEncryptedDns {
 
 /// `PUT /api/v1/self/report`: what the app says of its computer's network side. Every member but `schema`
 /// may be absent or null, which means unknown. The node checks none of it.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceReport {
     /// `1`.
@@ -171,6 +171,24 @@ pub struct DeviceReport {
     /// At most 16.
     pub resolvers: Option<Vec<ReportResolver>>,
     pub encrypted_dns: Option<ReportEncryptedDns>,
+}
+
+/// A report that says nothing, as a computer may send it.
+impl Default for DeviceReport {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            reported_at: None,
+            truncated: None,
+            app_version: None,
+            os: None,
+            host_name: None,
+            serial: None,
+            adapters: None,
+            resolvers: None,
+            encrypted_dns: None,
+        }
+    }
 }
 
 // A claimed value is in no log line.
