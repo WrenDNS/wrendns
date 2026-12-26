@@ -52,7 +52,7 @@
       <tr><td><code>helm</code></td><td>The chart lints and installs on kind (amd64) and k3d (arm64), DNS works through a LoadBalancer with the client's address in the query log, and the alert rules fire on bad values and stay quiet on good ones.</td></tr>
       <tr><td><code>native</code></td><td>The Pi and Linux paths on a disposable runner (the Compose bundle, the installer and its systemd unit), and the end-to-end cluster scripts under <code>deploy/cluster/</code> on real processes. See <a href="dev-cluster.html">Extend the cluster protocol</a>.</td></tr>
       <tr><td><code>migration</code></td><td>The importers against the real Pi-hole and Technitium images, backup and restore across two nodes, agent tokens, and the MCP server end to end.</td></tr>
-      <tr><td><code>image</code> (own workflow)</td><td>Builds every platform, enforces the 25 MiB size limit, runs a smoke test of each image, then publishes <code>edge</code>.</td></tr>
+      <tr><td><code>image</code> (own workflow)</td><td>Builds every platform, enforces the 27 MiB size limit, runs a smoke test of each image, then publishes <code>edge</code>.</td></tr>
       <tr><td><code>codeql</code>, <code>fuzz</code>, <code>pages</code></td><td>Code scanning, the nightly fuzzers, and the publishing of this site.</td></tr>
     </tbody>
   </table></div>

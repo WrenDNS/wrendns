@@ -1948,6 +1948,8 @@ Why guarded at all: each is a setting that can lock every admin out (listeners, 
 - **Version gate (M3, CLU-010).** The settings kinds go only to a primary at 0.8.0 or later (`SETTINGS_KINDS_SINCE`). An older primary gets 409 `upgrade_required` from the replica before anything is forwarded, not an opaque failure.
 
 ## ADR-916 — The fork's image gate is 25 MiB compressed per architecture (Accepted 2026-11-16)
+*Amended 2026-12-26 by ADR-1233: the gate is 27 MiB.*
+
 **Context:** `00` §5 and OPS-001 cap the image at 15 MiB compressed per architecture, from upstream's footprint priority. On 2026-11-16 the fork's merged work (the Pi-hole parity work, the upstream sync and M23 wave 1, about 17,500 lines) took amd64 from 14.76 to 15.13 MiB. Three cuts that drop nothing brought it back under (ADR-915), but M25 (an SNMP codec, `aes`, an XML parser), M26 (the map UI) and M27 (UI for every setting) will add more. The owner runs Pi 4/5 and Linux hosts, where 25 MiB pulls in seconds. Memory (RSS) is the budget that limits small hosts, and it is unchanged (`00` §5: idle ≤ 20 MiB, ≤ 64 MiB loaded).
 **Decision:** the owner chose to raise the fork's gate to **25 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). Upstream's 15 MiB stays upstream's. Every task still reports its image delta (`deploy/image/size.py --oci`) in its Done note, so growth stays visible, and a milestone that adds more than 2 MiB says why. ADR-915's cuts are kept. The RSS budgets, the `FROM scratch` image, the static musl binary and the multi-arch matrix are unchanged.
 **Alternatives rejected:** keeping 15 MiB (constant trimming work for little gain on small hosts); 20 MiB (less room for M25–M27); no gate at all (growth goes unnoticed).
@@ -8633,13 +8635,21 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 11. **Removing an entry** stops the renewal. The stored pair stays until the certificate has ended, because a listener may serve it; then the issuer deletes it.
 12. **No build that runs tests can reach Let's Encrypt.** Test builds use an authority on the loopback address, and the browser tests' build has an address that nothing answers.
 
-**Open (owner).** The image. `instant-acme` was accepted on the condition that the image stays inside its gate (ADR-1085). `main` is at 24.92 of 25 MiB on amd64 and this change adds about 0.21 MiB. The choices are to raise the gate, to find the space elsewhere, or to hold the change back. The numbers are in `spec/10`, T36.10d.
+**The image.** `instant-acme` was accepted on the condition that the image stays inside its gate (ADR-1085). `main` was at 24.92 of 25 MiB on amd64 and this change adds about 0.21 MiB, so the owner raised the gate to 27 MiB (ADR-1233). The numbers are in `spec/10`, T36.10d.
 
 **Left out, each for a later task.** A name for each node (ADR-1082 point 4), use by the web page's own listener (`[api.tls]`; its pins are ADR-1224's), DNS-PERSIST-01 (ADR-1085 point 6; Let's Encrypt has it in staging only), and a download of the key (ADR-1097 point 1).
 
 **Consequences.** Every full member holds the wildcard key of every entry, as ADR-1082 point 3 says. A wildcard on a DNS listener makes the first label of a name a possible device key (DNS-901), as any wildcard certificate does. Rejected: ordering for each device (public logs), an ACME sidecar (ADR-1085), and counting only orders that succeeded (a zone that fails each time would use up the authority's limit).
 
 **Requirements:** CLD-903, CLD-920; CLD-919 for the proofs.
+
+## ADR-1233 — The image gate is 27 MiB compressed per architecture (Accepted 2026-12-26, owner decision; OPS-001, NFR-001; amends ADR-916 and ADR-1085 point 2; T36.10d)
+
+**Context.** ADR-916 set the gate at 25 MiB. The image of `main` at 43571bee measured 24.92 MiB on amd64, 24.33 MiB on arm/v7 and 23.61 MiB on arm64. T36.10d (ADR-1232) adds about 0.21 MiB to the compressed program, so amd64 would be over the gate. Building 39 more crates off the DNS path for size gave back 0.07 MiB.
+
+**Decision.** The gate is **27 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). It stays hard, and every task still reports its delta. The condition of ADR-1085 point 2 is read against this gate. The companion's 12 MiB and the memory gates of ADR-1031 do not change.
+
+**Consequences.** There are about 1.9 MiB of room on amd64 with T36.10d. The download is a little larger for a user only as features use the room. Rejected: holding the change back until the space is found, since `main` alone left 0.08 MiB and any feature would meet the gate next. On an upstream sync, keep `LIMIT` at 27 MiB.
 
 ## ADR-1181 — T31.14 CMDB definitive sources, precedence, silence, conflicts, and RBAC test seam (Proposed 2026-12-25; DSC-904; M31, T31.14; ADR-1004 §§5–6, ADR-1118)
 

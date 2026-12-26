@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""REQ: OPS-001 / T0.4 AC — compressed image size per platform must be ≤ 25 MiB in this fork (00 §5; ADR-916, was 15 MiB upstream).
+"""REQ: OPS-001 / T0.4 AC — compressed image size per platform must be ≤ 27 MiB in this fork (00 §5; ADR-1233, 25 MiB under ADR-916, was 15 MiB upstream).
 
-REQ: DSC-918 (T31.11c) — each image has its own gate: `--image node` (the default, 25 MiB) or
+REQ: DSC-918 (T31.11c) — each image has its own gate: `--image node` (the default, 27 MiB) or
 `--image companion` (the CMDB companion, 12 MiB). deploy/image/test_size.py tests the option.
 
 Reads an OCI layout tarball (`docker buildx build --output type=oci,dest=image.tar`) or a
@@ -15,9 +15,9 @@ import subprocess
 import sys
 import tarfile
 
-LIMIT = 25 * 1024 * 1024  # ADR-916: the fork raised upstream's 15 MiB
+LIMIT = 27 * 1024 * 1024  # ADR-1233: raised from ADR-916's 25 MiB (upstream: 15 MiB)
 # REQ: DSC-918 (T31.11c) - each image has its own gate, MiB compressed per architecture. The node
-# keeps ADR-916's 25 MiB; the CMDB companion (its own image, its own binary) has 12 MiB.
+# has ADR-1233's 27 MiB; the CMDB companion (its own image, its own binary) has 12 MiB.
 IMAGE_LIMITS_MIB = {"node": LIMIT // (1024 * 1024), "companion": 12}
 ATTESTATION = "unknown/unknown"
 
