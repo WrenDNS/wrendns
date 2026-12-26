@@ -701,6 +701,19 @@ async fn cld_901_swappable_address_table_and_own_name_live() {
         Some(Refusal::UnknownName.as_str())
     );
 
+    // REQ: CLD-930 (§4.8 "Routing") — the neutral label is served beside the name, and another node's is not.
+    let label = |node: [u8; 8]| {
+        let l = crate::hosted::node_label(&ids().cluster_id, &node);
+        format!("{l}.example.wrendns.net")
+    };
+    let (mine, other) = (label(ids().node_id), label([9; 8]));
+    let by_label = proxy_hdr("203.0.113.7:50003", 443, &mine);
+    assert_eq!(conn.relay(by_label, &[]).await.status, 200);
+    let s = f.streams.recv().await.expect("own label stream");
+    assert_eq!(s.class.budget, Budget::Ui);
+    let by_other = proxy_hdr("203.0.113.7:50004", 443, &other);
+    assert_eq!(conn.relay(by_other, &[]).await.status, 400);
+
     // Now swap AddressTable to reject 203.0.113.0/24 as a LAN network -> refused live without reconnect.
     let lan = Net::parse("203.0.113.0/24").expect("parse cidr");
     f.tunnel
@@ -827,6 +840,23 @@ fn cld_926_a_queued_certificate_request_waits_for_a_broker_that_knows_it() {
     assert_eq!(q.len(), 0);
     let empty = frame(Body::CertRequest(crate::hosted::CertRequest::default()));
     assert!(q.push(empty).is_err());
+
+    // REQ: CLD-930 (§4.8) — the request for the UI's names stands beside the other, each goes only to a
+    // broker that lists its group, and a newer one replaces its own kind.
+    let both = [
+        "hosted-certs-v1".to_owned(),
+        "hosted-ui-certs-v1".to_owned(),
+    ];
+    q.push(ask(3)).unwrap();
+    q.push_hosted_ui(ask(4)).unwrap();
+    q.push_hosted_ui(ask(5)).unwrap();
+    assert_eq!(q.take_due(now, resend), [ask(3), ask(5)]);
+    q.on_new_full_tunnel(&both);
+    assert_eq!(q.take_due(now, resend), [ask(3), ask(5)]);
+    q.on_new_full_tunnel(&both[..1]);
+    assert_eq!(q.take_due(now, resend), [ask(3)]);
+    let other = frame(Body::Disconnect(crate::proto::Disconnect::default()));
+    assert!(q.push_hosted_ui(other).is_err());
 }
 
 // REQ: CLD-926 (§4.7) — the answer to an outstanding request reaches the node once; a second one, and

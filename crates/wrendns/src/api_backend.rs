@@ -2006,7 +2006,7 @@ impl Backend for ApiBackend {
         limit: usize,
         group: &str,
     ) -> Result<Vec<TopItem>, Problem> {
-        let gi = self.group_index(group)?;
+        self.group_index(group)?; // a group that exists, or a 400
         let k = match kind {
             TopKind::Domains => wrendns_telemetry::agg::TopKind::Domains,
             TopKind::Blocked => wrendns_telemetry::agg::TopKind::Blocked,
@@ -2015,6 +2015,8 @@ impl Backend for ApiBackend {
             TopKind::Internal => wrendns_telemetry::agg::TopKind::Internal,
         };
         let agg = self.src.pipeline.telemetry.aggregates();
+        // REQ: OBS-004 (ADR-1206)
+        let gi = agg.groups().number(group).unwrap_or(u16::MAX);
         let tops = if kind == TopKind::Clients {
             agg.top_clients(hour(h), Some(gi), limit)
                 .into_iter()
@@ -2289,7 +2291,9 @@ impl Backend for ApiBackend {
                     ts_unix_micros: e.ts_us,
                     client: wrendns_telemetry::agg::client_text(e.client_ip),
                     client_name: device_name(&src, e.client_ip),
-                    group: groups.get(usize::from(e.group)).cloned(),
+                    // REQ: OBS-008 (ADR-1206) — named when the query was seen, so a stream that
+                    // outlives a reload names it right.
+                    group: t.group.as_deref().map(str::to_owned),
                     name: wrendns_telemetry::event::dotted(&t.name),
                     qtype: qtype_name(e.qtype),
                     status: e.status.label().to_owned(),
@@ -2791,32 +2795,14 @@ impl Backend for ApiBackend {
                 .into_iter()
                 .map(|i| (i.client.clone(), i))
                 .collect();
-        // Last 24 hours from the minute series, per group: (queries, blocked).
         let agg = self.src.pipeline.telemetry.aggregates();
-        let mut day = (Vec::<u64>::new(), Vec::<u64>::new());
-        for (_, c) in agg.series(
-            wrendns_telemetry::agg::Resolution::Minute,
-            now.saturating_sub(86_400),
-            now + 60,
-        ) {
-            for (i, n) in c.groups.iter().enumerate() {
-                if day.0.len() <= i {
-                    day.0.resize(i + 1, 0);
-                }
-                day.0[i] += u64::from(*n);
-            }
-            for (i, n) in c.group_blocked.iter().enumerate() {
-                if day.1.len() <= i {
-                    day.1.resize(i + 1, 0);
-                }
-                day.1[i] += u64::from(*n);
-            }
-        }
+        let day = GroupDay::of(&agg, now);
         let groups = policy.clients.groups();
         groups
             .iter()
             .enumerate()
-            .map(|(i, g)| GroupInfo {
+            .map(|(i, g)| (i, g, day.told(&agg, &g.name)))
+            .map(|(i, g, [queries, blocked, devices])| GroupInfo {
                 networks: g.networks.iter().map(ToString::to_string).collect(),
                 // The group's place among the configured groups, `default` not counted.
                 color: g.color.as_deref().map_or_else(
@@ -2828,13 +2814,9 @@ impl Backend for ApiBackend {
                     },
                     str::to_owned,
                 ),
-                queries_24h: day.0.get(i).copied().unwrap_or(0),
-                blocked_24h: day.1.get(i).copied().unwrap_or(0),
-                devices_this_hour: u64::try_from(agg.group_devices(
-                    wrendns_telemetry::agg::HourSel::Current,
-                    u16::try_from(i).unwrap_or(u16::MAX),
-                ))
-                .unwrap_or(0),
+                queries_24h: queries,
+                blocked_24h: blocked,
+                devices_this_hour: devices,
                 name: g.name.to_string(),
                 blocked_services: g.services.iter().map(ToString::to_string).collect(),
                 schedules: cfg
@@ -11588,17 +11570,40 @@ fn cache_settings(c: &wrendns_config::CacheConfig) -> wrendns_api::model::CacheS
     }
 }
 
-/// Count buckets as API time buckets (groups by their current names).
+/// The queries and blocks of the last 24 hours, by the groups' numbers.
+struct GroupDay([Vec<u64>; 2]);
+
+impl GroupDay {
+    fn of(agg: &wrendns_telemetry::Aggregates, now: u64) -> Self {
+        let mut day = Self(Default::default());
+        for (_, c) in agg.series(Resolution::Minute, now.saturating_sub(86_400), now + 60) {
+            for (sum, counts) in day.0.iter_mut().zip([&c.groups, &c.group_blocked]) {
+                sum.resize(sum.len().max(counts.len()), 0);
+                for (x, n) in sum.iter_mut().zip(counts) {
+                    *x += u64::from(*n);
+                }
+            }
+        }
+        day
+    }
+
+    /// REQ: OBS-004 (ADR-1206) — a group's queries, blocks, and devices of this hour. Nothing for one
+    /// that shares the column of "other".
+    fn told(&self, agg: &wrendns_telemetry::Aggregates, group: &str) -> [u64; 3] {
+        let shared = wrendns_telemetry::groups::OTHER;
+        let Some(number) = agg.groups().number(group).filter(|n| *n < shared) else {
+            return [0; 3];
+        };
+        let sum = |v: &Vec<u64>| v.get(usize::from(number)).copied().unwrap_or(0);
+        let devices = agg.group_devices(HourSel::Current, number);
+        let devices = u64::try_from(devices).unwrap_or(0);
+        [sum(&self.0[0]), sum(&self.0[1]), devices]
+    }
+}
+
+/// Count buckets as API time buckets (groups by the names their numbers stand for, ADR-1206).
 fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
-    let groups: Vec<String> = src
-        .pipeline
-        .current()
-        .policy
-        .clients
-        .groups()
-        .iter()
-        .map(|g| g.name.to_string())
-        .collect();
+    let groups = src.pipeline.telemetry.groups().names();
     let ups = crate::rollups::upstream_names(&src.pipeline);
     series
         .into_iter()
@@ -11632,7 +11637,7 @@ fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
                     b.by_rcode.insert(key, *n);
                 }
             }
-            // ADR-050 — by group (index → name; indexes past the table are "other").
+            // ADR-050 — by group (number → name; numbers past the table are "other").
             for (i, n) in c.groups.iter().enumerate() {
                 if *n > 0 {
                     let key = groups.get(i).cloned().unwrap_or_else(|| "other".into());

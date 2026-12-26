@@ -49,6 +49,9 @@ pub(crate) enum UpKind {
     /// REQ: CLD-926 (§4.7) — as [`UpKind::ClusterKey`], for the group `hosted-certs-v1`. It counts in
     /// T36.5's limit.
     HostedCert,
+    /// REQ: CLD-930 (§4.8) — the same frame for the web UI's names, of a group of its own. The two
+    /// requests stand beside each other.
+    HostedUiCert,
     /// REQ: CLD-922 (§6.4) — the Accepted statement. The newest replaces an older one. It has no
     /// `request_id` and its answer is a view's status, so it leaves the queue once it is sent; the
     /// owner sends it again until the cloud serves the view.
@@ -79,6 +82,7 @@ impl UpKind {
             Self::ClusterKey | Self::Accepted | Self::SyncOff => Some(crate::cloud::CLOUD_VIEW_V1),
             Self::KeysRevoked | Self::KeySet => Some(crate::cloud::DEVICE_KEYS_V1),
             Self::HostedCert => Some(crate::hosted::HOSTED_CERTS_V1),
+            Self::HostedUiCert => Some(crate::hosted::HOSTED_UI_CERTS_V1),
         }
     }
 }
@@ -152,6 +156,19 @@ impl UpQueue {
     /// Enqueues an `identity-v1` up request. A `NodeNames` replaces any older queued/unanswered
     /// `NodeNames` (§4.5, ADR-1117 p61). Duplicate `request_id` replaces in place.
     pub(crate) fn push(&mut self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.push_as(f, None)
+    }
+
+    /// REQ: CLD-930 (§4.8) — as [`Self::push`], for a `CertRequest` for the web UI's names: which
+    /// certificate a request is for is said by the names in it, which are not read here.
+    pub(crate) fn push_hosted_ui(&mut self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        if !matches!(f.body, Some(Body::CertRequest(_))) {
+            return Err(QueueError::InvalidFrame);
+        }
+        self.push_as(f, Some(UpKind::HostedUiCert))
+    }
+
+    fn push_as(&mut self, f: TunnelFrame, kind: Option<UpKind>) -> Result<[u8; 16], QueueError> {
         let Some(body) = f.body.as_ref() else {
             return Err(QueueError::InvalidFrame);
         };
@@ -160,9 +177,10 @@ impl UpQueue {
         {
             return Err(QueueError::InvalidFrame);
         }
-        let Some((request_id, kind)) = up_request_id(body) else {
+        let Some((request_id, by_body)) = up_request_id(body) else {
             return Err(QueueError::InvalidFrame);
         };
+        let kind = kind.unwrap_or(by_body);
         if kind != UpKind::Plain {
             self.entries.retain(|e| e.kind != kind);
         }

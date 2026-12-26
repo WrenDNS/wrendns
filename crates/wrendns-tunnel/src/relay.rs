@@ -303,18 +303,18 @@ pub fn classify(
     slug: &str,
     suffix: &str,
 ) -> Result<Class, Refusal> {
-    classify_named(authority, dst_port, slug, suffix, None)
+    classify_named(authority, dst_port, slug, suffix, &[])
 }
 
-/// Like [`classify`], with this node's own name (§6.1, ADR-1117 p61): a `<node>.<slug>.<suffix>`
-/// label is served only when it is that name (ASCII case-folded); with no valid name, or another
-/// node's, it is `unknown_name`. The node has no name until T36.5's behaviour sets one.
+/// Like [`classify`], with this node's own labels: its name (§6.1, ADR-1117 p61) and its neutral label
+/// (§4.8, ADR-1185 p2). A `<label>.<slug>.<suffix>` is served only when it is one of them (ASCII
+/// case-folded); any other, another node's included, is `unknown_name`.
 pub fn classify_named(
     authority: &str,
     dst_port: u16,
     slug: &str,
     suffix: &str,
-    own_name: Option<&str>,
+    own: &[&str],
 ) -> Result<Class, Refusal> {
     let acceptor = match dst_port {
         853 => Acceptor::Dot,
@@ -342,9 +342,7 @@ pub fn classify_named(
     } else if prefix
         .strip_suffix(slug.as_str())
         .and_then(|p| p.strip_suffix('.'))
-        .is_some_and(|l| {
-            one_label(l) && own_name.is_some_and(|n| !n.is_empty() && n.eq_ignore_ascii_case(l))
-        })
+        .is_some_and(|l| one_label(l) && own.iter().any(|n| n.eq_ignore_ascii_case(l)))
     {
         (Budget::Ui, false)
     } else {
@@ -564,18 +562,18 @@ pub fn admit(
     slug: &str,
     suffix: &str,
 ) -> Result<Class, Refusal> {
-    admit_named(h, table, None, slug, suffix)
+    admit_named(h, table, &[], slug, suffix)
 }
 
-/// Like [`admit`], with this node's own name (`<node>.<slug>.<suffix>`, §6.1, ADR-1117 p61).
+/// Like [`admit`], with this node's own labels ([`classify_named`]).
 pub fn admit_named(
     h: &RelayHeader,
     table: &AddressTable,
-    own_name: Option<&str>,
+    own: &[&str],
     slug: &str,
     suffix: &str,
 ) -> Result<Class, Refusal> {
-    let class = classify_named(&h.authority, h.dst.port(), slug, suffix, own_name)?;
+    let class = classify_named(&h.authority, h.dst.port(), slug, suffix, own)?;
     table.check(h.src.ip())?;
     Ok(class)
 }
@@ -796,29 +794,29 @@ mod tests {
         assert_eq!(c("example.wrendns.net").unwrap().budget, Budget::Ui);
         // A node label is served only for this node's own name (ADR-1117 p61): the node has none.
         assert_eq!(c("pi1.example.wrendns.net"), Err(Refusal::UnknownName));
-        let named = |n, own| classify_named(n, 443, "example", "wrendns.net", own);
+        let named = |n, own: &[&str]| classify_named(n, 443, "example", "wrendns.net", own);
         let ui = |r: Result<Class, Refusal>| r.map(|c| c.budget);
         assert_eq!(
-            ui(named("pi1.example.wrendns.net", Some("pi1"))),
+            ui(named("pi1.example.wrendns.net", &["pi1"])),
             Ok(Budget::Ui)
         );
         assert_eq!(
-            ui(named("PI1.Example.wrendns.net", Some("pi1"))),
+            ui(named("PI1.Example.wrendns.net", &["pi1"])),
             Ok(Budget::Ui)
         );
         assert_eq!(
-            ui(named("pi2.example.wrendns.net", Some("pi1"))),
+            ui(named("pi2.example.wrendns.net", &["pi1"])),
             Err(Refusal::UnknownName)
         );
         assert_eq!(
-            ui(named("pi1.example.wrendns.net", None)),
+            ui(named("pi1.example.wrendns.net", &[])),
             Err(Refusal::UnknownName)
         );
         assert_eq!(
-            ui(named("pi1.example.wrendns.net", Some(""))),
+            ui(named("pi1.example.wrendns.net", &[""])),
             Err(Refusal::UnknownName)
         );
-        assert_eq!(ui(named("example.wrendns.net", None)), Ok(Budget::Ui));
+        assert_eq!(ui(named("example.wrendns.net", &[])), Ok(Budget::Ui));
         assert_eq!(c("example-dns.wrendns.net").unwrap().budget, Budget::Dns);
         assert_eq!(c("other.wrendns.net"), Err(Refusal::UnknownName));
         assert_eq!(c("a.b.example.wrendns.net"), Err(Refusal::UnknownName));

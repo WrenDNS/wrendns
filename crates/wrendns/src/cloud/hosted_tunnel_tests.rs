@@ -21,7 +21,9 @@ use wrendns_net::HostedCert;
 use wrendns_proto::{EdnsOut, NameBuf, build_query, rtype, summarize};
 use wrendns_tunnel::fake_broker::pki::TestCa;
 use wrendns_tunnel::fake_broker::server::{BrokerConn, BrokerOpts, Control, FakeBroker};
-use wrendns_tunnel::hosted::{CertChain, CertRequest, HOSTED_CERTS_V1, status};
+use wrendns_tunnel::hosted::{
+    CertChain, CertRequest, HOSTED_CERTS_V1, HOSTED_UI_CERTS_V1, node_label, status,
+};
 use wrendns_tunnel::proto::{self, Body, BrokerHello, HeartbeatAck, frame};
 use wrendns_tunnel::relay::{AddressTable, encode as encode_proxy_v2};
 use wrendns_tunnel::tls::{CaKey, KeyType, PinSet};
@@ -30,8 +32,8 @@ use super::binding::{BindingFile, CloudState, LinkBinding};
 use super::cluster_ops_tests::{
     NodeHarness, fast_timeouts, join_member, recv_matching, start_primary, wait_until,
 };
-use super::hosted_cert::HostedFiles;
-use super::hosted_cert::tests::{Ca, SITE, ca, key_of};
+use super::hosted_cert::tests::{Ca, SITE, ca, key_of, ui_names};
+use super::hosted_cert::{HostedFiles, Kind};
 use super::identity::{SystemClock, layout, write_atomic};
 use super::renewal_tests::ManualClock;
 use super::runtime::{RuntimeOptions, decode_hex_8, decode_hex_16};
@@ -251,7 +253,7 @@ async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_ope
     // A cloud that does not offer it is asked nothing, and the state says so.
     let (conn, mut ctrl) = accept(&mut broker, &[], now).await;
     assert!(!ask_within(&mut ctrl, now, QUIET).await);
-    let report = || n.src.cloud.hosted_report().unwrap();
+    let report = || n.src.cloud.hosted_report(Kind::Dns).unwrap();
     assert_eq!(report().state, "unsupported");
     drop((conn, ctrl));
 
@@ -336,11 +338,11 @@ async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_ope
     .await;
     ctrl.send(&proto::close(proto::reason::REMOVED)).await;
     wait_until("the end of the link", Duration::from_secs(5), || {
-        !n.identity().has_binding() && n.src.cloud.hosted_report().is_none()
+        !n.identity().has_binding() && n.src.cloud.hosted_report(Kind::Dns).is_none()
     })
     .await;
     assert!(used.is_loaded());
-    assert!(n.src.cloud.hosted_health(n.dir.path()).is_none());
+    assert!(n.src.cloud.hosted_health(n.dir.path()).is_empty());
     stop.send(true).ok();
     n.stop.send(true).ok();
 }
@@ -376,7 +378,13 @@ async fn cld_927_health_follows_the_clock_while_the_cloud_is_away() {
     let cfg = n.src.config.load_full();
     let started = (n.src.cloud).start_with_options(&n.src, &cfg, opts, stop_rx);
     assert!(started.unwrap());
-    let said = || n.src.cloud.hosted_health(n.dir.path()).map(|r| r.code);
+    let said = || {
+        n.src
+            .cloud
+            .hosted_health(n.dir.path())
+            .pop()
+            .map(|r| r.code)
+    };
     assert_eq!(said(), None);
     clock.advance(31 * DAY + 60);
     assert_eq!(said().as_deref(), Some("hosted_certificate_overdue"));
@@ -563,7 +571,13 @@ async fn cld_927_the_listeners_at_home_answer_from_the_first_certificate_to_past
             count.fetch_add(1, Ordering::SeqCst);
         }
     });
-    let said = || n.src.cloud.hosted_health(n.dir.path()).map(|r| r.code);
+    let said = || {
+        n.src
+            .cloud
+            .hosted_health(n.dir.path())
+            .pop()
+            .map(|r| r.code)
+    };
     // 60 days are left at the start: the renewal is due after 30, late after 31, and severe from 53 on.
     let mut at = 0;
     for (day, code) in [
@@ -649,4 +663,166 @@ async fn cld_926_three_members_each_get_their_own_through_the_broker() {
         stop.send(true).ok();
         n.stop.send(true).ok();
     }
+}
+
+/// Whether `ask` names `name`.
+fn asks_for(ask: &CertRequest, name: &str) -> bool {
+    // A DNS name in a request: its tag, its length, its bytes.
+    let mut san = vec![0x82, u8::try_from(name.len()).unwrap()];
+    san.extend_from_slice(name.as_bytes());
+    holds(&ask.csr, &san)
+}
+
+/// The requests for the DNS site and for the web UI's names, in whichever order they come.
+async fn both_asks(ctrl: &mut Control, now: u64) -> (CertRequest, CertRequest) {
+    let (mut dns, mut ui) = (None, None);
+    loop {
+        let ask = next_ask(ctrl, now).await;
+        if asks_for(&ask, SITE) {
+            dns = Some(ask);
+        } else {
+            ui = Some(ask);
+        }
+        if let (Some(dns), Some(ui)) = (&dns, &ui) {
+            return (dns.clone(), ui.clone());
+        }
+    }
+}
+
+/// One request to the web UI on `tls`: the head of the answer.
+async fn ui_head(tls: &mut Relayed, host: &str) -> String {
+    let req = format!("GET /api/v1/version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    tls.write_all(req.as_bytes()).await.unwrap();
+    tls.flush().await.unwrap();
+    let mut all = Vec::new();
+    let _ = tls.read_to_end(&mut all).await;
+    let text = String::from_utf8_lossy(&all).to_ascii_lowercase();
+    text.split("\r\n\r\n").next().unwrap().to_owned()
+}
+
+// REQ: CLD-930 (T36.7 AC 1 and 2; ADR-1185 points 1 to 4) — a node gets both certificates with two keys, each
+// is served for its own names only, neither waits for the other, and a cloud without the group is not asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // one node's life, told in order
+async fn cld_930_a_node_gets_a_certificate_for_the_web_uis_names_beside_the_other() {
+    const QUIET: Duration = Duration::from_millis(500);
+    let (n, _) = start_primary("pi-a").await;
+    let now = crate::pipeline::unix_now();
+    let broker_ca = Arc::new(TestCa::new(KeyType::Ed25519));
+    let bo = BrokerOpts::new(broker_ca.clone(), broker_ca.clone(), "tunnel.wrendns.net");
+    let mut broker = FakeBroker::start(bo).await;
+    let ids = enrol(&n, &broker_ca, now);
+    let ui = "example.wrendns.net";
+    let own = format!("{}.{ui}", node_label(&ids.cluster_id, &ids.node_id));
+
+    let authority = ca();
+    let [used, used_ui] = [(); 2].map(|()| Arc::new(HostedCert::default()));
+    let files = |to: &Arc<HostedCert>| {
+        HostedFiles::with_roots(n.dir.path(), Arc::clone(to), authority.roots())
+    };
+    let clock = ManualClock::new(now);
+    let (stop, stop_rx) = watch::channel(false);
+    let opts = RuntimeOptions {
+        connect_override: Some(broker.addr.to_string()),
+        table_override: Some(AddressTable::for_tests(vec![])),
+        timeouts: Some(fast_timeouts()),
+        clock: Some(clock.clone()),
+        hook_tick: Some(Duration::from_millis(50)),
+        hosted: Some(files(&used)),
+        hosted_ui: Some(files(&used_ui).for_ui()),
+        ..RuntimeOptions::default()
+    };
+    // The web UI is behind sign-in, so it needs the user database.
+    let db = wrendns_store::state::State::open(&n.dir.path().join("ui-test.db")).unwrap();
+    let auth = wrendns_api::auth::Auth::new(Arc::new(db), wrendns_api::auth::Settings::default());
+    assert!(n.src.auth.set(Arc::new(auth)).is_ok());
+    let cfg = n.src.config.load_full();
+    let started = (n.src.cloud).start_with_options(&n.src, &cfg, opts, stop_rx);
+    assert!(started.unwrap());
+
+    // A cloud that knows only the DNS site is asked for that one alone, and the status says so.
+    let (conn, mut ctrl) = accept(&mut broker, &[HOSTED_CERTS_V1], now).await;
+    let dns = next_ask(&mut ctrl, now).await;
+    assert!(asks_for(&dns, SITE));
+    assert!(!ask_within(&mut ctrl, now, QUIET).await);
+    let state = |k| n.src.cloud.hosted_report(k).unwrap().state;
+    assert_eq!(state(Kind::Ui), "unsupported");
+    drop((conn, ctrl));
+
+    // One that lists both gets both requests, with two keys; the UI's comes while the other still waits.
+    let both = [HOSTED_CERTS_V1, HOSTED_UI_CERTS_V1];
+    let (conn, mut ctrl) = accept(&mut broker, &both, now).await;
+    let first = both_asks(&mut ctrl, now).await;
+    assert_eq!(first.0, dns, "the open request goes on, on the next tunnel");
+    drop((conn, ctrl));
+    // On another tunnel both are sent again as they were: the same requests, not two more orders.
+    let (mut conn, mut ctrl) = accept(&mut broker, &both, now).await;
+    let (dns, for_ui) = both_asks(&mut ctrl, now).await;
+    assert_eq!((&dns, &for_ui), (&first.0, &first.1));
+    assert!(asks_for(&for_ui, ui) && asks_for(&for_ui, &own));
+    assert!(
+        !holds(&for_ui.csr, b"pi-a"),
+        "the node's name stays at home"
+    );
+    assert!(!holds(&for_ui.csr, b"*."));
+    assert!(dial(&mut conn, &authority, ui, 443).await.is_err());
+    let mut chain = issue(&authority, &for_ui, now, 0);
+    let at = |t: u64| time::OffsetDateTime::from_unix_timestamp(t.cast_signed()).unwrap();
+    chain.certificate_chain = authority.chain(&key_of(&for_ui.csr), |p| {
+        (p.not_before, p.not_after) = (at(now - 30 * DAY), at(now + 60 * DAY));
+        ui_names(p, &own);
+    });
+    ctrl.send(&frame(Body::CertChain(chain.clone()))).await;
+    wait_until("the UI's certificate", Duration::from_secs(5), || {
+        used_ui.is_loaded()
+    })
+    .await;
+    assert!(!used.is_loaded());
+    assert_eq!(
+        (state(Kind::Ui), state(Kind::Dns)),
+        ("in_use".into(), "waiting".into())
+    );
+
+    // Both names open the UI with it, away from home, and are told HSTS for themselves alone.
+    for name in [ui, own.as_str()] {
+        let mut tls = dial(&mut conn, &authority, name, 443).await.unwrap();
+        assert_eq!(leaf(&tls), chain.certificate_chain[0]);
+        let head = ui_head(&mut tls, name).await;
+        assert!(head.starts_with("http/1.1 "), "{head}");
+        assert!(
+            head.contains("strict-transport-security: max-age=31536000"),
+            "{head}"
+        );
+        assert!(
+            !head.contains("includesubdomains") && !head.contains("alt-svc"),
+            "{head}"
+        );
+    }
+    // The DNS site has none yet, and gets its own.
+    assert!(dial(&mut conn, &authority, SITE, 853).await.is_err());
+    let first = issue(&authority, &dns, now, 0);
+    ctrl.send(&frame(Body::CertChain(first.clone()))).await;
+    wait_until("the DNS site's certificate", Duration::from_secs(5), || {
+        used.is_loaded()
+    })
+    .await;
+    let tls = dial(&mut conn, &authority, SITE, 853).await.unwrap();
+    assert_eq!(leaf(&tls), first.certificate_chain[0]);
+    let tls = dial(&mut conn, &authority, ui, 443).await.unwrap();
+    assert_eq!(leaf(&tls), chain.certificate_chain[0]);
+
+    // After the unlink both are served until they end.
+    n.src.cloud.request_disconnect("unlink").unwrap();
+    recv_matching(&mut ctrl, now, "ok", |b| {
+        matches!(b, Body::Disconnect(_)).then_some(())
+    })
+    .await;
+    ctrl.send(&proto::close(proto::reason::REMOVED)).await;
+    wait_until("the end of the link", Duration::from_secs(5), || {
+        !n.identity().has_binding() && n.src.cloud.hosted_report(Kind::Ui).is_none()
+    })
+    .await;
+    assert!(used.is_loaded() && used_ui.is_loaded());
+    stop.send(true).ok();
+    n.stop.send(true).ok();
 }
