@@ -87,7 +87,7 @@ fn ca(_: &CertificateConfig) -> Ca {
 #[cfg(any(test, feature = "e2e"))]
 fn nowhere() -> Ca {
     Ca {
-        directory: "http://localhost:1/dir".to_owned(),
+        directory: "https://127.0.0.1:1/dir".to_owned(),
         roots: store::public_roots(),
     }
 }

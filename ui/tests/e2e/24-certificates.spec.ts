@@ -52,6 +52,8 @@ test.describe('cld_903 certificates in the UI', () => {
   });
 
   test('cld_903 an admin adds a certificate, tries it, starts it and stops it', async ({ browser }) => {
+    // The node looks at a new entry within 20 seconds.
+    test.setTimeout(120_000);
     const page = await open(browser, ADMIN);
     await expect(page.getByTestId('cert-none')).toBeVisible();
     await page.getByTestId('cert-add').click();

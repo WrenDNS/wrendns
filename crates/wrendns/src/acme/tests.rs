@@ -889,7 +889,7 @@ async fn cld_903_no_test_build_can_reach_the_real_authority() {
     let h = harness(&toml("alone", LIVE));
     store_secret(&h).await;
     let e = h.src.config.load().certificate[0].clone();
-    assert_eq!(super::ca(&e).directory, "http://localhost:1/dir");
+    assert_eq!(super::ca(&e).directory, "https://127.0.0.1:1/dir");
     let w = Worker::default();
     w.tick(&h.src, unix_now()).await;
     assert!(store::stored_chain(&h.src, "alone").is_none());
