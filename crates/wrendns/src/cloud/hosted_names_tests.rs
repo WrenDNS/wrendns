@@ -213,7 +213,7 @@ fn ui(more: &str, ifaces: &[IfAddr]) -> Option<Site> {
         addr: "0.0.0.0:443".parse().unwrap(),
         ..doh
     };
-    Site::build_ui(UI, &[&on_443], &c, ifaces, false)
+    Site::build_ui(UI, &[&on_443], &c, ifaces, false, false)
 }
 
 const UI: &str = "n-yl4ylhz6.example.wrendns.net";
@@ -271,7 +271,7 @@ fn cld_931_the_ui_names_are_answered_at_home() {
     }
     // No listener that passes the UI on: the public answer.
     let c = cfg("0.0.0.0:853", with);
-    assert!(Site::build_ui(UI, &[], &c, &ifaces, false).is_none());
+    assert!(Site::build_ui(UI, &[], &c, &ifaces, false, false).is_none());
 }
 
 // REQ: CLD-931 — both sites are answered side by side, and each stops with its own certificate.
@@ -299,24 +299,47 @@ fn cld_931_the_two_sites_stand_beside_each_other() {
 // REQ: CLD-931 (ADR-1185 point 5) — the bridge that a published port can hide everybody behind is not the home.
 #[test]
 fn cld_931_a_containers_network_is_not_the_home() {
+    use crate::own_networks::cut_off;
     let c = cfg(
         "0.0.0.0:853",
         "[cloud]\nlan_networks = [\"198.51.100.0/24\"]\n",
     );
-    let ifaces = [
-        iface("eth0", "172.17.0.2", 16),
-        iface("eth1", "192.0.2.5", 24),
-        iface("docker0", "203.0.113.1", 24),
-    ];
-    let lets_in = |contained: bool, peer: &str| {
+    let lets_in = |ifaces: &[IfAddr], cut_off: bool, peer: &str| {
         let peer = peer.parse().unwrap();
-        ui_networks(&c, &ifaces, contained)
+        ui_networks(&c, ifaces, cut_off)
             .iter()
             .any(|n| n.contains(peer))
     };
-    for contained in [true, false] {
-        assert!(lets_in(contained, "192.0.2.77") && lets_in(contained, "198.51.100.7"));
-        assert!(!lets_in(contained, "203.0.113.9"));
+    // A bare host: its LAN, and not the bridges it has for containers.
+    let host = [
+        iface("eth0", "192.0.2.5", 24),
+        iface("docker0", "203.0.113.1", 24),
+        iface("eth1", "172.17.0.2", 16),
+    ];
+    assert!(lets_in(&host, false, "192.0.2.77"));
+    assert!(!lets_in(&host, false, "203.0.113.9"));
+    assert!(!lets_in(&host, false, "172.17.0.1"), "Docker's gateway");
+    // A pod has no marker file; a bridged container has one. No interface of theirs counts.
+    let pod = cut_off(true, false, false);
+    let bridged = cut_off(false, true, false);
+    for (net, prefix, gateway) in [
+        ("10.10.0.2", 24, "10.10.0.1"),
+        ("192.168.48.2", 20, "192.168.48.1"),
+        ("172.20.0.2", 16, "172.20.0.1"),
+        ("2001:db8:1::2", 64, "2001:db8:1::1"),
+    ] {
+        let ifaces = [iface("eth0", net, prefix)];
+        for isolated in [pod, bridged] {
+            assert!(!lets_in(&ifaces, isolated, gateway), "{net}");
+            assert!(lets_in(&ifaces, isolated, "198.51.100.7"), "lan_networks");
+        }
     }
-    assert!(!lets_in(true, "172.17.0.1"), "Docker's gateway");
+    // A container on the host's network has the real LAN.
+    let on_host = cut_off(false, true, true);
+    let lan = [
+        iface("eth0", "172.20.0.5", 24),
+        iface("eth0", "2001:db8:1::5", 64),
+    ];
+    assert!(lets_in(&lan, on_host, "172.20.0.77"));
+    assert!(lets_in(&lan, on_host, "2001:db8:1::77"));
 }

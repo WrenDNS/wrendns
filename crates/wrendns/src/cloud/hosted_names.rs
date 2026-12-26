@@ -74,19 +74,23 @@ impl Site {
     }
 
     /// REQ: CLD-931 — the same for the web UI, whose site is this node's own name `<label>.<slug>.<suffix>`,
-    /// where one of `listens` serves it.
+    /// where one of `listens` serves it. `cut_off`: see [`ui_networks`].
     fn build_ui(
         own: &str,
         listens: &[&Listener],
         cfg: &Config,
         ifaces: &[IfAddr],
         contained: bool,
+        cut_off: bool,
     ) -> Option<Self> {
         let names = Names {
             main: NameBuf::from_presentation(Kind::Ui.main(own)).ok()?,
             ui: Some(NameBuf::from_presentation(own).ok()?),
         };
-        Self::of(names, listens, cfg, ifaces, contained)
+        let site = Self::of(names, listens, cfg, ifaces, contained)?;
+        // As who is let in there.
+        let home = ui_networks(cfg, ifaces, cut_off);
+        Some(Self { home, ..site })
     }
 
     fn of(
@@ -138,12 +142,7 @@ impl Site {
         if fixed.is_none() && own.is_empty() {
             return None;
         }
-        let home = if names.ui.is_some() {
-            // As who is let in there.
-            ui_networks(cfg, ifaces, contained)
-        } else {
-            home_networks(cfg, ifaces, |_| true)
-        };
+        let home = home_networks(cfg, ifaces, |_| true);
         Some(Self {
             names,
             fixed,
@@ -264,9 +263,10 @@ fn home_networks(cfg: &Config, ifaces: &[IfAddr], own: impl Fn(&IfAddr) -> bool)
 }
 
 /// REQ: CLD-931 (ADR-1185 point 5) — the networks whose clients may open the web UI at home. Not a container's or
-/// a pod's: where a published port hides the client's address, everybody comes from the bridge.
-fn ui_networks(cfg: &Config, ifaces: &[IfAddr], contained: bool) -> Vec<Cidr> {
-    home_networks(cfg, ifaces, |a| !of_containers(a, contained))
+/// a pod's: where a published port hides the client's address, everybody comes from the bridge. `cut_off`: the
+/// node is in one with its own network, and only `[cloud] lan_networks` counts.
+fn ui_networks(cfg: &Config, ifaces: &[IfAddr], cut_off: bool) -> Vec<Cidr> {
+    home_networks(cfg, ifaces, |a| !cut_off && !of_containers(a, false))
 }
 
 /// Whether `a` is an address among containers or pods and not in the home. `contained`: this node runs in one.
@@ -362,17 +362,16 @@ fn current(cfg: &Config) -> (Sites, Vec<Cidr>) {
     let dir = std::path::Path::new(cfg.node.data_dir.as_str());
     let [dns, ui] = HostedFiles::both(dir).map(|f| f.site_in_use());
     let ifaces = wrendns_net::local_addrs().unwrap_or_default();
-    let contained = ["/.dockerenv", "/run/.containerenv"]
-        .iter()
-        .any(|p| std::path::Path::new(p).exists());
+    let contained = crate::own_networks::has_marker();
+    let cut_off = crate::own_networks::is_cut_off();
     let sites = Sites {
         dns: dns.and_then(|n| Site::build(&n, cfg, &ifaces, contained)),
         ui: ui.and_then(|n| {
             let listens = super::ui_at_home::listeners(cfg);
-            Site::build_ui(&n, &listens, cfg, &ifaces, contained)
+            Site::build_ui(&n, &listens, cfg, &ifaces, contained, cut_off)
         }),
     };
-    (sites, ui_networks(cfg, &ifaces, contained))
+    (sites, ui_networks(cfg, &ifaces, cut_off))
 }
 
 /// Keeps the answers up to date until `stop`: a first certificate, a move, a reload, a new address.
