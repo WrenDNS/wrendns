@@ -68,7 +68,8 @@ impl InternalNames {
 
 /// True for reverse names inside private/local address space, as the resolver's special-name
 /// handling defines it (RFC 6303: `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`,
-/// `127/8`, `0/8`; `fc00::/7`, `fe80::/10`, `::1`).
+/// `127/8`, `0/8`; `fc00::/7`, `fe80::/10`, `::1`; REQ: DNS-910 — `192.0.2/24`, `198.51.100/24`,
+/// `203.0.113/24`, `255.255.255.255`, `::`, `2001:db8::/32`).
 fn is_private_reverse(name: &[u8]) -> bool {
     let v4 = name.ends_with(IN_ADDR);
     if !v4 && !name.ends_with(IP6) {
@@ -101,6 +102,10 @@ fn is_private_reverse(name: &[u8]) -> bool {
             (Some(10 | 127 | 0), _) | (Some(192), Some(168)) | (Some(169), Some(254)) => true,
             (Some(172), Some(b)) => (16..=31).contains(&b),
             (Some(100), Some(b)) => (64..=127).contains(&b),
+            (Some(192), Some(0)) => octet(2) == Some(2),
+            (Some(198), Some(51)) => octet(2) == Some(100),
+            (Some(203), Some(0)) => octet(2) == Some(113),
+            (Some(255), Some(255)) => octet(2) == Some(255) && octet(3) == Some(255),
             _ => false,
         };
     }
@@ -117,15 +122,16 @@ fn is_private_reverse(name: &[u8]) -> bool {
     if a == Some(0xf) && b == Some(0xe) && matches!(c, Some(0x8..=0xb)) {
         return true; // fe80::/10
     }
-    // ::1 — 32 nibbles, least significant first: "1" then 31 × "0".
+    if a == Some(2) {
+        const DOC: [u32; 8] = [2, 0, 0, 1, 0, 0xd, 0xb, 8];
+        return DOC.iter().enumerate().all(|(k, n)| nibble(k) == Some(*n));
+    }
+    // :: and ::1 — 32 nibbles, least significant first: "0" or "1", then 31 × "0".
     count == 32
-        && labels[..32].iter().enumerate().all(|(i, l)| {
-            *l == if i == 0 {
-                b"1".as_slice()
-            } else {
-                b"0".as_slice()
-            }
-        })
+        && labels[..32]
+            .iter()
+            .enumerate()
+            .all(|(i, l)| *l == b"0" || (i == 0 && *l == b"1"))
 }
 
 #[cfg(test)]
@@ -161,6 +167,13 @@ mod tests {
             "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa",
             "b.a.9.8.7.6.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa",
             "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa",
+            // REQ: DNS-910
+            "9.2.0.192.in-addr.arpa",
+            "9.100.51.198.in-addr.arpa",
+            "9.113.0.203.in-addr.arpa",
+            "255.255.255.255.in-addr.arpa",
+            "8.b.d.0.1.0.0.2.ip6.arpa",
+            "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa",
         ] {
             assert!(x.is_internal(&wire(name)), "{name}");
         }
@@ -171,6 +184,8 @@ mod tests {
             "8.8.8.8.in-addr.arpa",
             "1.0.32.172.in-addr.arpa",
             "1.0.0.2.ip6.arpa",
+            "9.3.0.192.in-addr.arpa",
+            "9.b.d.0.1.0.0.2.ip6.arpa",
             "in-addr.arpa",
             "10.in-addr.arpa.example.com",
         ] {
