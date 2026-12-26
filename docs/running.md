@@ -4016,6 +4016,8 @@ clients = ["192.168.1.10", "10.20.0.0/24"]               # addresses or networks
 - From the next query on, on every node of a cluster (`[exclusions]` is shared). Queries logged before stay (and the top lists rebuilt after a restart skip them too).
 - In the UI: **Settings → Query handling → Kept out of the log**, with a toggle, checked before it's applied, and *Revert to the file*. Under a Git-managed configuration, change `[exclusions]` in Git; the UI shows the TOML to commit. API: `PUT /api/v1/exclusions/default`; MCP: `plan_set_exclusions`.
 
+**Known limit: names after a reload.** A row keeps the place that its group, its list and its upstream had in the configuration, and is shown with the names of now. When a change moves one of them (a group or a list is added before it or removed, say), the rows from before that change can show and filter under another's name. The name asked for, the device, the time and the answer are not affected, and neither are the dashboard's numbers by group. ADR-1207 proposes to keep the names in the log.
+
 ### Keeping queries out of the query log only
 Some queries you want counted but not listed: the node's own lookups. keepalived's health check, a watchdog, and programs on the host ask the node every few seconds, and all of them show up as client `127.0.0.1`, group `default`, name `localhost` (the check's own question), burying the real traffic in the log. `[exclusions.log]` leaves them out of the **query log** while the statistics keep counting them:
 ```toml
