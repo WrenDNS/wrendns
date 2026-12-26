@@ -1071,6 +1071,7 @@ fn restart_only_changes(old: &Config, new: &Config) -> Vec<&'static str> {
 /// it is logged and DNS carries on without a query log (`spec/02` §8.5).
 pub(crate) fn query_log(
     cfg: &Config,
+    marker: Option<wrendns_store::qlog::device::Marker>,
 ) -> (
     Option<Box<dyn wrendns_telemetry::ring::Sink>>,
     Option<Arc<wrendns_store::qlog::Stats>>,
@@ -1105,7 +1106,10 @@ pub(crate) fn query_log(
         ship,
     };
     match wrendns_store::qlog::Builder::spawn(settings) {
-        Ok(b) => {
+        Ok(mut b) => {
+            if let Some(m) = marker {
+                b.set_marker(m);
+            }
             let stats = b.stats();
             (Some(Box::new(b)), Some(stats))
         }
@@ -1591,7 +1595,10 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         .then(|| load_cache(&cfg, &cache, &pipeline));
     // REQ: OBS-002 — one aggregator thread drains the event rings (`spec/06` §2). It never
     // touches the query path: a stalled aggregator only means dropped (counted) events.
-    let (qlog, qlog_stats) = query_log(&cfg);
+    // REQ: API-908 (T42.5) - what a linked computer's read needs; T42.6: whose a blocked row is.
+    let link_seen = Arc::new(crate::link_seen::LinkSeen::new(&cfg));
+    let marker = crate::device_blocks::marker(Arc::clone(&link_seen), Arc::clone(&pipeline));
+    let (qlog, qlog_stats) = query_log(&cfg, Some(marker));
     set_client_metrics(&cfg, &pipeline, pipeline.current().number);
     // REQ: OBS-008 — the live tail is fed by the same aggregator pass as the query log.
     let tail = crate::tail::Tail::new(cfg.telemetry.qlog.privacy_level);
@@ -1647,8 +1654,6 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&device_last_seen),
         Arc::clone(&pipeline),
     )) as Box<dyn wrendns_telemetry::ring::Sink>;
-    // REQ: API-908 (T42.5) - and what a linked computer's read needs.
-    let link_seen = Arc::new(crate::link_seen::LinkSeen::new(&cfg));
     let link_seen_sink = Box::new(crate::link_seen::LinkSeenSink {
         store: Arc::clone(&link_seen),
         pipeline: Arc::clone(&pipeline),

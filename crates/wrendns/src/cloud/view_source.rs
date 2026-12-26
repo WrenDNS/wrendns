@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use wrendns_config::{Config, categories};
-use wrendns_filter::fetch::Store;
+use wrendns_filter::fetch::{ListSpec, Store};
 use wrendns_tunnel::cloud::Owner;
 
 use super::view::{Built, Inputs, Source, build};
@@ -40,17 +40,19 @@ fn source_of(text: &[u8]) -> Source {
 }
 
 /// The stored text of each list that the compiler sees, by name. A list that was never fetched, or that
-/// cannot be read, is not in it.
+/// cannot be read, is not in it, nor is a text that came from somewhere else than the list does **now**:
+/// a private list that got a public address still has its private text until the next download.
 pub(crate) fn sources(cfg: &Config) -> HashMap<String, Source> {
     let dir = Path::new(cfg.node.data_dir.as_str());
     let Ok(store) = Store::open(dir) else {
         return HashMap::new();
     };
     let mut out = HashMap::new();
-    for l in categories::expand_lists(cfg).list {
-        let name = l.name.to_string();
+    for l in ListSpec::from_config(&categories::expand_lists(cfg)) {
+        let name = l.name;
         let meta = store.load_meta(&name);
-        let Some(hash) = meta.content_hash.filter(|_| meta.bytes <= MAX_BYTES) else {
+        let own = meta.source == l.source.key() && meta.bytes <= MAX_BYTES;
+        let Some(hash) = meta.content_hash.filter(|_| own) else {
             continue;
         };
         let key = (dir.to_path_buf(), name.clone());
@@ -164,6 +166,7 @@ mod tests {
             let mut m = store.load_meta(name);
             m.content_hash = Some(wrendns_filter::fetch::content_hash(text.as_bytes()));
             m.bytes = text.len() as u64;
+            m.source = format!("https://lists.example.org/{}.txt", &name[..1]);
             store.save_meta(name, &m).unwrap();
         };
         let load = |t: &str| -> Config {
@@ -211,5 +214,35 @@ mod tests {
         m.content_hash = Some("0".repeat(64));
         store.save_meta("ads", &m).unwrap();
         assert_eq!(view().lists.len(), 0);
+    }
+
+    // REQ: CLD-922 (§6.4 "Lists") — a list that was typed and now has a public address goes without a tick,
+    // but the text that is stored is still the typed one: neither its hash nor its size is told.
+    #[test]
+    fn cld_922_a_text_counts_only_for_the_source_it_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let load = |of: &str| -> Config {
+            let mut c: Config =
+                toml::from_str(&format!("[[list]]\nname = \"ads\"\n{of}\n")).unwrap();
+            c.node.data_dir =
+                wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+            c
+        };
+        let typed = load("rules = [\"||secret.example^\"]");
+        let public = load("url = \"https://lists.example.org/a.txt\"");
+        let fetched = |c: &Config, text: &[u8]| {
+            store.save_source("ads", text).unwrap();
+            let mut m = store.load_meta("ads");
+            m.source = ListSpec::from_config(c)[0].source.key();
+            m.content_hash = Some(wrendns_filter::fetch::content_hash(text));
+            m.bytes = text.len() as u64;
+            store.save_meta("ads", &m).unwrap();
+        };
+        fetched(&typed, b"||secret.example^");
+        assert_eq!(sources(&typed).len(), 1);
+        assert!(sources(&public).is_empty(), "not before the download");
+        fetched(&public, b"||ads.example^\n");
+        assert_eq!(sources(&public)["ads"].size, 15);
     }
 }

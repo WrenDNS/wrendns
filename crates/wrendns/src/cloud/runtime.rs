@@ -70,8 +70,8 @@ use wrendns_tunnel::status::{Snapshot, State, health as tunnel_health, metric as
 use wrendns_tunnel::tls::cpu_has_aes;
 
 use super::binding::{
-    BindingFile, CloudState, ClusterKeyState, KeySetState, NameEntryResult, NamesCode, NamesResult,
-    Removal, RemovalAnswer, UnlinkMarker, UnlinkReason,
+    BindingFile, CloudState, ClusterKeyState, NameEntryResult, NamesCode, NamesResult, Removal,
+    RemovalAnswer, UnlinkMarker, UnlinkReason,
 };
 use super::cluster_key;
 use super::cluster_ops::{CertAcquireOutcome, CertRelayPurpose, CertRetryState};
@@ -309,6 +309,9 @@ struct KeysTold {
     /// After `not_primary`, as [`HookState::key_retry`].
     retry: Option<u64>,
     members: BTreeSet<String>,
+    /// The lease was seen without its `ok` since the frames went. They go again once it is back. This is
+    /// noted here and not taken from the regular look: a change sends the keys between two looks.
+    lapsed: bool,
 }
 
 struct ActiveRuntime {
@@ -1981,7 +1984,7 @@ async fn run_identity_hooks(
             }
             () = active.changed.notified() => {
                 let snap = active.tunnel.status.snapshot();
-                send_device_keys(&active, &sources, &snap, false).await;
+                send_device_keys(&active, &sources, &snap).await;
             }
             _ = tick.tick() => {
                 periodic_hook_tick(&active, &sources).await;
@@ -2647,7 +2650,7 @@ async fn on_device_key_result(
     res: DeviceKeyResult,
 ) {
     use device_key_sync::{RECORDED, STALE};
-    let of_the_set = {
+    let (of_the_set, order) = {
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(t) = h.keys_told.as_mut() else {
             return;
@@ -2672,7 +2675,7 @@ async fn on_device_key_result(
         } else {
             t.retry = None;
         }
-        set
+        (set, (t.frames.set.generation, t.frames.set.seq))
     };
     // The set is what the panel tells of. A refused revocation is told by it as well: the set goes
     // with the same sender and the same order.
@@ -2692,18 +2695,8 @@ async fn on_device_key_result(
         let Some((cur, keys)) = cur.and_then(|c| Some((c, c.device_keys.as_ref()?))) else {
             return Ok(None);
         };
-        let said = KeySetState {
-            reason: (!res.reason.is_empty()).then_some(res.reason),
-            revoked_in_cloud: if res.result == RECORDED {
-                ids
-            } else {
-                keys.revoked_in_cloud.clone()
-            },
-            result: Some(res.result),
-            held_generation: res.held_generation,
-            ..keys.clone()
-        };
-        Ok((said != *keys).then(|| CloudState {
+        let said = device_key_sync::answered(keys, order, res, ids);
+        Ok(said.map(|said| CloudState {
             device_keys: Some(said),
             ..cur.clone()
         }))
@@ -2723,14 +2716,13 @@ fn next_wait(last: Option<u64>) -> u64 {
 /// and the whole set, at once when they change, on each new tunnel, and again while an answer is
 /// open (after `not_primary` as the cluster key, otherwise every 10 minutes). Only a broker that
 /// lists `device-keys-v1` gets them.
-async fn send_device_keys(
-    active: &Arc<ActiveRuntime>,
-    sources: &Arc<Sources>,
-    snap: &Snapshot,
-    became_ok: bool,
-) {
+async fn send_device_keys(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>, snap: &Snapshot) {
     let listed = snap.broker_features.iter().any(|f| f == DEVICE_KEYS_V1);
     if snap.state != State::Up || snap.lease_status != "ok" || !listed {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = h.keys_told.as_mut() {
+            t.lapsed = true;
+        }
         return;
     }
     let Some(cluster) = sources.cluster.clone() else {
@@ -2762,6 +2754,7 @@ async fn send_device_keys(
             // The members did not change with the keys: the wait goes on where it was.
             retry: old.as_ref().and_then(|t| t.retry),
             members: old.map(|t| t.members).unwrap_or_default(),
+            lapsed: false,
             frames,
         },
     };
@@ -2777,7 +2770,7 @@ async fn send_device_keys(
     let first = told.at == 0;
     let waited = view_sync::since(told.at, now) >= told.retry.unwrap_or(KEY_RESEND_SECS);
     let open = told.set_open || told.revoked_open;
-    if open && (first || new_tunnel || joined || waited || became_ok) {
+    if open && (first || new_tunnel || joined || waited || told.lapsed) {
         let mut out = Vec::new();
         if let Some(r) = told.frames.revoked.clone().filter(|_| told.revoked_open) {
             out.push(Body::DeviceKeyRevoked(DeviceKeyRevoked {
@@ -2799,6 +2792,7 @@ async fn send_device_keys(
             told.at = now;
             told.tunnel = snap.tunnel;
             told.members = members;
+            told.lapsed = false;
         }
     }
     h.keys_told = Some(told);
@@ -3102,7 +3096,7 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
     }
 
     // The device keys (`spec/14` §6.6).
-    send_device_keys(active, sources, &snap, became_ok).await;
+    send_device_keys(active, sources, &snap).await;
     // The cloud view (`spec/14` §6.4).
     sync_view(active, sources).await;
     // The certificates of this node's DNS site and of the web UI's names (`spec/14` §4.7, §4.8), on every
