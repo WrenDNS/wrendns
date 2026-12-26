@@ -15,7 +15,9 @@ pub enum Special {
     Refused,
     /// Answer with loopback addresses (`localhost`, RFC 6761 §6.3).
     Localhost,
-    /// Reverse lookup for a private address: NXDOMAIN unless local data or a route covers it.
+    /// Reverse lookup for a private address, or (REQ: DNS-910) for one of the documentation
+    /// networks and the other addresses no computer has: NXDOMAIN unless local data or a route
+    /// covers it.
     PrivatePtr,
     /// REQ: DNS-019 (ADR-904) — iCloud Private Relay's names: NXDOMAIN, so Apple devices
     /// turn Private Relay off on this network.
@@ -26,6 +28,9 @@ pub enum Special {
     /// REQ: DNS-019 (ADR-904) — a single-label name (`domain-needed`): NXDOMAIN unless local
     /// data or a route covers it.
     SingleLabel,
+    /// REQ: DNS-910 (ADR-1203) — `onion` and the names under it (RFC 7686): NXDOMAIN unless local
+    /// data, a rewrite or a route covers it.
+    Onion,
 }
 
 struct Names {
@@ -88,6 +93,8 @@ pub fn classify(q: &Query<'_>, cfg: &SpecialConfig) -> Option<Special> {
         }
         b"invalid" => Some(Special::Nxdomain),
         b"localhost" if cfg.localhost => Some(Special::Localhost),
+        // REQ: DNS-910 — a Tor name asked here is a leak: no upstream can answer it.
+        b"onion" => Some(Special::Onion),
         // REQ: DNS-019 (ADR-904) — RFC 9462 §6.5: resolver.arpa stays here.
         b"arpa" if name.is_subdomain_of(&n.resolver_arpa) => Some(Special::ResolverArpa),
         b"arpa" if cfg.private_ptr_nxdomain && is_private_reverse(name, n) => {
@@ -180,7 +187,9 @@ fn svc_param(r: &mut Vec<u8>, key: u16, value: &[u8]) {
 
 /// True for reverse names inside private/local address space (RFC 6303 locally served zones:
 /// `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8`, `0/8`; `fc00::/7`,
-/// `fe80::/10`, `::1`).
+/// `fe80::/10`, `::1`). REQ: DNS-910 — and the other zones of RFC 6303 whose addresses no
+/// computer has: `192.0.2/24`, `198.51.100/24`, `203.0.113/24`, `255.255.255.255`; `::`,
+/// `2001:db8::/32`. `wrendns-telemetry`'s `internal` keeps the same list.
 fn is_private_reverse(name: &NameBuf, n: &Names) -> bool {
     let count = name.labels().count();
     // k = 0 is the last label ("arpa"), k = 1 "in-addr"/"ip6", k = 2 the most significant part.
@@ -191,6 +200,11 @@ fn is_private_reverse(name: &NameBuf, n: &Names) -> bool {
             (Some(10 | 127 | 0), _) | (Some(192), Some(168)) | (Some(169), Some(254)) => true,
             (Some(172), Some(b)) => (16..=31).contains(&b),
             (Some(100), Some(b)) => (64..=127).contains(&b),
+            // REQ: DNS-910 — the documentation networks (RFC 5737) and the broadcast address.
+            (Some(192), Some(0)) => octet(4) == Some(2),
+            (Some(198), Some(51)) => octet(4) == Some(100),
+            (Some(203), Some(0)) => octet(4) == Some(113),
+            (Some(255), Some(255)) => octet(4) == Some(255) && octet(5) == Some(255),
             _ => false,
         };
     }
@@ -208,15 +222,21 @@ fn is_private_reverse(name: &NameBuf, n: &Names) -> bool {
         if a == Some(0xf) && b == Some(0xe) && matches!(c, Some(0x8..=0xb)) {
             return true; // fe80::/10
         }
-        // ::1 — 32 nibble labels, least significant first: "1" then 31 × "0".
+        // REQ: DNS-910 — 2001:db8::/32, the documentation network (RFC 3849).
+        if a == Some(2) {
+            const DOC: [u32; 8] = [2, 0, 0, 1, 0, 0xd, 0xb, 8];
+            return DOC
+                .iter()
+                .enumerate()
+                .all(|(k, n)| nibble(k + 2) == Some(*n));
+        }
+        // :: and ::1 — 32 nibble labels, least significant first: "0" or "1", then 31 × "0".
         return count == 34
-            && name.labels().take(32).enumerate().all(|(i, l)| {
-                l == if i == 0 {
-                    b"1".as_slice()
-                } else {
-                    b"0".as_slice()
-                }
-            });
+            && name
+                .labels()
+                .take(32)
+                .enumerate()
+                .all(|(i, l)| l == b"0" || (i == 0 && l == b"1"));
     }
     false
 }
@@ -445,6 +465,71 @@ mod tests {
             "1.0.0.2.ip6.arpa",
         ] {
             assert_eq!(classify_name(public, 1), None, "{public}");
+        }
+    }
+
+    /// REQ: DNS-910 — the reverse names of the documentation networks, the broadcast address,
+    /// `::` and `2001:db8::/32` stay here with the private ones; their neighbours do not.
+    #[test]
+    fn dns_910_reverse_names_of_no_computer() {
+        let zeros = |n: usize| "0.".repeat(n);
+        let unspecified = format!("{}ip6.arpa", zeros(32));
+        let doc = format!("1.{}8.b.d.0.1.0.0.2.ip6.arpa", zeros(23));
+        let off = SpecialConfig {
+            private_ptr_nxdomain: false,
+            ..SpecialConfig::default()
+        };
+        for name in [
+            "9.2.0.192.in-addr.arpa",
+            "2.0.192.in-addr.arpa",
+            "9.100.51.198.in-addr.arpa",
+            "9.113.0.203.in-addr.arpa",
+            "255.255.255.255.in-addr.arpa",
+            "8.B.D.0.1.0.0.2.ip6.arpa",
+            unspecified.as_str(),
+            doc.as_str(),
+        ] {
+            assert_eq!(classify_name(name, 1), Some(Special::PrivatePtr), "{name}");
+            assert_eq!(classify_with(name, rtype::PTR, 1, &off), None, "{name} off");
+        }
+        let two = format!("2.{}ip6.arpa", zeros(31));
+        for name in [
+            "9.3.0.192.in-addr.arpa",
+            "0.192.in-addr.arpa",
+            "9.101.51.198.in-addr.arpa",
+            "9.112.0.203.in-addr.arpa",
+            "254.255.255.255.in-addr.arpa",
+            "255.255.255.in-addr.arpa",
+            "9.b.d.0.1.0.0.2.ip6.arpa",
+            "b.d.0.1.0.0.2.ip6.arpa",
+            two.as_str(),
+        ] {
+            assert_eq!(classify_name(name, 1), None, "{name}");
+        }
+    }
+
+    /// REQ: DNS-910 — `onion` and all below it, whatever the type; `test` and `home.arpa` are not
+    /// part of the decision and go on as before.
+    #[test]
+    fn dns_910_onion_is_special() {
+        for name in ["onion", "x.onion", "a.b.ONION"] {
+            for qtype in [rtype::A, rtype::AAAA, rtype::TXT] {
+                assert_eq!(
+                    classify_with(name, qtype, 1, &SpecialConfig::default()),
+                    Some(Special::Onion),
+                    "{name}"
+                );
+            }
+        }
+        for name in [
+            "onion.example",
+            "notonion",
+            "test",
+            "x.test",
+            "home.arpa",
+            "nas.home.arpa",
+        ] {
+            assert_eq!(classify_name(name, 1), None, "{name}");
         }
     }
 }

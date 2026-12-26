@@ -894,18 +894,22 @@ fn obs_902_mmdb_memory_child() {
         let _ = db.lookup(ip("2001:db8::1"), &mut pages).unwrap();
     }
     assert!(n > 0);
+    // Mapped, the file would not count below.
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    assert!(!maps.contains(Path::new(&p).to_str().unwrap()), "{maps}");
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let hwm = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmHWM:"))
-        .and_then(|v| v.split_whitespace().next())
-        .unwrap();
-    println!("PEAK_KIB={hwm}");
+    let kib = |key: &str| -> u64 {
+        let v = status.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+        v.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    // Without the pages of this program's own file: how many of them the kernel maps depends on what
+    // is in its cache just then, and is megabytes in a test build.
+    println!("PEAK_KIB={}", kib("VmHWM:").saturating_sub(kib("RssFile:")));
 }
 
 /// REQ: OBS-902, NFR-001 (T26.10 AC 3) - the heap does not grow with the file: the peak resident
-/// memory of a process that looks up in a 16 MiB file is within 1 MiB of one that does in a
-/// 64 GiB (sparse) file.
+/// memory, without the program's own file, of a process that looks up in a 16 MiB file is within
+/// 1 MiB of one that does in a 64 GiB (sparse) file.
 #[cfg(target_os = "linux")]
 #[test]
 fn obs_902_mmdb_lookup_not_resident() {

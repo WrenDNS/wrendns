@@ -33,6 +33,8 @@ pub struct Selection<'a> {
     pub view: u16,
     /// True if an explicit `[[route]]` matched (not just the default group).
     pub routed: bool,
+    /// REQ: DNS-910 — that route names the domain (`match_suffix`), not only a group or a type.
+    pub named: bool,
 }
 
 /// Routing table built from config.
@@ -552,6 +554,7 @@ impl Router {
             group: &self.groups[idx],
             view: u16::try_from(idx).unwrap_or(u16::MAX),
             routed: best.is_some(),
+            named: best.is_some_and(|(depth, _)| depth > 0),
         })
     }
 
