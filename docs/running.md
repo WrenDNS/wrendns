@@ -4908,7 +4908,7 @@ Keep the `head` hash somewhere else from time to time: a later `verify` with a d
 Edit the config file, then send `SIGHUP` (`kill -HUP <pid>`, or `docker kill -s HUP wrendns`):
 - The whole config is validated first. If anything is wrong, the errors are logged and the **previous configuration keeps serving**.
 - Applied immediately, with no dropped queries: upstreams, groups, routes, local records and hosts files, `[access]`, `[ratelimit]`, `[special]`, and `[[listen]]` (new listeners are bound before removed ones are closed).
-- Applied at the next restart (a warning names them): `[cache]`, `[telemetry]`, `[node]`. The cache is kept across reloads, so warm answers aren't lost.
+- Applied at the next restart (a warning names them): `[cache]`, `[telemetry]`, `[node]`. The cache is kept across reloads, so warm answers aren't lost. Each upstream group keeps its own, wherever it stands in the file after the change. When you give a group other upstreams, answers it already has stay until they expire: flush the cache (Cache page) to see the change at once.
 - Upstream health starts fresh after a reload and is re-learned within a few queries.
 
 ## Stop

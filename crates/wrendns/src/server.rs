@@ -2288,7 +2288,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         l.stop();
     }
     if current.cache.persist {
-        save_cache(&current, &cache);
+        save_cache(&current, &cache, &pipeline.current().router);
     }
     Ok(())
 }
@@ -2309,7 +2309,7 @@ fn cache_fingerprint(cfg: &Config) -> u64 {
 
 /// REQ: DNS-009 — loads the dump, then removes it (a crash later shouldn't reload old data).
 /// Returns what happened, for the Cache page (T6.15).
-fn load_cache(
+pub(crate) fn load_cache(
     cfg: &Config,
     cache: &Cache,
     pipeline: &Pipeline,
@@ -2355,12 +2355,17 @@ fn load_cache(
 }
 
 /// REQ: DNS-009 — dumps the cache on shutdown (owner-only: it reveals what was looked up).
-fn save_cache(cfg: &Config, cache: &Cache) {
+pub(crate) fn save_cache(cfg: &Config, cache: &Cache, router: &Router) {
     let path = cache_dump_path(cfg);
     let tmp = path.with_extension("tmp");
     let mut buf = Vec::new();
     let result = cache
-        .dump(std::time::Instant::now(), cache_fingerprint(cfg), &mut buf)
+        .dump(
+            std::time::Instant::now(),
+            cache_fingerprint(cfg),
+            |view| u16::try_from(router.place_of_view(view)?).ok(),
+            &mut buf,
+        )
         .and_then(|n| {
             std::fs::write(&tmp, &buf)?;
             #[cfg(unix)]

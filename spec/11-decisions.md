@@ -8794,6 +8794,20 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (a decision of its own), those that another node ships included. The per-upstream counts have the same fault: an upstream's ID is its place in the configuration.
 
+## ADR-1209 — An upstream group keeps its cache view by its name (Proposed 2026-12-26; DNS-006, UPS-007, DNS-009, OPS-009)
+
+**Context.** The cache keeps the answers of different upstream groups apart by a view in the key (`spec/03` section 4), so that children behind a filtering upstream and adults do not share answers. The view was the group's place in the configuration, and a reload keeps the cache. After a reload that added, removed or moved an `[[upstream_group]]`, the clients of one group got the cached answers of another, for as long as an answer lives (its TTL, and longer as a stale answer): names that the filtering upstream blocks, or the answers of an internal server. A query that was waiting for an upstream at that moment could be sent to the group that took the place. The dump that a restart reads was guarded against another configuration, but it was written with the same places after such a reload.
+
+**Decision.**
+1. **A group's view follows its name.** At a reload the new router takes the views of the old one over (`Router::keep_views`), before a query can be routed by it. A new group gets a view that was never given out before in this process, and so does one that was gone and comes back: the group of the old name may have been another.
+2. **A resolution finds its group by the view.** When the group is gone, the query is answered as one that no upstream answered.
+3. **When the 65,535 views have run out,** the numbers start again and the cache is emptied.
+4. **The dump** has each group's place in the configuration it is of, as before, and leaves out the answers of groups that are gone. Its format does not change.
+
+**Alternatives rejected.** Emptying the cache at a reload that changes the groups: queries that are under way would still store answers under an old place, and warm answers are lost at each new group. A hash of the name as the view: two names can have the same 16 bits, and a longer key costs memory in each entry.
+
+**Consequences.** Nothing on the path of a query but one relaxed load in place of a conversion. **Unchanged:** a group whose members or URLs change keeps its answers until they expire, as `docs/running.md` says of the cache; empty the cache to see a change of the upstream at once.
+
 ## ADR-1185 — The web UI's names: a second certificate with two plain names, a neutral label for each node, and the UI on port 443 at home behind the DoH listener (Accepted 2026-12-25, owner decision; amends ADR-1050 points 1 and 2, ADR-1051 point 1 and ADR-1117 point 61; CLD-930, CLD-931, CLD-903, CLU-004; T36.7)
 
 **Context.** `https://<slug>.<suffix>` is meant to open the node's web UI with the same address at home and away. Away, the relay carries it already, and the browser warns, because the node has no certificate for the name. At home nothing answers the name, so a browser goes out to the edge and back. ADR-1180 left these names for a certificate of their own. Three things in the older text do not hold:
