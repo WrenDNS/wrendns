@@ -23,7 +23,7 @@ pub use self::http::{
     BasicAuth, BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response,
     Streamed, SystemResolver, is_link_local_or_metadata,
 };
-pub use self::store::{ListMeta, Store, content_hash, count_lines};
+pub use self::store::{ListMeta, Store, content_hash, count_lines, sha256_hex};
 
 /// Where a list's rules come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -669,6 +669,7 @@ impl Fetcher {
                     .commit(&self.store.src_path(&spec.name))
                     .map_err(|e| format!("cannot store source: {e}"))?;
                 meta.content_hash = Some(spooled.hash);
+                meta.source_sha256 = Some(spooled.sha256);
                 meta.bytes = spooled.bytes;
                 meta.lines = spooled.lines;
                 meta.last_changed = Some(now);
@@ -969,6 +970,7 @@ fn accept_body(
         .save_source(name, data)
         .map_err(|e| format!("cannot store source: {e}"))?;
     meta.content_hash = Some(hash);
+    meta.source_sha256 = Some(sha256_hex(data));
     meta.bytes = data.len() as u64;
     meta.lines = lines;
     meta.last_changed = Some(now);

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use zstd::stream::write::Encoder;
 
 use super::http::BodySink;
-use super::store::ZSTD_LEVEL;
+use super::store::{Sums, ZSTD_LEVEL};
 use crate::parse::{ListOptions, ParseStats, RpzReader, parse_list};
 
 /// Complete lines are checked in blocks of about this many bytes.
@@ -29,6 +29,8 @@ const MAX_LINE: usize = 1024 * 1024;
 pub(crate) struct Spooled {
     /// BLAKE3 of the raw body, hex.
     pub(crate) hash: String,
+    /// SHA-256 of the same bytes, hex.
+    pub(crate) sha256: String,
     pub(crate) bytes: u64,
     pub(crate) lines: u64,
     pub(crate) rules: u64,
@@ -46,7 +48,7 @@ pub(crate) struct Spool {
     /// REQ: FLT-906 - how each block of the body is checked.
     format: wrendns_config::ListFormat,
     enc: Option<Encoder<'static, BufWriter<File>>>,
-    hasher: blake3::Hasher,
+    sums: Sums,
     bytes: u64,
     newlines: u64,
     last: Option<u8>,
@@ -68,7 +70,7 @@ impl Spool {
             path,
             format,
             enc: None,
-            hasher: blake3::Hasher::new(),
+            sums: Sums::default(),
             bytes: 0,
             newlines: 0,
             last: None,
@@ -147,8 +149,10 @@ impl Spool {
                 .sync_all()?;
         }
         let lines = self.newlines + u64::from(self.last.is_some_and(|b| b != b'\n'));
+        let (hash, sha256) = std::mem::take(&mut self.sums).finish();
         let done = Spooled {
-            hash: self.hasher.finalize().to_hex().to_string(),
+            hash,
+            sha256,
             bytes: self.bytes,
             lines,
             rules: self.rules,
@@ -188,7 +192,7 @@ impl BodySink for Spool {
         };
         enc.write_all(data)
             .map_err(|e| format!("cannot store source: {e}"))?;
-        self.hasher.update(data);
+        self.sums.update(data);
         self.bytes += data.len() as u64;
         self.newlines += data.iter().filter(|&&b| b == b'\n').count() as u64;
         if let Some(&b) = data.last() {
@@ -266,6 +270,7 @@ mod tests {
             .read_to_end(&mut back)
             .unwrap();
         assert_eq!(back, body);
+        assert_eq!(done.sha256, super::super::store::sha256_hex(&body));
         assert!(!path.exists(), "the temp file became the stored copy");
     }
 

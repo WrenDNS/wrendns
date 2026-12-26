@@ -544,6 +544,8 @@ fn parse_bucket(bucket: Vec<Unit>, budget: usize, tmp: &Path, tag: &str) -> io::
 struct ListMeta {
     name: String,
     source_hash: String,
+    /// SHA-256 and size of the source.
+    source: Option<(String, u64)>,
     options: ListOptions,
 }
 
@@ -626,6 +628,13 @@ fn build(
         .map(|l| ListMeta {
             name: l.name.clone(),
             source_hash: l.source_hash.clone(),
+            source: match &l.data {
+                ListData::Stored(s) => {
+                    let sha = s.source_sha256(&l.name, &l.source_hash);
+                    sha.map(|sha| (sha, l.size))
+                }
+                ListData::Bytes(b) => Some((crate::fetch::sha256_hex(b), b.len() as u64)),
+            },
             options: l.options,
         })
         .collect();
@@ -862,6 +871,8 @@ fn manifest_lists(inputs: &[ListMeta]) -> Vec<ManifestList> {
             id: u16::try_from(i).unwrap_or(u16::MAX),
             name: l.name.clone(),
             source_hash: l.source_hash.clone(),
+            source_sha256: l.source.as_ref().map(|(sha, _)| sha.clone()),
+            source_bytes: l.source.as_ref().map(|(_, n)| *n),
             kind: l.options.kind,
             match_mode: l.options.match_mode,
             format: l.options.format,

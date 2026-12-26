@@ -607,3 +607,28 @@ fn flt_003_the_live_matcher_decides_like_the_finished_snapshot() {
             .is_none()
     );
 }
+
+// REQ: CLD-924 (`spec/14` §6.5) — the snapshot names each list's text by SHA-256 and size, for a member
+// that never holds the text; a snapshot without them still opens.
+#[test]
+fn cld_924_the_snapshot_names_each_source_for_a_member_without_the_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::fetch::Store::open(tmp.path()).unwrap();
+    let text = "||ads.example^\n";
+    store.save_source("a", text.as_bytes()).unwrap();
+    let mut l = input("a", ListKind::Block, text);
+    l.data = ListData::Stored(store);
+    l.size = text.len() as u64;
+    let out = tmp.path().join("1");
+    let m = compile(vec![l], &out, &CompileOptions::default())
+        .unwrap()
+        .manifest;
+    let sha = crate::fetch::sha256_hex(text.as_bytes());
+    assert_eq!(m.lists[0].source_sha256, Some(sha));
+    assert_eq!(m.lists[0].source_bytes, Some(text.len() as u64));
+    let mut old = serde_json::to_value(&m).unwrap();
+    let l = old["lists"][0].as_object_mut().unwrap();
+    assert!(l.remove("source_sha256").is_some() && l.remove("source_bytes").is_some());
+    let old: Manifest = serde_json::from_value(old).unwrap();
+    assert_eq!(old.lists[0].source_sha256, None);
+}

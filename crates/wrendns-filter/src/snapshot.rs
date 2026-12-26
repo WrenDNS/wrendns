@@ -105,6 +105,12 @@ pub struct ManifestList {
     pub name: String,
     /// BLAKE3 of the list source this snapshot was compiled from.
     pub source_hash: String,
+    /// REQ: CLD-924 (`spec/14` §6.5) — SHA-256 and size of the same source, so that a member that holds only
+    /// this snapshot can name the text. Absent from a snapshot of an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_bytes: Option<u64>,
     pub kind: wrendns_config::ListKind,
     #[serde(rename = "match")]
     pub match_mode: wrendns_config::ListMatch,

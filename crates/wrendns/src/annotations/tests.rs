@@ -314,6 +314,8 @@ fn manifest(
                 id: u16::try_from(i).unwrap(),
                 name: (*n).to_owned(),
                 source_hash: (*h).to_owned(),
+                source_sha256: None,
+                source_bytes: None,
                 kind: wrendns_config::ListKind::Block,
                 match_mode: wrendns_config::ListMatch::Subtree,
                 format: wrendns_config::ListFormat::Auto,

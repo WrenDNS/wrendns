@@ -25,6 +25,10 @@ pub struct ListMeta {
     pub last_modified: Option<String>,
     /// BLAKE3 of the raw (uncompressed) content.
     pub content_hash: Option<String>,
+    /// REQ: CLD-924 (`spec/14` §6.5) — SHA-256 of the same content, hex. Absent in what an older build
+    /// stored: [`Store::source_sha256`] then reads the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
     /// Raw size and line count of the stored content.
     pub bytes: u64,
     pub lines: u64,
@@ -102,6 +106,7 @@ impl Store {
         if meta.has_content() && !self.src_path(name).is_file() {
             return ListMeta {
                 content_hash: None,
+                source_sha256: None,
                 etag: None,
                 last_modified: None,
                 ..meta
@@ -127,6 +132,36 @@ impl Store {
         let mut out = Vec::new();
         zstd::stream::read::Decoder::new(file)?.read_to_end(&mut out)?;
         Ok(out)
+    }
+
+    /// The stored source as it is on disk, one zstd frame, opened: a refresh replaces the file and does
+    /// not change the open one.
+    pub fn open_stored(&self, name: &str) -> io::Result<fs::File> {
+        fs::File::open(self.src_path(name))
+    }
+
+    /// REQ: CLD-924 — the SHA-256 of the stored text whose BLAKE3 is `content_hash`: the one that was kept
+    /// with it, or read from the text, a block at a time. `None` when the text is another one, or
+    /// cannot be read. Blocking.
+    pub fn source_sha256(&self, name: &str, content_hash: &str) -> Option<String> {
+        let meta = self.load_meta(name);
+        if let Some(sha) = meta.source_sha256
+            && meta.content_hash.as_deref() == Some(content_hash)
+        {
+            return Some(sha);
+        }
+        let mut text = zstd::stream::read::Decoder::new(self.open_stored(name).ok()?).ok()?;
+        let mut sums = Sums::default();
+        let mut block = vec![0; 64 * 1024];
+        loop {
+            let n = text.read(&mut block).ok()?;
+            if n == 0 {
+                break;
+            }
+            sums.update(block.get(..n)?);
+        }
+        let (blake, sha) = sums.finish();
+        (blake == content_hash).then_some(sha)
     }
 
     /// Deletes stored files for lists no longer configured. Returns the names removed.
@@ -165,6 +200,44 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         f.sync_all()?;
     }
     fs::rename(&tmp, path)
+}
+
+/// Both hashes of a list's text, taken as it passes: BLAKE3, this program's own, and SHA-256, the one that
+/// WrenDNS Cloud knows it by (REQ: CLD-924).
+pub(crate) struct Sums(blake3::Hasher, ring::digest::Context);
+
+impl Default for Sums {
+    fn default() -> Self {
+        Self(
+            blake3::Hasher::new(),
+            ring::digest::Context::new(&ring::digest::SHA256),
+        )
+    }
+}
+
+impl Sums {
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+        self.1.update(data);
+    }
+
+    /// (BLAKE3, SHA-256), hex.
+    pub(crate) fn finish(self) -> (String, String) {
+        (self.0.finalize().to_hex().to_string(), hex(self.1.finish()))
+    }
+}
+
+fn hex(d: ring::digest::Digest) -> String {
+    use std::fmt::Write as _;
+    d.as_ref().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// REQ: CLD-924 — SHA-256 hex digest.
+pub fn sha256_hex(raw: &[u8]) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, raw))
 }
 
 /// BLAKE3 hex digest.
@@ -232,5 +305,30 @@ mod tests {
         assert_eq!(count_lines(b"a"), 1);
         assert_eq!(count_lines(b"a\nb\n"), 2);
         assert_eq!(count_lines(b"a\nb"), 2);
+    }
+
+    // REQ: CLD-924 (§6.5) — the SHA-256 is of the text; one that an older build did not keep is read from
+    // it; and none is given for another text than the one that is asked for.
+    #[test]
+    fn cld_924_the_sha256_is_of_the_stored_text_and_of_no_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let raw = b"||ads.example^\n".repeat(20_000);
+        store.save_source("a", &raw).unwrap();
+        let (blake, sha) = (content_hash(&raw), sha256_hex(&raw));
+        assert_eq!(store.source_sha256("a", &blake), Some(sha.clone()));
+        assert_eq!(store.source_sha256("a", &content_hash(b"x")), None);
+        let mut meta = ListMeta {
+            content_hash: Some(blake.clone()),
+            source_sha256: Some("kept".into()),
+            ..ListMeta::default()
+        };
+        store.save_meta("a", &meta).unwrap();
+        assert_eq!(store.source_sha256("a", &blake).as_deref(), Some("kept"));
+        // Kept for another text: not used.
+        meta.content_hash = Some(content_hash(b"x"));
+        store.save_meta("a", &meta).unwrap();
+        assert_eq!(store.source_sha256("a", &blake), Some(sha));
+        assert_eq!(store.source_sha256("none", &blake), None);
     }
 }
