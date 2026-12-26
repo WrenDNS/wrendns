@@ -8853,10 +8853,10 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
    |---|---|---|
    | A node was removed, in the portal or from the cluster at home, once the removal takes effect (`spec/14` §9) | yes | none |
    | The slug moved to another cluster | yes, every node's | cessation of operation |
-   | The tenant was deleted | yes, every node's | cessation of operation |
+   | The tenant was deleted | yes, but not those of nodes that had sent `Disconnect` | cessation of operation |
    | The cluster was unlinked, or a node sent `Disconnect` | **no** | |
 
-   After an unlink the home serves its certificate until it ends (ADR-1051 point 4), and phones at home count on it. The unlink question says that the certificate stays good until that day. "Key compromise" is not given, because nobody said that the key was stolen; an admin who can say it is a later step.
+   After an unlink the home serves its certificate until it ends (ADR-1051 point 4), and phones at home count on it. That holds also when the tenant is deleted later: a node that sent `Disconnect` before keeps what it has. A slug that moves takes the names away from everyone, so there its certificate is revoked too. The unlink question says that the certificate stays good until that day. "Key compromise" is not given, because nobody said that the key was stolen; an admin who can say it is a later step.
 2. **Every certificate of the node that has not ended** is revoked, not only the newest: after a renewal the one before it is good for weeks. A certificate that comes from an order that was still running at the removal is revoked too, and is never given out.
 3. **It is written down with the removal,** in the same commit, and asked for until the authority says yes, says that it was revoked already, or the certificate has ended. A removal never waits for it: the tunnel closes within its 5 seconds whatever the authority does. The authority gets the request from the account that ordered the certificate; the home sends nothing, and no key leaves a node.
 4. **Undo removal** does not take a revocation back; nobody can. The cloud refuses the key of a revoked certificate from then on with `csr_refused`, and the node does what it does already when its key in use is refused: it serves what it has, makes a new key after 10 minutes and asks with it. The new certificate counts within the limits of `spec/14` §4.7.
