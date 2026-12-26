@@ -10,14 +10,15 @@ use std::sync::Arc;
 use wrendns_config::Config;
 use wrendns_filter::compile::{CompileOptions, ListData, ListInput, compile};
 use wrendns_filter::fetch::{ListMeta, ListSpec, SourceInfo, Store, content_hash};
-use wrendns_tunnel::cloud::{LIST_KIND, ListBlobRequest, ListBlobResult};
+use wrendns_tunnel::cloud::{CLOUD_VIEW_V1, LIST_KIND, ListBlobRequest, ListBlobResult};
 use wrendns_tunnel::fake_broker::server::{BrokerConn, Control};
 use wrendns_tunnel::proto::{BlobDone, BlobOffer, Body, frame};
 
 use super::cluster_ops_tests::{NodeHarness, recv_matching};
 use super::list_send::{DAY_BYTES, Limits, SAME_SECS, open_as};
 use super::runtime::hex_bytes;
-use super::view_send_tests::{Got, Home, look, publish};
+use super::sync_ops::status;
+use super::view_send_tests::{Got, Home, look, publish, quiet};
 use super::view_source::unhex;
 
 const ON: &str = "[cloud.sync]\nenabled = true\n[[list]]\nname = \"ads\"\n\
@@ -306,4 +307,54 @@ fn cld_924_the_largest_list_is_never_held_in_memory() {
     let mut frame = zstd::stream::read::Decoder::new(store.open_stored("big").unwrap()).unwrap();
     frame.window_log_max(21).unwrap();
     std::io::copy(&mut frame, &mut std::io::sink()).unwrap();
+}
+
+// ADR-1192 point 8 (owner decision): a cloud that takes no lists from this account gets no view that names
+// one, and no text whatever it asks for; the page can say so. A policy without a list goes. A cloud
+// that takes them gets the view on the next tunnel.
+#[tokio::test]
+async fn cld_924_an_account_that_is_not_cleared_sends_no_policy_with_a_list() {
+    let mut h = Home::new().await;
+    set(&h.p, ON);
+    let text = b"||ads.example^\n".repeat(50);
+    fetched(&h.p, &text);
+    publish(&h.p, 1);
+    let (conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
+    look(&h.p);
+    assert!(quiet(&mut ctrl, h.now).await);
+    let s = status(Arc::clone(&h.p.src)).await.unwrap();
+    assert_eq!(s.lists_taken, Some(false));
+    assert_eq!(s.progress.unwrap().state, "lists_not_taken");
+    ctrl.send(&frame(Body::ListBlobRequest(ListBlobRequest {
+        request_id: vec![7; 16],
+        generation: 1,
+        epoch: 1,
+        seq: 1,
+        source_sha256: sha(&text).to_vec(),
+    })))
+    .await;
+    let r = recv_matching(&mut ctrl, h.now, "ok", |b| match b {
+        Body::ListBlobResult(r) => Some(r.result),
+        _ => None,
+    });
+    assert_eq!(r.await, "list_unavailable");
+    drop((conn, ctrl));
+
+    let (mut conn, mut ctrl) = h.up().await;
+    let g = h.view(&mut conn, &mut ctrl).await;
+    assert_eq!(g.view.lists.len(), 1);
+    let s = status(Arc::clone(&h.p.src)).await.unwrap();
+    assert_eq!(
+        (s.lists_taken, s.progress.unwrap().state.as_str()),
+        (Some(true), "waiting")
+    );
+    drop((conn, ctrl));
+
+    let (mut conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
+    set(&h.p, "[cloud.sync]\nenabled = true\n");
+    publish(&h.p, 2);
+    h.clock.advance(60);
+    let g = h.view(&mut conn, &mut ctrl).await;
+    assert!(g.view.lists.is_empty());
+    h.end();
 }

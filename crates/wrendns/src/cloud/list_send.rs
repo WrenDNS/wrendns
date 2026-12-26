@@ -24,7 +24,7 @@ use crate::http::Sources;
 pub(crate) const OFFERED: &str = "list_offered";
 const UNKNOWN: &str = "list_unknown";
 const CHANGED: &str = "list_changed";
-const UNAVAILABLE: &str = "list_unavailable";
+pub(crate) const UNAVAILABLE: &str = "list_unavailable";
 const LIMIT: &str = "list_limit";
 const SYNC_OFF: &str = "sync_off";
 

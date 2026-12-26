@@ -147,7 +147,18 @@ test('cld_922 the page says where the copy is, and a restored cluster starts aga
   };
   const id = (t: string) => card().getByTestId(t);
 
+  // An account that the cloud takes no lists from: said, and nothing to try again.
+  Object.assign(base, { listsTaken: false, lists: [{ name: 'adult', state: 'licence' }], omitted: [{ kind: 'list', code: 'list_licence', count: 1, groups: ['default'] }] });
+  await show({ state: 'lists_not_taken' });
+  await expect(id('cloud-sync-no-lists')).toContainText('does not take filter lists for your account yet');
+  await expect(id('cloud-sync-state')).toHaveText('The newest copy was not sent.');
+  await expect(id('cloud-sync-lists')).toContainText('it may not be passed on');
+  await expect(id('cloud-sync-lists').getByRole('button')).toHaveCount(0);
+  await expect(id('cloud-sync-omitted')).toContainText('its terms do not allow passing it on');
+  Object.assign(base, { listsTaken: true, lists: [], omitted: [] });
+
   await show({ state: 'waiting_members', waitingFor: ['pi-b'] });
+  await expect(id('cloud-sync-no-lists')).toHaveCount(0);
   await expect(id('cloud-sync-members')).toHaveText('Waiting for: pi-b.');
   await expect(id('cloud-sync-newest')).toContainText('version 3.9, made 2m');
   await expect(id('cloud-sync-served')).toContainText('version 3.8');

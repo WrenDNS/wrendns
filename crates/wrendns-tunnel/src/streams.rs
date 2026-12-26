@@ -176,16 +176,15 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
             .map_or_else(|_| sh.cfg.table.clone(), |t| t.clone()),
         sh.own_name.read().ok().and_then(|n| n.clone()),
     );
-    let class = match relay::admit_named(
-        &header,
-        &table,
-        own_name.as_deref(),
-        &sh.cfg.binding.slug,
-        &sh.cfg.suffix,
-    ) {
-        Ok(c) => c,
-        Err(r) => return refuse_header(r),
-    };
+    // REQ: CLD-930 (§4.8 "Routing") — the neutral label is this node's too, renamed or not.
+    let ids = &sh.cfg.ids;
+    let label = crate::hosted::node_label(&ids.cluster_id, &ids.node_id);
+    let own = [label.as_str(), own_name.as_deref().unwrap_or(&label)];
+    let class =
+        match relay::admit_named(&header, &table, &own, &sh.cfg.binding.slug, &sh.cfg.suffix) {
+            Ok(c) => c,
+            Err(r) => return refuse_header(r),
+        };
     let (limit, reason) = match class.budget {
         Budget::Dns => (sh.cfg.limits.dns, "budget_dns"),
         Budget::Ui => (sh.cfg.limits.ui, "budget_ui"),

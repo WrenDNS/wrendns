@@ -270,13 +270,26 @@ impl Tunnel {
     /// Enqueues an `identity-v1` up request (§4.5, §7.2: bounded at 64, rate-limited at 20/60 s,
     /// re-sent on new full tunnel and every 5 minutes with the same `request_id`).
     pub fn send_identity(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.enqueue(|q| q.push(f))
+    }
+
+    /// REQ: CLD-930 (§4.8) — as [`Self::send_identity`], for the `CertRequest` for the web UI's names. It
+    /// goes only to a broker that lists `hosted-ui-certs-v1`.
+    pub fn send_hosted_ui(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.enqueue(|q| q.push_hosted_ui(f))
+    }
+
+    fn enqueue(
+        &self,
+        push: impl FnOnce(&mut UpQueue) -> Result<[u8; 16], QueueError>,
+    ) -> Result<[u8; 16], QueueError> {
         let (id, qlen) = {
             let mut q = self
                 .shared
                 .up_queue
                 .lock()
                 .map_err(|_| QueueError::InvalidFrame)?;
-            let id = q.push(f)?;
+            let id = push(&mut q)?;
             (id, q.len())
         };
         self.shared.status.set_identity_queue_len(qlen);

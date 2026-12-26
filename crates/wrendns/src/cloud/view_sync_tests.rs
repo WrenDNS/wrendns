@@ -21,6 +21,7 @@ fn mark(epoch: u64, seq: u64, n: u8) -> ViewMark {
         created: NOW,
         digest: sha(n),
         sha256: sha(n + 100),
+        lists: 0,
     }
 }
 

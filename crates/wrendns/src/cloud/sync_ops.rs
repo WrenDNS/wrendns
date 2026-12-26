@@ -16,7 +16,7 @@ use wrendns_api::cloud_sync_api::{
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::{CloudSyncTick, Config, SafeString};
 use wrendns_filter::snapshot::ManifestList;
-use wrendns_tunnel::cloud::{CloudViewSigned, Owner, privacy_level, view_bytes};
+use wrendns_tunnel::cloud::{CloudViewSigned, LIST_TEXT_V1, Owner, privacy_level, view_bytes};
 
 use super::binding::{CloudState, ViewMark};
 use super::identity::Fingerprint;
@@ -94,10 +94,10 @@ fn lists(cfg: &Config, b: &Built) -> Vec<CloudSyncList> {
     out.extend(b.kept.iter().map(|(name, why)| {
         CloudSyncList {
             name: name.clone(),
-            state: if *why == code::LIST_NOT_SHARED {
-                "private"
-            } else {
-                "unavailable"
+            state: match *why {
+                code::LIST_NOT_SHARED => "private",
+                code::LIST_LICENCE => "licence",
+                _ => "unavailable",
             }
             .to_owned(),
             bytes: None,
@@ -267,7 +267,20 @@ fn status_now(src: &Sources) -> CloudSyncStatus {
         ..CloudSyncStatus::default()
     };
     let now = crate::pipeline::unix_now();
-    out.progress = state.map(|s| progress(src, &s, out.enabled, now));
+    // REQ: CLD-924 (ADR-1192 point 8) — said by this node's own tunnel.
+    let snap = src.cloud.status_snapshot();
+    out.lists_taken = snap
+        .filter(|s| s.state == wrendns_tunnel::status::State::Up)
+        .map(|s| s.broker_features.iter().any(|f| f == LIST_TEXT_V1));
+    out.progress = state.map(|s| {
+        let mut p = progress(src, &s, out.enabled, now);
+        let held = out.lists_taken == Some(false)
+            && s.view.as_ref().is_some_and(|v| !view_sync::taken(v, false));
+        if held && out.enabled && p.state != "stale" {
+            "lists_not_taken".clone_into(&mut p.state);
+        }
+        p
+    });
     match plain_view(&cfg, &file, now, &view_source::running(src)) {
         Ok(b) => {
             out.lists = lists(&cfg, &b);

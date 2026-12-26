@@ -184,6 +184,7 @@ mod tests {
             m.info = Some(SourceInfo::of(text.as_bytes()));
             m.source = format!("https://lists.example.org/{}.txt", &name[..1]);
             m.bytes = text.len() as u64;
+            m.source = format!("https://lists.example.org/{}.txt", &name[..1]);
             store.save_meta(name, &m).unwrap();
         };
         let load = |t: &str| -> Config {
@@ -292,5 +293,36 @@ mod tests {
         store.save_meta("ads", &meta).unwrap();
         assert_eq!(sources(&typed, &[]).len(), 1);
         assert!(sources(&public, &of_typed).is_empty(), "nor the stored one");
+    }
+
+    // REQ: CLD-922 (§6.4 "Lists") — a list that was typed and now has a public address goes without a tick,
+    // but the text that is stored is still the typed one: neither its hash nor its size is told.
+    #[test]
+    fn cld_922_a_text_counts_only_for_the_source_it_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let load = |of: &str| -> Config {
+            let mut c: Config =
+                toml::from_str(&format!("[[list]]\nname = \"ads\"\n{of}\n")).unwrap();
+            c.node.data_dir =
+                wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+            c
+        };
+        let typed = load("rules = [\"||secret.example^\"]");
+        let public = load("url = \"https://lists.example.org/a.txt\"");
+        let fetched = |c: &Config, text: &[u8]| {
+            store.save_source("ads", text).unwrap();
+            let mut m = store.load_meta("ads");
+            m.source = ListSpec::from_config(c)[0].source.key();
+            m.content_hash = Some(wrendns_filter::fetch::content_hash(text));
+            m.info = Some(SourceInfo::of(text));
+            m.bytes = text.len() as u64;
+            store.save_meta("ads", &m).unwrap();
+        };
+        fetched(&typed, b"||secret.example^");
+        assert_eq!(sources(&typed, &[]).len(), 1);
+        assert!(sources(&public, &[]).is_empty(), "not before the download");
+        fetched(&public, b"||ads.example^\n");
+        assert_eq!(sources(&public, &[])["ads"].size, 15);
     }
 }

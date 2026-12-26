@@ -32,6 +32,8 @@ pub(crate) mod code {
     pub(crate) const INTERNAL_NAME: &str = "internal_name";
     pub(crate) const LIST_NOT_SHARED: &str = "list_not_shared";
     pub(crate) const LIST_UNAVAILABLE: &str = "list_unavailable";
+    /// REQ: CLD-924 (ADR-1192 point 9) — it may not be passed on, whoever ticks it.
+    pub(crate) const LIST_LICENCE: &str = "list_licence";
     pub(crate) const CLIENT_NAME_RULE: &str = "client_name_rule";
 }
 
@@ -300,7 +302,9 @@ impl Builder<'_> {
         let Some(l) = self.known.get(list) else {
             return false;
         };
-        let why = if !shared_by_itself(l, &self.internal) && !ticked(self.cfg, l) {
+        let why = if categories::stays_home(l).is_some() {
+            code::LIST_LICENCE
+        } else if !shared_by_itself(l, &self.internal) && !ticked(self.cfg, l) {
             code::LIST_NOT_SHARED
         } else if let Some(s) = self.inp.sources.get(list) {
             if s.client_rules {

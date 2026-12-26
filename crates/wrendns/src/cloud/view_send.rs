@@ -178,6 +178,7 @@ pub(crate) fn prepare(
             created: now,
             digest,
             sha256: Fingerprint::of_spki(&view_bytes(&made)).to_hex(),
+            lists: made.lists.len(),
         };
         let m = meta(
             "cloud.sync_view",

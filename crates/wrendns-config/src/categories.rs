@@ -147,6 +147,18 @@ pub enum Resolve {
     MetaJson,
 }
 
+/// REQ: CLD-924 (ADR-1192 points 9 and 10) — whether a source's text may go to WrenDNS Cloud, for a tenant that
+/// the cloud takes lists from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudText {
+    Yes,
+    No,
+}
+
+/// What a credit says of a source that the program promised its maintainer not to pass on.
+const PROMISE: &str = "never redistributed";
+
 /// One downloadable source, with the facts checked when the catalog was built.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +171,11 @@ pub struct Source {
     /// SPDX licence identifier.
     pub licence: String,
     pub licence_url: String,
+    /// No default: a new source needs a decision.
+    pub cloud_text: CloudText,
+    /// Why its text stays home.
+    #[serde(default)]
+    pub cloud_text_reason: Option<String>,
     /// A line shown next to the checkbox (CC BY-SA sources).
     #[serde(default)]
     pub attribution: Option<String>,
@@ -574,6 +591,19 @@ impl Catalog {
             {
                 p.push(format!("source `{id}` is used by no category"));
             }
+            let promised = s
+                .attribution
+                .as_deref()
+                .is_some_and(|a| a.contains(PROMISE));
+            match s.cloud_text {
+                CloudText::Yes if promised || s.licence.starts_with("LicenseRef-") => p.push(format!(
+                    "source `{id}`: its own terms, or a credit that says `{PROMISE}`, keep its text home"
+                )),
+                CloudText::No if s.cloud_text_reason.is_none() => {
+                    p.push(format!("source `{id}`: `cloud_text = \"no\"` needs a reason"));
+                }
+                CloudText::Yes | CloudText::No => {}
+            }
             if s.attribution.is_none() && s.licence.starts_with("CC-BY") {
                 p.push(format!(
                     "source `{id}`: a CC BY licence needs an attribution line"
@@ -635,6 +665,33 @@ pub fn list_name(source_id: &str) -> String {
 /// True for a list name the catalog owns.
 pub fn is_category_list(name: &str) -> bool {
     name.starts_with(PREFIX)
+}
+
+/// REQ: CLD-924 (ADR-1192 point 9) — the catalog source whose text may not be passed on and that `l` is: by its
+/// name, or by an address of the source or of the repository that it is made from. Of any other list
+/// this build does not know the licence.
+pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
+    let url = l.url.as_ref().map(|u| u.trim().to_ascii_lowercase());
+    let at = |s: &Source| {
+        url.as_deref().is_some_and(|u| {
+            let repo = s.upstream_repo.as_ref().map(|r| {
+                format!(
+                    "https://raw.githubusercontent.com/{}/",
+                    r.to_ascii_lowercase()
+                )
+            });
+            let prefix = s.url_prefix.as_ref().map(|p| p.to_ascii_lowercase());
+            u == s.url.to_ascii_lowercase()
+                || [repo, prefix]
+                    .iter()
+                    .flatten()
+                    .any(|p| u.starts_with(p.as_str()))
+        })
+    };
+    let named = source_of_list(l.name.as_str());
+    (catalog().sources.iter())
+        .filter(|s| s.cloud_text == CloudText::No)
+        .find(|s| named.is_some_and(|n| n.id == s.id) || at(s))
 }
 
 /// The source a `cat-` list name stands for.
@@ -1737,5 +1794,32 @@ mod tests {
             ids.contains(&"chatgpt") && ids.contains(&"claude"),
             "{ids:?}"
         );
+    }
+
+    /// REQ: CLD-924 (ADR-1192 points 9 and 10) — a source without a decision is no catalog, and one with terms
+    /// of its own, or that we promised not to pass on, cannot be marked as going.
+    #[test]
+    fn cld_924_every_source_says_whether_its_text_may_go() {
+        let c = catalog();
+        assert_eq!(c.problems(), Vec::<String>::new());
+        let home: Vec<&str> = (c.sources.iter())
+            .filter(|s| s.cloud_text == CloudText::No)
+            .map(|s| s.id.as_str())
+            .collect();
+        for id in [
+            "bonappetit-porn",
+            "packettale-stalkerware",
+            "packettale-push-notifications",
+        ] {
+            assert!(home.contains(&id), "{id}");
+            let mut wrong = c.clone();
+            let s = wrong.sources.iter_mut().find(|s| s.id == id).unwrap();
+            s.cloud_text = CloudText::Yes;
+            assert_eq!(wrong.problems().len(), 1, "{id}");
+        }
+        let mut row = serde_json::to_value(&c.sources[0]).unwrap();
+        serde_json::from_value::<Source>(row.clone()).unwrap();
+        row.as_object_mut().unwrap().remove("cloud_text");
+        assert!(serde_json::from_value::<Source>(row).is_err(), "no default");
     }
 }

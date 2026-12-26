@@ -30,18 +30,21 @@
     ticked: ['goes: you allowed it', 'warn'],
     private: ['stays home', 'ok'],
     unavailable: ['stays home: no text of it here yet', ''],
+    licence: ['stays home: it may not be passed on', 'ok'],
   };
   const LEFT: Record<string, string> = {
     address_match: 'names a device by an address or a network',
     private_address: 'has a private address',
     internal_name: 'has a name of your own network',
     list_not_shared: 'needs a list that stays home',
+    list_licence: 'needs a list that may not be passed on',
     list_unavailable: 'needs a list that this node has no text of',
     client_name_rule: 'has rules for a device by name, which the cloud cannot apply',
   };
   /** The same codes for a list itself. */
   const OF_LIST: Record<string, string> = {
     list_not_shared: 'stays home because it is not public',
+    list_licence: 'stays home because its terms do not allow passing it on, or we promised its author not to',
     list_unavailable: 'has no text on this node yet',
   };
   const KIND: Record<string, string> = { group: 'group setting', rule: 'quick rule', rewrite: 'rewrite', schedule: 'schedule', list: 'list' };
@@ -57,7 +60,9 @@
     stale: ['The cloud holds a later copy than this cluster. That happens after a restore from a backup.', 'warn'],
     unsupported: ['The cloud does not know something in the newest copy yet.', 'warn'],
     refused: ['The cloud refused the newest copy.', 'warn'],
+    lists_not_taken: ['The newest copy was not sent.', 'warn'],
   };
+  const NOT_TAKEN = 'WrenDNS Cloud does not take filter lists for your account yet. Until it does, nothing is sent while your policy uses a list.';
   const WHY: Record<string, string> = {
     view_limit: 'It is larger than the cloud takes',
     generation_ahead: 'The clock of this node is more than a day ahead',
@@ -200,9 +205,11 @@
         {/if}
       </div>
     {/if}
+    {#if status.listsTaken === false}<p class="notice warn" data-testid="cloud-sync-no-lists">{NOT_TAKEN}</p>{/if}
     {#if status.problem}<p class="notice warn" data-testid="cloud-sync-problem">No copy can be made: {status.problem}.</p>{/if}
     {#if status.lists.length}
       <h3>Lists that your policy uses</h3>
+      <p class="small muted" data-testid="cloud-sync-licence">WrenDNS knows the terms of the lists in its own catalog only. Let another list go only if you may pass its text on.</p>
       <div class="table-wrap my2">
         <table class="compact" data-testid="cloud-sync-lists">
           <thead><tr><th>List</th><th>With the sync on</th><th>Size</th><th></th></tr></thead>

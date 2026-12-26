@@ -36,8 +36,8 @@ use crate::problem::{Code, Problem};
 pub struct CloudSyncList {
     pub name: String,
     /// `public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),
-    /// `private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of
-    /// it).
+    /// `private` (it stays home until an admin ticks it), `licence` (it may not be passed on, so it stays
+    /// home whoever ticks it) or `unavailable` (this node holds no text of it).
     pub state: String,
     /// The size of its text in bytes, when it goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,8 +50,8 @@ pub struct CloudSyncList {
 pub struct CloudSyncOmitted {
     /// `group`, `rule`, `rewrite`, `schedule` or `list`.
     pub kind: String,
-    /// `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or
-    /// `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
+    /// `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_licence`,
+    /// `list_unavailable` or `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
     pub code: String,
     pub count: u32,
     /// The groups it touches: their devices are protected less away from home than at home.
@@ -76,7 +76,8 @@ pub struct CloudSyncVersion {
 #[serde(rename_all = "camelCase")]
 pub struct CloudSyncProgress {
     /// `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
-    /// `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+    /// `checking`, `waiting_members`, `in_use`, `lists_not_taken` (it uses a list, and the cloud takes none
+    /// for this account: it is not sent), `stale` (the cloud holds a later copy, as after a
     /// restore), `unsupported` (the cloud does not know something in it) or `refused`.
     pub state: String,
     /// The newest copy that this cluster made.
@@ -134,6 +135,10 @@ pub struct CloudSyncStatus {
     /// The lists that the policy uses.
     pub lists: Vec<CloudSyncList>,
     pub omitted: Vec<CloudSyncOmitted>,
+    /// REQ: CLD-924 — `false`: the cloud that this node is connected to does not take filter lists for this
+    /// account, so no copy that uses one is sent. Absent while the node is not connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lists_taken: Option<bool>,
     /// Where the newest copy is. Absent while the cluster is not linked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<CloudSyncProgress>,

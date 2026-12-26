@@ -18,8 +18,8 @@ use wrendns_config::Config;
 use wrendns_store::state::State;
 use wrendns_tunnel::cloud::{
     AcceptedStatement, CLOUD_VIEW_V1, CloudSyncOff, CloudSyncOffResult, CloudView, CloudViewSigned,
-    CloudViewStatus, DEVICE_KEYS_V1, DeviceKeyResult, Owner, VIEW_KIND, open_accepted,
-    open_sync_off, open_view,
+    CloudViewStatus, DEVICE_KEYS_V1, DeviceKeyResult, LIST_TEXT_V1, Owner, VIEW_KIND,
+    open_accepted, open_sync_off, open_view,
 };
 use wrendns_tunnel::fake_broker::server::{BrokerConn, Control, FakeBroker};
 use wrendns_tunnel::fake_broker::wire::contains;
@@ -42,7 +42,7 @@ use crate::device_keys::{self, Transport};
 const PHONE: &str = "dev_00000000000000000000000000000001";
 const LOOK: Duration = Duration::from_millis(50);
 const QUIET: Duration = Duration::from_millis(500);
-const GROUPS: &[&str] = &[CLOUD_VIEW_V1, DEVICE_KEYS_V1];
+const GROUPS: &[&str] = &[CLOUD_VIEW_V1, DEVICE_KEYS_V1, LIST_TEXT_V1];
 /// Everything of home that a view leaves out, each with a word of its own.
 const HOME: &str = r#"
 [cloud.sync]
@@ -137,7 +137,11 @@ impl Home {
     }
 
     pub(super) async fn up(&mut self) -> (BrokerConn, Control) {
-        accept(&mut self.net, GROUPS, self.now).await
+        self.up_with(GROUPS).await
+    }
+
+    pub(super) async fn up_with(&mut self, groups: &[&str]) -> (BrokerConn, Control) {
+        accept(&mut self.net, groups, self.now).await
     }
 
     /// The next view: its offer, its bytes, and what they say under the cluster's key.
@@ -209,7 +213,7 @@ async fn off(ctrl: &mut Control, now: u64) -> CloudSyncOff {
 }
 
 /// Nothing of the group comes for a while: no view and neither statement.
-async fn quiet(ctrl: &mut Control, now: u64) -> bool {
+pub(super) async fn quiet(ctrl: &mut Control, now: u64) -> bool {
     let any = recv_matching(ctrl, now, "ok", |b| {
         matches!(
             b,
