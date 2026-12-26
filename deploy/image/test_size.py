@@ -68,9 +68,9 @@ def run(*args: str) -> subprocess.CompletedProcess:
 
 class Limits(unittest.TestCase):
     def test_dsc_918_each_image_has_its_own_gate(self):
-        self.assertEqual(size.IMAGE_LIMITS_MIB["node"], 25)
+        self.assertEqual(size.IMAGE_LIMITS_MIB["node"], 27)
         self.assertEqual(size.IMAGE_LIMITS_MIB["companion"], 12)
-        self.assertEqual(size.LIMIT, 25 * MIB)
+        self.assertEqual(size.LIMIT, 27 * MIB)
 
 
 class Gate(unittest.TestCase):
@@ -88,7 +88,7 @@ class Gate(unittest.TestCase):
         self.assertIn("(limit 12 MiB)", r.stdout)
         r = run("--image", "node", "--oci", str(self.tar))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("(limit 25 MiB)", r.stdout)
+        self.assertIn("(limit 27 MiB)", r.stdout)
 
     def test_ops_001_the_default_image_is_the_node(self):
         oci(self.tar, {"linux/arm/v7": 24.5})

@@ -58,7 +58,7 @@ Every connection on your network starts with a DNS lookup, so the resolver is th
 - **Decide.** Your rules per device, group and network, enforced at no cost to speed, and tried against yesterday's real traffic before you save them.
 - **Never fail.** DNS keeps answering from its last good configuration whatever happens to the API, the storage, the telemetry or the rest of the cluster.
 - **Run anywhere.** One static binary and one signed image, the same on a Pi, in a container and in Kubernetes, as one cluster with one management plane.
-- **Light.** A compressed image under 25 MiB, an idle node under 32 MiB of memory, and a million blocked names in a few bytes each.
+- **Light.** A compressed image under 27 MiB, an idle node under 32 MiB of memory, and a million blocked names in a few bytes each.
 
 WrenDNS is developed spec first: the requirements, the architecture and every decision are in [`spec/`](spec/00-overview.md), and each feature traces to a numbered requirement and its tests. Since it became its own project in November 2026 it has added, in milestones M22 to M35 of the [roadmap](spec/10-roadmap-and-tasks.md): names and networks from UniFi and Home Assistant, secrets and integrations managed in the UI, a full replacement for a Pi-hole pair (with an importer and a VIP failover), a read-only network inventory over SNMP, a live network map, a UI control for every setting, a leaner image, domain icons, a CMDB that reconciles every source into one record per device, and the WrenDNS name and brand. Planned next: a cloud-hosted resolver for devices away from home (M32) and public authoritative DNS (M34).
 
@@ -376,7 +376,7 @@ Performance is a feature, and every claim comes from the reproducible harness in
 |---|---|
 | Cache-hit throughput, 4-core x86-64 / Raspberry Pi 4 | at least 150k / 25k queries a second |
 | Added latency for a cached or blocked answer (p99, at half load) | at most 250 µs |
-| Compressed container image | under 25 MiB per architecture (ADR-916) |
+| Compressed container image | under 27 MiB per architecture (ADR-1233) |
 | Memory, idle with no lists | at most 32 MiB (ADR-1031) |
 | Memory with 1M blocked names, 100k cache entries and telemetry | at most 128 MiB (ADR-1031) |
 | List recompile, 2M names on a Pi 4 | at most 8 s, with p99 latency at most 10% worse during it |

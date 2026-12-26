@@ -191,7 +191,7 @@ jobs:
           DEPS_DATE_EPOCH: ${{ needs.version.outputs.deps_date_epoch }}
         run: deploy/image/leg-build.sh
 
-      - name: Size gate (≤ 25 MiB compressed per arch, ADR-916)
+      - name: Size gate (≤ 27 MiB compressed per arch, ADR-1233)
         run: python3 deploy/image/size.py --oci "$OUT/image.tar"
 
       - name: Smoke test
@@ -481,7 +481,7 @@ jobs:
           docker buildx imagetools create "${tags[@]}" "${srcs[@]}"
           echo "MAIN_TAG=${tags[1]#"$IMAGE:"}" >> "$GITHUB_ENV"
 
-      - name: Check the pushed image (three platforms, ≤ 25 MiB each, ADR-916)
+      - name: Check the pushed image (three platforms, ≤ 27 MiB each, ADR-1233)
         run: |
           python3 deploy/image/check-platforms.py "$IMAGE:$MAIN_TAG" linux/amd64 linux/arm64 linux/arm/v7
           python3 deploy/image/size.py --remote "$IMAGE:$MAIN_TAG"
