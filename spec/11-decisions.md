@@ -8385,7 +8385,7 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 2. **The frames** are in `spec/14` §4.7: a request with a CSR and one answer from what is recorded. The public key names the request, so asking again is harmless, there is no frame that the cloud sends by itself, and the node never talks to the authority.
 3. **Each member has its own key** (ADR-1051 point 1 stays), a new one for each certificate. Whoever holds the VIP can answer. A key is not copied between members.
 4. **Judged at every receipt.** A node that was removed, a cluster that was unlinked and a slug that moved get nothing any more, also for a key that has a certificate.
-5. **What a stolen cloud key gives:** a certificate for that tenant's two DNS names, and with a place on a device's network path its DNS and its DoH key. No UI name and no other tenant. **A certificate that was issued is not revoked** when its node is removed, though ADR-1120 point 9 asks for it: that stays open in T36.7. It would change little, because phones seldom check, and the certificate ends by itself within its life. (Amended 2026-12-26, ADR-1188, Proposed: it is revoked after a removal, a move of the slug and the end of the tenant, and not after an unlink.)
+5. **What a stolen cloud key gives:** a certificate for that tenant's two DNS names, and with a place on a device's network path its DNS and its DoH key. No UI name and no other tenant. **A certificate that was issued is not revoked** when its node is removed, though ADR-1120 point 9 asks for it: that stays open in T36.7. It would change little, because phones seldom check, and the certificate ends by itself within its life. (Amended 2026-12-26, ADR-1188: it is revoked after a removal, a move of the slug and the end of the tenant, and not after an unlink.)
 6. **Health.** This amends ADR-1051 point 2 and CLD-903 for every certificate that the node renews by itself: a warning when a renewal is overdue by more than 24 hours, whatever is left; severe at 7 days left, always, and after the end. Only a linked node has these reasons: after an unlink the certificate is served until it ends (ADR-1051 point 4), and after a slug moved it is deleted at once. There is no warning for 30 days left alone. The node serves the certificate that it has until a better one has passed every check, also when its clock is wrong, as after a power cut, and also after the end.
 7. **A DoT or DoH listener may leave out `tls`:** it then uses the DNS site's certificate, also when that comes later, without a restart, and health says that it waits. A listener with `tls` keeps its own certificate for every name but the site's. `[[listen]]` is a node's own section and is never replicated, so no upgrade gate is needed: an older build refuses such a listener in its own configuration. A change through the web UI is refused while the node has no certificate, because it could not prove itself; a file may name such a listener at any time.
 8. **At home the node answers both names itself** (ADR-1050 point 2, for the DNS site): A and AAAA with the home address, no data for every other type, HTTPS and SVCB included, and a TTL of 60 s. No PTR record is made. Before the block lists, so that no list can cut a phone off.
@@ -8490,7 +8490,7 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 
 **Consequences.** A new device in a file gets its ID only after the error is repaired, and a key can be made for it only then.
 
-## ADR-1191 — How the cloud view is made: what leaves is listed, and what is left out only takes away (Proposed 2026-12-25; completes ADR-1176; CLD-922; T36.16b)
+## ADR-1191 — How the cloud view is made: what leaves is listed, and what is left out only takes away (Accepted 2026-12-26, owner decision; completes ADR-1176; CLD-922; T36.16b)
 
 **Context:** `spec/14` §6.4 says what the view holds and what it never carries. It leaves a few cases to the builder.
 
@@ -8765,7 +8765,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** A node of a cluster that gives cookies has a secrets store even if it stored none before. The secret takes one of the 128 places; when the store is full each node uses its own. A member that is taken over can make cookies for the whole cluster until the next change, which lets a spoofer skip a check that refuses nobody.
 
-## ADR-1205 — A telemetry event carries the number of the configuration that answered it (Proposed 2026-12-25; OBS-903, OBS-018, DSC-919, OBS-002, NFR-001)
+## ADR-1205 — A telemetry event carries the number of the configuration that answered it (Accepted 2026-12-26, owner decision; OBS-903, OBS-018, DSC-919, OBS-002, NFR-001)
 
 **Context.** An event names its device by the device's place in the configuration (`client_ref`), and its readers looked the place up in the list of now. An event can outlive its configuration: it waits in the ring for some milliseconds, and a query that waits for an upstream is recorded seconds later with the place it began with. After a reload that adds, removes or moves a device, such an event was read as another device's. In that short window a query of a device left out of the log could be logged, a device could get another's "last seen", and a trial list could be judged for the wrong device.
 
@@ -8780,7 +8780,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** The place in a stored query-log row stays a plain number of an unknown configuration; nothing reads it (the replay after a restart passes it on, and the analytics use the address). **Not covered** (wording corrected with ADR-1206): the group's place. That fault was not a short window at a reload. The per-group analytics counted by the place and were read with the group list of now, so a reload that moved groups gave everything counted so far to another group; ADR-1206 ends that. The stored rows keep the place and are read the same way, so older rows show and filter under another group after such a reload; that is open.
 
-## ADR-1206 — The analytics count by a number that a group's name keeps (Proposed 2026-12-26; OBS-004, OBS-005, OBS-008, OBS-010, OBS-032, OBS-901; amends ADR-050 and ADR-1205)
+## ADR-1206 — The analytics count by a number that a group's name keeps (Accepted 2026-12-26, owner decision; OBS-004, OBS-005, OBS-008, OBS-010, OBS-032, OBS-901; amends ADR-050 and ADR-1205)
 
 **Context.** The per-group counts in memory (the time series of two days, the top lists and devices of the hour, the query flow, the metrics, the live map) were kept by the group's place in the configuration and named with the group list of now. After a reload that adds, removes or moves a group, all that was counted before stood under another group's name, until it was too old or the process restarted. The stored minutes are kept by name, but the last three are written again each minute, so up to three minutes got wrong names for good. An open live view kept the names from the time it was opened, and filtered by the place.
 
@@ -8871,7 +8871,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** A device that is known by an address alone, linked or not, needs the mark before its computer shows data. The device's page says so and has the mark. Measured on the change with the counted gate of ADR-1122: a cache hit costs 4,485 instructions (4,478 before), with 17.0 simulated mispredicted branches (13.0 before); a miss costs 131,910 (132,000 before). An idle node uses 21.1 MiB (21.0 before). The kept API key, the pin announced ahead and their card are the second part of T42.5.
 
-## ADR-1224 — The key of the API certificate over renewals: kept, announced 30 days ahead, and a warning when it was not (Proposed 2026-12-25; T42.5, API-908; completes ADR-1123 point 14)
+## ADR-1224 — The key of the API certificate over renewals: kept, announced 30 days ahead, and a warning when it was not (Accepted 2026-12-26, owner decision; T42.5, API-908; completes ADR-1123 point 14)
 
 **Context.** ADR-1123 says that the node keeps its API key over renewals, announces a next pin 30 days ahead, and warns when an administrator installs a key that was not announced. The certificate a node makes does not run out (its end is in the year 4096), so nothing renews it on a schedule, and nothing said how a key is announced or who starts it.
 
@@ -8886,7 +8886,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** A node that never runs for an hour at a time never changes its key. The date from which an administrator can install a key of their own is by the wall clock, and is only advice. A cluster in which one member serves an administrator's certificate without an announced key tells new links no pins, as before.
 
-## ADR-1188 — A removed node's certificate is revoked: which removals do it, which don't, and what it is worth (Proposed 2026-12-26; completes ADR-1120 point 9; amends ADR-1180 points 4 and 5 and ADR-1048 point 6; CLD-926, CLU-004; T36.7)
+## ADR-1188 — A removed node's certificate is revoked: which removals do it, which don't, and what it is worth (Accepted 2026-12-26, owner decision; completes ADR-1120 point 9; amends ADR-1180 points 4 and 5 and ADR-1048 point 6; CLD-926, CLU-004; T36.7)
 
 **Context.** A certificate for the home's DNS site is good until its last day, also when its node was removed. Whoever has that node can pose as the home's DNS site until then: with a place on a device's network path it reads and forges the device's DNS and learns its DoH key. ADR-1120 point 9 asks for the revocation, and ADR-1180 left it open because the cloud's client for the certificate authority could not do it.
 
