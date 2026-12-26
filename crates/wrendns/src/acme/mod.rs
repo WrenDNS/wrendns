@@ -440,13 +440,12 @@ async fn store_install(src: &Arc<Sources>) {
 
 /// The account at `ca`, with the stored key; the first time a key is made and stored.
 async fn account(src: &Arc<Sources>, ca: &Ca) -> Result<instant_acme::Account, String> {
-    let key = match store::account_key(src)? {
-        Some(k) => k,
-        None => {
-            let k = zeroize::Zeroizing::new(order::account_key()?);
-            store::keep_account(src, &k).await?;
-            k
-        }
+    let key = if let Some(k) = store::account_key(src)? {
+        k
+    } else {
+        let k = zeroize::Zeroizing::new(order::account_key()?);
+        store::keep_account(src, &k).await?;
+        k
     };
     order::account(&ca.directory, &key).await
 }

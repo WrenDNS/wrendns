@@ -35,6 +35,7 @@ const DAY: i64 = 86_400;
 
 /// What a test can change of the authority's answers.
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent switches, one for each fault
 pub(super) struct Knobs {
     /// The authority's clock (Unix seconds); 0 is the real one.
     pub(super) now: i64,

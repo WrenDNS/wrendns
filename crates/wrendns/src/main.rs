@@ -3,8 +3,8 @@
 // REQ: NFR-003 — no unsafe outside wrendns-net.
 #![forbid(unsafe_code)]
 
-mod access_settings_tests;
 #[cfg(test)]
+mod access_settings_tests;
 mod acme;
 mod alerts;
 mod anchors;

@@ -252,7 +252,7 @@ async fn cld_903_a_failed_renewal_never_affects_an_answer() {
         (
             "order",
             |r| {
-                r.ca.set(|k| k.refuse.push_back((429, "rateLimited", "too many".into())))
+                r.ca.set(|k| k.refuse.push_back((429, "rateLimited", "too many".into())));
             },
             "too many",
         ),
@@ -261,8 +261,8 @@ async fn cld_903_a_failed_renewal_never_affects_an_answer() {
             |r| {
                 r.ca.set(|k| {
                     k.refuse
-                        .extend((0..3).map(|_| (500, "serverInternal", "down".into())))
-                })
+                        .extend((0..3).map(|_| (500, "serverInternal", "down".into())));
+                });
             },
             "down",
         ),
@@ -272,7 +272,7 @@ async fn cld_903_a_failed_renewal_never_affects_an_answer() {
                 r.fake.fail_next_write(ProviderError::new(
                     ProviderErrorKind::Unavailable,
                     "no".to_owned(),
-                ))
+                ));
             },
             "",
         ),
@@ -720,7 +720,7 @@ async fn cld_903_the_entry_is_a_managed_audited_write() {
         says.contains("*.api.example.net") && says.contains("public for ever"),
         "{says}"
     );
-    assert!(h.src.config.load().certificate.is_empty());
+    assert_eq!(h.src.config.load().certificate, []);
     for (bad, says) in [
         (
             json!({"provider": "fake-api", "agree_terms": false}),
@@ -747,7 +747,7 @@ async fn cld_903_the_entry_is_a_managed_audited_write() {
     assert!(h.audit_text().contains("certificate"));
     let (s, _, v) = h.call("DELETE", uri, None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert!(h.src.config.load().certificate.is_empty());
+    assert_eq!(h.src.config.load().certificate, []);
     let (s, _, _) = h.call("DELETE", uri, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
@@ -775,7 +775,7 @@ async fn cld_920_no_key_is_in_any_answer() {
             .filter(|l| !l.starts_with("-----") && l.len() > 30)
             .map(|l| l[..30].to_owned())
             .collect();
-        assert!(!lines.is_empty());
+        assert_ne!(lines, Vec::<String>::new());
         keys.extend(lines);
     }
     let mut seen = vec![h.audit_text(), format!("{:?}", r.health(89 * DAY))];

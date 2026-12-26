@@ -219,7 +219,7 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
                 };
                 certificate = get("certificate");
                 match (get("cert"), get("key")) {
-                    (c, k) if certificate.is_some() && (c.is_some() || k.is_some()) => {
+                    (cert, key) if certificate.is_some() && (cert.is_some() || key.is_some()) => {
                         return Err(bad(format!(
                             "{who}: `tls` takes `certificate`, or `cert` and `key`, not both"
                         )));
