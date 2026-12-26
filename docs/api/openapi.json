@@ -1821,6 +1821,204 @@
         }
       }
     },
+    "/api/v1/api-key": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "The keys of this node's API certificate (admin).",
+        "description": "API-908. Linked computers accept the keys they were told of. Here is the one in use, the one this node\nserves next, those an administrator announced, and a warning when a key came without being announced.",
+        "operationId": "get_api_key",
+        "responses": {
+          "200": {
+            "description": "This node's keys, public parts only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-key/announced": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Announce the key of your own certificate (admin).",
+        "description": "API-908. Do this 30 days before you install the certificate, and use the same key for its renewals: linked\ncomputers then follow. Needs a signed-in admin session. Audited as `api_key.announce`.",
+        "operationId": "announce_api_keys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyAnnounce"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The keys as announced now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`field: keys`: not a pin or a certificate, or more than 2.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-key/next": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Make this node's next key (admin).",
+        "description": "API-908. The node makes a new key and tells linked computers its pin at once. It goes on using the key it has\nfor 30 days after they could read the new one, and then changes by itself. Needs a signed-in admin\nsession. Audited as `api_key.next.create`.",
+        "operationId": "make_next_api_key",
+        "responses": {
+          "200": {
+            "description": "The keys, with the next one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "One is announced already, or this node does not serve its API with a key it made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Take the next key back (admin).",
+        "description": "API-908. The key in use stays. Needs a signed-in admin session. Audited as `api_key.next.cancel`.",
+        "operationId": "cancel_next_api_key",
+        "responses": {
+          "200": {
+            "description": "The keys, without a next one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No next key is announced.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-key/unannounced": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Clear the warning about a key that was not announced (admin).",
+        "description": "API-908. Nothing else changes: a computer that knew the earlier key only needs a new link. Needs a signed-in\nadmin session. Audited as `api_key.warning.dismiss`.",
+        "operationId": "dismiss_api_key_warning",
+        "responses": {
+          "200": {
+            "description": "The keys, without the warning.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such warning.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assistant/conversations": {
       "get": {
         "tags": [
@@ -26858,6 +27056,141 @@
               "type": "string"
             },
             "description": "`[api] trusted_proxies`, as in force now: each address or network."
+          }
+        }
+      },
+      "ApiKey": {
+        "type": "object",
+        "description": "The keys of this node's API certificate.",
+        "required": [
+          "node",
+          "source",
+          "told",
+          "announced"
+        ],
+        "properties": {
+          "announced": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyAnnounced"
+            }
+          },
+          "next": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiKeyNext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "node": {
+            "type": "string",
+            "description": "This node. Each node has its own keys."
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`sha256/` and the base64 of the SHA-256 of the public key in use."
+          },
+          "source": {
+            "type": "string",
+            "description": "Who made the key in use: `node`, `own` (an administrator's certificate) or `none` (the API is not\nserved over TLS by the node itself).",
+            "example": "node"
+          },
+          "told": {
+            "type": "boolean",
+            "description": "Linked computers are told this key. False for an administrator's certificate whose key was not\nannounced: they check it by its chain."
+          },
+          "unannounced": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiKeyUnannounced"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ApiKeyAnnounce": {
+        "type": "object",
+        "description": "`PUT /api/v1/api-key/announced`.",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "At most 2, each a pin (`sha256/…`) or a certificate as PEM. They replace those announced before."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiKeyAnnounced": {
+        "type": "object",
+        "description": "A key that an administrator will bring.",
+        "required": [
+          "pin",
+          "announcedAt",
+          "readyAt"
+        ],
+        "properties": {
+          "announcedAt": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "readyAt": {
+            "type": "string",
+            "description": "30 days later by this node's clock: a certificate with this key can be installed."
+          }
+        }
+      },
+      "ApiKeyNext": {
+        "type": "object",
+        "description": "The key that this node serves next.",
+        "required": [
+          "pin",
+          "madeAt"
+        ],
+        "properties": {
+          "madeAt": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "servedFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the node serves it, as an estimate: when linked computers could read it for 30 days in which this\nnode was running. Null while they can't."
+          }
+        }
+      },
+      "ApiKeyUnannounced": {
+        "type": "object",
+        "description": "A key in use that linked computers were never told of.",
+        "required": [
+          "pin",
+          "since"
+        ],
+        "properties": {
+          "pin": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
           }
         }
       },

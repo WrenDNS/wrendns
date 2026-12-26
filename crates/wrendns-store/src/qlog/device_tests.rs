@@ -28,6 +28,7 @@ fn row(ts_us: u64, client_ref: u32) -> QueryEvent {
         ts_us,
         client_ip: ip.to_ipv6_mapped().octets(),
         client_ref,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,

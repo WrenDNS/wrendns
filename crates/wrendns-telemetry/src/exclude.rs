@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use crate::event::Record;
+use crate::numbered::Numbered;
 
 /// What to leave out. Build it once per configuration ([`Exclusions::new`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -211,20 +212,83 @@ impl LogExclusions {
 
     /// REQ: API-908 - whether a logged row of this address and name would be left out now.
     pub fn row(&self, client_ip: &[u8; 16], name: &[u8]) -> bool {
-        let net = |(n, bits): &([u8; 16], u8)| prefix_eq(n, client_ip, *bits);
-        self.nets.iter().any(net) || self.name(name)
+        self.by_name_or_net(client_ip, name)
     }
 
-    /// Whether a record is left out of the log (upstream exchanges never are).
+    /// Whether a query is left out by its name or its address.
+    fn by_name_or_net(&self, client_ip: &[u8; 16], name: &[u8]) -> bool {
+        self.nets
+            .iter()
+            .any(|(net, bits)| prefix_eq(net, client_ip, *bits))
+            || self.name(name)
+    }
+}
+
+/// The devices of one configuration, for the exclusions by device.
+#[derive(Debug, Clone, Default)]
+struct Devices {
+    /// By place, as the configuration names them (trimmed, lowercase).
+    names: Vec<Box<str>>,
+    /// The places left out (`client_ref`: index + 1).
+    out: HashSet<u32>,
+}
+
+/// REQ: OBS-903 — the log exclusions in force, and the devices they leave out in each of the last
+/// configurations: an event is judged by the places of its own ([`crate::numbered`]).
+#[derive(Debug, Clone, Default)]
+pub struct LogRules {
+    now: LogExclusions,
+    devices: Numbered<Devices>,
+    /// Some configuration since the start left a device out.
+    by_device: bool,
+}
+
+impl LogRules {
+    /// The rules once `x` is in force with the configuration `number`, whose devices are `names` by
+    /// place. A device left out now is left out in the events of the configurations before too.
+    #[must_use]
+    pub fn follow(&self, number: u16, x: LogExclusions, names: Vec<Box<str>>) -> Self {
+        let mut devices = self.devices.clone();
+        let place = |i: usize| u32::try_from(i + 1).unwrap_or(0);
+        let left_out: HashSet<&str> = names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| x.refs.contains(&place(*i)))
+            .map(|(_, n)| &**n)
+            .collect();
+        for d in devices.iter_mut() {
+            let more = d.names.iter().enumerate();
+            d.out.extend(
+                more.filter(|(_, n)| left_out.contains(&***n))
+                    .map(|(i, _)| place(i)),
+            );
+        }
+        let out = x.refs.clone();
+        devices.put(number, Devices { names, out });
+        Self {
+            by_device: self.by_device || !x.refs.is_empty(),
+            now: x,
+            devices,
+        }
+    }
+
+    /// The configuration these rules were made for.
+    pub(crate) fn number(&self) -> Option<u16> {
+        self.devices.newest().map(|(n, _)| n)
+    }
+
+    /// Whether a record is left out of the log (upstream exchanges never are). A device that can't
+    /// be told any more is left out once any device ever was: it may have been that one.
     pub fn excludes(&self, r: &Record) -> bool {
         match r {
             Record::Query(e, n, _) => {
-                (e.client_ref != 0 && self.refs.contains(&e.client_ref))
-                    || self
-                        .nets
-                        .iter()
-                        .any(|(net, bits)| prefix_eq(net, &e.client_ip, *bits))
-                    || self.name(n.as_wire())
+                (self.by_device
+                    && e.client_ref != 0
+                    && self
+                        .devices
+                        .of(e.numbered)
+                        .is_none_or(|d| d.out.contains(&e.client_ref)))
+                    || self.now.by_name_or_net(&e.client_ip, n.as_wire())
             }
             Record::Upstream(_) => false,
         }

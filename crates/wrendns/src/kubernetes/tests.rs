@@ -719,6 +719,7 @@ fn event(ip: &str, ts_s: u64, i: u64) -> wrendns_telemetry::QueryEvent {
         ts_us: ts_s * 1_000_000 + i,
         client_ip: ip.to_ipv6_mapped().octets(),
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: wrendns_proto::rtype::A,
         qclass: 1,

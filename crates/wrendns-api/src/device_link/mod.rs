@@ -10,6 +10,7 @@
 pub mod api;
 pub mod blocked;
 pub mod gate;
+pub mod keys;
 pub mod ops;
 pub mod rows;
 pub mod store;

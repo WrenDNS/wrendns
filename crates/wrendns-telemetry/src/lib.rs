@@ -26,6 +26,7 @@ pub mod internal;
 pub mod last_hour;
 pub mod legacy_metrics;
 pub mod map;
+pub mod numbered;
 pub mod prom;
 pub mod recent;
 pub mod ring;

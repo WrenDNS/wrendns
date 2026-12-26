@@ -6947,6 +6947,18 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::device_links::addresses(&src).await })
     }
 
+    fn api_key(&self) -> Result<wrendns_api::device_link::keys::ApiKey, Problem> {
+        let node = crate::device_links::this_node(&self.src);
+        crate::api_pins::status(&self.src.config.load(), node, wrendns_verdict::unix_now())
+    }
+
+    fn api_key_change(
+        &self,
+        op: wrendns_api::device_link::keys::ApiKeyOp,
+    ) -> Result<Vec<String>, Problem> {
+        crate::api_pins::change(&self.src.config.load(), op, wrendns_verdict::unix_now())
+    }
+
     fn device_link_self(
         &self,
         device: String,
@@ -12488,6 +12500,7 @@ mod top_range_tests {
                 ts_us: ts_s * 1_000_000,
                 client_ip: std::net::Ipv4Addr::from(ip).to_ipv6_mapped().octets(),
                 client_ref: 0,
+                numbered: 0,
                 group: 0,
                 qtype: 1,
                 qclass: 1,
@@ -12964,6 +12977,7 @@ mod picker_clients_tests {
             ts_us: ts_s * 1_000_000 + i,
             client_ip: ip.to_ipv6_mapped().octets(),
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype: wrendns_proto::rtype::A,
             qclass: 1,

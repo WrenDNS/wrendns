@@ -30,6 +30,7 @@ pub(crate) fn log(src: &Sources, dir: &Path, rows: &[(u64, u32, u8, u8, &str)]) 
             ts_us: at * 1_000_000,
             client_ip: ip.to_ipv6_mapped().octets(),
             client_ref: *client_ref,
+            numbered: 0,
             group: 0,
             qtype: 1,
             qclass: 1,

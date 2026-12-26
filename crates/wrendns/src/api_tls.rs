@@ -50,7 +50,7 @@ pub(crate) async fn serve(
     tls: &ApiTlsSetup,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<SocketAddr> {
-    serve_inner(addr, app, tls, shutdown, !tls.self_signed, None).await
+    serve_inner(addr, app, tls, shutdown, true, None).await
 }
 
 /// REQ: API-906 (T31.27, §8.6) — serves the main API listener over TLS with the pre-router `/c/`
@@ -62,7 +62,8 @@ pub(crate) async fn serve_api(
     companions: Arc<crate::http::Sources>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<SocketAddr> {
-    serve_inner(addr, app, tls, shutdown, !tls.self_signed, Some(companions)).await
+    // REQ: API-908 (T42.5) - this node's own files too: its next key is put in place while it runs.
+    serve_inner(addr, app, tls, shutdown, true, Some(companions)).await
 }
 
 /// [`serve`], with whether to watch the certificate files for a change (the listener of a guarded
@@ -282,8 +283,6 @@ pub(crate) struct ApiTlsSetup {
     /// and certificate warnings for the name, and a self-signed certificate is one long
     /// warning until it's trusted, so the browser would leave no way in.
     pub hsts: bool,
-    /// The certificate is ours (self-signed), not the operator's.
-    pub self_signed: bool,
 }
 
 /// Where the self-signed certificate and key are kept.
@@ -298,23 +297,33 @@ pub(crate) fn setup(cfg: &Config, tls: &ApiTls) -> io::Result<ApiTlsSetup> {
         return Ok(ApiTlsSetup {
             store: CertStore::load(cert.as_str(), key.as_str())?,
             hsts: true,
-            self_signed: false,
         });
     }
     let (cert, key) = self_signed_paths(Path::new(cfg.node.data_dir.as_str()));
-    if !cert.exists() || !key.exists() {
-        let names = names(cfg.api.listen);
-        make_self_signed(&cert, &key, &names)?;
+    // REQ: API-908 (T42.5, ADR-1224) - linked computers know the key, so a certificate that is missing, or not
+    // for this key, is made again from it. Only without a key is a new one made.
+    let made = if key.exists() {
+        CertStore::load(&cert, &key).is_err()
+    } else {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(|e| io::Error::other(format!("the API's key: {e}")))?;
+        // Whole or not at all: half a key would stop every start from now on.
+        crate::api_pins::replace(&key, pair.serialize_pem().as_bytes())?;
+        true
+    };
+    if made {
+        let pair = rcgen::KeyPair::from_pem(&std::fs::read_to_string(&key)?)
+            .map_err(|e| io::Error::other(format!("{}: {e}", key.display())))?;
+        std::fs::write(&cert, certificate_for(&pair, cfg.api.listen)?)?;
         tracing::info!(
             cert = %cert.display(),
-            names = %names.join(", "),
+            names = %names(cfg.api.listen).join(", "),
             "made a self-signed certificate for the API (browsers warn until it's trusted)"
         );
     }
     Ok(ApiTlsSetup {
         store: CertStore::load(&cert, &key)?,
         hsts: false,
-        self_signed: true,
     })
 }
 
@@ -367,24 +376,18 @@ fn names(listen: SocketAddr) -> Vec<String> {
     v
 }
 
-/// Writes a new self-signed certificate (ECDSA P-256, which every browser accepts) for `names`.
-fn make_self_signed(cert: &Path, key: &Path, names: &[String]) -> io::Result<()> {
+/// A self-signed certificate for the names of this host with `pair` as its key, as PEM.
+pub(crate) fn certificate_for(pair: &rcgen::KeyPair, listen: SocketAddr) -> io::Result<String> {
     let other = |e: rcgen::Error| io::Error::other(format!("self-signed certificate: {e}"));
-    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(other)?;
-    let mut params = rcgen::CertificateParams::new(names.to_vec()).map_err(other)?;
+    let mut params = rcgen::CertificateParams::new(names(listen)).map_err(other)?;
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "WrenDNS (self-signed)");
-    let c = params.self_signed(&pair).map_err(other)?;
-    if let Some(dir) = cert.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    write_private(key, pair.serialize_pem().as_bytes())?;
-    std::fs::write(cert, c.pem())
+    Ok(params.self_signed(pair).map_err(other)?.pem())
 }
 
 /// Writes `bytes` readable by this user only.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
@@ -410,7 +413,7 @@ mod tests {
             ..ApiTls::default()
         };
         let s = setup(&cfg, &tls).unwrap();
-        assert!(s.self_signed && !s.hsts);
+        assert!(!s.hsts);
         let (cert, key) = self_signed_paths(dir.path());
         let pem = std::fs::read_to_string(&cert).unwrap();
         let first = std::fs::metadata(&cert).unwrap().modified().unwrap();

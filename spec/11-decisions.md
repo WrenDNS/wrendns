@@ -8718,6 +8718,21 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** A node of a cluster that gives cookies has a secrets store even if it stored none before. The secret takes one of the 128 places; when the store is full each node uses its own. A member that is taken over can make cookies for the whole cluster until the next change, which lets a spoofer skip a check that refuses nobody.
 
+## ADR-1205 — A telemetry event carries the number of the configuration that answered it (Proposed 2026-12-25; OBS-903, OBS-018, DSC-919, OBS-002, NFR-001)
+
+**Context.** An event names its device by the device's place in the configuration (`client_ref`), and its readers looked the place up in the list of now. An event can outlive its configuration: it waits in the ring for some milliseconds, and a query that waits for an upstream is recorded seconds later with the place it began with. After a reload that adds, removes or moves a device, such an event was read as another device's. In that short window a query of a device left out of the log could be logged, a device could get another's "last seen", and a trial list could be judged for the wrong device.
+
+**Decision.**
+1. **Each policy swap gives the configuration a number,** and every event carries that of the policy that answered it. The number goes into the free bits of the record's client field (a place needs 17 of 32), so the record keeps its length.
+2. **Readers keep the tables of the last four configurations by number** (`wrendns_telemetry::numbered::Numbered`) and read a place in the event's own. The table of a new number is put there before the swap, so no event can come before it.
+3. **An event that finds no table is let go,** and is kept out of the log once any device was ever left out of it: it may have been that one.
+4. **Log exclusions by device follow the device:** one that is left out now is left out in the events of the configurations before too; one that no longer is stays out in the events of the time when it was.
+5. **"Last seen"** counts an event of before for a device that is still configured with the same matchers. **A trial list** judges only events of the configuration whose masks it has: the few others of a reload are not counted in the trial.
+
+**Alternatives rejected.** Letting go every event around a reload, by its time: it loses good events, and each reader needs its own copy of the rule. The device's ID in the event: a longer record for every query. Draining the ring before the swap: a query that waits for an upstream is not in it.
+
+**Consequences.** The place in a stored query-log row stays a plain number of an unknown configuration; nothing reads it (the replay after a restart passes it on, and the analytics use the address). **Not covered:** the group's place in an event has the same weakness. The per-group analytics and the stored rows read it with the group list of now, so a reload that moves groups can count such an event for another group.
+
 ## ADR-1185 — The web UI's names: a second certificate with two plain names, a neutral label for each node, and the UI on port 443 at home behind the DoH listener (Accepted 2026-12-25, owner decision; amends ADR-1050 points 1 and 2, ADR-1051 point 1 and ADR-1117 point 61; CLD-930, CLD-931, CLD-903, CLU-004; T36.7)
 
 **Context.** `https://<slug>.<suffix>` is meant to open the node's web UI with the same address at home and away. Away, the relay carries it already, and the browser warns, because the node has no certificate for the name. At home nothing answers the name, so a browser goes out to the edge and back. ADR-1180 left these names for a certificate of their own. Three things in the older text do not hold:
@@ -8794,3 +8809,38 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 10. **The read limit keeps the last 12 calls of each token.** A refused call counts too, so a computer that goes on asking stays refused, and one that waits as long as `Retry-After` says is served.
 
 **Consequences.** A device that is known by an address alone, linked or not, needs the mark before its computer shows data. The device's page says so and has the mark. Measured on the change with the counted gate of ADR-1122: a cache hit costs 4,485 instructions (4,478 before), with 17.0 simulated mispredicted branches (13.0 before); a miss costs 131,910 (132,000 before). An idle node uses 21.1 MiB (21.0 before). The kept API key, the pin announced ahead and their card are the second part of T42.5.
+
+## ADR-1224 — The key of the API certificate over renewals: kept, announced 30 days ahead, and a warning when it was not (Proposed 2026-12-25; T42.5, API-908; completes ADR-1123 point 14)
+
+**Context.** ADR-1123 says that the node keeps its API key over renewals, announces a next pin 30 days ahead, and warns when an administrator installs a key that was not announced. The certificate a node makes does not run out (its end is in the year 4096), so nothing renews it on a schedule, and nothing said how a key is announced or who starts it.
+
+**Decision (Proposed).**
+1. **The key decides.** When the certificate file is missing or is not of the key, the node makes the certificate again from the key. Before, a missing certificate made a new key as well, which would cut off every linked computer without a word. A key file that does not read is an error at start, and is not replaced.
+2. **An administrator starts a change of the key;** the node never does. The new key is made and announced at once, and the node changes to it by itself.
+3. **The 30 days are days of being readable.** They begin when the pin is in the rows from which `GET /api/v1/self` answers, and begin again if it was missing from them. With no link in the cluster they begin at once. The node adds up the time in which it was running and saw the pin there, by the clock that nobody sets, with at most 5 minutes from one look to the next. So neither a wall clock that jumps (a machine without a battery clock) nor weeks of being off shorten the 30 days. The sum is written down once an hour, so a restart loses at most an hour. The date that the page shows is an estimate from what is left.
+4. **An administrator's own key is announced as a pin or as the certificate,** at most two at a time. The pin of an own certificate is told only when it was announced; otherwise the node tells none, and the certificate is checked by its chain. The rule that one such member makes the whole cluster tell no pins stays (ADR-1222 point 4).
+5. **The warning** is raised when the key in use changes, linked computers were told the one before, and the new one was not announced. It is on the card and in the log. It goes when the earlier key is back or an administrator clears it. Announcing the key afterwards does not clear it: the computers of before were not told.
+6. **The state is `api-tls/pins.json`** beside the key files, on each node by itself. It is written whole or not at all, and one that does not read stops every change.
+7. **The routes** `/api/v1/api-key` and those under it are an administrator's. Changes need a signed-in session on the local network, and are audited.
+
+**Consequences.** A node that never runs for an hour at a time never changes its key. The date from which an administrator can install a key of their own is by the wall clock, and is only advice. A cluster in which one member serves an administrator's certificate without an announced key tells new links no pins, as before.
+
+## ADR-1225 — Whose a blocked row is: a mark in the query log, and the read of a linked computer (Proposed 2026-12-26; T42.6, API-908; completes ADR-1123 point 10)
+
+**Context.** `GET /api/v1/self/blocked` reads the query log. A row names its client and its list by their places in the configuration that answered the query. Its readers look these places up in the configuration of now, which is a wrong label on an administrator's page after a device was added or moved. Here it would show one person the names that another person's computer asked for. The client's address does not help: it may have been another computer's then. ADR-1205 keeps the events in memory apart; the rows on disk don't hold the configuration's number.
+
+**Decision (Proposed).**
+1. **A blocked row has a mark:** 55 bits of a hash of the device's registry ID and of the one matcher that recognised the computer (its client IDs, that MAC, that fixed address), and 20 bits of why it was blocked. It is made when the row is logged, by the rule that `usage` counts by. A query that may be another computer's gets none, and neither does one that began before the last change of the devices.
+2. **Only rows with a mark of the matchers that the device has now are given out.** So another order of the devices changes nothing, a matcher that is taken away takes its rows with it, and one that is added keeps the others. A row without a mark is nobody's: rows from before this version are not shown.
+3. **The format keeps its version.** The mark is in the high bits of the columns `ClientRef` and `RuleList`, which an earlier build cuts off when it reads them. A block's filter knows the marks in it, so a read passes over the blocks without this device.
+4. **No mark above privacy level 0.** What was logged at a higher level does not come out when the level is lowered.
+5. **The reason** is the kind of block, and for a category the number of the catalog's source (a hash of its ID). An event names its list by place too, so for a minute after a change of the lists a place that meant another list says `list` and no category. A quick rule and a refused answer address are `rule`.
+6. **The exclusions of the log hold as they are now:** a device that is left out by name gets `querylog_off`; a name or an address that is left out is not told, though it was logged before.
+7. **Too many names:** a member gives at most the 5,000 newest names of the window, and the answer holds only names whose last time is later than the first one left out by any member, so every count is whole.
+8. **One read of the log at a time on each node,** on a thread that gives way to DNS. A member that takes more than 5 seconds is in `missingNodes`.
+9. **Members without a stream between them:** without automatic failover a replica is linked to the primary only. It has the primary ask the others, for this read and for the use of the computer, and for nothing else. Every member of the registry counts as asked or missing, one that this node has not met since its start too.
+10. **The cursor** of a read with names holds its time window, the last row's time and a hash of its name, so that pages do not shift. Without names it holds the hour and the row's key only. If that row was blocked again in a later hour, the next page gives its hour once more: a row can come twice, and none is lost.
+11. **The switch for the names** is `showNames` on the link, off by default, changed with `PATCH` on the link by a signed-in administrator, and audited. It counts only while the link is not managed.
+12. **A call from an address that is not the computer's** (`attribution.matched: false`) gets the list all the same: the token says which computer it is, and the rows are its own.
+
+**Consequences.** After the update the list fills from then on. A blocked row of a device that is known as one computer grows by a few bytes before compression; no other row does. The administrator's pages still name lists and groups of old rows by the places of now.

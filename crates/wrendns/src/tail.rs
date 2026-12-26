@@ -448,6 +448,7 @@ mod tests {
                 ts_us: 1,
                 client_ip: mapped("192.168.1.20".parse().unwrap()),
                 client_ref: 0,
+                numbered: 0,
                 group: 1,
                 qtype: 28,
                 qclass: 1,

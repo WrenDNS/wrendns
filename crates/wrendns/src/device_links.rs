@@ -711,6 +711,37 @@ fn own_dns(cfg: &wrendns_config::Config) -> Vec<IpAddr> {
     out
 }
 
+/// REQ: API-908 (T42.5, ADR-1224) - once a minute: this node's keys, by what linked computers read of it.
+async fn keep_keys(src: &Arc<Sources>, auth: &Arc<Auth>, st: &mut Progress) {
+    if st.keys.is_some_and(|t| t.elapsed() < MEMBERS_EVERY) {
+        return;
+    }
+    st.keys = Some(Instant::now());
+    let (src, auth) = (Arc::clone(src), Arc::clone(auth));
+    let mut count = std::mem::take(&mut st.readable);
+    let up = crate::api_pins::uptime();
+    let done = tokio::task::spawn_blocking(move || {
+        let Ok(held) = auth.links().held() else {
+            return count;
+        };
+        let linked = held.rows.links.values().any(|l| l.ended.is_none());
+        let published = linked.then(|| {
+            let mine = held.rows.members.get(&this_node(&src));
+            mine.map(|a| a.pins.clone()).unwrap_or_default()
+        });
+        let now = wrendns_verdict::unix_now();
+        let cfg = src.config.load();
+        match crate::api_pins::pass(&cfg, published.as_deref(), now, &mut count, up) {
+            Ok(true) => tracing::info!("the API's announced key is in use now"),
+            Ok(false) => {}
+            Err(e) => warn!("the API's keys can't be looked after: {e}"),
+        }
+        count
+    })
+    .await;
+    st.readable = done.unwrap_or_default();
+}
+
 /// How often the primary asks the members where they are reached.
 const MEMBERS_EVERY: Duration = Duration::from_secs(60);
 
@@ -756,10 +787,8 @@ pub(crate) const KIND_ADDRESSES: &str = "device.links.addresses";
 /// This node's API addresses over HTTPS, and the pin of its certificate's key; no pin when its
 /// certificate is the administrator's own, which the computer checks by its chain.
 pub(crate) fn own_addresses(src: &Sources) -> Addresses {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     let cfg = src.config.load();
-    let (api, pins, _) = crate::companion_keys::local_launch_origins(
+    let (api, _, _) = crate::companion_keys::local_launch_origins(
         &cfg,
         &crate::companion_keys::node_name_of(src),
     );
@@ -767,14 +796,8 @@ pub(crate) fn own_addresses(src: &Sources) -> Addresses {
         .into_iter()
         .filter(|a| a.starts_with("https://") && a.len() <= 128)
         .collect();
-    let pins = if pins.iter().any(|p| p == "webpki") {
-        Vec::new()
-    } else {
-        pins.iter()
-            .filter_map(|p| URL_SAFE_NO_PAD.decode(p.strip_prefix("spki_sha256:")?).ok())
-            .map(|d| format!("sha256/{}", STANDARD.encode(d)))
-            .collect()
-    };
+    // REQ: API-908 (T42.5) - the key in use and those announced.
+    let pins = crate::api_pins::told(&cfg);
     Addresses {
         api,
         pins,
@@ -904,6 +927,10 @@ pub(crate) struct Progress {
     uses: Option<Instant>,
     /// When the members were last asked where they are reached.
     members: Option<Instant>,
+    /// When this node's own keys were last looked after.
+    keys: Option<Instant>,
+    /// For how long linked computers could read this node's next pin.
+    readable: crate::api_pins::Count,
     /// No kept write waits to be handed over (unknown at start, and after a read).
     handed: bool,
 }
@@ -915,6 +942,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
     };
     end_exposed(src, &auth, &mut st.send).await;
     pass_uses(src, &auth, st).await;
+    keep_keys(src, &auth, st).await;
     // The primary marks itself current as of now, so that it has a time to count from when it is not.
     let _ = cluster.links_currency();
     cluster.set_links_head(head(auth.links()));
@@ -964,6 +992,7 @@ async fn tick_alone(src: &Arc<Sources>, st: &mut Progress) {
     };
     end_exposed(src, &auth, &mut st.send).await;
     pass_uses(src, &auth, st).await;
+    keep_keys(src, &auth, st).await;
     tidy(src, &auth).await;
     keep_members(src, &auth, st).await;
     let done = tokio::task::spawn_blocking(move || {

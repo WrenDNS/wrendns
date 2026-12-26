@@ -4581,6 +4581,15 @@ impl Backend for Federated {
     fn device_link_addresses(&self) -> BoxFuture<wrendns_api::device_link::api::Addresses> {
         self.local.device_link_addresses()
     }
+    fn api_key(&self) -> Result<wrendns_api::device_link::keys::ApiKey, Problem> {
+        self.local.api_key()
+    }
+    fn api_key_change(
+        &self,
+        op: wrendns_api::device_link::keys::ApiKeyOp,
+    ) -> Result<Vec<String>, Problem> {
+        self.local.api_key_change(op)
+    }
     fn device_link_self(
         &self,
         device: String,

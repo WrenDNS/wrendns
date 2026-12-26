@@ -37,6 +37,9 @@ pub struct FilterState {
     pub matcher: Arc<Matcher>,
     /// The client table the masks were computed for.
     pub clients: Arc<ClientTable>,
+    /// The number of the configuration `clients` is of (0 where nobody asks): whoever reads a device
+    /// or a group from a telemetry event compares it with the event's.
+    pub number: u16,
     /// Union of each configured client's groups' lists, by client index (FLT-005).
     pub client_masks: Vec<ListMask>,
     /// Lists for unknown clients (the `default` group).
@@ -192,6 +195,7 @@ impl FilterState {
             shadow_ids,
             shadow_group_masks,
             clients,
+            number: 0,
             matcher,
         }
     }
