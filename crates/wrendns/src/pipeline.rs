@@ -532,7 +532,7 @@ impl Pipeline {
         let st = self.state.load();
         st.router
             .group("default")
-            .or_else(|| st.router.group_by_view(0))
+            .or_else(|| st.router.first_group())
             .cloned()
     }
 
@@ -631,6 +631,11 @@ impl Pipeline {
     /// [`Self::next_number`] before.
     pub(crate) fn reload(&self, router: Arc<Router>, policy: Policy) {
         policy.warn_passed_over();
+        // REQ: DNS-006, UPS-007 (ADR-1209) — before the first query can be routed by it.
+        let old = self.state.load_full();
+        if !Arc::ptr_eq(&old.router, &router) && !router.keep_views(&old.router) {
+            self.cache.flush_all();
+        }
         let number = self.next_number();
         put_groups(&self.telemetry, number, &policy);
         retire(self.state.swap(Arc::new(Dynamic {
@@ -684,7 +689,7 @@ impl Pipeline {
         )
     }
 
-    fn key(&self, q: &Query<'_>, view: u16) -> CacheKey {
+    pub(crate) fn key(&self, q: &Query<'_>, view: u16) -> CacheKey {
         CacheKey::new(q, q.qname.hash64(self.seed), view)
     }
 

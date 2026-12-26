@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+
 use wrendns_proto::{NameBuf, rtype};
 use wrendns_upstream::{Host, Protocol, Question, Router};
 
@@ -219,6 +221,49 @@ networks = ["10.9.0.0/16"]
         .unwrap()
         .view;
     assert_eq!(r.group_by_view(v).unwrap().name, "corp");
+}
+
+/// REQ: DNS-006, UPS-007 (ADR-1209) — a group keeps its cache view by its name; a view is never given
+/// to a second group, one that comes back included; and when the numbers run out it is said.
+#[test]
+fn dns_006_a_view_belongs_to_one_group() {
+    let router = |names: &[&str]| {
+        let strategy = wrendns_upstream::Strategy::Failover;
+        let group = |n: &&str| Arc::new(wrendns_upstream::Group::new(*n, Vec::new(), strategy));
+        Router::from_groups(names.iter().map(group).collect())
+    };
+    let view = |r: &Router, name: &str| {
+        let is = |v: &u16| r.group_by_view(*v).is_some_and(|g| g.name == name);
+        (0..=u16::MAX).find(is)
+    };
+    let a = router(&["default", "family"]);
+    assert_eq!(
+        (view(&a, "default"), view(&a, "family")),
+        (Some(0), Some(1))
+    );
+    let b = router(&["new", "family", "default"]);
+    assert!(b.keep_views(&a));
+    let views = |r: &Router| ["default", "family", "new"].map(|n| view(r, n));
+    assert_eq!(views(&b), [Some(0), Some(1), Some(2)]);
+    assert_eq!(b.place_of_view(0), Some(2));
+    let c = router(&["default", "new"]);
+    assert!(c.keep_views(&b));
+    assert_eq!(views(&c), [Some(0), None, Some(2)]);
+    let d = router(&["family", "default"]);
+    assert!(d.keep_views(&c));
+    assert_eq!(views(&d), [Some(0), Some(3), None], "not its old one");
+    let mut last = d;
+    let mut kept = 0u32;
+    loop {
+        let next = router(&["default", &format!("g{kept}")]);
+        if !next.keep_views(&last) {
+            assert_eq!(view(&next, "default"), Some(0), "by place again");
+            break;
+        }
+        last = next;
+        kept += 1;
+    }
+    assert_eq!(kept, u32::from(u16::MAX) - 4);
 }
 
 /// REQ: UPS-011 (T7.16) — files the configuration names are read when the router is built; a

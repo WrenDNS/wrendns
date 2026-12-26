@@ -40,6 +40,8 @@ const DAY: u64 = 86_400;
 /// The most pages read of one name in one round: with two names 8 questions an hour, below the 10 that a
 /// free account has. What is left is read in the next round.
 const PAGES: usize = 4;
+/// The least time between two questions: a free account has 5 a second.
+const APART: Duration = Duration::from_millis(250);
 const MAX_ANSWER: u64 = 8 << 20;
 const ANSWER_IN: Duration = Duration::from_secs(30);
 /// Certificates kept; the ones that ended first go first, and those that need somebody last.
@@ -108,14 +110,39 @@ fn load(data_dir: &Path) -> io::Result<Kept> {
     })
 }
 
-fn store(data_dir: &Path, k: &Kept) {
+/// `false`: it is not stored, and the log says why.
+fn store(data_dir: &Path, k: &Kept) -> bool {
     let file = path(data_dir);
     let done = serde_json::to_vec(k)
         .map_err(io::Error::other)
         .and_then(|t| super::identity::write_atomic(&file, &t));
-    if let Err(e) = done {
+    if let Err(e) = &done {
         warn!("the certificate watch can't store what it found: {e}");
     }
+    done.is_ok()
+}
+
+/// Takes the hour before the first question of a round, so that a node that stops in the middle of it asks
+/// no second time in that hour. `false`: it can't be stored, and then nobody is asked.
+fn take_the_hour(data_dir: &Path, home: &str, now: u64) -> bool {
+    let _one = changing();
+    let mut kept = match load(data_dir) {
+        Ok(k) => k,
+        Err(e) => {
+            unread("what it stored", &e.to_string());
+            return false;
+        }
+    };
+    if kept.home != home {
+        kept = Kept {
+            home: home.to_owned(),
+            ..Kept::default()
+        };
+    }
+    kept.not_before = now + HOUR;
+    // The members copy this one, and wait as long after a failover.
+    kept.watch.last_try = Some(now);
+    store(data_dir, &kept)
 }
 
 /// One at a time in this process: a round, an acknowledgement and a copy all change the file.
@@ -215,6 +242,7 @@ async fn ask(
     found: &mut Vec<CloudCtCertificate>,
 ) -> Result<bool, Refused> {
     for _ in 0..PAGES {
+        tokio::time::sleep(APART).await;
         let go_on = if after.is_empty() {
             String::new()
         } else {
@@ -267,6 +295,57 @@ async fn ask(
         }
     }
     Ok(false)
+}
+
+/// What came of one round's questions.
+struct Asked {
+    /// When the last one was over. The hour counts from here, so that no 60 minutes hold two rounds.
+    at: u64,
+    wait: u64,
+    /// Everything up to the newest was read.
+    whole: bool,
+    failed: Option<String>,
+}
+
+impl Kept {
+    /// Writes down what came of a round that began at `now`.
+    fn heard(&mut self, a: Asked, now: u64) {
+        self.not_before = a.at + a.wait;
+        self.watch.last_try = Some(a.at);
+        self.watch.since = self.watch.since.or(Some(now));
+        if a.failed.is_none() && a.whole {
+            self.watch.last_answer = Some(now);
+        }
+        self.watch.last_error = a.failed;
+    }
+}
+
+/// Asks for each of `names`, up to the first question that fails.
+async fn ask_all(
+    client: &Client,
+    base: &str,
+    key: &str,
+    names: [&str; 2],
+    after: &mut BTreeMap<String, String>,
+    found: &mut Vec<CloudCtCertificate>,
+) -> Asked {
+    let (mut wait, mut whole, mut failed) = (HOUR, true, None);
+    for name in names {
+        let after = after.entry(name.to_owned()).or_default();
+        match ask(client, base, key, name, after, found).await {
+            Ok(done) => whole &= done,
+            Err(e) => {
+                (wait, failed) = (e.wait, Some(e.why));
+                break;
+            }
+        }
+    }
+    Asked {
+        at: unix_now(),
+        wait,
+        whole,
+        failed,
+    }
 }
 
 // ---- The judgement (ADR-1183 point 6) -------------------------------------------------------
@@ -535,12 +614,17 @@ fn headline(reason: &str) -> &'static str {
     }
 }
 
+/// The admin's API key.
+enum Key {
+    Is(crate::secrets::value::SecretValue),
+    /// There is one, and it can't be read now: nobody is asked, and it is not a new one later.
+    Unread,
+    NotSet,
+}
+
 /// What a round begins with: the link, the API key if there is one, and what is stored. `None` when any of
 /// it can't be read, and then nothing is asked either. Reads the disk.
-fn known(
-    src: &Sources,
-    cluster: &Cluster,
-) -> Option<(CloudState, Option<crate::secrets::value::SecretValue>, Kept)> {
+fn known(src: &Sources, cluster: &Cluster) -> Option<(CloudState, Key, Kept)> {
     // Read a moment ago by `pass`; if either can't be now, the next pass tries again.
     let state = link(src, cluster).ok()??;
     // Without the home's own record its own certificates would look like somebody else's.
@@ -549,7 +633,12 @@ fn known(
         return None;
     }
     let kept = load(&data_dir(src)).map_err(|e| unread("what it stored", &e.to_string()));
-    Some((state, src.secrets.get_ct_search_key().ok(), kept.ok()?))
+    let key = match src.secrets.get_ct_search_key() {
+        Ok(k) => Key::Is(k),
+        Err(_) if src.secrets.exists(wrendns_api::secrets_api::CT_SEARCH_KEY) => Key::Unread,
+        Err(_) => Key::NotSet,
+    };
+    Some((state, key, kept.ok()?))
 }
 
 /// One round on the primary: the search if it is due, and the judgement of all that is known.
@@ -573,20 +662,25 @@ async fn round(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base
     let mut asked = None;
     // A clock that was set back must not silence it for long.
     let due = now >= kept.not_before || kept.not_before > now + DAY;
-    let off = key.is_none();
-    if let Some(key) = key.filter(|_| due) {
-        let (mut wait, mut whole, mut failed) = (HOUR, true, None);
-        for name in [home.as_str(), site.as_str()] {
-            let after = kept.after.entry(name.to_owned()).or_default();
-            match ask(client, base, key.expose(), name, after, &mut found).await {
-                Ok(done) => whole &= done,
-                Err(e) => {
-                    (wait, failed) = (e.wait, Some(e.why));
-                    break;
-                }
-            }
+    let off = matches!(key, Key::NotSet);
+    if let (Key::Is(key), true) = (key, due) {
+        let (dir, name) = (data_dir(src), home.clone());
+        let taken = tokio::task::spawn_blocking(move || take_the_hour(&dir, &name, now));
+        if !taken.await.unwrap_or(false) {
+            return;
         }
-        asked = Some((wait, whole, failed));
+        let names = [home.as_str(), site.as_str()];
+        asked = Some(
+            ask_all(
+                client,
+                base,
+                key.expose(),
+                names,
+                &mut kept.after,
+                &mut found,
+            )
+            .await,
+        );
     }
     let unknown = |all: &[CloudCtCertificate]| {
         (all.iter()).any(|c| c.level != "known" && now < c.first_seen + MEMBER_AWAY + HOUR)
@@ -610,14 +704,8 @@ async fn round(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base
             kept.watch = stored.watch;
         }
         let before = kept.clone();
-        if let Some((wait, whole, failed)) = asked {
-            kept.not_before = now + wait;
-            kept.watch.last_try = Some(now);
-            kept.watch.since = kept.watch.since.or(Some(now));
-            if failed.is_none() && whole {
-                kept.watch.last_answer = Some(now);
-            }
-            kept.watch.last_error = failed;
+        if let Some(asked) = asked {
+            kept.heard(asked, now);
         }
         if off {
             kept.not_before = 0;
@@ -698,9 +786,10 @@ pub(crate) async fn pass(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Cl
         let was = load(&dir).ok();
         let moved = (was.as_ref()).is_some_and(|w| !w.home.is_empty() && w.home != home);
         // The place in the search is not copied: a promoted node reads it once from the start, and what
-        // it knows already keeps its acknowledgement.
+        // it knows already keeps its acknowledgement. The hour goes on, since the key is the same.
         let now_kept = Kept {
             home,
+            not_before: theirs.last_try.map_or(0, |t| t.saturating_add(HOUR)),
             watch: theirs,
             ..Kept::default()
         };

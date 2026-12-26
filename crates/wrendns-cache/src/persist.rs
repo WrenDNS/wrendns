@@ -22,8 +22,16 @@ use crate::{Cache, CacheKey};
 const MAGIC: &[u8; 4] = b"TTC1";
 
 impl Cache {
-    /// Writes every entry to `out`; returns how many.
-    pub fn dump(&self, now: Instant, fingerprint: u64, out: &mut impl Write) -> io::Result<usize> {
+    /// Writes every entry to `out`; returns how many. `place` is the position of a view's upstream
+    /// group in the configuration `fingerprint` is of, which is what the next process gives it; the
+    /// answers of a group that is gone are left out (REQ: DNS-009, ADR-1209).
+    pub fn dump(
+        &self,
+        now: Instant,
+        fingerprint: u64,
+        place: impl Fn(u16) -> Option<u16>,
+        out: &mut impl Write,
+    ) -> io::Result<usize> {
         out.write_all(MAGIC)?;
         out.write_all(&fingerprint.to_le_bytes())?;
         out.write_all(&unix_now().to_le_bytes())?;
@@ -36,8 +44,11 @@ impl Cache {
                 if k.ecs != 0 {
                     return true;
                 }
+                let Some(view) = place(k.view) else {
+                    return true;
+                };
                 if err.is_none()
-                    && let Err(x) = write_entry(out, k, e, now)
+                    && let Err(x) = write_entry(out, k, view, e, now)
                 {
                     err = Some(x);
                 }
@@ -118,12 +129,18 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn write_entry(out: &mut impl Write, k: &CacheKey, e: &Entry, now: Instant) -> io::Result<()> {
+fn write_entry(
+    out: &mut impl Write,
+    k: &CacheKey,
+    view: u16,
+    e: &Entry,
+    now: Instant,
+) -> io::Result<()> {
     let too_big = || io::Error::other("entry too large");
     out.write_all(&k.qtype.to_le_bytes())?;
     out.write_all(&k.qclass.to_le_bytes())?;
     out.write_all(&[k.flags])?;
-    out.write_all(&k.view.to_le_bytes())?;
+    out.write_all(&view.to_le_bytes())?;
     out.write_all(&e.elapsed_secs(now).to_le_bytes())?;
     out.write_all(&e.ttl.to_le_bytes())?;
     out.write_all(&e.hits.to_le_bytes())?;
@@ -233,7 +250,7 @@ mod tests {
         let mut dump = Vec::new();
         assert_eq!(
             before
-                .dump(now + Duration::from_secs(5), 42, &mut dump)
+                .dump(now + Duration::from_secs(5), 42, Some, &mut dump)
                 .unwrap(),
             2
         );
@@ -288,7 +305,7 @@ mod tests {
         let key = CacheKey::new(&q, q.qname.hash64(5), 0);
         before.insert(&key, &q, &resp, now).unwrap();
         let mut dump = Vec::new();
-        assert_eq!(before.dump(now, 1, &mut dump).unwrap(), 1);
+        assert_eq!(before.dump(now, 1, Some, &mut dump).unwrap(), 1);
         let after = Cache::new(CachePolicy::default());
         let hash = |wire: &[u8]| {
             let mut n = NameBuf::default();

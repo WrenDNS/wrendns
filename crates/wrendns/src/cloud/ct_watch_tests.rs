@@ -496,6 +496,75 @@ async fn cld_929_a_search_that_fails_is_a_warning_after_a_day_and_blocks_nothing
     assert_eq!(search.asked().len(), 2);
 }
 
+// A free account has 10 of these questions an hour (ADR-1183): the hour is taken before the first one, so a
+// node that stops in the middle of a round, and a member that is promoted, wait for the rest of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_929_neither_a_restart_nor_a_failover_asks_twice_in_an_hour() {
+    let p = pair(crate::build_info::VERSION, crate::build_info::VERSION).await;
+    let ph = harness_in("", Some(Arc::clone(&p.primary)));
+    crate::http::serve_peers(&ph.src);
+    let rh = harness_in("", Some(Arc::clone(&p.replica)));
+    crate::http::serve_peers(&rh.src);
+    let (search, client, ca) = (Search::start().await, client(), ca());
+    let primary = || pass(&ph.src, &p.primary, &client, &search.base);
+    let replica = || pass(&rh.src, &p.replica, &client, &search.base);
+    for (h, c) in [(&ph, &p.primary), (&rh, &p.replica)] {
+        linked(h, c);
+        give_key(h);
+    }
+
+    // It stops after its first question, before anything that it found is stored.
+    tokio::select! {
+        () = primary() => panic!("the round was to be cut off"),
+        () = async {
+            while search.asked.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    assert_eq!(search.asked().len(), 1);
+    primary().await;
+    assert_eq!(search.asked().len(), 0, "the hour is taken");
+
+    // The most that one round asks: 4 pages of each name, with a pause between them.
+    hour_passes(&ph);
+    let now = unix_now();
+    let der = made(&ca, &[UI], now, now + 90 * DAY);
+    for id in 41..49 {
+        search.will_say("200 OK", body(&[(&id.to_string(), &der)]));
+    }
+    let began = std::time::Instant::now();
+    primary().await;
+    assert_eq!(search.asked().len(), 2 * PAGES);
+    assert!(began.elapsed() >= APART * 8);
+
+    // The member copies the hour with the watch, and keeps to it as the new primary.
+    replica().await;
+    p.replica
+        .set_role(wrendns_cluster::node::Role::Primary, 2)
+        .unwrap();
+    assert!(p.replica.is_primary() && p.replica.may_publish());
+    replica().await;
+    assert_eq!(search.asked().len(), 0, "the hour goes on after a failover");
+    hour_passes(&rh);
+    replica().await;
+    let asked = search.asked();
+    assert_eq!(asked.len(), 2);
+    assert!(!asked[0].contains("&after="), "it reads from the start");
+}
+
+// Without a place to write that the hour is taken, every pass would ask again: then nobody is asked.
+#[test]
+fn cld_929_an_hour_that_cannot_be_stored_is_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!take_the_hour(dir.path(), UI, 1000));
+    std::fs::create_dir(path(dir.path()).parent().unwrap()).unwrap();
+    assert!(take_the_hour(dir.path(), UI, 1000));
+    let k = load(dir.path()).unwrap();
+    assert_eq!((k.home.as_str(), k.not_before), (UI, 1000 + HOUR));
+    assert_eq!(k.watch.last_try, Some(1000));
+}
+
 // Only the watch reads the key: a credential field that names it gets nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn cld_929_the_key_goes_to_the_search_only() {

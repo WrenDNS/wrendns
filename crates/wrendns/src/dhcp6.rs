@@ -47,6 +47,10 @@ const POLL: Duration = Duration::from_millis(500);
 const MAX_SERVERS: usize = 32;
 /// The least time between two publications of what was heard, so a flood is not copied per message.
 const PUBLISH: Duration = Duration::from_millis(200);
+/// The most messages read in one [`BURST_WINDOW`]; then the thread rests until the window ends.
+const BURST: u32 = 200;
+/// See [`BURST`]: 2,000 messages a second, ten times what may be answered.
+const BURST_WINDOW: Duration = Duration::from_millis(100);
 /// How long a server counts as seen after its last sign.
 const SERVER_KEEP_MS: i64 = 24 * 3_600_000;
 
@@ -459,6 +463,7 @@ impl Runtime {
                 ..Snapshot::default()
             },
             budget: Budget::default(),
+            burst: None,
         };
         let spawned = std::thread::Builder::new()
             .name("wrendns-dhcp6".to_owned())
@@ -621,6 +626,8 @@ struct Worker {
     known: Vec<Vec<u8>>,
     s: Snapshot,
     budget: Budget,
+    /// When the current [`BURST_WINDOW`] began and how many messages were read in it.
+    burst: Option<(Instant, u32)>,
 }
 
 impl Worker {
@@ -652,7 +659,9 @@ impl Worker {
                 self.judge(&p, cluster.as_ref());
                 self.publish(&p);
             }
-            self.step(&p, &mut buf);
+            if self.step(&p, &mut buf) {
+                self.rest();
+            }
         }
     }
 
@@ -738,34 +747,51 @@ impl Worker {
         }
     }
 
-    /// Waits for one message, counts it, and answers it when this node may.
-    fn step(&mut self, p: &Params, buf: &mut [u8]) {
+    /// REQ: CLU-004 - under a flood the thread leaves the rest to the kernel, which drops what does not
+    /// fit the socket's buffer. Reading every message to answer a few kept a core half busy, and a DNS
+    /// worker that wakes there waits until the kernel has taken this thread off it, although it has the
+    /// lowest priority. A network's own devices stay far below the limit.
+    fn rest(&mut self) {
+        let (start, read) = self
+            .burst
+            .filter(|(start, _)| start.elapsed() < BURST_WINDOW)
+            .unwrap_or_else(|| (Instant::now(), 0));
+        let read = read.saturating_add(1);
+        self.burst = Some((start, read));
+        if read >= BURST {
+            std::thread::sleep(BURST_WINDOW.saturating_sub(start.elapsed()));
+            self.burst = None;
+        }
+    }
+
+    /// Waits for one message, counts it, and answers it when this node may. Whether one came.
+    fn step(&mut self, p: &Params, buf: &mut [u8]) -> bool {
         let Some(listener) = &self.listener else {
             std::thread::sleep(POLL);
-            return;
+            return false;
         };
         let (bytes, from, local) = match listener.recv(buf) {
             Ok(Some(m)) => m,
-            Ok(None) => return,
+            Ok(None) => return false,
             // A socket error: wait, so the loop never spins.
             Err(_) => {
                 std::thread::sleep(POLL);
-                return;
+                return false;
             }
         };
         let mut lan = self.s.links.iter().map(|l| l.addrs.index);
         if !self.wire.is_loopback() && !from_lan(&from, &mut lan) {
             self.s.count("not_local");
-            return;
+            return true;
         }
         let Some(m) = self.s.hear(bytes, &self.known, boot_now()) else {
-            return;
+            return true;
         };
         if !self.s.started || self.s.held_back.is_some() {
-            return;
+            return true;
         }
         let (Ok(Some(own)), Some(local)) = (&p.identifier, local) else {
-            return;
+            return true;
         };
         let link = self
             .s
@@ -790,6 +816,7 @@ impl Worker {
                 *n = n.saturating_add(1);
             }
         }
+        true
     }
 
     /// Where the reply goes and from which address: to the device's client port, from this node's

@@ -1219,13 +1219,12 @@ pub(crate) async fn older_primary_and_replica_features(
     primary_features: Option<Vec<String>>,
     replica_features: Option<Vec<String>>,
 ) -> (Arc<wrendns_cluster::net::Cluster>, OlderPrimary) {
-    use wrendns_cluster::net::{Cluster, dial, join, serve};
+    use wrendns_cluster::net::{Cluster, dial, join, serve_on};
     use wrendns_cluster::node::{Identity, JoinRequest, TokenGrants};
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Kept until it is served: a port that is let go in between can be somebody else's.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let url = format!("https://{addr}");
     let pid = Identity::init(pdir.path(), "home", vec![url.clone()], "k8s").unwrap();
     let token = pid
@@ -1264,7 +1263,7 @@ pub(crate) async fn older_primary_and_replica_features(
         })
     }));
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
+    tokio::spawn(serve_on(Arc::clone(&primary), listener, stop.clone()));
     // Until the listener accepts, not a fixed wait: on a busy runner the task binds late.
     let mut listening = false;
     for _ in 0..2000 {

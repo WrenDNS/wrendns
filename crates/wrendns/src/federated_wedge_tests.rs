@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use tower::ServiceExt;
-use wrendns_cluster::net::{Cluster, dial, join, serve};
+use wrendns_cluster::net::{Cluster, dial, join, serve_on};
 use wrendns_cluster::node::{Identity, JoinRequest, TokenGrants};
 
 use crate::credential_tests::{Harness, harness_in};
@@ -98,10 +98,9 @@ async fn replica_inner(
     (tempfile::TempDir, tempfile::TempDir),
 ) {
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Kept until it is served: a port that is let go in between can be somebody else's.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let url = format!("https://{addr}");
     let pid = Identity::init(pdir.path(), "home", vec![url.clone()], "k8s").unwrap();
     let token = pid
@@ -121,7 +120,7 @@ async fn replica_inner(
     primary.set_api_url(api_url);
     primary.set_rpc_handler(handler);
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
+    tokio::spawn(serve_on(Arc::clone(&primary), listener, stop.clone()));
     // Wait until the listener accepts (a fixed sleep races the tests running in parallel).
     for _ in 0..200 {
         if std::net::TcpStream::connect(addr).is_ok() {

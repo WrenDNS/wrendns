@@ -147,7 +147,20 @@ test('cld_922 the page says where the copy is, and a restored cluster starts aga
   };
   const id = (t: string) => card().getByTestId(t);
 
+  // A cloud without the sync: nobody can turn it on, and a sync that a file turned on says that it does nothing.
+  Object.assign(base, { offered: false, enabled: false });
+  await show({ state: 'off', newest: undefined, served: undefined });
+  await expect(id('cloud-sync-not-offered')).toContainText('does not offer the policy sync yet');
+  await expect(id('cloud-sync-on')).toBeDisabled();
+  await expect(id('cloud-sync-progress')).toHaveCount(0);
+  Object.assign(base, { enabled: true });
+  await show({ state: 'not_offered' });
+  await expect(id('cloud-sync-state')).toHaveText('The sync is on, but nothing is sent.');
+  await expect(id('cloud-sync-off')).toBeEnabled();
+  Object.assign(base, { offered: true });
+
   await show({ state: 'waiting_members', waitingFor: ['pi-b'] });
+  await expect(id('cloud-sync-not-offered')).toHaveCount(0);
   await expect(id('cloud-sync-members')).toHaveText('Waiting for: pi-b.');
   await expect(id('cloud-sync-newest')).toContainText('version 3.9, made 2m');
   await expect(id('cloud-sync-served')).toContainText('version 3.8');
