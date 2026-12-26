@@ -325,6 +325,10 @@ struct ActiveRuntime {
     hook_tick: Duration,
     signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
     hooks: Arc<Mutex<HookState>>,
+    /// Tests: how often the hook's loop ended a regular look, and one after a change, with no answer of the
+    /// broker waiting.
+    #[cfg(test)]
+    turns: [std::sync::atomic::AtomicU64; 2],
     cert_refused: Arc<CertRefusedCounts>,
     /// REQ: CLD-926 — the certificate of this node's DNS site.
     hosted: Arc<HostedLoop>,
@@ -884,6 +888,8 @@ impl CloudRuntime {
         let cert_refused = Arc::new(CertRefusedCounts::default());
 
         let active = Arc::new(ActiveRuntime {
+            #[cfg(test)]
+            turns: Default::default(),
             tunnel,
             identity,
             binding,
@@ -983,6 +989,14 @@ impl CloudRuntime {
     #[must_use]
     pub(crate) fn status_snapshot(&self) -> Option<Snapshot> {
         self.active().map(|a| a.tunnel.status.snapshot())
+    }
+
+    /// Tests: the turns of the hook's loop, regular and after a change.
+    #[cfg(test)]
+    pub(crate) fn turns(&self) -> [u64; 2] {
+        self.active().map_or([0; 2], |a| {
+            [0, 1].map(|i: usize| a.turns[i].load(Ordering::SeqCst))
+        })
     }
 
     /// Current standing `MoveSlugRequest`, if one is active and unexpired.
@@ -1983,9 +1997,13 @@ async fn run_identity_hooks(
             () = active.changed.notified() => {
                 let snap = active.tunnel.status.snapshot();
                 send_device_keys(&active, &sources, &snap).await;
+                #[cfg(test)]
+                active.turns[1].fetch_add(u64::from(events.is_empty()), Ordering::SeqCst);
             }
             _ = tick.tick() => {
                 periodic_hook_tick(&active, &sources).await;
+                #[cfg(test)]
+                active.turns[0].fetch_add(u64::from(events.is_empty()), Ordering::SeqCst);
             }
         }
     }

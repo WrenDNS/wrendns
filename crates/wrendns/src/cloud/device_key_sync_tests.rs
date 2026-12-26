@@ -19,7 +19,7 @@ use wrendns_tunnel::proto::{Body, frame};
 use super::binding::KeySetState;
 use super::cluster_key_tests::{accept, stored, tunnel_with};
 use super::cluster_ops_tests::{
-    NodeHarness, join_member, recv_matching, start_primary, wait_until,
+    Look, NodeHarness, join_member, recv_matching, silent, start_primary, wait_until,
 };
 use super::device_key_sync::{answered, started_again, state_word};
 use super::renewal_tests::ManualClock;
@@ -28,7 +28,6 @@ use crate::device_keys::{self, Made, Transport};
 
 const PHONE: &str = "dev_00000000000000000000000000000001";
 const TABLET: &str = "dev_00000000000000000000000000000002";
-const QUIET: Duration = Duration::from_millis(500);
 const LOOK: Duration = Duration::from_millis(50);
 
 /// A primary with two devices and its state database.
@@ -119,8 +118,12 @@ async fn next(ctrl: &mut Control, now: u64) -> Body {
     .await
 }
 
-async fn quiet(ctrl: &mut Control, now: u64) -> bool {
-    tokio::time::timeout(QUIET, next(ctrl, now)).await.is_err()
+/// No frame about the keys comes, although the node had its turn.
+async fn quiet(p: &NodeHarness, ctrl: &mut Control, now: u64, lease: &str, by: Look) -> bool {
+    silent(p, ctrl, now, lease, by, |b| {
+        matches!(b, Body::DeviceKeyRegistered(_) | Body::DeviceKeyRevoked(_))
+    })
+    .await
 }
 
 async fn answer(ctrl: &mut Control, r: DeviceKeyResult) {
@@ -169,7 +172,7 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     // With the lease confirmed the group alone holds the keys back.
     until_lease(&p, "cloud-view-v1").await;
     reload(&p);
-    assert!(quiet(&mut ctrl, now).await);
+    assert!(quiet(&p, &mut ctrl, now, "ok", Look::AfterAChange).await);
     assert!(stored(&p).device_keys.is_none(), "no order is used up");
     drop((conn, ctrl));
 
@@ -188,7 +191,10 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     assert_eq!(order(&first), (now, floor + 2));
     until_word(&p, "recorded").await;
     reload(&p);
-    assert!(quiet(&mut ctrl, now).await, "nothing changed");
+    assert!(
+        quiet(&p, &mut ctrl, now, "ok", Look::AfterAChange).await,
+        "nothing changed"
+    );
 
     // Another key: at once, with a higher number.
     let second = make(&p, &s, TABLET, Transport::Dot);
@@ -278,14 +284,17 @@ async fn cld_923_refused_device_keys_go_again_and_a_stale_set_does_not() {
         answer(&mut ctrl, refuse(&b)).await;
         until_word(&p, "waiting").await;
         clock.advance(wait - 1);
-        assert!(quiet(&mut ctrl, now).await, "before {wait} s");
+        assert!(
+            quiet(&p, &mut ctrl, now, "ok", Look::Regular).await,
+            "before {wait} s"
+        );
         clock.advance(1);
         let again = next(&mut ctrl, now).await;
         assert_eq!(again, b, "the same request");
         b = again;
     }
     answer(&mut ctrl, refuse(&b)).await;
-    assert!(quiet(&mut ctrl, now).await);
+    assert!(quiet(&p, &mut ctrl, now, "ok", Look::Regular).await);
     let w = join_member(&p, &url, "pi-w", true, false).await;
     assert_eq!(next(&mut ctrl, now).await, b, "a node came");
 
@@ -311,7 +320,7 @@ async fn cld_923_refused_device_keys_go_again_and_a_stale_set_does_not() {
     until_word(&p, "stale").await;
     assert!(shown(&p)[0].revoked_in_cloud, "still known");
     clock.advance(1200);
-    assert!(quiet(&mut ctrl, now).await);
+    assert!(quiet(&p, &mut ctrl, now, "ok", Look::Regular).await);
 
     // Any other refusal: 10 minutes.
     make(&p, &s, TABLET, Transport::Dot);
@@ -322,7 +331,7 @@ async fn cld_923_refused_device_keys_go_again_and_a_stale_set_does_not() {
     answer(&mut ctrl, limit).await;
     until_word(&p, "limit").await;
     clock.advance(599);
-    assert!(quiet(&mut ctrl, now).await);
+    assert!(quiet(&p, &mut ctrl, now, "ok", Look::Regular).await);
     clock.advance(1);
     assert_eq!(next(&mut ctrl, now).await, b);
 
@@ -331,8 +340,10 @@ async fn cld_923_refused_device_keys_go_again_and_a_stale_set_does_not() {
     ahead.reason = "generation_ahead".into();
     ahead.held_generation = 7;
     let was = order(&b);
-    clock.set(now - 100);
     answer(&mut ctrl, ahead).await;
+    // Dealt with before the clock is right again: an open set goes once more after such a change.
+    until_word(&p, "refused").await;
+    clock.set(now - 100);
     b = next(&mut ctrl, now).await;
     assert_eq!(order(&b), (now - 100, was.1 + 2));
     stop.send(true).ok();
@@ -350,7 +361,7 @@ async fn cld_923_a_cluster_without_labels_tells_nothing() {
     make(&p, &s, PHONE, Transport::Doh);
     let (mut net, stop) = tunnel_with(&p, &clock, LOOK).await;
     let (_conn, mut ctrl) = accept(&mut net, &[DEVICE_KEYS_V1], now).await;
-    assert!(quiet(&mut ctrl, now).await);
+    assert!(quiet(&p, &mut ctrl, now, "ok", Look::Regular).await);
     assert!(state_word(&stored(&p)).is_none());
     stop.send(true).ok();
     p.stop.send(true).ok();
@@ -390,15 +401,12 @@ async fn cld_923_an_open_set_goes_again_only_when_the_lease_came_back() {
     until_lease(&p, DEVICE_KEYS_V1).await;
     reload(&p);
     let first = next(&mut ctrl, now).await;
-    let again = tokio::time::timeout(look * 5 / 2, next(&mut ctrl, now)).await;
-    assert!(again.is_err(), "twice on one lease: {again:?}");
+    let once = quiet(&p, &mut ctrl, now, "ok", Look::Regular).await;
+    assert!(once, "twice on one lease");
 
     // The lease is another node's for a while: nothing goes.
-    let lost = recv_matching(&mut ctrl, now, "stale", |b| {
-        matches!(b, Body::DeviceKeyRegistered(_)).then_some(b)
-    });
-    let lost = tokio::time::timeout(look * 5 / 2, lost).await;
-    assert!(lost.is_err(), "without a lease: {lost:?}");
+    let none = quiet(&p, &mut ctrl, now, "stale", Look::Regular).await;
+    assert!(none, "without a lease");
     assert_eq!(next(&mut ctrl, now).await, first);
     stop.send(true).ok();
     p.stop.send(true).ok();

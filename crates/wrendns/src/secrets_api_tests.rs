@@ -508,13 +508,12 @@ pub(crate) async fn pair_both_features(
     primary_features: Option<Vec<String>>,
     features: Option<Vec<String>>,
 ) -> Pair {
-    use wrendns_cluster::net::{dial, join, serve};
+    use wrendns_cluster::net::{dial, join, serve_on};
     use wrendns_cluster::node::{Identity, JoinRequest, TokenGrants};
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Kept until it is served: a port that is let go in between can be somebody else's.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let url = format!("https://{addr}");
     let pid = Identity::init(pdir.path(), "home", vec![url.clone()], "attic").unwrap();
     let token = pid
@@ -532,7 +531,7 @@ pub(crate) async fn pair_both_features(
         primary.set_features(f);
     }
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
+    tokio::spawn(serve_on(Arc::clone(&primary), listener, stop.clone()));
     let key = wrendns_cluster::pki::new_node_key().unwrap();
     let req = JoinRequest {
         witness: false,

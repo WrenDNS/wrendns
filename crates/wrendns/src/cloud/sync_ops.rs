@@ -15,7 +15,8 @@ use wrendns_api::cloud_sync_api::{
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::{CloudSyncTick, Config, SafeString};
-use wrendns_tunnel::cloud::{CloudViewSigned, Owner, privacy_level, view_bytes};
+use wrendns_tunnel::cloud::{CLOUD_VIEW_V1, CloudViewSigned, Owner, privacy_level, view_bytes};
+use wrendns_tunnel::status::State;
 
 use super::binding::{CloudState, ViewMark};
 use super::identity::Fingerprint;
@@ -246,6 +247,13 @@ pub(crate) fn health_reasons(src: &Sources) -> Vec<(&'static str, String)> {
     vec![(code, text)]
 }
 
+/// REQ: CLD-922 (§3 "The broker's features") — whether the cloud on this node's tunnel offers the policy sync;
+/// `None` while there is no tunnel to say it.
+fn offered(src: &Sources) -> Option<bool> {
+    let s = src.cloud.status_snapshot()?;
+    (s.state == State::Up).then(|| s.broker_features.iter().any(|f| f == CLOUD_VIEW_V1))
+}
+
 fn status_now(src: &Sources) -> CloudSyncStatus {
     let (cfg, file) = (src.config.load_full(), src.file_config.load_full());
     let state = cloud_state(src);
@@ -261,7 +269,20 @@ fn status_now(src: &Sources) -> CloudSyncStatus {
         ..CloudSyncStatus::default()
     };
     let now = crate::pipeline::unix_now();
-    out.progress = state.map(|s| progress(src, &s, out.enabled, now));
+    out.offered = offered(src);
+    out.progress = state.map(|s| {
+        let mut p = progress(src, &s, out.enabled, now);
+        if out.offered == Some(false) {
+            // Nothing is on its way. What the cloud said that it holds is still to be deleted.
+            let held = s.view.as_ref().is_some_and(|v| v.held_generation > 0);
+            if out.enabled {
+                "not_offered".clone_into(&mut p.state);
+            } else if !held {
+                "off".clone_into(&mut p.state);
+            }
+        }
+        p
+    });
     match plain_view(&cfg, &file, now) {
         Ok(b) => {
             out.lists = lists(&cfg, &b);
@@ -486,6 +507,13 @@ pub(crate) async fn update(
                 return Err(Problem::new(
                     Code::Conflict,
                     "link the cluster to WrenDNS Cloud first",
+                ));
+            }
+            // A switch that does nothing would mislead. Turning it off is always possible.
+            if req.enabled == Some(true) && offered(&s) == Some(false) {
+                return Err(Problem::new(
+                    Code::Conflict,
+                    "WrenDNS Cloud does not offer the policy sync yet; nothing was changed",
                 ));
             }
             // Under the lock, with the policy that is in force now.

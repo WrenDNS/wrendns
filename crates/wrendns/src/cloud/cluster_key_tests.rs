@@ -21,9 +21,9 @@ use wrendns_tunnel::relay::AddressTable;
 use wrendns_tunnel::tls::{CaKey, KeyType, PinSet};
 
 use super::binding::{CloudState, ClusterKeyState, LinkBinding, UnlinkMarker, UnlinkReason};
-use super::cluster_key::{Owner, decode, due, signing_spki, state_word, statements_for};
+use super::cluster_key::{Owner, decode, due, due_while, signing_spki, state_word, statements_for};
 use super::cluster_ops_tests::{
-    NodeHarness, fast_timeouts, join_member, recv_matching, start_primary, wait_until,
+    Look, NodeHarness, fast_timeouts, join_member, recv_matching, silent, start_primary, wait_until,
 };
 use super::identity::{Fingerprint, SystemClock};
 use super::renewal_tests::ManualClock;
@@ -313,9 +313,12 @@ async fn next_key(ctrl: &mut Control, now: u64) -> ClusterKey {
     .await
 }
 
-/// Whether a `ClusterKey` comes within `d`; heartbeats are answered meanwhile.
-async fn key_within(ctrl: &mut Control, now: u64, d: Duration) -> bool {
-    tokio::time::timeout(d, next_key(ctrl, now)).await.is_ok()
+/// No `ClusterKey` comes, although the node had its turn.
+async fn no_key(p: &NodeHarness, ctrl: &mut Control, now: u64) -> bool {
+    silent(p, ctrl, now, "ok", Look::Regular, |b| {
+        matches!(b, Body::ClusterKey(_))
+    })
+    .await
 }
 
 async fn answer(ctrl: &mut Control, k: &ClusterKey, result: &str, pinned: Option<&[u8]>) {
@@ -398,7 +401,6 @@ pub(super) async fn tunnel_with(
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // one key's life, told in order
 async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_its_chain() {
-    const QUIET: Duration = Duration::from_millis(700);
     let (p, _) = start_primary("pi-a").await;
     let now = crate::pipeline::unix_now();
     let clock = ManualClock::new(now);
@@ -406,7 +408,7 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
 
     // A broker from before the group: nothing of it.
     let (conn, mut ctrl) = accept(&mut broker, &[], now).await;
-    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert!(no_key(&p, &mut ctrl, now).await);
     drop((conn, ctrl));
 
     // One that lists it: the key that signs now, as a first statement.
@@ -427,10 +429,7 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
         word(&p) == "pending"
     })
     .await;
-    assert!(
-        !key_within(&mut ctrl, now, QUIET).await,
-        "not before 10 minutes"
-    );
+    assert!(no_key(&p, &mut ctrl, now).await, "not before 10 minutes");
     clock.advance(600);
     let again = next_key(&mut ctrl, now).await;
     assert_eq!(again.request_id, k.request_id);
@@ -442,7 +441,7 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
         statements: vec![],
     };
     answer(&mut ctrl, &stranger, "key_pinned", Some(&first)).await;
-    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert!(no_key(&p, &mut ctrl, now).await);
     assert_eq!(word(&p), "pending");
 
     // Confirmed in the portal: the second answer to the same request. Then the node is quiet.
@@ -453,7 +452,7 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
     .await;
     clock.advance(1200);
     assert!(
-        !key_within(&mut ctrl, now, QUIET).await,
+        no_key(&p, &mut ctrl, now).await,
         "a pinned key is not sent again"
     );
 
@@ -474,7 +473,7 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
     })
     .await;
     clock.advance(1200);
-    assert!(!key_within(&mut ctrl, now, QUIET).await, "once on a tunnel");
+    assert!(no_key(&p, &mut ctrl, now).await, "once on a tunnel");
 
     // The rotation happens while the cloud is away.
     drop((conn, ctrl));
@@ -495,6 +494,22 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
     .await;
 
     stop.send(true).ok();
+    p.stop.send(true).ok();
+}
+
+// The key is replaced while the node puts together what it tells: what goes names one key, and leads to it
+// from the pin. Without the chain the cloud would hold the new key for a stranger's, and ask an admin.
+#[tokio::test]
+async fn cld_921_a_rotation_in_between_never_leaves_the_chain_out() {
+    let (p, _) = start_primary("pi-a").await;
+    link(&p).await;
+    let first = key_now(&p);
+    let told = due_while(&p.src, &p.cluster, 7, || rotate(&p, "one"));
+    let told = told.unwrap().unwrap();
+    let ends = walk(&first, &told.statements, owner(&p));
+    assert_eq!(Fingerprint::of_spki(&ends), told.key);
+    let next = due(&p.src, &p.cluster, 7).unwrap().unwrap();
+    assert_eq!(walk(&first, &next.statements, owner(&p)), key_now(&p));
     p.stop.send(true).ok();
 }
 
@@ -539,7 +554,6 @@ pub(super) async fn leave(p: &NodeHarness, m: NodeHarness) {
 // node is there. Any other refusal waits for the usual 10 minutes.
 #[tokio::test]
 async fn cld_921_after_not_primary_the_key_is_sent_again_sooner() {
-    const QUIET: Duration = Duration::from_millis(500);
     let (p, url) = start_primary("pi-a").await;
     let now = crate::pipeline::unix_now();
     let clock = ManualClock::new(now);
@@ -549,21 +563,21 @@ async fn cld_921_after_not_primary_the_key_is_sent_again_sooner() {
     for wait in [60, 120, 240, 480, 600, 600] {
         answer(&mut ctrl, &k, "key_refused not_primary", None).await;
         // The answer is in once the queue is empty and the node has had its next look.
-        assert!(!key_within(&mut ctrl, now, QUIET).await);
+        assert!(no_key(&p, &mut ctrl, now).await);
         assert_eq!(word(&p), "waiting");
         clock.advance(wait - 1);
-        assert!(!key_within(&mut ctrl, now, QUIET).await, "before {wait} s");
+        assert!(no_key(&p, &mut ctrl, now).await, "before {wait} s");
         clock.advance(1);
         k = next_key(&mut ctrl, now).await;
     }
 
     // The second node comes: at once, and the waiting starts from 1 minute again.
     answer(&mut ctrl, &k, "key_refused not_primary", None).await;
-    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert!(no_key(&p, &mut ctrl, now).await);
     let m = join_member(&p, &url, "pi-b", false, false).await;
     k = next_key(&mut ctrl, now).await;
     answer(&mut ctrl, &k, "key_refused not_primary", None).await;
-    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert!(no_key(&p, &mut ctrl, now).await);
     clock.advance(60);
     k = next_key(&mut ctrl, now).await;
 
@@ -578,12 +592,12 @@ async fn cld_921_after_not_primary_the_key_is_sent_again_sooner() {
     // Another refusal: 10 minutes, whoever comes or goes. (A witness holds no cloud state, so
     // storing the answer waits for nobody and the node's next look is not late.)
     answer(&mut ctrl, &k, "key_refused", None).await;
-    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert!(no_key(&p, &mut ctrl, now).await);
     assert_eq!(word(&p), "refused");
     leave(&p, w).await;
-    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert!(no_key(&p, &mut ctrl, now).await);
     clock.advance(599);
-    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert!(no_key(&p, &mut ctrl, now).await);
     clock.advance(1);
     next_key(&mut ctrl, now).await;
 

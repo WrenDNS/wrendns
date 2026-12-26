@@ -11,7 +11,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use wrendns_api::auth::{self, Actor, Auth};
 use wrendns_api::cloud_api::CloudCaller;
-use wrendns_api::cloud_sync_api::{CloudSyncPreviewRequest, CloudSyncSendRequest, CloudSyncStatus};
+use wrendns_api::cloud_sync_api::{
+    CloudSyncPreviewRequest, CloudSyncRequest, CloudSyncSendRequest, CloudSyncStatus,
+};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_cluster::sync::{ClusterManifest, Signed, blob_ref};
 use wrendns_config::Config;
@@ -30,18 +32,17 @@ use super::binding::ViewState;
 use super::cluster_key::signing_spki;
 use super::cluster_key_tests::{accept, stored, tunnel_with};
 use super::cluster_ops_tests::{
-    NodeHarness, join_member, recv_matching, start_primary, wait_until,
+    Look, NodeHarness, join_member, recv_matching, silent, start_primary, wait_until,
 };
 use super::device_key_sync;
 use super::renewal_tests::ManualClock;
 use super::runtime::hex_bytes;
-use super::sync_ops::{health_reasons, preview, send, status};
+use super::sync_ops::{health_reasons, preview, send, status, update};
 use super::view_sync::{self, state_word};
 use crate::device_keys::{self, Transport};
 
 const PHONE: &str = "dev_00000000000000000000000000000001";
 const LOOK: Duration = Duration::from_millis(50);
-const QUIET: Duration = Duration::from_millis(500);
 const GROUPS: &[&str] = &[CLOUD_VIEW_V1, DEVICE_KEYS_V1];
 /// Everything of home that a view leaves out, each with a word of its own.
 const HOME: &str = r#"
@@ -208,16 +209,15 @@ async fn off(ctrl: &mut Control, now: u64) -> CloudSyncOff {
     .await
 }
 
-/// Nothing of the group comes for a while: no view and neither statement.
-async fn quiet(ctrl: &mut Control, now: u64) -> bool {
-    let any = recv_matching(ctrl, now, "ok", |b| {
+/// Nothing of the group comes, although the node had its turn: no view and neither statement.
+async fn quiet(h: &Home, ctrl: &mut Control) -> bool {
+    silent(&h.p, ctrl, h.now, "ok", Look::Regular, |b| {
         matches!(
             b,
             Body::BlobOffer(_) | Body::AcceptedStatement(_) | Body::CloudSyncOff(_)
         )
-        .then_some(())
-    });
-    tokio::time::timeout(QUIET, any).await.is_err()
+    })
+    .await
 }
 
 async fn say(ctrl: &mut Control, g: &Got, result: &str, reason: &str) {
@@ -248,7 +248,14 @@ async fn cld_922_nothing_leaves_while_sync_is_off_and_no_word_of_home_ever() {
     publish(&h.p, 1);
     let (conn, mut ctrl) = h.up().await;
     look(&h.p);
-    assert!(quiet(&mut ctrl, h.now).await);
+    // The keys go: the node had its turn, and nothing else comes with them or after them.
+    recv_matching(&mut ctrl, h.now, "ok", |b| match b {
+        Body::DeviceKeyRegistered(m) => Some(m),
+        Body::BlobOffer(_) | Body::AcceptedStatement(_) | Body::CloudSyncOff(_) => panic!("{b:?}"),
+        _ => None,
+    })
+    .await;
+    assert!(quiet(&h, &mut ctrl).await);
     assert!(stored(&h.p).view.is_none(), "nothing is even made");
     let wire = conn.wire().from_node;
     assert!(contains(&wire, label.value.as_bytes()), "the capture works");
@@ -283,7 +290,7 @@ async fn cld_922_the_statement_names_the_view_and_goes_until_it_is_accepted() {
     look(&h.p);
     let g = h.view(&mut conn, &mut ctrl).await;
     assert!(
-        quiet(&mut ctrl, h.now).await,
+        quiet(&h, &mut ctrl).await,
         "no statement before the cloud holds it"
     );
     say(&mut ctrl, &g, view_sync::HELD, "").await;
@@ -292,14 +299,14 @@ async fn cld_922_the_statement_names_the_view_and_goes_until_it_is_accepted() {
     assert_eq!((a.generation, a.epoch, a.seq), g.order());
     assert_eq!(a.view_sha256, g.sha);
     assert_eq!(h.word(), "waiting_members");
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
     // No answer: again after ten minutes.
     h.clock.advance(view_sync::AGAIN_SECS);
     accepted(&mut ctrl, h.now).await;
     say(&mut ctrl, &g, view_sync::ACCEPTED, "").await;
     h.until("in_use").await;
     h.clock.advance(view_sync::AGAIN_SECS);
-    assert!(quiet(&mut ctrl, h.now).await, "accepted: silence");
+    assert!(quiet(&h, &mut ctrl).await, "accepted: silence");
     h.end();
 }
 
@@ -316,11 +323,11 @@ async fn cld_922_a_member_that_is_behind_holds_the_statement_back() {
     let g = h.view(&mut conn, &mut ctrl).await;
     say(&mut ctrl, &g, view_sync::HELD, "").await;
     h.until("waiting_members").await;
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
     let epoch = h.p.cluster.role().1;
     m.cluster
         .set_local(|l| (l.epoch, l.applied_seq) = (epoch, 3));
-    assert!(quiet(&mut ctrl, h.now).await, "one version short");
+    assert!(quiet(&h, &mut ctrl).await, "one version short");
     m.cluster.set_local(|l| l.applied_seq = 4);
     accepted(&mut ctrl, h.now).await;
     m.stop.send(true).ok();
@@ -336,7 +343,7 @@ async fn cld_922_a_change_waits_for_its_version() {
     set(&h.p, HOME);
     let (mut conn, mut ctrl) = h.up().await;
     look(&h.p);
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
     assert!(h.state().newest.is_none());
     publish(&h.p, 2);
     let g = h.view(&mut conn, &mut ctrl).await;
@@ -344,7 +351,7 @@ async fn cld_922_a_change_waits_for_its_version() {
     set(&h.p, &HOME.replace("blocked.example", "other.example"));
     h.clock.advance(60);
     look(&h.p);
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
     publish(&h.p, 3);
     let n = h.view(&mut conn, &mut ctrl).await;
     assert!(n.view.seq == 3 && n.sha != g.sha && n.order() > g.order());
@@ -377,7 +384,7 @@ async fn cld_922_a_cloud_that_lost_the_view_gets_the_same_one_and_a_stale_one_st
     say(&mut ctrl, &again, view_sync::REFUSED, "view_stale").await;
     h.until("stale").await;
     h.clock.advance(view_sync::AGAIN_SECS);
-    assert!(quiet(&mut ctrl, h.now).await, "it takes the admin's action");
+    assert!(quiet(&h, &mut ctrl).await, "it takes the admin's action");
 
     // The admin's action, with a preview of the policy in force and of no other.
     let codes =
@@ -393,7 +400,7 @@ async fn cld_922_a_cloud_that_lost_the_view_gets_the_same_one_and_a_stale_one_st
     assert!(e.detail.contains("`preview`"), "{}", e.detail);
     let e = send_again(&h, true, Some("00".into())).await.unwrap_err();
     assert_eq!(e.code, Code::PreviewStale);
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
     let seen = preview(Arc::clone(&h.p.src), CloudSyncPreviewRequest::default());
     let seen = seen.await.unwrap().fingerprint;
     send_again(&h, true, Some(seen)).await.unwrap();
@@ -471,7 +478,7 @@ async fn cld_922_a_refused_view_is_shown_with_its_reason_and_goes_again_when_ask
         assert!(p.served.is_none() && !p.can_start_again);
     }
     h.clock.advance(view_sync::AGAIN_SECS);
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
     send_again(&h, false, None).await.unwrap();
     assert_eq!(h.view(&mut conn, &mut ctrl).await.sha, g.sha);
     // Refused once more, and asked again in the same second: an admin does not wait for the pause.
@@ -497,7 +504,7 @@ async fn cld_922_a_generation_from_a_wrong_clock_is_made_anew() {
     assert!(g.view.generation >= h.now + year);
     say(&mut ctrl, &g, view_sync::REFUSED, view_sync::AHEAD).await;
     h.until("refused").await;
-    assert!(quiet(&mut ctrl, h.now).await, "not while it is still wrong");
+    assert!(quiet(&h, &mut ctrl).await, "not while it is still wrong");
     h.clock.set(h.now + 60);
     let n = h.view(&mut conn, &mut ctrl).await;
     assert_eq!(n.view.generation, h.now + 60);
@@ -575,7 +582,7 @@ async fn cld_922_switching_off_is_told_until_the_cloud_answers() {
     })))
     .await;
     h.until("off").await;
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
 
     // On and off once more, on the same tunnel: told again, for the newer generation.
     set(&h.p, HOME);
@@ -606,12 +613,71 @@ async fn cld_922_a_cloud_that_does_not_know_the_view_is_asked_again_on_a_new_tun
     say(&mut ctrl, &g, view_sync::REFUSED, view_sync::UNSUPPORTED).await;
     h.until("unsupported").await;
     h.clock.advance(view_sync::AGAIN_SECS);
-    assert!(quiet(&mut ctrl, h.now).await);
+    assert!(quiet(&h, &mut ctrl).await);
     drop((conn, ctrl));
     let (mut conn, mut ctrl) = h.up().await;
     let again = h.view(&mut conn, &mut ctrl).await;
     assert_eq!(again.sha, g.sha);
     say(&mut ctrl, &again, view_sync::ACCEPTED, "").await;
     h.until("in_use").await;
+    h.end();
+}
+
+// A cloud from before the policy sync: nobody can turn it on, a sync that a file turned on sends nothing and
+// says so, and turning it off leaves nothing to be deleted. A cloud that offers it gets the view.
+#[tokio::test]
+async fn cld_922_a_cloud_that_does_not_offer_the_sync_is_said_to_do_nothing() {
+    let mut h = Home::new().await;
+    let off = HOME.replace("enabled = true", "enabled = false");
+    set(&h.p, &off);
+    let (conn, mut ctrl) = accept(&mut h.net, &[DEVICE_KEYS_V1], h.now).await;
+    let src = Arc::clone(&h.p.src);
+    let now_said = || async { status(Arc::clone(&src)).await.unwrap() };
+    wait_until("the tunnel", Duration::from_secs(5), || {
+        (h.p.src.cloud.status_snapshot()).is_some_and(|s| s.lease_status == "ok")
+    })
+    .await;
+    assert_eq!(now_said().await.offered, Some(false));
+    let caller = CloudCaller {
+        actor: Actor::system("admin"),
+        remote: None,
+        relayed: false,
+    };
+    let seen = preview(Arc::clone(&h.p.src), CloudSyncPreviewRequest::default());
+    let on = CloudSyncRequest {
+        enabled: Some(true),
+        preview: Some(seen.await.unwrap().fingerprint),
+        ..CloudSyncRequest::default()
+    };
+    let e = update(Arc::clone(&h.p.src), caller, on, true)
+        .await
+        .unwrap_err();
+    assert!(
+        e.detail.contains("does not offer the policy sync yet"),
+        "{}",
+        e.detail
+    );
+
+    set(&h.p, HOME);
+    publish(&h.p, 1);
+    assert!(quiet(&h, &mut ctrl).await);
+    let s = now_said().await;
+    assert_eq!(s.progress.unwrap().state, "not_offered");
+    set(&h.p, &off);
+    assert!(quiet(&h, &mut ctrl).await);
+    assert_eq!(
+        now_said().await.progress.unwrap().state,
+        "off",
+        "nothing to delete"
+    );
+    set(&h.p, HOME);
+    drop((conn, ctrl));
+
+    let (mut conn, mut ctrl) = h.up().await;
+    h.view(&mut conn, &mut ctrl).await;
+    assert_eq!(
+        status(Arc::clone(&h.p.src)).await.unwrap().offered,
+        Some(true)
+    );
     h.end();
 }
