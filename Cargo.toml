@@ -128,6 +128,9 @@ opt-level = "s"
 [profile.release.package.x509-parser]
 opt-level = "s"
 
+[profile.release.package.instant-acme]
+opt-level = "s"
+
 [profile.release.package.asn1-rs]
 opt-level = "s"
 

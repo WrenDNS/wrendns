@@ -1459,6 +1459,37 @@ or, for a record, `record = "nas.lan"` with `address6` (or `ipv4 = true` and `ad
 - **At home** the published address is answered for the name too. A record or zone of yours for the same name, and a device's own local name, win.
 - **Timing, dry run, your other records, the cluster, failures and who may do it** are as for dynamic DNS above. The health reason is `public_name_not_written`; agents read the state with `get_public_name_status` and can change nothing.
 
+### Certificates for your own names
+
+WrenDNS can get a certificate from Let's Encrypt for your own names and renew it by itself (CLD-903, ADR-1082, ADR-1232), so that DoT, DoH, DoH3 and DoQ listeners answer under a name of yours that phones and computers trust. It is off until an admin adds one: **Network, Locations, Certificates**, or in the file:
+
+```toml
+[[certificate]]
+name = "home"                  # a location's slug: *.home.example.net and home.example.net
+provider = "main"              # a [[dns_provider]] that can write to the zone
+agree_terms = true             # you agree to the Let's Encrypt subscriber agreement
+staging = true                 # test certificates first; set false when the first one came
+
+[[listen]]
+proto = "dot"
+addr = "0.0.0.0:853"
+certificate = "home"           # instead of tls = { cert = ..., key = ... }
+```
+
+For names that belong to no location, use `name = "cluster"` with `names = ["dns.example.net"]`.
+
+- **The names are public for ever.** Every certificate is in public logs. A location's certificate names its wildcard and its base name only, never a device.
+- **The proof.** WrenDNS writes a TXT record at `_acme-challenge.<name>` through the DNS provider, waits until every name server of the zone shows it, and removes it afterwards. It never changes a record that it did not make: when one is in the way, the order fails and says so.
+- **Test certificates first.** With `staging = true` the certificate comes from Let's Encrypt's staging service and no browser or phone trusts it. Turn it off once the state is "test certificate": a trusted one is then ordered at once.
+- **Renewal** happens when Let's Encrypt asks for it, or with a third of the certificate's life left. The listeners take the new one over without a restart, and open connections go on.
+- **A failure** changes nothing for DNS: the certificate in use stays in use. The next try waits a day, then longer, up to a week (an hour to a day for test certificates). Health says `certificate_overdue` when a renewal is a day late, and `certificate_expiring` (severe) with less than 7 days left. **Renew now** skips the wait; it does not get round Let's Encrypt's limit of 5 certificates for the same names in 7 days. **Preview** orders nothing and says whether an order is possible.
+- **The cluster.** The primary orders, while it holds its lease. The account key and the certificates are stored secrets, so they reach every full member and a new primary goes on with them. A node writes the pair to `<data_dir>/acme/<name>.pem`, readable only by WrenDNS, while one of its listeners uses it.
+- **The key** is in no page, API answer, MCP result, `ctl` output or support package, and there is no way to download it.
+- **Removing the entry** stops the renewal. Listeners that use the certificate serve it until it ends, so give them another one first.
+- **Device keys in names.** On a DoT, DoQ or DoH listener the first label below the wildcard can carry a device key (`<key>.home.example.net`), as with any wildcard certificate.
+- **Not covered yet:** the web page's own certificate (`[api.tls]`), a name for each node, and other certificate authorities.
+- **Who.** Only an admin, never an agent. Agents read the state with `get_certificate_status`.
+
 ### Local zones
 A zone makes WrenDNS the authority for a whole domain: names in it are answered from it, and names it doesn't have get NXDOMAIN (instead of going to the upstreams, as names not in `[[record]]` do).
 ```toml

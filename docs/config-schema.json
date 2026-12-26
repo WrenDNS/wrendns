@@ -109,6 +109,14 @@
         "warm_names": 300
       }
     },
+    "certificate": {
+      "description": "REQ: CLD-903 (T36.10d, ADR-1082, ADR-1232) - the certificates the cluster gets for its own names, by\nDNS-01 through a DNS provider. Shared by the cluster, admin only, empty by default; the first\nentry waits for every member's build to know the table.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/CertificateConfig"
+      }
+    },
     "client": {
       "description": "Known devices and how to recognize them (FLT-006).",
       "type": "array",
@@ -1682,6 +1690,50 @@
         }
       },
       "additionalProperties": false
+    },
+    "CertificateConfig": {
+      "description": "A certificate that the cluster gets and renews by itself.",
+      "type": "object",
+      "properties": {
+        "agree_terms": {
+          "description": "You agree to the Let's Encrypt subscriber agreement. Nothing is ordered without it.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Off: nothing is ordered or renewed. The certificate in use stays in use until it ends.",
+          "type": "boolean",
+          "default": true
+        },
+        "name": {
+          "description": "A location's slug: the certificate is for `*.<slug>.<domain>` and `<slug>.<domain>`. Or\n`cluster`: it is for `names`.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "names": {
+          "description": "Only for `cluster`: its names (1 to 10), each inside the provider's zone; `*.` is allowed in\nfront. Every name is public for ever, in the certificate transparency logs.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "provider": {
+          "description": "The `[[dns_provider]]` that writes the proof (`_acme-challenge` TXT records). For a location it\nmay be a `delegated` one.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "staging": {
+          "description": "Use Let's Encrypt's staging service, whose certificates no browser or phone trusts: for a first\ntry, which it does not limit much. On by default; turn it off when the first try worked.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider",
+        "agree_terms"
+      ]
     },
     "ClientConfig": {
       "description": "A known device (FLT-006).",
@@ -4229,6 +4281,14 @@
         "addr": {
           "description": "Address and port to bind.",
           "type": "string"
+        },
+        "certificate": {
+          "description": "REQ: CLD-903 (ADR-1232) - in place of `tls`: the name of a `[[certificate]]` entry, whose certificate\nthis listener then uses. It answers as soon as there is one, and takes each renewal over\nwithout a restart.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "max_connections": {
           "description": "Connections open at once on this listener (default 1,024); more are refused. Not for\n`udp`.",

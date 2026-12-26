@@ -51,7 +51,9 @@ const WEEKLY_STAGING: usize = 30;
 /// A renewal this late is a health warning, and this little life left is severe (ADR-1180 point 6).
 const LATE: i64 = DAY;
 const SHORT: i64 = 7 * DAY;
+#[cfg(not(any(test, feature = "e2e")))]
 const PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
+#[cfg(not(any(test, feature = "e2e")))]
 const STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
 
 /// An authority: where it is, and the roots its certificates have to lead to.
@@ -60,21 +62,25 @@ struct Ca {
     roots: Arc<RootCertStore>,
 }
 
-/// The authority of an entry. A test build has its own on the loopback address, and the browser tests'
-/// build has none: neither can reach Let's Encrypt.
+/// The authority of an entry.
+#[cfg(not(any(test, feature = "e2e")))]
 fn ca(e: &CertificateConfig) -> Ca {
-    #[cfg(test)]
-    return fake_ca::for_entry(e);
-    #[cfg(all(feature = "e2e", not(test)))]
-    {
-        let _ = (e, STAGING, PRODUCTION);
-        return nowhere();
-    }
-    #[cfg(not(any(test, feature = "e2e")))]
     Ca {
         directory: if e.staging { STAGING } else { PRODUCTION }.to_owned(),
         roots: store::public_roots(),
     }
+}
+
+/// A test build has an authority of its own on the loopback address.
+#[cfg(test)]
+fn ca(e: &CertificateConfig) -> Ca {
+    fake_ca::for_entry(e)
+}
+
+/// The browser tests' build has none: like a test build, it can't reach Let's Encrypt.
+#[cfg(all(feature = "e2e", not(test)))]
+fn ca(_: &CertificateConfig) -> Ca {
+    nowhere()
 }
 
 /// An authority that never answers.
@@ -255,6 +261,9 @@ impl Worker {
                 return;
             }
             self.look(src, &cfg, e, now).await;
+        }
+        if issuer(src).is_ok() {
+            store::forget_ended(src, &src.config.load_full(), now).await;
         }
     }
 
@@ -448,9 +457,13 @@ async fn window(src: &Arc<Sources>, ca: &Ca, f: &Facts) -> Option<(i64, i64)> {
     order::renewal_window(&account, &f.leaf).await
 }
 
-/// Whether this node has anything to do: an entry, or a listener that names one.
-fn any(cfg: &Config) -> bool {
-    !cfg.certificate.is_empty() || cfg.listen.iter().any(|l| l.certificate.is_some())
+/// Whether this node has anything to do: an entry, a listener that names one, or a stored certificate
+/// that is to be deleted when it has ended.
+fn any(src: &Sources) -> bool {
+    let cfg = src.config.load();
+    !cfg.certificate.is_empty()
+        || cfg.listen.iter().any(|l| l.certificate.is_some())
+        || !store::stored(src).is_empty()
 }
 
 /// The worker's thread: a current-thread runtime of its own, at background priority.
@@ -468,7 +481,7 @@ fn start(
             wrendns_net::background_thread();
             let w = worker();
             rt.block_on(async {
-                while any(&src.config.load()) {
+                while any(&src) {
                     store_install(&src).await;
                     tokio::select! {
                         () = w.tick(&src, unix_now()) => {}
@@ -493,7 +506,7 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bo
             if running
                 .as_ref()
                 .is_none_or(std::thread::JoinHandle::is_finished)
-                && any(&src.config.load())
+                && any(&src)
             {
                 match start(Arc::clone(&src), stop.clone()) {
                     Ok(h) => running = Some(h),

@@ -11,6 +11,7 @@
   import { num } from '../lib/format';
   import { labelOf, loadLocations } from '../lib/locations.svelte';
   import DynamicDns from '../lib/components/DynamicDns.svelte';
+  import Certificates from '../lib/components/Certificates.svelte';
   import PublicNames from '../lib/components/PublicNames.svelte';
   import Drawer from '../lib/components/Drawer.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
@@ -213,6 +214,8 @@
   {/if}
 
   <PublicNames />
+
+  <Certificates />
 
   {#if shown}
     {@const l = shown}

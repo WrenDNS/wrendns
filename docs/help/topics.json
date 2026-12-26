@@ -418,6 +418,16 @@
       "docs": "locations"
     },
     {
+      "id": "certificates",
+      "title": "Certificates for your own names",
+      "term": "Certificates",
+      "summary": "WrenDNS can get a certificate from Let's Encrypt for a location's names, and renew it by itself. It proves that the domain is yours with a TXT record that it writes through one of your DNS providers and then removes. DoT, DoH and DoQ listeners can use it, so phones and computers trust encrypted DNS at home without a certificate you copy around.",
+      "when": "You have your own domain at a connected DNS provider, and want encrypted DNS under a name of your own.",
+      "example": "The certificate home is for *.home.example.net and home.example.net. A DoT listener that uses it answers as dns.home.example.net.",
+      "caution": "The names in a certificate are public for ever, in the certificate transparency logs; for a location that is its wildcard and its base name, never a device's name. A new entry starts with test certificates that nothing trusts: when the first one has come, turn Test certificates off. Let's Encrypt gives at most 5 certificates for the same names in 7 days, and Renew now does not get round that. In a cluster the primary orders, and the key goes to every full member, encrypted as the other stored secrets are. No page, API answer or support package shows the key, and it can't be downloaded. A failure changes nothing for DNS: the certificate in use stays in use, and health says so when it is late. Only an admin can do this, never an agent. The web page's own certificate is a different one.",
+      "docs": "locations"
+    },
+    {
       "id": "network-group",
       "title": "Make a group from a network",
       "term": "Group",

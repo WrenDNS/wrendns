@@ -8572,6 +8572,30 @@ The other half is there: `raise_ct_alert` blocks relayed sign-in and ends relaye
 
 **Requirements:** DSC-917, DSC-915; CLD-919 for the ledger.
 
+## ADR-1232 — The on-node certificate client as built: an admin-only `[[certificate]]` table, one issuer, test certificates first, and listeners that name the certificate (Proposed 2026-12-26; CLD-903, CLD-920, CLU-004; T36.10d; #110; completes ADR-1082 and ADR-1085)
+
+**Context.** ADR-1082 fixes who orders and how the certificates reach the members, ADR-1085 the client, ADR-1097 point 1 that the key never leaves WrenDNS, and ADR-1180 point 6 the health levels. They leave open where an admin turns it on, how a listener uses the result, how often a node tries, and what is checked before a certificate is used. These points are the design's own and wait for the owner.
+
+**Decision.**
+1. **A table of its own.** `[[certificate]]`, admin only and never an agent, empty by default, shared by the cluster and gated by the feature `certificates`. It is not a switch on `[[location]]`, as the design note had it: operators and scoped agents may write locations, and an order writes to a public zone and puts names in public logs for ever. An entry is named after a location's slug, or `cluster`.
+2. **The names.** For a location `*.<slug>.<domain>` and `<slug>.<domain>`, nothing else, so no device's name reaches the public logs. For `cluster` one to ten names that the admin writes, inside the provider's zone.
+3. **Consent and staging.** Nothing is ordered until the entry says `agree_terms = true`. `staging` is true by default. A certificate of the staging service never replaces a trusted one before its time; leaving staging orders a trusted one at once.
+4. **The issuer** is the primary while it holds its lease, or a standalone node; never an emergency primary. A name for another issuer (ADR-1082 point 1) is not built. The account key and the certificates are the reserved stored secrets, so a new primary goes on with them. The key is stored before the chain, and a member uses a pair only when both fit.
+5. **When.** When there is none, when the names changed, when staging was left, at a moment inside the window the authority suggests (ARI, asked every 6 hours), and at the latest with a sixth of the life left. Without ARI: a third of the life left, which is 15 days for a certificate of 45. A renewal names the certificate it replaces.
+6. **How often.** One order at a time. After a failure 1 day, doubling to 7 (staging: 1 hour, doubling to 1 day). At most 5 orders in 7 days for an entry (staging: 30), counted before the order is made and kept across a restart and a change of the entry. An admin's "Renew now" skips the wait and not the limit.
+7. **The proof** goes through the write engine of ADR-1112 only, so a record that the node does not own is never changed. An authority that asks about a name that was not ordered gets nothing. Every name server of the zone must show the proof before the authority is told to look. It is removed whatever the outcome.
+8. **The answer is judged before it is stored:** for the key that was made for it, exactly the names, valid now, and leading to a public root (not for staging). When the entry, its names or the primary changed during the order, the result is thrown away.
+9. **Listeners** take `certificate = "<name>"` instead of `tls` (DoT, DoH, DoH3, DoQ). One that has none yet waits, as with the hosted certificate (ADR-1180 point 7), and answers when it comes. Every full member has the stored pairs ready in memory, so a listener tried in the confirm window (ADR-956) can use one at once; it writes a pair into `<data_dir>/acme/<name>.pem` (mode 0600), for its next start, only while one of its listeners names it.
+10. **Renew now is no agent's and no MCP write.** This differs from the task's text, which asks for an MCP guarded write and an `Idempotency-Key`. The write engine lets no agent write to a public zone (ADR-1084, ADR-1230), and a renewal is such a write. A repeated call while an order runs starts no second one, so no key is needed. MCP has the read tool `get_certificate_status`.
+11. **Removing an entry** stops the renewal. The stored pair stays until the certificate has ended, because a listener may serve it; then the issuer deletes it.
+12. **No build that runs tests can reach Let's Encrypt.** Test builds use an authority on the loopback address, and the browser tests' build has an address that nothing answers.
+
+**Left out, each for a later task.** A name for each node (ADR-1082 point 4), use by the web page's own listener (`[api.tls]`; its pins are ADR-1224's), DNS-PERSIST-01 (ADR-1085 point 6; Let's Encrypt has it in staging only), and a download of the key (ADR-1097 point 1).
+
+**Consequences.** Every full member holds the wildcard key of every entry, as ADR-1082 point 3 says. A wildcard on a DNS listener makes the first label of a name a possible device key (DNS-901), as any wildcard certificate does. Rejected: ordering for each device (public logs), an ACME sidecar (ADR-1085), and counting only orders that succeeded (a zone that fails each time would use up the authority's limit).
+
+**Requirements:** CLD-903, CLD-920; CLD-919 for the proofs.
+
 ## ADR-1181 — T31.14 CMDB definitive sources, precedence, silence, conflicts, and RBAC test seam (Proposed 2026-12-25; DSC-904; M31, T31.14; ADR-1004 §§5–6, ADR-1118)
 
 **Context.** `T31.14` implements `T31.3` steps 1–5 & 7 and ACs 1–9 & 11 inside `wrendns-cmdb` and `ui/src/cmdb/` (with step 6 / AC 10 conditional on `T25.18`, which is not built yet). Six implementation details were not fixed verbatim by `ADR-1004` or `docs/design/cmdb.md`; this record documents the conservative choices for owner confirmation.

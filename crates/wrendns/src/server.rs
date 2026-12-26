@@ -3191,7 +3191,8 @@ pub(crate) mod tests {
     }
 
     /// DoT, DoH and plain TCP listeners on free ports of this host, answering from `cfg`; the two
-    /// encrypted ones have no certificate files. They run as long as the first value is kept.
+    /// encrypted ones have no certificate files, but the certificate the listeners of `cfg` name, if any.
+    /// They run as long as the first value is kept.
     pub(crate) async fn listeners_without_files(
         cfg: &Config,
     ) -> (impl Sized, [Listener; 3], [u16; 3]) {
@@ -3201,7 +3202,7 @@ pub(crate) mod tests {
             proto,
             addr: "127.0.0.1:0".parse().unwrap(),
             path: None,
-            certificate: None,
+            certificate: cfg.listen.iter().find_map(|l| l.certificate.clone()),
             tls: None,
             proxy_protocol: false,
             max_connections: None,

@@ -8,6 +8,7 @@
   // stages the change for it; the confirm is done on that node itself. A file that sets `[[listen]]` locks the card. Certificate and key paths, limits and options are an admin's: the others see the address, the protocol, the certificate's name and its expiry. The device key (gate) and PROXY are read-only here.
   import { onMount } from 'svelte';
   import type { S } from '../api';
+  import { api } from '../api';
   import { guarded, loadNodeApi, nodeApi, refreshGuarded, targetNode } from '../guarded.svelte';
   import AllowedNetworks from './AllowedNetworks.svelte';
   import GuardedChange from './GuardedChange.svelte';
@@ -31,7 +32,7 @@
     onChanged?.();
   };
 
-  type D = { id: number; proto: string; addr: string; cert: string; tkey: string; path: string; max: string; per: string; gone: boolean; fresh: boolean; edit: boolean; from?: S['ListenerAccess'] };
+  type D = { id: number; proto: string; addr: string; cc: string; cert: string; tkey: string; path: string; max: string; per: string; gone: boolean; fresh: boolean; edit: boolean; from?: S['ListenerAccess'] };
   let seq = 0;
   const PORT: Record<string, string> = { udp: '53', tcp: '53', dot: '853', doq: '853', doh: '443', doh3: '443' };
   const tls = (p: string) => p === 'dot' || p === 'doh' || p === 'doh3' || p === 'doq';
@@ -39,7 +40,7 @@
   const split = (l: string) => [l.slice(0, l.indexOf('://')), l.slice(l.indexOf('://') + 3)];
   const mk = (l: S['ListenerAccess']): D => {
     const [proto, addr] = split(l.listener);
-    return { id: seq++, proto, addr, cert: l.tlsCert ?? '', tkey: l.tlsKey ?? '', path: l.path ?? '', max: String(l.maxConnections ?? ''), per: String(l.maxConnectionsPerAddress ?? ''), gone: false, fresh: false, edit: false, from: l };
+    return { id: seq++, proto, addr, cc: l.certificate ?? '', cert: l.tlsCert ?? '', tkey: l.tlsKey ?? '', path: l.path ?? '', max: String(l.maxConnections ?? ''), per: String(l.maxConnectionsPerAddress ?? ''), gone: false, fresh: false, edit: false, from: l };
   };
   let draft = $state<D[]>([]);
   let keepOld = $state(true);
@@ -49,14 +50,19 @@
     draft = rows.map(mk);
     keepOld = true;
   });
-  onMount(() => void refreshGuarded());
+  // REQ: CLD-903 (T36.10d) — the certificates the cluster gets by itself, to choose from instead of files.
+  let certs = $state<string[]>([]);
+  onMount(() => {
+    void refreshGuarded();
+    if (editable) void api.certificates().then((r) => (certs = r.items.map((x) => x.name))).catch(() => (certs = []));
+  });
 
   const setByFile = $derived(!!guarded.node?.settings.find((s) => s.id === 'listen')?.setByFile);
   const num = (s: string) => (s.trim() ? Number(s) : null);
   const entry = (d: D) => ({
     proto: d.proto,
     addr: d.addr.trim(),
-    tls: tls(d.proto) ? { cert: d.cert.trim(), key: d.tkey.trim() } : null,
+    tls: tls(d.proto) ? (d.cc ? { certificate: d.cc } : { cert: d.cert.trim(), key: d.tkey.trim() }) : null,
     path: http(d.proto) && d.path.trim() ? d.path.trim() : null,
     maxConnections: d.proto === 'udp' ? null : num(d.max),
     maxConnectionsPerAddress: d.proto === 'udp' ? null : num(d.per),
@@ -82,6 +88,7 @@
   };
   const certText = (d: D) => {
     const p = probeOf(d);
+    if (d.cc) return `the cluster's, ${d.cc}${p?.certDaysLeft != null ? `, ${p.certDaysLeft} days left` : ''}`;
     // The name comes from the file name every role sees; the path itself is an admin's (owner decision, 2026-11-27).
     const name = d.from?.tlsCertName ?? d.cert.slice(d.cert.lastIndexOf('/') + 1);
     return name ? `${name}${p?.certDaysLeft != null ? `, ${p.certDaysLeft} days left` : ''}` : '';
@@ -90,7 +97,7 @@
     d.proto = p;
     d.addr = d.addr.replace(/:\d+$/, `:${PORT[p]}`);
   };
-  const add = () => (draft = [...draft, { id: seq++, proto: 'dot', addr: `0.0.0.0:${PORT.dot}`, cert: '', tkey: '', path: '', max: '', per: '', gone: false, fresh: true, edit: true }]);
+  const add = () => (draft = [...draft, { id: seq++, proto: 'dot', addr: `0.0.0.0:${PORT.dot}`, cc: '', cert: '', tkey: '', path: '', max: '', per: '', gone: false, fresh: true, edit: true }]);
   const drop = (d: D) => (draft = d.fresh ? draft.filter((x) => x !== d) : draft.map((x) => (x === d ? { ...x, gone: !x.gone } : x)));
 </script>
 
@@ -120,8 +127,16 @@
               <td><input aria-label="Address" data-testid="listeners-addr" bind:value={d.addr} placeholder="0.0.0.0:853 or [::]:853" /></td>
               <td>
                 {#if tls(d.proto)}
-                  <input aria-label="Certificate path" data-testid="listeners-cert" bind:value={d.cert} placeholder="/path/to/cert.pem" />
-                  <input aria-label="Key path" data-testid="listeners-key" bind:value={d.tkey} placeholder="/path/to/key.pem" />
+                  {#if d.cc || certs.length}
+                    <select aria-label="Certificate from" data-testid="listeners-issued" bind:value={d.cc}>
+                      <option value="">files on this node</option>
+                      {#each [...new Set([...certs, ...(d.cc ? [d.cc] : [])])] as c (c)}<option value={c}>the cluster's: {c}</option>{/each}
+                    </select>
+                  {/if}
+                  {#if !d.cc}
+                    <input aria-label="Certificate path" data-testid="listeners-cert" bind:value={d.cert} placeholder="/path/to/cert.pem" />
+                    <input aria-label="Key path" data-testid="listeners-key" bind:value={d.tkey} placeholder="/path/to/key.pem" />
+                  {/if}
                   {#if http(d.proto)}<input aria-label="Path" bind:value={d.path} placeholder="/dns-query" />{/if}
                 {/if}
                 {#if d.proto !== 'udp'}

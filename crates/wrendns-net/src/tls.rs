@@ -93,8 +93,24 @@ impl HostedCert {
     /// key in the same file, so that one rename replaces both. New handshakes use it; connections
     /// that are open keep theirs. On an error the one in use stays. Its dates are not judged here.
     pub fn load(&self, path: &Path) -> io::Result<()> {
+        self.put(
+            path,
+            read(path, path, &rustls::crypto::aws_lc_rs::default_provider())?,
+        )
+    }
+
+    /// REQ: CLD-903 — [`Self::load`] from memory, for a pair that is in no file.
+    pub fn load_pem(&self, pem: &[u8]) -> io::Result<()> {
+        let at = Path::new("the stored certificate");
+        let chain = CertificateDer::pem_slice_iter(pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| invalid(at, e))?;
+        let key = PrivateKeyDer::from_pem_slice(pem).map_err(|e| invalid(at, e))?;
         let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let loaded = read(path, path, &provider)?;
+        self.put(at, pair(at, at, chain, key, Stamp::default(), &provider)?)
+    }
+
+    fn put(&self, path: &Path, loaded: Loaded) -> io::Result<()> {
         let leaf = loaded.key.end_entity_cert().map_err(|e| invalid(path, e))?;
         let names = webpki::EndEntityCert::try_from(leaf)
             .map_err(|e| invalid(path, e))?
@@ -347,6 +363,19 @@ fn read(cert: &Path, key: &Path, provider: &CryptoProvider) -> io::Result<Loaded
         .map_err(|e| invalid(cert, e))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| invalid(cert, e))?;
+    let key_der = PrivateKeyDer::from_pem_file(key).map_err(|e| invalid(key, e))?;
+    pair(cert, key, chain, key_der, stamp, provider)
+}
+
+/// The chain and the key it is for, ready to serve; `cert` and `key` name them in an error.
+fn pair(
+    cert: &Path,
+    key: &Path,
+    chain: Vec<CertificateDer<'static>>,
+    key_der: PrivateKeyDer<'static>,
+    stamp: Stamp,
+    provider: &CryptoProvider,
+) -> io::Result<Loaded> {
     let leaf = chain
         .first()
         .ok_or_else(|| invalid(cert, "no certificate"))?;
@@ -355,7 +384,6 @@ fn read(cert: &Path, key: &Path, provider: &CryptoProvider) -> io::Result<Loaded
         .valid_dns_names()
         .filter_map(|n| n.strip_prefix("*.").map(str::to_ascii_lowercase))
         .collect();
-    let key_der = PrivateKeyDer::from_pem_file(key).map_err(|e| invalid(key, e))?;
     let certified = CertifiedKey::from_der(chain, key_der, provider).map_err(|e| {
         invalid(
             key,

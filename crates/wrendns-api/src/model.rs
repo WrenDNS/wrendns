@@ -61,6 +61,10 @@ pub struct ListenerAccess {
     /// above are admin only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_cert_name: Option<String>,
+    /// REQ: CLD-903 (T36.10d) - the certificate of the cluster that it serves instead of files: the name
+    /// of a `[[certificate]]` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
 }
 
 impl ListenerAccess {

@@ -219,6 +219,11 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
                 };
                 certificate = get("certificate");
                 match (get("cert"), get("key")) {
+                    (c, k) if certificate.is_some() && (c.is_some() || k.is_some()) => {
+                        return Err(bad(format!(
+                            "{who}: `tls` takes `certificate`, or `cert` and `key`, not both"
+                        )));
+                    }
                     // REQ: CLD-927 — both fields left empty in the web UI: no files.
                     (None, None) => None,
                     (None, _) => return Err(bad(format!("{who}: `tls.cert` must be a path"))),
@@ -366,6 +371,7 @@ fn served_path(l: &Listener) -> Option<&str> {
 /// Whether two listeners of one protocol and address carry the same settings.
 fn same_settings(a: &Listener, b: &Listener) -> bool {
     a.tls == b.tls
+        && a.certificate == b.certificate
         && served_path(a) == served_path(b)
         && a.max_connections == b.max_connections
         && a.max_connections_per_address == b.max_connections_per_address
@@ -642,6 +648,19 @@ pub(crate) fn evaluate(
     let mut certs: Vec<(TlsFiles, Result<CertInfo, String>)> = Vec::new();
     for l in &new {
         let Some(t) = &l.tls else {
+            // REQ: CLD-903 (ADR-1232) - as below, for a certificate of the cluster.
+            if let Some(c) = &l.certificate
+                && !crate::acme::store::serving(c.as_str()).is_loaded()
+                && status(running, l) != "kept"
+            {
+                return Err(Problem::new(
+                    Code::InvalidConfig,
+                    format!(
+                        "`listeners`: {}: this node has no certificate `{c}` yet; when it has just been ordered, wait some seconds (Locations, Certificates)",
+                        name(l)
+                    ),
+                ));
+            }
             // REQ: CLD-927 — a listener that would refuse everybody can't prove itself before the
             // swap. (A file may name one: it starts, waits, and health says so.)
             if crate::cloud::hosted_cert::waits(l) && status(running, l) != "kept" {

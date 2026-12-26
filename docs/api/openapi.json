@@ -4473,6 +4473,308 @@
         }
       }
     },
+    "/api/v1/certificates": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "The certificates the cluster gets for its own names, and where each stands.",
+        "description": "CLD-903. The state comes from the primary, which orders them; when it can't be reached the entries are\nlisted without it and `blocked` says so. A private key is never in the answer.",
+        "operationId": "list_certificates",
+        "responses": {
+          "200": {
+            "description": "The certificates.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/certificates/{name}": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Add or change a certificate that the cluster gets by itself.",
+        "description": "CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from\nthe path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,\n`staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for\n`*.<slug>.<domain>` and `<slug>.<domain>`. Its names are public for ever, in the certificate\ntransparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by\nitself; a DoT, DoH, DoH3 or DoQ listener uses it when its `certificate` names the entry. `staging`\n(the default) orders test certificates that nothing trusts. The key is never in an answer of\nthis API. Admins only, never agents (403). An entry the config files define is read-only here\n(409 `set_by_file`). The first entry waits until every cluster member's build knows the table\n(409 `upgrade_required`; dry runs too).",
+        "operationId": "put_certificate",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "A location's slug, or `cluster`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied (or, with dryRun, what would change).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can change certificates.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A field is wrong; the message names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Stop renewing a certificate that the API added.",
+        "description": "CLD-903 (T36.10d). The certificate in use is served until it ends. Admins only.",
+        "operationId": "delete_certificate",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "A location's slug, or `cluster`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can remove a certificate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such certificate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`: the config files define it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/certificates/{name}/renew": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Order a certificate now.",
+        "description": "CLD-903. Starts an order without waiting for its time or for the wait after a failure; it runs for\nsome minutes, and its end is in `GET /api/v1/certificates`. Let's Encrypt's weekly limit for one set\nof names stands (409, with when the next is possible). The one in use stays in use until a new one\nhas passed every check. Repeating the call while an order runs starts no second one. With `dryRun`\nnothing is ordered or written: the answer says whether it could be. Admin only, never for agents.",
+        "operationId": "renew_certificate",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "A location's slug, or `cluster`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Started (or, with dryRun, possible).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateRenewal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can order a certificate (agents never).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such certificate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The entry is off, the weekly limit is reached, the DNS provider is in dry run, this cluster has no node that may order, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/checks/list": {
       "post": {
         "tags": [
@@ -29796,6 +30098,163 @@
           }
         }
       },
+      "CertificateEntry": {
+        "type": "object",
+        "description": "REQ: CLD-903 (T36.10d) - one certificate of the cluster.",
+        "required": [
+          "name",
+          "source",
+          "definition",
+          "names"
+        ],
+        "properties": {
+          "definition": {
+            "type": "object",
+            "description": "The settings in effect: the `[[certificate]]` fields as JSON."
+          },
+          "listeners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The listeners of the answering node that use it, as `proto://address`."
+          },
+          "name": {
+            "type": "string",
+            "description": "A location's slug, or `cluster`."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names it is for."
+          },
+          "source": {
+            "type": "string",
+            "description": "`file` (read-only here) or `api`."
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CertificateState",
+                "description": "Absent when the primary could not be asked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CertificateList": {
+        "type": "object",
+        "description": "REQ: CLD-903 (T36.10d) - the cluster's own certificates (`GET /api/v1/certificates`). Never a key.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why nothing is ordered now, whatever the entries say."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CertificateEntry"
+            }
+          }
+        }
+      },
+      "CertificateRenewal": {
+        "type": "object",
+        "description": "REQ: CLD-903 (T36.10d) - the answer of \"renew now\".",
+        "required": [
+          "dryRun",
+          "started",
+          "staging",
+          "names"
+        ],
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the node would order by itself now, if it would."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "staging": {
+            "type": "boolean"
+          },
+          "started": {
+            "type": "boolean",
+            "description": "The order was started (or runs already): its end is in the state. It takes some minutes."
+          }
+        }
+      },
+      "CertificateState": {
+        "type": "object",
+        "description": "REQ: CLD-903 (T36.10d) - where a certificate stands.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "nextTry": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "After a failure: when the node tries again by itself."
+          },
+          "notAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "notBefore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last order failed, in a sentence. Never a credential or a key."
+          },
+          "renewAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it is to be renewed."
+          },
+          "state": {
+            "type": "string",
+            "description": "`off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts\nit), `failed` (the last order; one in use stays in use) or `ended`."
+          }
+        }
+      },
       "CheckResult": {
         "type": "object",
         "description": "REQ: API-002 (T9.12) — a pre-save check of a draft upstream or list.",
@@ -47734,6 +48193,13 @@
           "canCarryKey": {
             "type": "boolean",
             "description": "The transport can carry a device key (`dot`, `doh`, `doh3`, `doq`)."
+          },
+          "certificate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: CLD-903 (T36.10d) - the certificate of the cluster that it serves instead of files: the name\nof a `[[certificate]]` entry."
           },
           "defaultOn": {
             "type": "boolean",

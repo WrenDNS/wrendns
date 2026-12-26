@@ -124,6 +124,8 @@ Validation runs when the files load and on every API write; a refused table name
 
 ### 3.1 What is issued
 
+> **Built 2026-12-26 as ADR-1232 (Proposed) says,** which differs from this section in these points: the setting is an admin-only `[[certificate]]` table (not `certificate = true` on a location), a listener names it with `certificate = "<slug>"`, only a node whose listener names it writes the file, the web page's listener does not use it yet, and Renew now is not an MCP tool.
+
 - **Shared names (ADR-1082).** The cluster's own names and, for each location with `certificate = true`, one certificate for `*.<slug>.<domain>` and `<slug>.<domain>`. One issuer node (the primary by default) orders them.
 - **Per-node names.** Each node's `<node>.<domain>` is issued by that node with its own key, never replicated (ADR-1082 point 4).
 

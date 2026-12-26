@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rcgen::{KeyPair, PublicKeyData as _};
@@ -41,13 +41,24 @@ fn chain_name(name: &str) -> String {
     format!("cert.{name}.chain")
 }
 
-/// The certificates that this process's listeners serve, by entry.
-static IN_USE: LazyLock<Mutex<HashMap<String, Arc<HostedCert>>>> = LazyLock::new(Mutex::default);
+/// A certificate ready to serve, and the digest of the pair in it.
+type Ready = (Arc<HostedCert>, Option<[u8; 32]>);
+
+/// The certificates that this process can serve, by entry.
+static READY: LazyLock<Mutex<HashMap<String, Ready>>> = LazyLock::new(Mutex::default);
+
+fn ready() -> MutexGuard<'static, HashMap<String, Ready>> {
+    READY.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The certificate that the listeners naming the entry `name` share; empty until there is one.
 pub(crate) fn serving(name: &str) -> Arc<HostedCert> {
-    let mut g = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(g.entry(name.to_owned()).or_default())
+    Arc::clone(&ready().entry(name.to_owned()).or_default().0)
+}
+
+fn digest(pair: &[u8]) -> Option<[u8; 32]> {
+    let d = ring::digest::digest(&ring::digest::SHA256, pair);
+    d.as_ref().try_into().ok()
 }
 
 /// What a chain says of itself.
@@ -63,9 +74,12 @@ pub(crate) struct Facts {
 
 /// The public roots, as the node's HTTPS client has them.
 pub(super) fn public_roots() -> Arc<RootCertStore> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    Arc::new(roots)
+    static ROOTS: LazyLock<Arc<RootCertStore>> = LazyLock::new(|| {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Arc::new(roots)
+    });
+    Arc::clone(&ROOTS)
 }
 
 fn ders(chain: &str) -> Option<Vec<CertificateDer<'static>>> {
@@ -168,13 +182,22 @@ pub(super) fn account_key(src: &Sources) -> Result<Option<Zeroizing<Vec<u8>>>, S
         .map_err(|_| "the stored account key is not a key".to_owned())
 }
 
-async fn put(src: &Arc<Sources>, name: String, mut pem: Zeroizing<String>) -> Result<(), String> {
+pub(super) async fn put(
+    src: &Arc<Sources>,
+    name: String,
+    mut pem: Zeroizing<String>,
+) -> Result<(), String> {
+    let op = SecretOp::Put {
+        kind: "pem".to_owned(),
+        value: SecretText::new(std::mem::take(&mut *pem)),
+    };
+    write(src, name, op).await
+}
+
+async fn write(src: &Arc<Sources>, name: String, op: SecretOp) -> Result<(), String> {
     let w = SecretWrite {
         name,
-        op: SecretOp::Put {
-            kind: "pem".to_owned(),
-            value: SecretText::new(std::mem::take(&mut *pem)),
-        },
+        op,
         dry_run: false,
         expect: None,
         by: "system: certificates".to_owned(),
@@ -185,6 +208,37 @@ async fn put(src: &Arc<Sources>, name: String, mut pem: Zeroizing<String>) -> Re
         .await
         .map(|_| ())
         .map_err(|p| p.detail)
+}
+
+/// The names of the entries that have a stored certificate.
+pub(super) fn stored(src: &Sources) -> Vec<String> {
+    (src.secrets.status().secrets.iter())
+        .filter(|s| !s.deleted)
+        .filter_map(|s| s.name.strip_prefix("cert.")?.strip_suffix(".chain"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Deletes the stored pairs that no entry names and that have ended: nothing else can, since the
+/// names are the issuer's own. One that still runs stays, because a listener may serve it.
+pub(super) async fn forget_ended(src: &Arc<Sources>, cfg: &wrendns_config::Config, now: i64) {
+    for name in stored(src) {
+        if cfg.certificate.iter().any(|e| e.name.as_str() == name) {
+            continue;
+        }
+        let ended = stored_chain(src, &name)
+            .and_then(|c| facts(&c, &public_roots(), now))
+            .is_some_and(|f| f.not_after <= now);
+        if !ended {
+            continue;
+        }
+        for secret in [key_name(&name), chain_name(&name)] {
+            if let Err(e) = write(src, secret, SecretOp::Delete { force: false }).await {
+                tracing::warn!("the ended certificate `{name}` can't be deleted: {e}");
+                break;
+            }
+        }
+    }
 }
 
 /// Stores a new account key.
@@ -262,40 +316,44 @@ pub(crate) fn load_at_start(cfg: &wrendns_config::Config) {
     }
 }
 
-/// Takes over what is stored: for each entry this node's listeners name, the stored pair goes into the
-/// file and into use when it is new and fits. Removes the files (keys) of entries no listener names any
-/// more. Blocking.
+/// Takes over what is stored: every stored pair that fits is made ready to serve, so that a listener
+/// which starts to name one has it at once, and one that a listener of this node names goes into its
+/// file too, for the next start. Removes the files (keys) that no listener needs any more. Blocking.
 pub(super) fn install(src: &Sources) {
     let cfg = src.config.load();
     let dir = PathBuf::from(cfg.node.data_dir.as_str());
     let used = used(&cfg);
-    for name in &used {
-        let (Some(chain), Some(key)) = (stored_chain(src, name), pem_of(src, &key_name(name)))
+    for name in stored(src) {
+        let (Some(chain), Some(key)) = (stored_chain(src, &name), pem_of(src, &key_name(&name)))
         else {
             continue;
         };
-        let whole = Zeroizing::new(format!("{}{}", chain.as_str(), key.as_str()));
-        let path = file(&dir, name);
-        let live = serving(name);
-        let same =
-            std::fs::read(&path).is_ok_and(|b| Zeroizing::new(b).as_slice() == whole.as_bytes());
-        if same && live.is_loaded() {
-            continue;
+        // The store keeps no newline at the end.
+        let whole = Zeroizing::new(format!("{}\n{}\n", chain.trim_end(), key.trim_end()));
+        let of = digest(whole.as_bytes());
+        let live = serving(&name);
+        if ready().get(&name).is_none_or(|r| r.1 != of) {
+            // Half a renewal has arrived: the other half follows.
+            let good = ders(&chain)
+                .is_some_and(|d| KeyPair::from_pem(&key).is_ok_and(|k| fits(&d[0], &k)));
+            if !good {
+                continue;
+            }
+            if let Err(e) = live.load_pem(whole.as_bytes()) {
+                tracing::warn!("the certificate `{name}` can't be used: {e}");
+                continue;
+            }
+            ready().insert(name.clone(), (live, of));
+            tracing::info!(certificate = %name, "a new certificate is ready to serve");
         }
-        // Half a renewal has arrived: the other half follows.
-        let good =
-            ders(&chain).is_some_and(|d| KeyPair::from_pem(&key).is_ok_and(|k| fits(&d[0], &k)));
-        if !good {
-            continue;
-        }
-        let r = if same {
-            live.load(&path)
-        } else {
-            crate::api_pins::replace(&path, whole.as_bytes()).and_then(|()| live.load(&path))
-        };
-        match r {
-            Ok(()) => tracing::info!(certificate = %name, "the listeners use the new certificate"),
-            Err(e) => tracing::warn!("the certificate `{name}` can't be used: {e}"),
+        let path = file(&dir, &name);
+        if used.contains(&name)
+            && !std::fs::read(&path).is_ok_and(|b| Zeroizing::new(b).as_slice() == whole.as_bytes())
+            && let Err(e) = crate::api_pins::replace(&path, whole.as_bytes())
+        {
+            tracing::warn!(
+                "the certificate `{name}` is in use, but can't be kept for the next start: {e}"
+            );
         }
     }
     let Ok(left) = std::fs::read_dir(dir.join("acme")) else {
@@ -307,7 +365,6 @@ pub(super) fn install(src: &Sources) {
             && !used.iter().any(|u| u == n)
         {
             let _ = std::fs::remove_file(e.path());
-            serving(n).clear();
         }
     }
 }

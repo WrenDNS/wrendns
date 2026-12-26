@@ -50,6 +50,8 @@ pub(super) struct Knobs {
     pub(super) other_key: bool,
     pub(super) fewer_names: bool,
     pub(super) ended: bool,
+    /// It signs from the root that nothing trusts, whatever was asked.
+    pub(super) untrusted: bool,
     /// The zone's name servers don't show the proof (the authority would see the same).
     pub(super) hidden: bool,
     /// Names whose proof is a CNAME: where it leads.
@@ -156,20 +158,23 @@ pub(super) async fn start(provider: &str, zone: &str) -> Arc<FakeCa> {
     ca
 }
 
+/// Also serves the entries that name `provider` (a delegated one).
+pub(super) fn also(provider: &str, ca: &Arc<FakeCa>) {
+    lock(&CAS).insert(provider.to_owned(), Arc::clone(ca));
+}
+
 /// The authority of an entry; without one, an address that nothing answers.
 pub(super) fn for_entry(e: &CertificateConfig) -> Ca {
     let Some(ca) = of(e.provider.as_str()) else {
         return super::nowhere();
     };
-    let mut roots = RootCertStore::empty();
-    roots.add(ca.public.root.clone()).unwrap();
     Ca {
         directory: ca.url(if e.staging {
             "staging/dir"
         } else {
             "public/dir"
         }),
-        roots: Arc::new(roots),
+        roots: ca.roots(),
     }
 }
 
@@ -233,6 +238,13 @@ impl FakeCa {
         (g.orders.iter())
             .map(|o| (o.names.clone(), o.replaces.clone()))
             .collect()
+    }
+
+    /// The root that the test calls public.
+    pub(super) fn roots(&self) -> Arc<RootCertStore> {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.public.root.clone()).unwrap();
+        Arc::new(roots)
     }
 
     fn nonce(&self) -> String {
@@ -501,7 +513,11 @@ impl FakeCa {
         csr.params.not_before = at(now - 3600 - if g.knobs.ended { 90 * DAY } else { 0 });
         csr.params.not_after = at(now - 3600 + if g.knobs.ended { 0 } else { 90 * DAY });
         csr.params.use_authority_key_identifier_extension = true;
-        let s = if public { &self.public } else { &self.staging };
+        let s = if public && !g.knobs.untrusted {
+            &self.public
+        } else {
+            &self.staging
+        };
         let cert = if g.knobs.other_key {
             csr.params
                 .signed_by(&KeyPair::generate().unwrap(), &s.middle)

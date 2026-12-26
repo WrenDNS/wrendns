@@ -847,6 +847,13 @@ export const api = {
   deleteDynamicDns: (location: string) => delCfg(`/dynamic-dns/${enc(location)}`),
   dynamicDnsAct: (location: string, op: 'update' | 'withdraw', dryRun: boolean) =>
     call<S['DynamicDnsResult']>('POST', `/dynamic-dns/${enc(location)}/${op}`, { query: { dryRun: dryRun || undefined } }),
+  // REQ: CLD-903 (T36.10d) — the certificates the cluster gets for its own names; a renewal takes minutes, so its answer
+  // only says that it started.
+  certificates: () => get<S['CertificateList']>('/certificates'),
+  putCertificate: (name: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/certificates/${enc(name)}`, b, dryRun),
+  deleteCertificate: (name: string) => delCfg(`/certificates/${enc(name)}`),
+  renewCertificate: (name: string, dryRun: boolean) =>
+    call<S['CertificateRenewal']>('POST', `/certificates/${enc(name)}/renew`, { query: { dryRun: dryRun || undefined } }),
   // REQ: DSC-917 (T36.10f) — the local names an admin chose to publish, the same way.
   publicNames: () => get<S['PublicNameList']>('/public-names'),
   putPublicName: (name: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/public-names/${enc(name)}`, b, dryRun),

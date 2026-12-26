@@ -1723,6 +1723,84 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The certificates the cluster gets for its own names, and where each stands.
+         * @description CLD-903. The state comes from the primary, which orders them; when it can't be reached the entries are
+         *     listed without it and `blocked` says so. A private key is never in the answer.
+         */
+        get: operations["list_certificates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/certificates/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or change a certificate that the cluster gets by itself.
+         * @description CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from
+         *     the path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,
+         *     `staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for
+         *     `*.<slug>.<domain>` and `<slug>.<domain>`. Its names are public for ever, in the certificate
+         *     transparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by
+         *     itself; a DoT, DoH, DoH3 or DoQ listener uses it when its `certificate` names the entry. `staging`
+         *     (the default) orders test certificates that nothing trusts. The key is never in an answer of
+         *     this API. Admins only, never agents (403). An entry the config files define is read-only here
+         *     (409 `set_by_file`). The first entry waits until every cluster member's build knows the table
+         *     (409 `upgrade_required`; dry runs too).
+         */
+        put: operations["put_certificate"];
+        post?: never;
+        /**
+         * Stop renewing a certificate that the API added.
+         * @description CLD-903 (T36.10d). The certificate in use is served until it ends. Admins only.
+         */
+        delete: operations["delete_certificate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/certificates/{name}/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Order a certificate now.
+         * @description CLD-903. Starts an order without waiting for its time or for the wait after a failure; it runs for
+         *     some minutes, and its end is in `GET /api/v1/certificates`. Let's Encrypt's weekly limit for one set
+         *     of names stands (409, with when the next is possible). The one in use stays in use until a new one
+         *     has passed every check. Repeating the call while an order runs starts no second one. With `dryRun`
+         *     nothing is ordered or written: the answer says whether it could be. Admin only, never for agents.
+         */
+        post: operations["renew_certificate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/checks/list": {
         parameters: {
             query?: never;
@@ -9807,6 +9885,63 @@ export interface components {
             /** @description A warning the confirmation repeats (a category that blocks whole top-level domains). */
             warn?: string | null;
         };
+        /** @description REQ: CLD-903 (T36.10d) - one certificate of the cluster. */
+        CertificateEntry: {
+            /** @description The settings in effect: the `[[certificate]]` fields as JSON. */
+            definition: Record<string, never>;
+            /** @description The listeners of the answering node that use it, as `proto://address`. */
+            listeners?: string[];
+            /** @description A location's slug, or `cluster`. */
+            name: string;
+            /** @description The names it is for. */
+            names: string[];
+            /** @description `file` (read-only here) or `api`. */
+            source: string;
+            state?: components["schemas"]["CertificateState"] | null;
+        };
+        /** @description REQ: CLD-903 (T36.10d) - the cluster's own certificates (`GET /api/v1/certificates`). Never a key. */
+        CertificateList: {
+            /** @description Why nothing is ordered now, whatever the entries say. */
+            blocked?: string | null;
+            items: components["schemas"]["CertificateEntry"][];
+        };
+        /** @description REQ: CLD-903 (T36.10d) - the answer of "renew now". */
+        CertificateRenewal: {
+            dryRun: boolean;
+            /** @description Why the node would order by itself now, if it would. */
+            due?: string | null;
+            names: string[];
+            staging: boolean;
+            /** @description The order was started (or runs already): its end is in the state. It takes some minutes. */
+            started: boolean;
+        };
+        /** @description REQ: CLD-903 (T36.10d) - where a certificate stands. */
+        CertificateState: {
+            /**
+             * Format: int64
+             * @description After a failure: when the node tries again by itself.
+             */
+            nextTry?: number | null;
+            /** Format: int64 */
+            notAfter?: number | null;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            notBefore?: number | null;
+            /** @description Why the last order failed, in a sentence. Never a credential or a key. */
+            reason?: string | null;
+            /**
+             * Format: int64
+             * @description When it is to be renewed.
+             */
+            renewAt?: number | null;
+            /**
+             * @description `off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts
+             *     it), `failed` (the last order; one in use stays in use) or `ended`.
+             */
+            state: string;
+        };
         /** @description REQ: API-002 (T9.12) — a pre-save check of a draft upstream or list. */
         CheckResult: {
             /** @description What was seen: `answered NOERROR, 13 records` or `81,234 rules from 81,512 lines`. */
@@ -17289,6 +17424,11 @@ export interface components {
         ListenerAccess: {
             /** @description The transport can carry a device key (`dot`, `doh`, `doh3`, `doq`). */
             canCarryKey: boolean;
+            /**
+             * @description REQ: CLD-903 (T36.10d) - the certificate of the cluster that it serves instead of files: the name
+             *     of a `[[certificate]]` entry.
+             */
+            certificate?: string | null;
             /**
              * @description What the unset setting resolves to for this listener on this host: on for a public address,
              *     and for a wildcard bind when the host holds a public IPv4 address (or its interface list
@@ -25379,6 +25519,231 @@ export interface operations {
             };
             /** @description The proposal names something the catalog doesn't have. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_certificates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The certificates. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateList"];
+                };
+            };
+        };
+    };
+    put_certificate: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description A location's slug, or `cluster`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can change certificates. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong; the message names it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_certificate: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description A location's slug, or `cluster`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove a certificate. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such certificate. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renew_certificate: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description A location's slug, or `cluster`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Started (or, with dryRun, possible). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateRenewal"];
+                };
+            };
+            /** @description Only an admin can order a certificate (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such certificate. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is off, the weekly limit is reached, the DNS provider is in dry run, this cluster has no node that may order, or `upgrade_required`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

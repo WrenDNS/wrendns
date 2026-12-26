@@ -1387,6 +1387,7 @@ pub(crate) fn listener_access(
                 max_connections: l.max_connections,
                 max_connections_per_address: l.max_connections_per_address,
                 proxy_protocol: Some(l.proxy_protocol),
+                certificate: l.certificate.as_ref().map(ToString::to_string),
                 tls_cert_name: l.tls.as_ref().and_then(|t| {
                     t.cert
                         .as_str()

@@ -1,1 +1,954 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-903, CLD-920, CLU-004 (T36.10d; ADR-1082, ADR-1085, ADR-1232) - certificates from a fake authority
+//! on the loopback address, proved in the in-memory DNS provider: nothing here reaches Let's Encrypt
+//! or a DNS host.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio_rustls::client::TlsStream;
+use wrendns_api::auth::{self, Role};
+use wrendns_api::problem::{Code, Problem};
+use wrendns_api::{CertificateAction, CertificateOp};
+
+use super::fake_ca::{self, FakeCa};
+use super::{DAY, HOUR, Worker, store, unix_now};
+use crate::credential_tests::{Harness, harness, harness_in};
+use crate::dns_provider::fake::{self, FakeProvider};
+use crate::dns_provider::{ProviderError, ProviderErrorKind, RecordSet, RecordType};
+use crate::dns_provider_engine_tests::store_secret;
+use crate::secrets_api_tests::{json_of, lone_primary, req_from, token};
+
+/// A node with the location `slug`, the fake provider `fake-<slug>`, a DoT listener that uses the
+/// certificate, and its entry with `more`.
+fn toml(slug: &str, more: &str) -> String {
+    format!(
+        r#"
+[[location]]
+slug = "{slug}"
+domain = "example.net"
+networks = ["192.0.2.0/24"]
+[[dns_provider]]
+name = "fake-{slug}"
+kind = "cloudflare"
+zone = "example.net"
+credential_ref = "cf"
+dry_run = false
+max_writes_per_minute = 60
+max_writes_per_hour = 1000
+[[listen]]
+proto = "dot"
+addr = "127.0.0.1:8853"
+certificate = "{slug}"
+[[certificate]]
+name = "{slug}"
+provider = "fake-{slug}"
+agree_terms = true
+{more}
+"#
+    )
+}
+
+struct Rig {
+    h: Harness,
+    w: Worker,
+    ca: Arc<FakeCa>,
+    fake: Arc<FakeProvider>,
+    slug: String,
+    t0: i64,
+}
+
+async fn rig_on(slug: &str, h: Harness) -> Rig {
+    let provider = format!("fake-{slug}");
+    Rig {
+        h,
+        w: Worker::default(),
+        ca: fake_ca::start(&provider, "example.net").await,
+        fake: fake::for_entry(&provider, "example.net"),
+        slug: slug.to_owned(),
+        t0: unix_now(),
+    }
+}
+
+async fn rig(slug: &str, more: &str) -> Rig {
+    let h = harness(&toml(slug, more));
+    store_secret(&h).await;
+    rig_on(slug, h).await
+}
+
+const LIVE: &str = "staging = false";
+
+impl Rig {
+    async fn at(&self, secs: i64) {
+        self.ca.set(|k| k.now = self.t0 + secs);
+        self.w.tick(&self.h.src, self.t0 + secs).await;
+    }
+
+    fn op(&self, action: CertificateAction, secs: i64) -> Result<Value, Problem> {
+        let op = CertificateOp {
+            action,
+            by: "ada".to_owned(),
+            remote: None,
+            reason: None,
+        };
+        super::ops::run_on(&self.w, &self.h.src, &op, self.t0 + secs)
+    }
+
+    fn renew(&self, dry_run: bool, secs: i64) -> Result<Value, Problem> {
+        let name = self.slug.clone();
+        self.op(CertificateAction::Renew { name, dry_run }, secs)
+    }
+
+    fn state(&self, secs: i64) -> Value {
+        self.op(CertificateAction::Status, secs).unwrap()["items"][0]["state"].clone()
+    }
+
+    fn stored(&self) -> Option<String> {
+        store::stored_chain(&self.h.src, &self.slug).map(|c| c.to_string())
+    }
+
+    fn proof(&self) -> String {
+        format!("_acme-challenge.{}.example.net", self.slug)
+    }
+
+    fn zone(&self) -> Option<RecordSet> {
+        self.fake.get(&self.proof(), RecordType::Txt)
+    }
+
+    /// Changes the running configuration, as a reload does.
+    fn change(&self, f: impl FnOnce(&mut wrendns_config::Config)) {
+        let mut c = (*self.h.src.config.load_full()).clone();
+        f(&mut c);
+        self.h.src.config.store(Arc::new(c));
+    }
+
+    fn health(&self, secs: i64) -> Vec<(&'static str, &'static str, String)> {
+        self.w.health(&self.h.src, self.t0 + secs)
+    }
+}
+
+type Tls = TlsStream<tokio::net::TcpStream>;
+
+/// A phone that trusts the public root alone opens a name below the wildcard.
+async fn dial(ca: &FakeCa, slug: &str, port: u16) -> std::io::Result<Tls> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(ca.roots())
+        .with_no_client_auth();
+    let name = format!("phone.{slug}.example.net");
+    let name = rustls::pki_types::ServerName::try_from(name).unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(name, tcp)
+        .await
+}
+
+fn leaf(tls: &Tls) -> Vec<u8> {
+    tls.get_ref().1.peer_certificates().unwrap()[0].to_vec()
+}
+
+/// One query on the connection, answered.
+async fn ask(tls: &mut Tls) -> std::io::Result<()> {
+    use wrendns_proto::{EdnsOut, NameBuf, build_query, rtype};
+    let mut q = [0u8; 512];
+    let name = NameBuf::from_presentation("version.bind").unwrap();
+    let edns = Some(EdnsOut::new(1232));
+    let len = build_query(&mut q, 0x4242, &name, rtype::TXT, 3, true, edns).unwrap();
+    tls.write_all(&u16::try_from(len).unwrap().to_be_bytes())
+        .await?;
+    tls.write_all(&q[..len]).await?;
+    tls.flush().await?;
+    let mut n = [0u8; 2];
+    tls.read_exact(&mut n).await?;
+    let mut answer = vec![0u8; usize::from(u16::from_be_bytes(n))];
+    tls.read_exact(&mut answer).await?;
+    assert_eq!(answer[..2], [0x42, 0x42]);
+    Ok(())
+}
+
+/// AC 1: a wildcard is ordered through the provider, a listener that waited for it answers without a
+/// restart, the renewal takes over on the same socket, and no query is lost on the way: neither on a
+/// connection that was open nor on a new one. The proof is gone afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_903_issues_and_renews_a_wildcard_and_the_listener_reloads_without_a_lost_query() {
+    let r = rig("live", LIVE).await;
+    let cfg = r.h.src.config.load_full();
+    let (_run, _, [port, ..]) = crate::server::tests::listeners_without_files(&cfg).await;
+    assert!(dial(&r.ca, "live", port).await.is_err(), "none yet");
+    r.at(0).await;
+    assert_eq!(r.ca.faults(), Vec::<String>::new());
+    let mut open = dial(&r.ca, "live", port).await.unwrap();
+    let first = leaf(&open);
+    ask(&mut open).await.unwrap();
+    assert_eq!(
+        r.ca.orders(),
+        [(
+            vec![
+                "*.live.example.net".to_owned(),
+                "live.example.net".to_owned()
+            ],
+            None
+        )]
+    );
+    assert_eq!(r.zone(), None, "the proof is taken away");
+    assert_eq!(r.state(0)["state"], "valid", "{}", r.state(0));
+
+    // Nothing is due: nothing is ordered.
+    r.at(60).await;
+    assert_eq!(r.ca.orders().len(), 1);
+
+    // Queries go on, on one open connection and on new ones, while the renewal runs.
+    let (stop, asked) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    let busy = {
+        let (ca, stop, asked) = (Arc::clone(&r.ca), Arc::clone(&stop), Arc::clone(&asked));
+        tokio::spawn(async move {
+            while !stop.load(Ordering::SeqCst) {
+                ask(&mut open).await.expect("the open connection answers");
+                let mut new = dial(&ca, "live", port).await.expect("a new one opens");
+                ask(&mut new).await.expect("and answers");
+                asked.fetch_add(2, Ordering::SeqCst);
+            }
+            open
+        })
+    };
+    // The authority says that it is time (ARI); the order names the certificate it replaces.
+    r.ca.set(|k| k.window = Some((r.t0 - DAY, r.t0 - HOUR)));
+    // Only the node looks later: the authority's clock stays right, as the phone's is.
+    for secs in [7 * HOUR, 7 * HOUR + 10] {
+        r.w.tick(&r.h.src, r.t0 + secs).await;
+    }
+    let before = asked.load(Ordering::SeqCst);
+    while asked.load(Ordering::SeqCst) < before + 4 && !busy.is_finished() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    stop.store(true, Ordering::SeqCst);
+    let mut open = busy.await.unwrap();
+    assert_eq!(r.ca.orders().len(), 2);
+    assert!(r.ca.orders()[1].1.is_some(), "{:?}", r.ca.orders());
+    assert_eq!(r.ca.accounts(), 1, "one account for every order");
+    assert_eq!(leaf(&open), first, "the open connection kept its own");
+    ask(&mut open).await.unwrap();
+    let new = dial(&r.ca, "live", port).await.unwrap();
+    assert_ne!(leaf(&new), first, "a new connection gets the new one");
+    assert_eq!(r.zone(), None);
+    assert_eq!(r.ca.faults(), Vec::<String>::new());
+}
+
+/// AC 2, CLU-004: whatever goes wrong with a renewal, the certificate in use stays, the listener
+/// answers, health says it, and the proof does not stay in the zone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_903_a_failed_renewal_never_affects_an_answer() {
+    type Break = fn(&Rig);
+    let cases: [(&str, Break, &str); 8] = [
+        (
+            "order",
+            |r| {
+                r.ca.set(|k| k.refuse.push_back((429, "rateLimited", "too many".into())))
+            },
+            "too many",
+        ),
+        (
+            "dead",
+            |r| {
+                r.ca.set(|k| {
+                    k.refuse
+                        .extend((0..3).map(|_| (500, "serverInternal", "down".into())))
+                })
+            },
+            "down",
+        ),
+        (
+            "write",
+            |r| {
+                r.fake.fail_next_write(ProviderError::new(
+                    ProviderErrorKind::Unavailable,
+                    "no".to_owned(),
+                ))
+            },
+            "",
+        ),
+        (
+            "hidden",
+            |r| r.ca.set(|k| k.hidden = true),
+            "not at the name servers",
+        ),
+        ("key", |r| r.ca.set(|k| k.other_key = true), "another key"),
+        (
+            "names",
+            |r| r.ca.set(|k| k.fewer_names = true),
+            "exactly the names",
+        ),
+        ("ended", |r| r.ca.set(|k| k.ended = true), "not valid now"),
+        ("root", |r| r.ca.set(|k| k.untrusted = true), "public root"),
+    ];
+    for (what, breaks, says) in cases {
+        let slug = format!("fail-{what}");
+        let r = rig(&slug, LIVE).await;
+        let cfg = r.h.src.config.load_full();
+        let (_run, _, [port, ..]) = crate::server::tests::listeners_without_files(&cfg).await;
+        r.at(0).await;
+        let have = r.stored().unwrap();
+        let mut open = dial(&r.ca, &slug, port).await.unwrap();
+        breaks(&r);
+        r.at(60 * DAY).await;
+        let s = r.state(60 * DAY);
+        assert_eq!(s["state"], "failed", "{what}: {s}");
+        assert!(s["reason"].as_str().unwrap().contains(says), "{what}: {s}");
+        assert_eq!(s["nextTry"], r.t0 + 61 * DAY, "{what}");
+        assert_eq!(r.stored().unwrap(), have, "{what}: the one in use stays");
+        ask(&mut open).await.unwrap();
+        let mut new = dial(&r.ca, &slug, port).await.unwrap();
+        ask(&mut new).await.unwrap();
+        assert_eq!(leaf(&new), leaf(&open), "{what}");
+        assert_eq!(r.zone(), None, "{what}: the proof is taken away");
+        // It is not late yet; a day on it is, and close to the end it is severe.
+        assert!(r.health(60 * DAY).is_empty(), "{what}");
+        let h = r.health(62 * DAY);
+        assert_eq!(
+            (h[0].0, h[0].1),
+            (crate::health::DEGRADED, "certificate_overdue")
+        );
+        let h = r.health(84 * DAY);
+        assert_eq!(
+            (h[0].0, h[0].1),
+            (crate::health::SEVERE, "certificate_expiring")
+        );
+        assert!(h[0].2.contains(says), "{what}: {h:?}");
+        assert!(r.h.audit_text().contains("certificate.order"));
+    }
+}
+
+/// The waits after a failure double, "renew now" skips the wait but not the weekly limit, and both
+/// outlive a restart; the limit outlives a change of the entry too.
+#[tokio::test]
+async fn cld_903_failures_wait_and_the_weekly_limit_stands() {
+    let r = rig("waits", LIVE).await;
+    let no = |n: usize| {
+        r.ca.set(|k| {
+            k.refuse
+                .extend((0..n).map(|_| (403, "unauthorized", "no".to_owned())));
+        });
+    };
+    no(20);
+    let left = || {
+        let mut n = 0;
+        r.ca.set(|k| n = k.refuse.len());
+        n
+    };
+    r.at(0).await;
+    assert_eq!(left(), 19);
+    r.at(DAY - 10).await;
+    assert_eq!(left(), 19, "still waiting");
+    r.at(DAY).await;
+    assert_eq!(left(), 18);
+    r.at(3 * DAY - 10).await;
+    assert_eq!(left(), 18, "the wait doubled");
+    let mut r = r;
+    // A restart forgets neither the wait nor the orders.
+    r.w = Worker::default();
+    r.at(3 * DAY - 5).await;
+    let left = |r: &Rig| {
+        let mut n = 0;
+        r.ca.set(|k| n = k.refuse.len());
+        n
+    };
+    assert_eq!(left(&r), 18);
+    let v = r.renew(true, 3 * DAY - 5).unwrap();
+    assert_eq!((&v["dryRun"], &v["started"]), (&json!(true), &json!(false)));
+    r.at(3 * DAY - 5).await;
+    assert_eq!(left(&r), 18, "a dry run orders nothing");
+    for n in 0..3 {
+        let v = r.renew(false, 3 * DAY - 5 + n).unwrap();
+        assert_eq!(v["started"], true);
+        r.at(3 * DAY - 5 + n).await;
+    }
+    assert_eq!(left(&r), 15, "an admin skips the wait");
+    let e = r.renew(false, 3 * DAY).unwrap_err();
+    assert_eq!(e.code, Code::Conflict);
+    assert!(e.detail.contains("last 7 days"), "{}", e.detail);
+    r.change(|c| c.certificate[0].enabled = false);
+    r.change(|c| c.certificate[0].enabled = true);
+    r.w = Worker::default();
+    r.at(4 * DAY).await;
+    assert!(r.renew(true, 4 * DAY).is_err());
+    assert_eq!(left(&r), 15, "the limit stands");
+    r.at(15 * DAY).await;
+    assert_eq!(left(&r), 14, "and ends");
+}
+
+/// The staging service first: its certificate is a test one that nothing trusts; leaving staging orders
+/// at once; and turning staging on never takes a trusted certificate away.
+#[tokio::test]
+async fn cld_903_a_test_certificate_never_replaces_a_trusted_one() {
+    let r = rig("steps", "").await;
+    r.at(0).await;
+    assert_eq!(r.state(0)["state"], "test", "{}", r.state(0));
+    r.change(|c| c.certificate[0].staging = false);
+    r.at(10).await;
+    let s = r.state(10);
+    assert_eq!(s["state"], "valid", "{s}");
+    assert!(
+        r.ca.orders()[1].1.is_none(),
+        "another authority's certificate is not named"
+    );
+    let have = r.stored();
+    r.change(|c| c.certificate[0].staging = true);
+    r.at(20).await;
+    r.at(30 * DAY).await;
+    assert_eq!(r.stored(), have);
+    assert_eq!(r.ca.orders().len(), 2);
+    assert_eq!(r.ca.faults(), Vec::<String>::new());
+}
+
+/// A record at the proof's name that the node did not make is never changed or deleted.
+#[tokio::test]
+async fn cld_919_a_foreign_record_at_the_proofs_name_stays() {
+    let r = rig("foreign", LIVE).await;
+    let theirs = RecordSet {
+        name: r.proof(),
+        rtype: RecordType::Txt,
+        ttl: 300,
+        values: vec!["someone else's".to_owned()],
+    };
+    r.fake.seed(theirs.clone());
+    r.at(0).await;
+    assert_eq!(r.zone(), Some(theirs));
+    assert_eq!(r.fake.writes(), 0);
+    assert_eq!(r.state(0)["state"], "failed");
+    assert!(r.stored().is_none());
+}
+
+/// Only what was ordered is proved: an authority that asks about another name gets nothing written.
+#[tokio::test]
+async fn cld_903_a_proof_for_another_name_is_refused() {
+    let r = rig("other", LIVE).await;
+    r.ca.set(|k| k.asks_about = Some("www.example.net".to_owned()));
+    r.at(0).await;
+    let s = r.state(0);
+    assert!(s["reason"].as_str().unwrap().contains("not ordered"), "{s}");
+    assert_eq!(r.fake.writes(), 0);
+}
+
+/// A provider in dry run writes nothing, so nothing is ordered with it and "renew now" says why.
+#[tokio::test]
+async fn cld_903_a_provider_in_dry_run_orders_nothing() {
+    let r = rig("dry", LIVE).await;
+    r.change(|c| c.dns_provider[0].dry_run = true);
+    let e = r.renew(false, 0).unwrap_err();
+    assert!(e.detail.contains("dry run"), "{}", e.detail);
+    r.at(0).await;
+    assert_eq!(r.fake.writes(), 0);
+    assert!(r.stored().is_none());
+    // An entry that is off is not ordered, not even by an admin.
+    r.change(|c| c.certificate[0].enabled = false);
+    let e = r.renew(false, 0).unwrap_err();
+    assert!(e.detail.contains("is off"), "{}", e.detail);
+    let n = r.ca.orders().len();
+    r.at(30 * DAY).await;
+    assert_eq!(r.ca.orders().len(), n);
+    assert_eq!(r.state(0)["state"], "off");
+}
+
+/// The proof of a delegated location goes into the validation zone, and nothing into the public one.
+#[tokio::test]
+async fn cld_903_a_delegated_zone_is_proved_in_the_validation_zone() {
+    let text = toml("deleg", LIVE)
+        .replace("zone = \"example.net\"", "zone = \"acme.example.org\"")
+        .replace(
+            "[[listen]]",
+            "[[dns_provider]]\nname = \"byhand\"\nkind = \"delegated\"\nzone = \"example.net\"\ndelegated_to = \"fake-deleg\"\n[[listen]]",
+        )
+        .replace("provider = \"fake-deleg\"\nagree", "provider = \"byhand\"\nagree");
+    let h = harness(&text);
+    store_secret(&h).await;
+    let ca = fake_ca::start("fake-deleg", "acme.example.org").await;
+    fake_ca::also("byhand", &ca);
+    let to = wrendns_config::challenge_target("deleg", "acme.example.org");
+    ca.set(|k| {
+        k.cname
+            .insert("_acme-challenge.deleg.example.net".to_owned(), to.clone());
+        k.stale_nonces = 2;
+        k.processing = 2;
+    });
+    let w = Worker::default();
+    w.tick(&h.src, unix_now()).await;
+    assert_eq!(ca.faults(), Vec::<String>::new());
+    assert!(store::stored_chain(&h.src, "deleg").is_some());
+    let fake = fake::for_entry("fake-deleg", "acme.example.org");
+    let names: Vec<_> = fake.calls().into_iter().filter_map(|c| c.name).collect();
+    assert!(
+        !names.is_empty() && names.iter().all(|n| *n == to),
+        "{names:?}"
+    );
+}
+
+/// One issuer: the primary with its lease. A replica, an emergency primary and a primary that lost its
+/// lease order nothing, and "renew now" there says why.
+#[tokio::test]
+async fn cld_903_only_the_primary_with_its_lease_orders() {
+    use wrendns_cluster::node::Role as Node;
+    let (cluster, _dir) = lone_primary("api");
+    let h = harness_in(&toml("roles", LIVE), Some(Arc::clone(&cluster)));
+    store_secret(&h).await;
+    let r = rig_on("roles", h).await;
+    for role in [Node::Replica, Node::Emergency] {
+        cluster.set_role(role, cluster.role().1 + 1).unwrap();
+        r.at(0).await;
+        let e = r.renew(false, 0).unwrap_err();
+        assert_eq!(e.code, Code::Conflict, "{role:?}");
+        assert!(e.detail.contains("primary"), "{}", e.detail);
+        assert_eq!((r.ca.accounts(), r.fake.calls().len()), (0, 0), "{role:?}");
+    }
+    cluster
+        .set_role(Node::Primary, cluster.role().1 + 1)
+        .unwrap();
+    r.at(0).await;
+    assert!(r.stored().is_some(), "{}", r.state(0));
+
+    let (c, _dir) = crate::secrets_api_tests::primary_without_a_lease();
+    let r = rig_on("lease", harness_in(&toml("lease", LIVE), Some(c))).await;
+    r.at(0).await;
+    let e = r.renew(true, 0).unwrap_err();
+    assert!(e.detail.contains("lost touch"), "{}", e.detail);
+    assert_eq!((r.ca.accounts(), r.fake.calls().len()), (0, 0));
+}
+
+/// An order takes minutes: when the entry or the role changed meanwhile, its result is not stored.
+#[tokio::test]
+async fn cld_903_a_change_during_the_order_keeps_its_result_out() {
+    let r = rig("midway", LIVE).await;
+    r.fake.set_latency(Duration::from_millis(150));
+    tokio::join!(r.at(0), async {
+        while r.fake.writes() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        r.change(|c| c.certificate.clear());
+    });
+    assert!(r.stored().is_none());
+    assert_eq!(r.zone(), None, "the proof is taken away all the same");
+    assert!(
+        r.h.audit_text().contains("changed while"),
+        "{}",
+        r.h.audit_text()
+    );
+}
+
+/// What a member does with the stored pair: a file only it can read while a listener names the entry,
+/// nothing of half a renewal, and no file once no listener does.
+#[tokio::test]
+async fn cld_920_a_member_keeps_the_key_only_while_a_listener_uses_it() {
+    let r = rig("member", LIVE).await;
+    r.at(0).await;
+    let file = store::file(r.h.dir_path(), "member");
+    let first = std::fs::read_to_string(&file).unwrap();
+    assert!(first.contains("PRIVATE KEY"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // Another key without its chain has arrived: the pair in use stays.
+    let key = rcgen::KeyPair::generate().unwrap();
+    store::put(
+        &r.h.src,
+        "cert.member.key".to_owned(),
+        zeroize::Zeroizing::new(key.serialize_pem()),
+    )
+    .await
+    .unwrap();
+    store::install(&r.h.src);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
+    assert!(store::serving("member").is_loaded());
+    r.change(|c| c.listen.clear());
+    store::install(&r.h.src);
+    assert!(!file.exists());
+}
+
+/// A listener can be added in the UI once the node has the certificate it names, and not before: it is
+/// tried before it is kept, and one without a certificate would refuse everybody. It has the
+/// certificate at once, though no listener named it until then; changing only the certificate counts
+/// as a change.
+#[tokio::test(flavor = "multi_thread")]
+async fn cld_903_a_listener_added_in_the_ui_has_the_certificate_at_once() {
+    use crate::guarded::listen;
+    let r = rig("added", LIVE).await;
+    r.change(|c| c.listen.clear());
+    let want =
+        |tls: Value| json!({"listeners": [{"proto": "dot", "addr": "127.0.0.1:8853", "tls": tls}]});
+    let ours = want(json!({"certificate": "added"}));
+    let list = listen::parse(&ours).unwrap();
+    assert_eq!(list[0].certificate.as_ref().unwrap().as_str(), "added");
+    assert_eq!(
+        listen::to_value(&list)["listeners"][0]["tls"],
+        json!({"certificate": "added"})
+    );
+    assert!(
+        listen::parse(&want(
+            json!({"certificate": "added", "cert": "/a", "key": "/b"})
+        ))
+        .is_err()
+    );
+    let judge = |r: &Rig| {
+        let cfg = r.h.src.config.load();
+        listen::evaluate(&cfg, "n", &ours, &[], "n", &listen::Env::read(), None)
+    };
+    let e = judge(&r).err().unwrap();
+    assert!(
+        e.detail.contains("no certificate `added` yet"),
+        "{}",
+        e.detail
+    );
+    r.at(0).await;
+    judge(&r).unwrap();
+    let mut cfg = (*r.h.src.config.load_full()).clone();
+    cfg.listen.clone_from(&list);
+    let (_run, _, [port, ..]) = crate::server::tests::listeners_without_files(&cfg).await;
+    dial(&r.ca, "added", port).await.unwrap();
+    assert!(
+        !store::file(r.h.dir_path(), "added").exists(),
+        "no listener is kept yet"
+    );
+}
+
+/// An entry that is gone leaves its pair until the certificate has ended; then the key is deleted too.
+#[tokio::test]
+async fn cld_920_an_ended_certificate_of_a_removed_entry_is_deleted_with_its_key() {
+    let r = rig("gone", LIVE).await;
+    r.at(0).await;
+    let there = |n: &str| r.h.src.secrets.exists(n);
+    r.ca.set(|k| k.hidden = true);
+    r.at(100 * DAY).await;
+    assert!(there("cert.gone.key"), "an entry's stays, ended or not");
+    let r = rig("gone2", LIVE).await;
+    r.at(0).await;
+    let there = |n: &str| r.h.src.secrets.exists(n);
+    r.change(|c| c.certificate.clear());
+    r.at(89 * DAY).await;
+    assert!(there("cert.gone2.key") && there("cert.gone2.chain"));
+    r.at(90 * DAY).await;
+    assert!(!there("cert.gone2.key") && !there("cert.gone2.chain"));
+    assert!(there(store::ACCOUNT), "the account stays");
+}
+
+/// Admin only and never an agent, on every write route; everyone signed in sees the state.
+#[tokio::test]
+async fn cld_903_writes_are_admin_only_and_never_an_agents() {
+    let r = rig("authz", LIVE).await;
+    let h = &r.h;
+    let every: Vec<&str> = auth::agent::SCOPES.iter().map(|(n, _)| *n).collect();
+    let agent = token(h, "bot-cert", Role::Admin, Some(&every.join(" ")));
+    let op = token(h, "olive-cert", Role::Operator, None);
+    let viewer = token(h, "vic-cert", Role::Viewer, None);
+    let body = json!({"provider": "fake-authz", "agree_terms": true});
+    for (who, bearer, code) in [
+        ("operator", &op, "forbidden"),
+        ("viewer", &viewer, "forbidden"),
+        ("agent", &agent, "agent_not_allowed"),
+    ] {
+        for (m, uri, b) in [
+            ("PUT", "/api/v1/certificates/authz", Some(&body)),
+            ("PUT", "/api/v1/certificates/authz?dryRun=true", Some(&body)),
+            ("DELETE", "/api/v1/certificates/authz", None),
+            ("POST", "/api/v1/certificates/authz/renew", None),
+            ("POST", "/api/v1/certificates/authz/renew?dryRun=true", None),
+        ] {
+            let (s, _, v) = json_of(h, req_from(bearer, [127, 0, 0, 1], m, uri, b)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {uri}: {v}");
+            assert_eq!(v["code"], code, "{who} {m} {uri}: {v}");
+        }
+        let get = req_from(bearer, [127, 0, 0, 1], "GET", "/api/v1/certificates", None);
+        let (s, _, v) = json_of(h, get).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {v}");
+        assert_eq!(v["items"][0]["name"], "authz");
+        assert_eq!(v["items"][0]["state"]["state"], "waiting", "{v}");
+        assert_eq!(v["items"][0]["listeners"], json!(["dot://127.0.0.1:8853"]));
+    }
+    // The plan checks the role itself, for a write that another node forwards.
+    for (role, agent, code) in [
+        (Some(Role::Operator), None, Code::Forbidden),
+        (None, None, Code::UpgradeRequired),
+        (Some(Role::Admin), Some("bot"), Code::AgentNotAllowed),
+    ] {
+        let w = wrendns_api::ManagedWrite {
+            session: false,
+            kind: wrendns_api::ManagedKind::Certificate,
+            name: "authz".into(),
+            body: None,
+            dry_run: true,
+            expect: None,
+            by: "x".into(),
+            simulate: None,
+            role,
+            role_name: None,
+            agent: agent.map(str::to_owned),
+            origin: None,
+            node_view: None,
+        };
+        let e = super::settings::plan(&h.src, h.auth.state(), &w)
+            .err()
+            .unwrap();
+        assert_eq!(e.code, code);
+    }
+}
+
+/// The entry through the API: a dry run changes nothing, a write is stored and audited, a bad one names
+/// the field, the agreement is needed, and a file's entry is read-only.
+#[tokio::test]
+async fn cld_903_the_entry_is_a_managed_audited_write() {
+    let text = toml("api", "");
+    let (base, _) = text.split_once("[[certificate]]").unwrap();
+    let h = harness(base);
+    store_secret(&h).await;
+    let uri = "/api/v1/certificates/api";
+    let good = json!({"provider": "fake-api", "agree_terms": true});
+    let (s, _, v) = h
+        .call("PUT", &format!("{uri}?dryRun=true"), Some(&good))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let says = v["impact"].as_str().unwrap();
+    assert!(
+        says.contains("*.api.example.net") && says.contains("public for ever"),
+        "{says}"
+    );
+    assert!(h.src.config.load().certificate.is_empty());
+    for (bad, says) in [
+        (
+            json!({"provider": "fake-api", "agree_terms": false}),
+            "agree",
+        ),
+        (json!({"provider": "nobody", "agree_terms": true}), "nobody"),
+        (
+            json!({"provider": "fake-api", "agree_terms": true, "names": ["a.example.net"]}),
+            "names",
+        ),
+        (
+            json!({"provider": "fake-api", "agree_terms": true, "key": "x"}),
+            "key",
+        ),
+    ] {
+        let (s, _, v) = h.call("PUT", uri, Some(&bad)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {v}");
+        assert!(v["detail"].as_str().unwrap().contains(says), "{v}");
+    }
+    let (s, _, v) = h.call("PUT", uri, Some(&good)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let live = h.src.config.load_full();
+    assert!(live.certificate[0].staging, "staging first");
+    assert!(h.audit_text().contains("certificate"));
+    let (s, _, v) = h.call("DELETE", uri, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(h.src.config.load().certificate.is_empty());
+    let (s, _, _) = h.call("DELETE", uri, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let h = harness(&toml("filed", ""));
+    let (s, _, v) = h.call("DELETE", "/api/v1/certificates/filed", None).await;
+    assert_eq!(
+        (s, &v["code"]),
+        (StatusCode::CONFLICT, &json!("set_by_file"))
+    );
+}
+
+/// AC 5, CLD-920: no key (the account's or a certificate's) is in any answer of the API, an MCP result,
+/// an audit entry, a health reason or a support package, and no route offers one. `ctl` prints the
+/// API's answers.
+#[tokio::test]
+async fn cld_920_no_key_is_in_any_answer() {
+    let r = rig("keys", LIVE).await;
+    r.at(0).await;
+    let h = &r.h;
+    let mut keys = Vec::new();
+    for name in [store::ACCOUNT, "cert.keys.key"] {
+        let pem = h.src.secrets.get_pem(name).unwrap().expose().to_owned();
+        // Lines of the key's base64, wherever a text breaks them.
+        let lines: Vec<String> = (pem.lines())
+            .filter(|l| !l.starts_with("-----") && l.len() > 30)
+            .map(|l| l[..30].to_owned())
+            .collect();
+        assert!(!lines.is_empty());
+        keys.extend(lines);
+    }
+    let mut seen = vec![h.audit_text(), format!("{:?}", r.health(89 * DAY))];
+    let doc: Value = serde_json::from_str(wrendns_api::openapi_document()).unwrap();
+    let mut asked = 0;
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        if item.get("get").is_none() || path.contains("stream") {
+            continue;
+        }
+        for name in ["keys", "cert.keys.key", store::ACCOUNT] {
+            let uri = path
+                .split('/')
+                .map(|p| if p.starts_with('{') { name } else { p })
+                .collect::<Vec<_>>()
+                .join("/");
+            let (_, _, text) = h.send(h.request("GET", &uri, None)).await;
+            seen.push(format!("{uri}: {text}"));
+            asked += 1;
+            if uri == *path {
+                break;
+            }
+        }
+        assert!(
+            !path.contains("certificates/") || !path.contains("key"),
+            "{path}"
+        );
+    }
+    assert!(asked > 100, "{asked}");
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "get_certificate_status", "arguments": {}}});
+    let (s, _, text) = h.send(h.request("POST", "/mcp", Some(&call))).await;
+    assert!(s == StatusCode::OK && text.contains("keys"), "{s} {text}");
+    seen.push(text);
+    let req = wrendns_api::model::SupportPackageRequest {
+        level: Some("none".into()),
+        reveal: Vec::new(),
+        query_sample: 0,
+        keep_map: false,
+        cluster: false,
+    };
+    let (pkg, _) = crate::support::offline(&h.src.config.load(), &req).unwrap();
+    for f in wrendns_support::archive::read_tar_gz(&pkg.archive).unwrap() {
+        seen.push(String::from_utf8_lossy(&f.data).into_owned());
+    }
+    for text in seen {
+        assert!(!text.contains("PRIVATE KEY"), "{text}");
+        for k in &keys {
+            assert!(!text.contains(k.as_str()), "a key came back: {text}");
+        }
+    }
+}
+
+/// The first entry waits for every member's build, and so does an action on a mixed cluster.
+#[tokio::test]
+async fn cld_903_the_first_entry_waits_for_every_members_build() {
+    use wrendns_cluster::gate::Feature;
+    let after = crate::credential_tests::config(&toml("gate", LIVE));
+    let mut before = after.clone();
+    before.certificate.clear();
+    let (alone, _dir) = lone_primary("api");
+    crate::upgrade_gate::enforce_certificates(Some(&alone), &before, &after).unwrap();
+    let known: Vec<String> = wrendns_cluster::gate::own_features()
+        .into_iter()
+        .filter(|f| f != "certificates")
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.1.0", "1.1.0-edge.40", Some(known)).await;
+    let primary = Arc::clone(&old.primary);
+    let why =
+        crate::upgrade_gate::enforce_certificates(Some(&primary), &before, &after).unwrap_err();
+    assert!(why.contains("certificates"), "{why}");
+    crate::upgrade_gate::enforce_certificates(Some(&primary), &after, &after).unwrap();
+    // The issuer itself waits too, and so does an action that crosses the cluster.
+    let h = harness_in(&toml("gate", LIVE), Some(Arc::clone(&primary)));
+    assert!(super::issuer(&h.src).unwrap_err().contains("certificates"));
+    let op = CertificateOp {
+        action: CertificateAction::Status,
+        by: "ada".to_owned(),
+        remote: None,
+        reason: None,
+    };
+    let e = crate::forward::certificate_op(primary, None, op)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::UpgradeRequired);
+    // The start-up hold takes the certificates out with their table, the providers or the locations.
+    for f in [
+        Feature::Certificates,
+        Feature::Locations,
+        Feature::DnsProviders,
+    ] {
+        let mut held = after.clone();
+        crate::upgrade_gate::strip(&mut held, f);
+        assert_eq!(held.certificate.len(), 0, "{f:?}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    before.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    let cluster = wrendns_cluster::node::dir_of(dir.path());
+    std::fs::create_dir_all(&cluster).unwrap();
+    std::fs::write(
+        cluster.join("published-config.json"),
+        serde_json::to_vec(&json!({"certificate": after.certificate})).unwrap(),
+    )
+    .unwrap();
+    assert!(crate::replication::published_features(&before).contains(&Feature::Certificates));
+}
+
+/// No build that runs tests can reach Let's Encrypt: an entry without a fake authority gets an address
+/// that nothing answers.
+#[tokio::test]
+async fn cld_903_no_test_build_can_reach_the_real_authority() {
+    let h = harness(&toml("alone", LIVE));
+    store_secret(&h).await;
+    let e = h.src.config.load().certificate[0].clone();
+    assert_eq!(super::ca(&e).directory, "http://localhost:1/dir");
+    let w = Worker::default();
+    w.tick(&h.src, unix_now()).await;
+    assert!(store::stored_chain(&h.src, "alone").is_none());
+}
+
+/// Every name server has to show every value, with authority.
+#[test]
+fn cld_903_the_proof_is_waited_for_at_every_name_server() {
+    use super::order::judge;
+    use crate::authoritative::{LookupError, Reply, ServerReport};
+    // The wire form of an answer with the TXT records `values` at `a.example`.
+    let reply = |aa: bool, values: &[&str]| {
+        let name = b"\x01a\x07example\x00";
+        let mut m = vec![
+            0,
+            1,
+            0x84,
+            0,
+            0,
+            1,
+            0,
+            u8::try_from(values.len()).unwrap(),
+            0,
+            0,
+            0,
+            0,
+        ];
+        m.extend(name);
+        m.extend([0, 16, 0, 1]);
+        for v in values {
+            let n = u8::try_from(v.len()).unwrap();
+            m.extend(name);
+            m.extend([0, 16, 0, 1, 0, 0, 0, 60, 0, n + 1, n]);
+            m.extend(v.as_bytes());
+        }
+        Ok(Reply::of(aa, m))
+    };
+    let at = |server: &str, outcome| ServerReport {
+        server: server.to_owned(),
+        addr: "192.0.2.53".parse().unwrap(),
+        outcome,
+    };
+    let want = ["x".to_owned(), "y".to_owned()];
+    let see = |r: &[ServerReport]| judge(r, "a.example", &want);
+    let good = || at("ns1", reply(true, &["y", "other", "x"]));
+    assert_eq!(see(&[good(), at("ns2", reply(true, &["x", "y"]))]), Ok(()));
+    // One address of a server may be out of reach, not all of them.
+    let gone = || Err(LookupError::Timeout);
+    assert_eq!(see(&[good(), at("ns1", gone())]), Ok(()));
+    for bad in [
+        gone(),
+        reply(true, &["x"]),
+        reply(true, &[]),
+        reply(false, &["x", "y"]),
+    ] {
+        let e = see(&[good(), at("ns2", bad)]).unwrap_err();
+        assert!(e.contains("ns2") && !e.contains("ns1"), "{e}");
+    }
+    let e = see(&[good(), at("ns1", reply(true, &["x"]))]).unwrap_err();
+    assert!(e.contains("ns1"), "one of its addresses is behind: {e}");
+    assert!(see(&[]).is_err(), "nobody was asked");
+}
