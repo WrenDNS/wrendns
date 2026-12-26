@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import atexit
 import datetime
 import json
 import os
@@ -364,6 +365,7 @@ def run_10k_names_ab(args: argparse.Namespace, hot: pathlib.Path) -> int:
                         clients=args.clients,
                         outstanding=args.outstanding,
                         max_qps=args.rate or None,
+                        sleep_between=True,
                     )
                 )
             rss = bench.proc_stats(server.pid)
@@ -681,6 +683,7 @@ def run_window(
             clients=args.clients,
             outstanding=args.outstanding,
             max_qps=args.rate or None,
+            sleep_between=True,
         )
     finally:
         if flooder is not None:
@@ -797,6 +800,10 @@ def main() -> int:
                 **({"WRENDNS_E2E_DHCP_LISTEN_MIN_SECS": "2"} if args.v6 else {}),
             ),
         )
+        # A start that fails below must not leave this node behind: it keeps the ports, and the next
+        # run would measure it instead of its own.
+        atexit.register(bench.stop, stub, "stub upstream")
+        atexit.register(bench.stop, server, "wrendns")
         bench.wait_ready(f"http://127.0.0.1:{bench.METRICS_PORT}/readyz", server)
         if args.v6:
             wait_v6_answers()

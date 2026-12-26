@@ -84,6 +84,8 @@ Same-host tail latency isn't trustworthy (the client's scheduling shows up in it
 ## DHCP flood vs DNS latency (T51.3 AC7)
 `bench/dhcp_flood.py` (`make bench-dhcp-flood`) drives line-rate DHCPv4 `DISCOVER`, `REQUEST` (rotating MACs) and malformed packets against the DHCP UDP port while running alternating quiet and flood `cache-hot` DNS windows via `dnsperf`. It verifies zero DNS loss, zero `SERVFAIL`, and unchanged DNS p50/p99 latency under the flood (CLU-004).
 
+dnsperf runs here on one core, so it sleeps between queries (`-O qps-threshold-wait=1`). By default its sending thread spins, which keeps its receiving thread off that core: the latency it then reports is its own waiting. Compared with packet timestamps on the same run, the spinning client reported a p99 of 1.9 to 2.6 ms where the node's was about 0.1 ms: more than the effect this check looks for, so a good node could fail. With the sleeping client a good node passes every time, and one whose DHCP thread runs at normal priority fails every time (flood p99 about 0.7 ms against 0.15). Results from before this change are not comparable.
+
 ```sh
 make bench-dhcp-flood
 ```
