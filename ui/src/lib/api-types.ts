@@ -10202,6 +10202,11 @@ export interface components {
              */
             acknowledgedLevel: string | null;
             /**
+             * @description It began before this home kept a record of what it asked for, so an unexplained one may be its own.
+             * @default false
+             */
+            beforeRecord: boolean;
+            /**
              * @description The SHA-256 of the certificate as the search gave it.
              * @default
              */
@@ -10273,6 +10278,11 @@ export interface components {
              */
             certificates: components["schemas"]["CloudCtCertificate"][];
             /**
+             * @description The home that it is about, `<slug>.<suffix>`.
+             * @default
+             */
+            home: string;
+            /**
              * Format: int64
              * @description When the search last answered in full, Unix seconds.
              * @default null
@@ -10297,7 +10307,8 @@ export interface components {
             since: number | null;
             /**
              * @description `off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no
-             *     good answer), or empty while the cluster is not linked.
+             *     good answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or
+             *     empty while the cluster is not linked.
              * @default
              */
             state: string;

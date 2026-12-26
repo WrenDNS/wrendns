@@ -47,6 +47,7 @@ fn home<'a>(own: &'a [CloudCertificate], away: &'a [String], resolver: bool) -> 
         suffix: "wrendns.net",
         linked_at: LINKED,
         own,
+        recorded_since: 0,
         away,
         resolver,
     }
@@ -299,7 +300,7 @@ fn give_key(h: &Harness) {
 /// Lets the next pass ask again without waiting for an hour.
 fn hour_passes(h: &Harness) {
     let dir = data_dir(&h.src);
-    let mut k = load(&dir);
+    let mut k = load(&dir).unwrap();
     k.not_before = k.not_before.min(1);
     store(&dir, &k);
 }
@@ -325,6 +326,7 @@ async fn cld_929_an_alarm_blocks_every_member_until_an_admin_acknowledges_it() {
     // Not linked, and then linked without a key: no question, and health says that it is off.
     primary().await;
     assert_eq!(view(&ph.src), CloudCtWatch::default());
+    assert_eq!(view(&rh.src), CloudCtWatch::default());
     linked(&ph, &p.primary);
     linked(&rh, &p.replica);
     primary().await;
@@ -424,7 +426,7 @@ async fn cld_929_an_alarm_blocks_every_member_until_an_admin_acknowledges_it() {
     assert!(!blocked(&ph) && !path(&data_dir(&ph.src)).exists());
     let auth = ph.src.auth.get().unwrap();
     auth.raise_ct_alert("by hand", now).unwrap();
-    apply(&ph.src, &CloudCtWatch::default(), now);
+    apply(&ph.src, &CloudCtWatch::default(), true, now);
     assert!(blocked(&ph));
 }
 
@@ -435,7 +437,7 @@ async fn cld_929_a_search_that_fails_is_a_warning_after_a_day_and_blocks_nothing
     let h = harness_in("", Some(Arc::clone(&p.primary)));
     let (search, client) = (Search::start().await, client());
     let go = || pass(&h.src, &p.primary, &client, &search.base);
-    let waits = || load(&data_dir(&h.src)).not_before - unix_now();
+    let waits = || load(&data_dir(&h.src)).unwrap().not_before - unix_now();
     linked(&h, &p.primary);
     give_key(&h);
     for (status, body, why, wait) in [
@@ -536,4 +538,135 @@ fn cld_929_health_names_what_nobody_acknowledged() {
     }
     w.certificates[0].acknowledged_at = Some(now);
     assert_eq!(health(&w, now).len(), 0);
+}
+
+/// Links a pair, gives the primary a key and lets the search find a certificate for the web UI's name.
+async fn alarmed(
+    ph: &Harness,
+    rh: &Harness,
+    p: &crate::secrets_api_tests::Pair,
+    search: &Search,
+    client: &Client,
+) {
+    linked(ph, &p.primary);
+    linked(rh, &p.replica);
+    give_key(ph);
+    let now = unix_now();
+    let der = made(&ca(), &[UI], now, now + 90 * DAY);
+    search.will_say("200 OK", body(&[("41", &der)]));
+    pass(&ph.src, &p.primary, client, &search.base).await;
+    pass(&rh.src, &p.replica, client, &search.base).await;
+    assert!(blocked(ph) && blocked(rh));
+}
+
+// What can't be read ends nothing: with a damaged link, a damaged watch or a damaged record the block and
+// what is known stay on both nodes, and a real unlink still ends both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_929_what_cannot_be_read_ends_no_alarm() {
+    let p = pair(crate::build_info::VERSION, crate::build_info::VERSION).await;
+    let ph = harness_in("", Some(Arc::clone(&p.primary)));
+    crate::http::serve_peers(&ph.src);
+    let rh = harness_in("", Some(Arc::clone(&p.replica)));
+    crate::http::serve_peers(&rh.src);
+    let (search, client) = (Search::start().await, client());
+    let both = async || {
+        pass(&ph.src, &p.primary, &client, &search.base).await;
+        pass(&rh.src, &p.replica, &client, &search.base).await;
+    };
+    alarmed(&ph, &rh, &p, &search, &client).await;
+    let file = |h: &Harness| path(&data_dir(&h.src));
+    let is = |h: &Harness| std::fs::read(file(h)).unwrap();
+    let (at_primary, at_replica) = (is(&ph), is(&rh));
+    let binding = |h: &Harness| data_dir(&h.src).join("cloud").join("binding.json");
+
+    // The link: damaged on one node and then on the other, or not readable at all.
+    for h in [&ph, &rh] {
+        let good = std::fs::read(binding(h)).unwrap();
+        std::fs::write(binding(h), b"{ damaged").unwrap();
+        both().await;
+        assert_eq!(
+            (view(&h.src).state.as_str(), view(&h.src).home.as_str()),
+            ("unreadable", "")
+        );
+        std::fs::remove_file(binding(h)).unwrap();
+        std::fs::create_dir(binding(h)).unwrap();
+        both().await;
+        std::fs::remove_dir(binding(h)).unwrap();
+        std::fs::write(binding(h), good).unwrap();
+        assert!(blocked(&ph) && blocked(&rh));
+        assert_eq!((is(&ph), is(&rh)), (at_primary.clone(), at_replica.clone()));
+    }
+
+    // The home's own record and the watch's file: no question is asked and nothing is judged.
+    hour_passes(&ph);
+    search.asked();
+    let own = own_certs::path(&data_dir(&ph.src));
+    let _ = std::fs::remove_file(&own);
+    std::fs::create_dir(&own).unwrap();
+    both().await;
+    std::fs::remove_dir(&own).unwrap();
+    let kept = is(&ph);
+    std::fs::remove_file(file(&ph)).unwrap();
+    std::fs::create_dir(file(&ph)).unwrap();
+    both().await;
+    assert_eq!(view(&ph.src).state, "unreadable");
+    std::fs::remove_dir(file(&ph)).unwrap();
+    assert_eq!(search.asked().len(), 0);
+    assert!(blocked(&ph) && blocked(&rh));
+
+    // A damaged watch begins anew. While the search fails it knows nothing, and ends nothing.
+    std::fs::write(file(&ph), b"{ damaged").unwrap();
+    search.will_say("503 Service Unavailable", "");
+    both().await;
+    assert_eq!(view(&ph.src).certificates.len(), 0);
+    assert!(blocked(&ph) && blocked(&rh));
+    std::fs::write(file(&ph), kept).unwrap();
+
+    // A real unlink, on each node by its own copy.
+    for (h, c) in [(&ph, &p.primary), (&rh, &p.replica)] {
+        let id = identity_of(&h.src, c).unwrap();
+        let mut b = id.load_binding().unwrap().unwrap();
+        b.seq += 1;
+        b.state.unlink = Some(super::super::binding::UnlinkMarker {
+            reason: super::super::binding::UnlinkReason::Unlink,
+        });
+        id.save_binding(&b).unwrap();
+        pass(&h.src, c, &client, &search.base).await;
+        assert!(!blocked(h) && !file(h).exists());
+    }
+}
+
+// A home that was linked before it kept a record finds its own older certificate for the DNS site: it is
+// not excused, and the text says what it may be. That is never said of the web UI's name.
+#[test]
+fn cld_929_a_certificate_from_before_the_record_says_so() {
+    let ca = ca();
+    let began = LINKED + 60 * DAY;
+    let h = Home {
+        recorded_since: began,
+        ..home(&[], &[], false)
+    };
+    let mut w = CloudCtWatch {
+        state: "on".into(),
+        ..CloudCtWatch::default()
+    };
+    let cert = |name: &str, from| read(&made(&ca, &[name], from, from + 90 * DAY)).unwrap();
+    let found = vec![
+        cert(SITE, began - 1),
+        cert(SITE, began),
+        cert(UI, began - 1),
+    ];
+    take(&mut w.certificates, found, began);
+    judge_all(&mut w.certificates, &h, began);
+    let said: Vec<_> = (w.certificates.iter())
+        .map(|c| (c.reason.as_str(), c.not_before < began, c.before_record))
+        .collect();
+    assert!(said.contains(&("unexplained", true, true)), "{said:?}");
+    assert!(said.contains(&("unexplained", false, false)), "{said:?}");
+    assert!(said.contains(&("ui_name", true, false)), "{said:?}");
+    let texts: Vec<_> = health(&w, began).into_iter().map(|r| r.summary).collect();
+    let own = texts
+        .iter()
+        .filter(|t| t.contains("may be this home's own"));
+    assert_eq!((texts.len(), own.count()), (2, 1));
 }

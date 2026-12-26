@@ -73,6 +73,8 @@ pub(crate) struct Home<'a> {
     pub linked_at: u64,
     /// The home's own record, with who was removed.
     pub own: &'a [CloudCertificate],
+    /// When that record began, Unix seconds.
+    pub recorded_since: u64,
     /// Members whose newest keys are not known now.
     pub away: &'a [String],
     /// Whether the cloud resolver answers for this home, so that it has a certificate of its own.
@@ -89,20 +91,21 @@ fn path(data_dir: &Path) -> PathBuf {
     data_dir.join(super::identity::layout::DIR).join(FILE)
 }
 
-fn load(data_dir: &Path) -> Kept {
+/// What is stored. An error means that nobody knows what it is, and never that there is nothing: the caller
+/// then changes nothing. Contents that make no sense are put aside, and the watch begins anew; until it has
+/// a full answer again it ends no alarm ([`apply`]).
+fn load(data_dir: &Path) -> io::Result<Kept> {
     let file = path(data_dir);
-    match std::fs::read(&file) {
-        Ok(t) => serde_json::from_slice(&t).unwrap_or_else(|e| {
-            warn!("the certificate watch begins anew, what it stored can't be read: {e}");
-            Kept::default()
-        }),
-        Err(e) => {
-            if e.kind() != io::ErrorKind::NotFound {
-                warn!("what the certificate watch stored can't be read: {e}");
-            }
-            Kept::default()
-        }
-    }
+    let text = match std::fs::read(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Kept::default()),
+        Err(e) => return Err(e),
+    };
+    serde_json::from_slice(&text).or_else(|e| {
+        warn!("the certificate watch begins anew, what it stored makes no sense: {e}");
+        std::fs::rename(&file, file.with_extension("unreadable.json"))?;
+        Ok(Kept::default())
+    })
 }
 
 fn store(data_dir: &Path, k: &Kept) {
@@ -337,6 +340,8 @@ fn judge_all(all: &mut Vec<CloudCtCertificate>, h: &Home<'_>, now: u64) -> Vec<C
         let was = rank(&c.level);
         let (level, reason, node) = judge(c, h, now);
         (c.level, c.reason, c.node) = (level.to_owned(), reason.to_owned(), node);
+        // Every certificate that a home got before it kept a record was for its DNS site.
+        c.before_record = reason == "unexplained" && c.not_before < h.recorded_since;
         if c.acknowledged_level
             .as_deref()
             .is_some_and(|a| rank(a) < rank(level))
@@ -399,29 +404,62 @@ fn line(c: &CloudCtCertificate) -> String {
 
 // ---- What the node does with it -------------------------------------------------------------
 
-/// The cluster's link, unless it is being ended. Reads the disk.
-fn link(src: &Sources, cluster: &Cluster) -> Option<CloudState> {
-    let id = super::sync::identity_of(src, cluster).ok()?;
-    let state = id.load_binding().ok()??.state;
-    state.unlink.is_none().then_some(state)
+/// The cluster's link; `None` when there is none, or it is being ended. An error means that nobody knows, and
+/// never that there is none: whoever took it so would end an alarm. Reads the disk.
+fn link(src: &Sources, cluster: &Cluster) -> Result<Option<CloudState>, String> {
+    // These have no link of their own.
+    if cluster.identity.meta.witness || cluster.is_ephemeral() {
+        return Ok(None);
+    }
+    let bound = super::sync::identity_of(src, cluster)?
+        .load_binding()
+        .map_err(|e| e.to_string())?;
+    Ok(bound.map(|b| b.state).filter(|s| s.unlink.is_none()))
+}
+
+fn home_of(s: &CloudState) -> String {
+    format!("{}.{}", s.binding.slug, s.binding.suffix).to_ascii_lowercase()
+}
+
+/// Says once an hour that a pass changed nothing because something can't be read.
+fn unread(what: &str, why: &str) {
+    static SAID: Mutex<u64> = Mutex::new(0);
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = unix_now();
+    if now.abs_diff(*said) >= HOUR {
+        *said = now;
+        warn!("the certificate watch changes nothing for now, {what} can't be read: {why}");
+    }
 }
 
 fn data_dir(src: &Sources) -> PathBuf {
     PathBuf::from(src.config.load().node.data_dir.as_str())
 }
 
+/// The answer while nobody knows. It names no home, so no member takes it over.
+fn unreadable() -> CloudCtWatch {
+    CloudCtWatch {
+        state: "unreadable".into(),
+        ..CloudCtWatch::default()
+    }
+}
+
 /// The watch as this node knows it, for the API and for the members that copy it from the primary.
 pub(crate) fn view(src: &Sources) -> CloudCtWatch {
-    let Some(state) = src.cluster.as_ref().and_then(|c| link(src, c)) else {
-        return CloudCtWatch::default();
+    let linked = match src.cluster.as_ref().map_or(Ok(None), |c| link(src, c)) {
+        Ok(Some(state)) => home_of(&state),
+        Ok(None) => return CloudCtWatch::default(),
+        Err(_) => return unreadable(),
     };
-    let kept = load(&data_dir(src));
-    let home = format!("{}.{}", state.binding.slug, state.binding.suffix);
-    let mut w = if kept.home == home {
+    let Ok(kept) = load(&data_dir(src)) else {
+        return unreadable();
+    };
+    let mut w = if kept.home == linked {
         kept.watch
     } else {
         CloudCtWatch::default()
     };
+    w.home = linked;
     let state = if !src.secrets.exists(wrendns_api::secrets_api::CT_SEARCH_KEY) {
         "off"
     } else if w.last_error.is_some() {
@@ -436,8 +474,9 @@ pub(crate) fn view(src: &Sources) -> CloudCtWatch {
 }
 
 /// Blocks remote sign-in on this node while an alarm waits for an admin, and frees it when none does.
-/// An alarm that something else raised is left alone.
-fn apply(src: &Sources, w: &CloudCtWatch, now: u64) {
+/// An alarm that something else raised is left alone. A watch that has had no full answer yet ends nothing,
+/// for it may have lost what it knew; `gone`: the home of the alarm is this node's no more, and it ends.
+fn apply(src: &Sources, w: &CloudCtWatch, gone: bool, now: u64) {
     let Some(auth) = src.auth.get() else { return };
     let Ok(is) = auth.hosted_settings() else {
         return;
@@ -452,7 +491,7 @@ fn apply(src: &Sources, w: &CloudCtWatch, now: u64) {
         .find(|c| c.level == "alarm" && needs(c));
     let done = match alarm {
         Some(c) if !is.ct_alert_active => auth.raise_ct_alert(&format!("{ALARM}{}", line(c)), now),
-        None if is.ct_alert_active && mine => {
+        None if is.ct_alert_active && mine && (gone || w.last_answer.is_some()) => {
             let by = (w.certificates.iter())
                 .filter(|c| c.level == "alarm")
                 .max_by_key(|c| c.acknowledged_at)
@@ -496,19 +535,33 @@ fn headline(reason: &str) -> &'static str {
     }
 }
 
+/// What a round begins with: the link, the API key if there is one, and what is stored. `None` when any of
+/// it can't be read, and then nothing is asked either. Reads the disk.
+fn known(
+    src: &Sources,
+    cluster: &Cluster,
+) -> Option<(CloudState, Option<crate::secrets::value::SecretValue>, Kept)> {
+    // Read a moment ago by `pass`; if either can't be now, the next pass tries again.
+    let state = link(src, cluster).ok()??;
+    // Without the home's own record its own certificates would look like somebody else's.
+    if let Err(e) = own_certs::readable(&data_dir(src)) {
+        unread("the home's own record", &e.to_string());
+        return None;
+    }
+    let kept = load(&data_dir(src)).map_err(|e| unread("what it stored", &e.to_string()));
+    Some((state, src.secrets.get_ct_search_key().ok(), kept.ok()?))
+}
+
 /// One round on the primary: the search if it is due, and the judgement of all that is known.
 async fn round(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base: &str) {
     let (s, c) = (Arc::clone(src), Arc::clone(cluster));
-    let begin = tokio::task::spawn_blocking(move || {
-        let state = link(&s, &c)?;
-        let key = s.secrets.get_ct_search_key().ok();
-        Some((state, key, load(&data_dir(&s))))
-    });
+    let begin = tokio::task::spawn_blocking(move || known(&s, &c));
     let Ok(Some((state, key, mut kept))) = begin.await else {
         return;
     };
     let (slug, suffix) = (&state.binding.slug, &state.binding.suffix);
-    let (home, site) = (format!("{slug}.{suffix}"), site_of(slug, suffix));
+    let (home, site) = (home_of(&state), site_of(slug, suffix));
+    let moved = !kept.home.is_empty() && kept.home != home;
     if kept.home != home {
         kept = Kept {
             home: home.clone(),
@@ -549,7 +602,10 @@ async fn round(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base
         let _one = changing();
         let dir = data_dir(&s);
         // An acknowledgement may have come while the search was asked.
-        let stored = load(&dir);
+        let stored = match load(&dir) {
+            Ok(s) => s,
+            Err(e) => return unread("what it stored", &e.to_string()),
+        };
         if stored.home == kept.home {
             kept.watch = stored.watch;
         }
@@ -582,6 +638,7 @@ async fn round(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base
                 suffix: &state.binding.suffix,
                 linked_at: state.linked_at,
                 own: &own,
+                recorded_since: own_certs::since(&dir).unwrap_or(0),
                 away: &away,
                 resolver: policy_sync_on(&state),
             },
@@ -591,7 +648,7 @@ async fn round(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base
             store(&dir, &kept);
         }
         tell(&new);
-        apply(&s, &kept.watch, now);
+        apply(&s, &kept.watch, moved, now);
     });
     let _ = done.await;
 }
@@ -601,11 +658,17 @@ async fn round(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base
 pub(crate) async fn pass(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Client, base: &str) {
     let (s, c) = (Arc::clone(src), Arc::clone(cluster));
     let linked = tokio::task::spawn_blocking(move || {
-        let linked = link(&s, &c).map(|l| format!("{}.{}", l.binding.slug, l.binding.suffix));
+        let linked = match link(&s, &c) {
+            Ok(l) => l.map(|l| home_of(&l)),
+            Err(e) => {
+                unread("this home's link", &e);
+                return None;
+            }
+        };
         let _one = changing();
         if linked.is_none() && path(&data_dir(&s)).exists() {
             let _ = std::fs::remove_file(path(&data_dir(&s)));
-            apply(&s, &CloudCtWatch::default(), unix_now());
+            apply(&s, &CloudCtWatch::default(), true, unix_now());
         }
         linked
     });
@@ -624,11 +687,16 @@ pub(crate) async fn pass(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Cl
     let Some(theirs) = crate::federated::ct_watch_of(cluster, &primary).await else {
         return;
     };
+    // An answer about another home, or about none, says nothing of this one.
+    if theirs.home != home {
+        return;
+    }
     let s = Arc::clone(src);
     let _ = tokio::task::spawn_blocking(move || {
         let _one = changing();
         let dir = data_dir(&s);
-        let was = load(&dir);
+        let was = load(&dir).ok();
+        let moved = (was.as_ref()).is_some_and(|w| !w.home.is_empty() && w.home != home);
         // The place in the search is not copied: a promoted node reads it once from the start, and what
         // it knows already keeps its acknowledgement.
         let now_kept = Kept {
@@ -636,10 +704,10 @@ pub(crate) async fn pass(src: &Arc<Sources>, cluster: &Arc<Cluster>, client: &Cl
             watch: theirs,
             ..Kept::default()
         };
-        if was != now_kept {
+        if was.as_ref() != Some(&now_kept) {
             store(&dir, &now_kept);
         }
-        apply(&s, &now_kept.watch, unix_now());
+        apply(&s, &now_kept.watch, moved, unix_now());
     })
     .await;
 }
@@ -658,7 +726,11 @@ pub(crate) fn acknowledge(src: &Sources, w: &CtWatchAck) -> Result<CloudCtWatch,
     let now = unix_now();
     {
         let _one = changing();
-        let mut kept = load(&dir);
+        let mut kept = load(&dir).map_err(|e| {
+            Problem::internal(format!(
+                "what the certificate watch stored can't be read: {e}"
+            ))
+        })?;
         let all = &mut kept.watch.certificates;
         if let Some(id) = w.ids.iter().find(|id| !all.iter().any(|c| c.id == **id)) {
             return Err(Problem::invalid(format!(
@@ -672,7 +744,7 @@ pub(crate) fn acknowledge(src: &Sources, w: &CtWatchAck) -> Result<CloudCtWatch,
             c.acknowledged_level = Some(c.level.clone());
         }
         store(&dir, &kept);
-        apply(src, &kept.watch, now);
+        apply(src, &kept.watch, false, now);
     }
     Ok(view(src))
 }
@@ -684,7 +756,7 @@ pub(crate) fn health(w: &CloudCtWatch, now: u64) -> Vec<HealthReason> {
     };
     let mut out = Vec::new();
     match w.state.as_str() {
-        "" => return out,
+        "" | "unreadable" => return out,
         "off" => out.push(one(
             crate::health::INFO,
             "ct_watch_off",
@@ -718,10 +790,15 @@ pub(crate) fn health(w: &CloudCtWatch, now: u64) -> Vec<HealthReason> {
             ),
             _ => continue,
         };
+        let own = if c.before_record {
+            " It may be this home's own, from before WrenDNS kept a record."
+        } else {
+            ""
+        };
         out.push(one(
             level,
             "cloud_certificate_unknown",
-            format!("{}. {text} ({})", headline(&c.reason), line(c)),
+            format!("{}. {text}{own} ({})", headline(&c.reason), line(c)),
         ));
     }
     out

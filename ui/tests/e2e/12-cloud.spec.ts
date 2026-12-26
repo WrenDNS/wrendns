@@ -465,7 +465,7 @@ test('cld_929 the certificate watch lists what it found and acknowledges one cer
     lastError: 'it answered HTTP 503',
     certificates: [
       cert('aa', 'alarm', 'ui_name', '<b>example</b>.wrendns.net'),
-      cert('bb', 'severe', 'unexplained', 'example-dns.wrendns.net'),
+      { ...cert('bb', 'severe', 'unexplained', 'example-dns.wrendns.net'), beforeRecord: true },
       { ...cert('cc', 'known', 'member', 'example-dns.wrendns.net'), node: 'pi-a' },
     ] as Record<string, unknown>[],
   };
@@ -485,6 +485,7 @@ test('cld_929 the certificate watch lists what it found and acknowledges one cer
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toContainText('<b>example</b>.wrendns.net');
     await expect(rows.nth(0)).toContainText('Remote sign-in is blocked');
+    await expect(rows.nth(1)).toContainText("may be this home's own");
     await expect(rows.nth(2)).toContainText('pi-a');
     await expect(rows.nth(2).getByTestId('ct-watch-ack')).toHaveCount(0);
     await rows.nth(0).getByTestId('ct-watch-ack').click();

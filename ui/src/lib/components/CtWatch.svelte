@@ -69,7 +69,7 @@
               <tr data-testid="ct-watch-row">
                 <td class="small break-all">{c.names.join(', ')}<div class="muted mono">{c.certificateSha256}</div></td>
                 <td class="small">{dateTime(c.notAfter)}</td>
-                <td class="small"><span class="badge {open(c) || c.level === 'known' ? (TONE[c.level] ?? '') : ''}">{c.level}</span> {WHY[c.reason] ?? c.reason} {c.node ?? ''}{#if c.acknowledgedAt != null}<div class="muted">Acknowledged by {c.acknowledgedBy}, {dateTime(c.acknowledgedAt)}</div>{/if}</td>
+                <td class="small"><span class="badge {open(c) || c.level === 'known' ? (TONE[c.level] ?? '') : ''}">{c.level}</span> {WHY[c.reason] ?? c.reason} {c.node ?? ''}{#if c.beforeRecord} It may be this home's own, from before WrenDNS kept a record.{/if}{#if c.acknowledgedAt != null}<div class="muted">Acknowledged by {c.acknowledgedBy}, {dateTime(c.acknowledgedAt)}</div>{/if}</td>
                 <td>{#if can('admin') && open(c)}<button type="button" class="danger" disabled={busy} onclick={() => void ack(c)} data-testid="ct-watch-ack">Acknowledge</button>{/if}</td>
               </tr>
             {/each}

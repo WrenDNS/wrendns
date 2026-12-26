@@ -30592,6 +30592,11 @@
             "description": "The level that it had then; at a higher one it needs a new acknowledgement.",
             "default": null
           },
+          "beforeRecord": {
+            "type": "boolean",
+            "description": "It began before this home kept a record of what it asked for, so an unexplained one may be its own.",
+            "default": false
+          },
           "certificateSha256": {
             "type": "string",
             "description": "The SHA-256 of the certificate as the search gave it.",
@@ -30673,6 +30678,11 @@
             "description": "Those that need an admin first. A certificate stays for a week after its end.",
             "default": []
           },
+          "home": {
+            "type": "string",
+            "description": "The home that it is about, `<slug>.<suffix>`.",
+            "default": ""
+          },
           "lastAnswer": {
             "type": [
               "integer",
@@ -30713,7 +30723,7 @@
           },
           "state": {
             "type": "string",
-            "description": "`off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no\ngood answer), or empty while the cluster is not linked.",
+            "description": "`off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no\ngood answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or\nempty while the cluster is not linked.",
             "default": ""
           }
         }

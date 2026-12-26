@@ -571,6 +571,8 @@ pub struct CloudCtCertificate {
     /// The node that asked for it, or the members that can't be reached.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// It began before this home kept a record of what it asked for, so an unexplained one may be its own.
+    pub before_record: bool,
     /// When an admin acknowledged it, Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acknowledged_at: Option<u64>,
@@ -587,8 +589,11 @@ pub struct CloudCtCertificate {
 #[serde(rename_all = "camelCase", default)]
 pub struct CloudCtWatch {
     /// `off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no
-    /// good answer), or empty while the cluster is not linked.
+    /// good answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or
+    /// empty while the cluster is not linked.
     pub state: String,
+    /// The home that it is about, `<slug>.<suffix>`.
+    pub home: String,
     /// Since when it asks, Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
