@@ -687,3 +687,79 @@ async fn cld_902_api_admin_cloud_actions_and_settings_roundtrip() {
     assert!(calls.contains(&"move_slug:confirm".to_owned()));
     assert!(calls.contains(&"settings".to_owned()));
 }
+
+// REQ: CLD-929, AGT-006 (T36.7, ADR-1183 point 9) — the watch is read with `cloud:read`; a certificate is
+// acknowledged only by an admin's session on the local network, whatever the relay settings, and by name.
+#[tokio::test]
+async fn cld_929_api_only_an_admin_at_home_acknowledges_a_certificate() {
+    let (app, fake) = app();
+    let reader = mint_agent_token(&app, "reader", &["cloud:read", "cluster:admin"]).await;
+    let get = Request::get("/api/v1/cloud/ct-watch")
+        .header("authorization", format!("Bearer {reader}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, v) = send(&app, get).await;
+    assert_eq!(
+        (status, &v["certificates"]),
+        (StatusCode::OK, &json!([])),
+        "{v}"
+    );
+
+    let uri = "/api/v1/cloud/ct-watch/ack";
+    let one = || json!({"ids": ["ab"]});
+    let (status, _, v) = send(&app, app.signed_in("POST", uri, one())).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let calls = || fake.cloud_calls.lock().unwrap().clone();
+    assert_eq!(calls(), ["ct.ack ab"]);
+    for bad in [
+        json!({"ids": []}),
+        json!({}),
+        json!({"ids": ["ab"], "all": true}),
+    ] {
+        let (status, _, _) = send(&app, app.signed_in("POST", uri, bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    for token in [&reader, &app.bearer] {
+        let post = Request::post(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(one().to_string()))
+            .unwrap();
+        assert_eq!(send(&app, post).await.0, StatusCode::FORBIDDEN);
+    }
+    // Through the relay it stays refused, with every opt-in on.
+    *fake.cloud_state.lock().unwrap() = Some(CloudStatus {
+        allow_remote_admin: true,
+        allow_remote_guarded: true,
+        ..sample_linked_status()
+    });
+    let (cookie, csrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
+    let mut relayed = with_session(&cookie, &csrf, "POST", uri, one());
+    relayed.extensions_mut().insert(relay_ctx());
+    let (status, _, v) = send(&app, relayed).await;
+    assert_eq!(
+        (status, &v["code"]),
+        (StatusCode::FORBIDDEN, &json!("remote_not_allowed"))
+    );
+    assert_eq!(calls().len(), 1);
+}
+
+// REQ: CLD-929 (ADR-1183 point 9) — the older acknowledgement, which names no certificate, does not end an
+// alarm of the watch, and still ends any other.
+#[tokio::test]
+async fn cld_929_api_an_alarm_of_the_watch_ends_with_its_certificate_only() {
+    let (app, _) = app();
+    let uri = "/api/v1/cloud/hosted/ct-alert/ack";
+    let raise = |why: &str| app.auth.raise_ct_alert(why, 1_791_072_000).unwrap();
+    raise(&format!("{}example", crate::cloud_api::CT_WATCH_ALARM));
+    let (status, _, v) = send(&app, app.signed_in("POST", uri, json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert!(app.auth.ct_alert_active());
+    app.auth.state().ack_ct_alert("x", 1_791_072_000).unwrap();
+    raise("by hand");
+    assert_eq!(
+        send(&app, app.signed_in("POST", uri, json!({}))).await.0,
+        StatusCode::OK
+    );
+    assert!(!app.auth.ct_alert_active());
+}

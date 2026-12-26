@@ -445,3 +445,57 @@ test('cld_902 device-code link flow polls cleanly, cancels cleanly, and complete
     await page.unroute('**/api/v1/cloud/link/poll/*');
   }
 });
+
+// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch: what it found, as text only, and one certificate
+// acknowledged by its own button.
+test('cld_929 the certificate watch lists what it found and acknowledges one certificate', async () => {
+  const cert = (id: string, level: string, reason: string, name: string) => ({
+    id,
+    certificateSha256: id.repeat(32),
+    keySha256: id.repeat(32),
+    names: [name],
+    issuer: 'CN=Test',
+    notBefore: 1_764_000_000,
+    notAfter: 1_772_000_000,
+    firstSeen: 1_764_000_000,
+    level,
+    reason,
+  });
+  const watch = {
+    state: 'failing',
+    lastAnswer: 1_764_000_000,
+    lastError: 'it answered HTTP 503',
+    certificates: [
+      cert('aa', 'alarm', 'ui_name', '<b>example</b>.wrendns.net'),
+      { ...cert('bb', 'severe', 'unexplained', 'example-dns.wrendns.net'), beforeRecord: true },
+      { ...cert('cc', 'known', 'member', 'example-dns.wrendns.net'), node: 'pi-a' },
+    ] as Record<string, unknown>[],
+  };
+  const acks: string[][] = [];
+  await page.route('**/api/v1/cloud/ct-watch', (route) => route.fulfill({ json: watch }));
+  await page.route('**/api/v1/cloud/ct-watch/ack', async (route) => {
+    acks.push((route.request().postDataJSON() as { ids: string[] }).ids);
+    Object.assign(watch.certificates[0], { acknowledgedAt: 1_764_100_000, acknowledgedBy: 'alice' });
+    await route.fulfill({ json: watch });
+  });
+  try {
+    await reopen(page, '/#/settings?tab=cloud');
+    const panel = page.getByTestId('ct-watch');
+    await expect(panel.getByTestId('ct-watch-state')).toHaveText('failing', { timeout: 15_000 });
+    await expect(panel.getByTestId('ct-watch-error')).toContainText('HTTP 503');
+    const rows = panel.getByTestId('ct-watch-row');
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText('<b>example</b>.wrendns.net');
+    await expect(rows.nth(0)).toContainText('Remote sign-in is blocked');
+    await expect(rows.nth(1)).toContainText("may be this home's own");
+    await expect(rows.nth(2)).toContainText('pi-a');
+    await expect(rows.nth(2).getByTestId('ct-watch-ack')).toHaveCount(0);
+    await rows.nth(0).getByTestId('ct-watch-ack').click();
+    await expect(rows.nth(0)).toContainText('Acknowledged by alice');
+    expect(acks).toEqual([['aa']]);
+    await expect(panel.getByTestId('ct-watch-ack')).toHaveCount(1);
+  } finally {
+    await page.unroute('**/api/v1/cloud/ct-watch');
+    await page.unroute('**/api/v1/cloud/ct-watch/ack');
+  }
+});

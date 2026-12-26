@@ -7,6 +7,7 @@
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import CtWatch from './CtWatch.svelte';
   import HostedAuthCard from './HostedAuthCard.svelte';
 
   const isAdmin = $derived(can('admin'));
@@ -421,4 +422,5 @@
     {/if}
   {/if}
 </section>
+<CtWatch />
 <HostedAuthCard allowRemoteAdmin={status?.allowRemoteAdmin ?? false} onRemoteAdminSave={saveRemoteAdmin} />

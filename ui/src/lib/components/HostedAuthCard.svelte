@@ -131,7 +131,8 @@
           <div>
             <strong>Certificate Transparency alert active.</strong> Relayed sign-in is blocked until acknowledged on the LAN.{#if data.ctAlert.reason} Reason: <code class="mono break-all">{data.ctAlert.reason}</code>.{/if}{#if data.ctAlert.sinceUnixSeconds != null} Raised {dateTime(data.ctAlert.sinceUnixSeconds)}.{/if}
           </div>
-          <div class="row mt2"><button type="button" class="danger" disabled={busy} onclick={() => void run(async () => ((data = await api.hostedAckCtAlert()), 'CT alert acknowledged on LAN.'), false)} data-testid="hosted-ct-ack">Acknowledge on LAN</button></div>
+          {#if data.ctAlert.reason?.startsWith('certificate watch: ')}<div class="mt2">Acknowledge the certificate under Certificate watch.</div>
+          {:else}<div class="row mt2"><button type="button" class="danger" disabled={busy} onclick={() => void run(async () => ((data = await api.hostedAckCtAlert()), 'CT alert acknowledged on LAN.'), false)} data-testid="hosted-ct-ack">Acknowledge on LAN</button></div>{/if}
         </div>
       {/if}
 

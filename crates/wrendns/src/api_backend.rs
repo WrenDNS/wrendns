@@ -2971,6 +2971,22 @@ impl Backend for ApiBackend {
         self.src.cloud.hosted_use.read(&self.src)
     }
 
+    // REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch, as this node has it.
+    fn ct_watch(&self) -> wrendns_api::cloud_api::CloudCtWatch {
+        crate::cloud::ct_watch::view(&self.src)
+    }
+    fn ct_watch_ack(
+        &self,
+        w: wrendns_api::cloud_api::CtWatchAck,
+    ) -> BoxFuture<Result<wrendns_api::cloud_api::CloudCtWatch, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::cloud::ct_watch::acknowledge(&src, &w))
+                .await
+                .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+        })
+    }
+
     // REQ: CLD-929 (T36.7, ADR-1183) — as this node knows them.
     fn own_certificates(&self) -> Vec<wrendns_api::cloud_api::CloudCertificate> {
         use crate::cloud::own_certs;
@@ -3966,6 +3982,11 @@ impl Backend for ApiBackend {
                 hs.ct_alert_reason.as_deref(),
             ));
         }
+        // REQ: CLD-929 (T36.7, ADR-1183) — what the certificate watch found, and whether it runs.
+        reasons.extend(crate::cloud::ct_watch::health(
+            &crate::cloud::ct_watch::view(&self.src),
+            crate::pipeline::unix_now(),
+        ));
         // REQ: OPS-010 — a standalone node in maintenance leaves its own conditions out (in a
         // cluster, the federated health does it from every node's heartbeats).
         let mut maintenance = Vec::new();
