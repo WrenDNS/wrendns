@@ -3,6 +3,7 @@
   // REQ: DSC-904 (T31.14; ADR-1004 §6) - the Conflicts page: lists single-attribute conflicts
   // between fresh non-wren_app sources and polled source_silent findings (> 24 h). Actions:
   // Accept (pin differing source), Keep (mute with optional expiry in hours), Unmute, and Raise a MACD.
+  import { untrack } from 'svelte';
   import {
     ApiError,
     ageLabel,
@@ -38,30 +39,61 @@
     return `${c.uid}\u241f${c.attribute}`;
   }
 
-  function buildUrl(): string {
+  function buildUrl(cursor: number): string {
     const p = new URLSearchParams();
     p.set('state', stateFilter);
     if (attrFilter) p.set('attribute', attrFilter);
     if (typeFilter) p.set('ci_type', typeFilter);
     if (srcFilter) p.set('source', srcFilter);
+    if (cursor > 0) p.set('cursor', String(cursor));
     return `/api/v1/conflicts?${p.toString()}`;
   }
 
-  async function load() {
+  let loadSeq = 0;
+
+  // Adds the next page. A row can move between two reads, so a row already shown is not repeated.
+  async function nextPage(d: ConflictsResponse): Promise<ConflictsResponse> {
+    const page = await getJson<ConflictsResponse>(buildUrl(d.next_cursor ?? 0));
+    const shown = new Set(d.items.map(itemKey));
+    return { ...page, items: [...d.items, ...page.items.filter((c) => !shown.has(itemKey(c)))] };
+  }
+
+  async function run(fetcher: () => Promise<ConflictsResponse>) {
+    const seq = ++loadSeq;
     loading = true;
     err = '';
     try {
-      data = await getJson<ConflictsResponse>(buildUrl());
+      const d = await fetcher();
+      if (seq === loadSeq) data = d;
     } catch (e) {
-      err = e instanceof ApiError ? e.message : String(e);
+      if (seq === loadSeq) err = e instanceof ApiError ? e.message : String(e);
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
+  }
+
+  function load() {
+    return run(() => getJson<ConflictsResponse>(buildUrl(0)));
+  }
+
+  function loadMore() {
+    const d = data;
+    if (d && d.next_cursor !== null) return run(() => nextPage(d));
+  }
+
+  // After an action: read again, as far down as the list was open.
+  function reload() {
+    const want = data?.items.length ?? 0;
+    return run(async () => {
+      let d = await getJson<ConflictsResponse>(buildUrl(0));
+      while (d.next_cursor !== null && d.items.length < want) d = await nextPage(d);
+      return d;
+    });
   }
 
   $effect(() => {
     void status.conflicts_open;
-    load();
+    untrack(reload);
   });
 
   function editable(c: ConflictItem): boolean {
@@ -79,7 +111,7 @@
         newIdemKey(),
       );
       msg = `Pinned ${source} for ${c.ci_name} (${c.attribute}).`;
-      await load();
+      await reload();
       onchange();
     } catch (e) {
       msgBad = true;
@@ -117,7 +149,7 @@
       msg = rawHours
         ? `Muted ${c.ci_name} (${c.attribute}) for ${rawHours} hour(s).`
         : `Muted ${c.ci_name} (${c.attribute}).`;
-      await load();
+      await reload();
       onchange();
     } catch (e) {
       msgBad = true;
@@ -137,7 +169,7 @@
         {},
       );
       msg = `Unmuted ${c.ci_name} (${c.attribute}).`;
-      await load();
+      await reload();
       onchange();
     } catch (e) {
       msgBad = true;
@@ -163,7 +195,7 @@
         newIdemKey(),
       );
       msg = `Raised MACD request #${res.id} for ${c.ci_name} (${c.attribute}).`;
-      await load();
+      await reload();
       onchange();
     } catch (e) {
       msgBad = true;
@@ -255,6 +287,7 @@
       <p class="muted" data-testid="cmdb-conflicts-empty">No conflicts match these filters.</p>
     </div>
   {:else if data}
+    <p class="small muted" data-testid="cmdb-conflicts-shown">Showing {data.items.length} of {data.total}</p>
     <div class="ci-list" data-testid="cmdb-conflicts-list">
       {#each data.items as c (itemKey(c))}
         {@const k = itemKey(c)}
@@ -339,5 +372,10 @@
         </div>
       {/each}
     </div>
+    {#if data.next_cursor !== null}
+      <div class="actions">
+        <button type="button" disabled={loading} onclick={loadMore} data-testid="cmdb-conflicts-more">Load more</button>
+      </div>
+    {/if}
   {/if}
 </section>
