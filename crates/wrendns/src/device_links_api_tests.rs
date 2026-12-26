@@ -1026,6 +1026,8 @@ async fn api_908_blocked_needs_an_active_link() {
     );
 }
 
+type Change<'a> = &'a dyn Fn(&mut wrendns_config::Config);
+
 // REQ: API-908 (T42.6) - what the node does not log or can't tell apart is said, and nothing of it is given: each reason alone.
 #[tokio::test]
 async fn api_908_blocked_reasons() {
@@ -1038,12 +1040,11 @@ async fn api_908_blocked_reasons() {
     assert_eq!(r.names(&token).await.len(), 2);
     let base = (**r.h.src.config.load()).clone();
     let s = |t: &str| wrendns_config::SafeString::new(t).unwrap();
-    type Change<'a> = &'a dyn Fn(&mut wrendns_config::Config);
     let cases: [(&str, Change); 6] = [
         ("privacy_level", &|c| c.telemetry.qlog.privacy_level = 1),
         ("querylog_off", &|c| c.telemetry.qlog.enabled = false),
         ("querylog_off", &|c| {
-            c.exclusions.log.clients = vec![s("Sam's pc")]
+            c.exclusions.log.clients = vec![s("Sam's pc")];
         }),
         ("unmatched", &|c| {
             c.client[0].match_keys.clear();
@@ -1078,7 +1079,7 @@ async fn api_908_blocked_reasons() {
         *c = base.clone();
         c.exclusions.log.clients = vec![s("192.0.2.64/26")];
     });
-    assert!(r.names(&token).await.is_empty());
+    assert_eq!(r.names(&token).await, [""; 0]);
 }
 
 // REQ: API-908 (T42.6 AC 3) - on a computer that several people use no name leaves the node, unless an administrator shows

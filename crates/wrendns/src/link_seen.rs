@@ -61,7 +61,7 @@ impl Host {
                 Ok(MatchKey::Mac(m)) => h.macs.push(m),
                 Ok(MatchKey::ClientId(i)) => {
                     h.by_id = true;
-                    h.ids.push(i.to_string());
+                    h.ids.push(i.clone());
                 }
                 Ok(k)
                     if k.one_address()
