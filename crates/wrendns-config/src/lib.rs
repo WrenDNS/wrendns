@@ -76,8 +76,9 @@ pub use types::{ByteSize, Cidr, SafeString, SourceSpec, parse_rfc3339, parse_sou
 pub use validate::{
     MAX_COMPANION_ORIGINS, MAX_LISTS, MAX_PUBLIC_URL, MatchKey, UPSTREAM_SCHEMES, addrs_clash,
     check_companion_origins, check_public_url, cloud_home_addresses_ok, cloud_lan_network_ok,
-    dnstap_address_ok, network_dns_target, normalize_companion_origin, otlp_errors, probe_target,
-    provider_errors as oidc_provider_errors, sink_errors, valid_list_name,
+    dnstap_address_ok, listener_ui_refused, network_dns_target, normalize_companion_origin,
+    otlp_errors, probe_target, provider_errors as oidc_provider_errors, settle_listener_ui,
+    sink_errors, valid_list_name,
 };
 
 /// A config problem located by its key path (e.g. `upstream[1].url`, `cache.bogus`).

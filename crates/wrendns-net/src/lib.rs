@@ -28,7 +28,9 @@ pub mod tls;
 pub mod udp;
 pub mod worker;
 
-pub use doh::{DohConfig, DohServer, DohStats};
+pub use doh::{
+    DohConfig, DohServer, DohStats, UI_MAX_CONNECTIONS, UI_MAX_PER_ADDRESS, UiBehind, host_of,
+};
 pub use doh3::{Doh3Config, Doh3Server};
 pub use doq::{DoqConfig, DoqServer, DoqStats};
 pub use handler::{

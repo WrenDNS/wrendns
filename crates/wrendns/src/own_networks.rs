@@ -76,15 +76,30 @@ pub(crate) fn in_container_network(marker_present: bool, host_network_override: 
     marker_present && !host_network_override
 }
 
+/// Whether no interface of this node is on a LAN: a pod, or a container with its own network.
+pub(crate) fn cut_off(pod: bool, marker_present: bool, host_network_override: bool) -> bool {
+    pod || in_container_network(marker_present, host_network_override)
+}
+
+/// A container marker file is present.
+pub(crate) fn has_marker() -> bool {
+    std::path::Path::new("/.dockerenv").exists()
+        || std::path::Path::new("/run/.containerenv").exists()
+}
+
+/// [`cut_off`] for this process.
+pub(crate) fn is_cut_off() -> bool {
+    cut_off(
+        std::env::var_os("KUBERNETES_SERVICE_HOST").is_some(),
+        has_marker(),
+        std::env::var_os("WRENDNS_HOST_NETWORK").is_some(),
+    )
+}
+
 /// This node's networks now. Empty in a pod (the pod network is not a LAN), in a container that is
 /// not on the host network (ADR-1000), and where the interfaces cannot be read.
 pub(crate) fn current() -> Vec<OwnNetwork> {
-    if std::env::var_os("KUBERNETES_SERVICE_HOST").is_some() {
-        return Vec::new();
-    }
-    let marker = std::path::Path::new("/.dockerenv").exists()
-        || std::path::Path::new("/run/.containerenv").exists();
-    if in_container_network(marker, std::env::var_os("WRENDNS_HOST_NETWORK").is_some()) {
+    if is_cut_off() {
         return Vec::new();
     }
     let Ok(ifaces) = wrendns_net::ipv4_interfaces() else {

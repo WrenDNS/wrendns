@@ -256,6 +256,11 @@ pub struct ListenEntry {
     /// Connections open at once from one client address (not for `udp`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub max_connections_per_address: Option<u32>,
+    /// Only for `doh`: also open the web UI at home by its hosted names (`<slug>.<suffix>`), for clients in
+    /// the home's own networks. It needs HTTPS on a web UI that is on the network, and is not for a
+    /// listener with a device key. Left out: off.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ui: Option<bool>,
 }
 
 /// The certificate and key paths of a [`ListenEntry`].
