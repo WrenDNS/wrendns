@@ -59,6 +59,7 @@
     {#if watch.lastError}<div class="notice warn my2" role="status" data-testid="ct-watch-error">The last question failed: {watch.lastError}.{#if watch.lastAnswer} Last full answer {ago(watch.lastAnswer)}.{/if}</div>{/if}
     {#if can('admin')}
       <SecretField label="SSLMate API key" testid="ct-watch-key" reference="cloud.ct_search_key" onreference={() => {}} canSet onsaved={load} onremoved={load} />
+      <p class="muted small" data-testid="ct-watch-terms">The key belongs to an account of your own with SSLMate, and you accept <a href="https://sslmate.com/policies/tos" target="_blank" rel="noreferrer">its terms</a> there. SSLMate may name its customers and their domain names in its advertising, unless you opt out by email to sslmate@sslmate.com. It can change or end the service at any time.</p>
     {/if}
     {#if watch.certificates.length}
       <div class="table-wrap my2">
