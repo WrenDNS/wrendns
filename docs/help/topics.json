@@ -3589,10 +3589,10 @@
       "id": "cmdb-companion-plans",
       "title": "Pending agent plans",
       "term": "Plan-only agent writes",
-      "summary": "Lists short-lived (10-minute) change proposals created by agents through POST /api/v1/plans or the CMDB MCP tools (plan_cmdb_link, plan_cmdb_unlink, plan_cmdb_value, plan_cmdb_review_resolution). Every plan carries a read-only dry-run preview and reason.",
+      "summary": "Lists short-lived (10-minute) change proposals created by agents through POST /api/v1/plans or the CMDB MCP tools (plan_cmdb_link, plan_cmdb_unlink, plan_cmdb_value, plan_cmdb_review_resolution). Every plan names the CIs and records it changes, the values it replaces, and a reason.",
       "when": "Reviewing changes suggested by an AI agent or automation token before applying or discarding them.",
-      "example": "An agent calls plan_cmdb_value to propose renaming a printer; inspect the preview diff on Changes -> Pending agent plans and choose Apply or Discard.",
-      "caution": "Applying a plan is strictly human-only (Operator or Admin session; agent tokens receive 403 agent_not_allowed). Plans expire after 10 minutes and are wiped on restore rather than stored in backups.",
+      "example": "An agent calls plan_cmdb_value to propose renaming a printer; read the preview on Changes -> Pending agent plans and choose Apply or Discard.",
+      "caution": "Applying a plan is strictly human-only (Operator or Admin session; agent tokens receive 403 agent_not_allowed). Apply is refused when the CMDB changed after the plan was made: discard the plan and ask for a new one. Plans expire after 10 minutes and are not in backups. An agent token may have 10 pending plans and make 20 an hour.",
       "docs": "the-cmdb-companions-pages-and-matching"
     },
     {
