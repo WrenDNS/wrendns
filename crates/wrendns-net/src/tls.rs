@@ -74,6 +74,8 @@ struct Hosted {
     loaded: Loaded,
     /// The certificate's names, lowercased; a wildcard is in `loaded.wildcard_bases` instead.
     names: Vec<String>,
+    /// When it begins and ends, Unix seconds, if whoever loaded it said so.
+    dates: Option<(i64, i64)>,
 }
 
 impl Hosted {
@@ -93,6 +95,11 @@ impl HostedCert {
     /// key in the same file, so that one rename replaces both. New handshakes use it; connections
     /// that are open keep theirs. On an error the one in use stays. Its dates are not judged here.
     pub fn load(&self, path: &Path) -> io::Result<()> {
+        self.load_dated(path, None)
+    }
+
+    /// REQ: CLD-930 — as [`Self::load`], with the dates that [`Self::valid_for`] goes by.
+    pub fn load_dated(&self, path: &Path, dates: Option<(i64, i64)>) -> io::Result<()> {
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let loaded = read(path, path, &provider)?;
         let leaf = loaded.key.end_entity_cert().map_err(|e| invalid(path, e))?;
@@ -102,14 +109,28 @@ impl HostedCert {
             .filter(|n| !n.starts_with("*."))
             .map(str::to_ascii_lowercase)
             .collect();
-        *self.current.write().unwrap_or_else(PoisonError::into_inner) =
-            Some(Arc::new(Hosted { loaded, names }));
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Hosted {
+            loaded,
+            names,
+            dates,
+        }));
         Ok(())
     }
 
     /// Takes the certificate out of use.
     pub fn clear(&self) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// REQ: CLD-930 (ADR-1185 point 6) — whether a client that asked for `sni` got this certificate and
+    /// may believe it at `now` (Unix seconds); `None`: it got another one.
+    pub fn valid_for(&self, sni: Option<&str>, now: i64) -> Option<bool> {
+        let hosted = self.get()?;
+        sni.is_some_and(|s| hosted.covers(s)).then(|| {
+            hosted
+                .dates
+                .is_some_and(|(from, to)| (from..=to).contains(&now))
+        })
     }
 
     /// REQ: CLD-903 — the devices noted since the last call, each with its last time.
@@ -489,6 +510,29 @@ pub(crate) mod tests {
     }
 
     // REQ: CLD-927 — a listener without files has no certificate until the hosted one comes.
+    // REQ: CLD-930 — who got the certificate, and whether its dates hold; without dates nobody may believe
+    // it.
+    #[test]
+    fn cld_930_the_hosted_certificate_says_whether_it_is_valid() {
+        // a.crt: dns.test and *.dns.test.
+        let dir = tempfile::tempdir().unwrap();
+        let both = dir.path().join("both.pem");
+        let read = |n| std::fs::read_to_string(fixture(n)).unwrap();
+        std::fs::write(&both, read("a.crt") + &read("a.key")).unwrap();
+        let hosted = HostedCert::default();
+        assert_eq!(hosted.valid_for(Some("dns.test"), 5), None);
+        hosted.load_dated(&both, Some((5, 9))).unwrap();
+        for (now, valid) in [(4, false), (5, true), (9, true), (10, false)] {
+            assert_eq!(hosted.valid_for(Some("DNS.test."), now), Some(valid));
+        }
+        assert_eq!(hosted.valid_for(Some("other.test"), 5), None);
+        assert_eq!(hosted.valid_for(None, 5), None);
+        hosted.load(&both).unwrap();
+        assert_eq!(hosted.valid_for(Some("dns.test"), 5), Some(false));
+        hosted.clear();
+        assert_eq!(hosted.valid_for(Some("dns.test"), 5), None);
+    }
+
     #[test]
     fn cld_927_a_store_without_files_waits_for_the_hosted_certificate() {
         let dir = tempfile::tempdir().unwrap();

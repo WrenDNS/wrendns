@@ -45,6 +45,7 @@ fn ev(ts_us: u64, client: u8, status: Status, total_us: u32) -> QueryEvent {
         ts_us,
         client_ip: ip(client),
         client_ref: u32::from(client),
+        numbered: 0,
         group: u16::from(client % 3),
         qtype: if client.is_multiple_of(2) { 1 } else { 28 },
         qclass: 1,

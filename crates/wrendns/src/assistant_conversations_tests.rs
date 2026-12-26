@@ -302,6 +302,7 @@ fn write_qlog(h: &Harness, rows: &[([u8; 16], &str, Status, u16)]) {
             ts_us: now_us.saturating_sub((rows.len() - idx) as u64 * 1_000_000),
             client_ip,
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype,
             qclass: 1,

@@ -403,7 +403,7 @@ pub fn tools() -> Vec<Tool> {
         // REQ: DSC-917 (T36.10f, ADR-1231) - the state of the published names; no tool publishes or plans it.
         Tool {
             name: "get_public_name_status",
-            description: "Read-only. The local names an administrator chose to publish in a public DNS zone: for each, the public name, the DNS provider, the configured device or record it stands for, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `confirm`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the address may not be published (private, carrier-grade NAT, link-local or reserved, or a private location's). `confirm` means that the device or record changed since an administrator confirmed it, so nothing is written until one does so again. `blocked` says why nothing is published at all. An address that was not published is left out of the records. There is no tool to publish, change, update or remove a name, and no plan tool: an admin does that on the Locations page. Needs config:read.",
+            description: "Read-only. The local names an administrator chose to publish in a public DNS zone: for each, the public name, the DNS provider, the configured device, record or location (its router's internet address) it stands for, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `confirm`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the address may not be published (private, carrier-grade NAT, link-local or reserved, or a private location's). `confirm` means that the device or record changed since an administrator confirmed it, so nothing is written until one does so again. `blocked` says why nothing is published at all. An address that was not published is left out of the records. There is no tool to publish, change, update or remove a name, and no plan tool: an admin does that on the Locations page. Needs config:read.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("publicNames".into(), "/api/v1/public-names".into())]),
         },
@@ -1109,7 +1109,7 @@ pub fn tools() -> Vec<Tool> {
         // REQ: CLD-901, CLD-902, CLD-912, API-906 (T36.4, T36.5, T36.18; `spec/13` §3.1, §3.2; `spec/14` §13)
         Tool {
             name: "cloud_status",
-            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. `hostedDevices` lists the devices that used the DNS names of WrenDNS Cloud in the last 30 days, which have to be moved to another DNS setting before an unlink. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. `hostedDevices` lists the devices that used the DNS names of WrenDNS Cloud in the last 30 days, which have to be moved to another DNS setting before an unlink. `certificates` lists the certificates that this home asked for, by the SHA-256 of their public keys, those of removed nodes included, to compare with a Certificate Transparency search. `ctWatch` is that search, which runs only with an API key that an admin stored: each certificate found, its level and reason; acknowledging one has no MCP tool. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| {
                 Ok(vec![
@@ -1118,8 +1118,17 @@ pub fn tools() -> Vec<Tool> {
                         "hostedDevices".into(),
                         "/api/v1/cloud/hosted-devices".into(),
                     ),
+                    ("certificates".into(), "/api/v1/cloud/certificates".into()),
+                    ("ctWatch".into(), "/api/v1/cloud/ct-watch".into()),
                 ])
             },
+        },
+        // REQ: CLD-922, AGT-001 (T36.16b; `spec/14` §6.4)
+        Tool {
+            name: "cloud_sync_status",
+            description: "Read-only. What WrenDNS Cloud is told about the filtering policy: whether the policy sync is on, which of the policy's lists go to the cloud and which stay home, and what is left out, counted by kind and code with the groups it touches. Also where the newest copy is (state, reason, limit, the members it waits for) and which copy the cloud serves. Never returns a device's name, an address, a key or a list's text. Turning the sync on or off, ticking a list, sending a copy again, starting again and the full preview have no MCP tool and are refused for agents. Needs cloud:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("sync".into(), "/api/v1/cloud/sync".into())]),
         },
         // REQ: API-004 (T36.3; ADR-1049 points 5, 8)
         Tool {

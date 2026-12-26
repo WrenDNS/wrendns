@@ -1821,6 +1821,204 @@
         }
       }
     },
+    "/api/v1/api-key": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "The keys of this node's API certificate (admin).",
+        "description": "API-908. Linked computers accept the keys they were told of. Here is the one in use, the one this node\nserves next, those an administrator announced, and a warning when a key came without being announced.",
+        "operationId": "get_api_key",
+        "responses": {
+          "200": {
+            "description": "This node's keys, public parts only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-key/announced": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Announce the key of your own certificate (admin).",
+        "description": "API-908. Do this 30 days before you install the certificate, and use the same key for its renewals: linked\ncomputers then follow. Needs a signed-in admin session. Audited as `api_key.announce`.",
+        "operationId": "announce_api_keys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyAnnounce"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The keys as announced now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`field: keys`: not a pin or a certificate, or more than 2.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-key/next": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Make this node's next key (admin).",
+        "description": "API-908. The node makes a new key and tells linked computers its pin at once. It goes on using the key it has\nfor 30 days after they could read the new one, and then changes by itself. Needs a signed-in admin\nsession. Audited as `api_key.next.create`.",
+        "operationId": "make_next_api_key",
+        "responses": {
+          "200": {
+            "description": "The keys, with the next one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "One is announced already, or this node does not serve its API with a key it made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Take the next key back (admin).",
+        "description": "API-908. The key in use stays. Needs a signed-in admin session. Audited as `api_key.next.cancel`.",
+        "operationId": "cancel_next_api_key",
+        "responses": {
+          "200": {
+            "description": "The keys, without a next one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No next key is announced.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-key/unannounced": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Clear the warning about a key that was not announced (admin).",
+        "description": "API-908. Nothing else changes: a computer that knew the earlier key only needs a new link. Needs a signed-in\nadmin session. Audited as `api_key.warning.dismiss`.",
+        "operationId": "dismiss_api_key_warning",
+        "responses": {
+          "200": {
+            "description": "The keys, without the warning.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKey"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such warning.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assistant/conversations": {
       "get": {
         "tags": [
@@ -4501,7 +4699,7 @@
           "config"
         ],
         "summary": "Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).",
-        "description": "Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which\nnames devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`\nstays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent\ncan change it.",
+        "description": "`mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that\nannounce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a\nlinked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).\n`mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and\nno agent can change it.",
         "operationId": "put_clients_settings",
         "parameters": [
           {
@@ -4554,7 +4752,7 @@
             }
           },
           "403": {
-            "description": "Only an admin may change `mdns`; agents never.",
+            "description": "Only an admin may change these; agents never.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4564,7 +4762,7 @@
             }
           },
           "409": {
-            "description": "`set_by_file`: the config files set `mdns`, and they win.",
+            "description": "`set_by_file`: the config files set the field, and they win.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4633,7 +4831,7 @@
             }
           },
           "403": {
-            "description": "Only an admin may change `mdns`; agents never.",
+            "description": "Only an admin may change these; agents never.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5659,8 +5857,8 @@
         "tags": [
           "config"
         ],
-        "summary": "Let the person stop the app's DNS part, or no longer (admin).",
-        "description": "API-909. Only on a managed link, off by default. The app learns it at its next read. Nothing on the\nnode changes, and the finding about 24 hours of silence stays. Needs a signed-in admin session.\nAudited as `device.link.update` with the old and the new value.",
+        "summary": "Change what a link allows (admin).",
+        "description": "API-909, API-908. One switch in a call, both off by default. `userMayStopDns` (managed links only): the person\nmay stop the app's DNS part. Nothing on the node changes, and the finding about 24 hours of silence\nstays. `showNames` (links that are not managed only): on a computer that several people use, this\nprofile sees the names that were blocked, whoever asked for them. The app learns either at its next\nread. Needs a signed-in admin session. Audited as `device.link.update` with the old and the new value.",
         "operationId": "patch_device_link",
         "parameters": [
           {
@@ -5704,7 +5902,7 @@
             }
           },
           "400": {
-            "description": "Another member in the body, or a link that is not managed.",
+            "description": "Not one switch in the body, or one that this link does not have.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6245,6 +6443,152 @@
         }
       }
     },
+    "/api/v1/cloud/certificates": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "List the certificates that this home's nodes asked WrenDNS Cloud for.",
+        "description": "The home's own record, kept by the nodes themselves: which node made which key, the certificate that\ncame for it and its dates. A node that was removed stays in the list with `removed`, until its\ncertificate has ended. Compare it with what a public search of the Certificate Transparency logs\nshows for the site: a certificate there whose key is not in this list was not asked for by this home\n(the cloud resolver of WrenDNS Cloud has certificates of its own). Readable by viewers and by agents\nwith the `cloud:read` scope (MCP `cloud_status`).",
+        "operationId": "cloud_certificates",
+        "responses": {
+          "200": {
+            "description": "The certificates and keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudCertificates"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/ct-watch": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Read the certificate watch: what exists for this home's cloud names, and who asked for it.",
+        "description": "While an admin's own API key for the search is stored (the secret `cloud.ct_search_key`), the primary\nasks a public search of the Certificate Transparency logs once an hour for this home's names, and\ncompares each certificate with the home's own record (`GET /api/v1/cloud/certificates`). Without a key\n`state` is `off` and nobody is asked. An `alarm` blocks remote sign-in on every member; DNS is never\naffected. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).",
+        "operationId": "cloud_ct_watch",
+        "responses": {
+          "200": {
+            "description": "The watch and what it found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudCtWatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/ct-watch/ack": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Acknowledge certificates that the watch found.",
+        "description": "Exactly the certificates named are acknowledged; one that shows up later is not. An acknowledged alarm\nstops blocking remote sign-in on every member within a minute or two. Only an admin signed in on the\nlocal network may do it, whatever the relay settings: never through the cloud, never an agent. A member\nsends it to the primary.",
+        "operationId": "cloud_ct_watch_ack",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudCtWatchAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The watch after it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudCtWatch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No certificate, more than 100, or one that the watch doesn't have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin's session on the local network.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cloud/hosted": {
       "get": {
         "tags": [
@@ -6357,6 +6701,16 @@
           },
           "403": {
             "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The certificate watch raised it: acknowledge the certificate itself.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7367,6 +7721,212 @@
           },
           "403": {
             "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/sync": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Read what WrenDNS Cloud is told about the filtering policy.",
+        "description": "Whether the policy sync is on, which of the policy's lists go to the cloud and which stay home,\nand what is left out, counted and with the groups it touches. Never returns a device's name, an\naddress or a key. Readable by viewers and by agents with the `cloud:read` scope (MCP\n`cloud_sync_status`).",
+        "operationId": "cloud_sync_status",
+        "responses": {
+          "200": {
+            "description": "The policy sync of this cluster.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Turn the policy sync on or off, and tick the lists that may go.",
+        "description": "Stored for the cluster as `[cloud.sync]`, behind an upgrade gate; a key that a configuration\nfile sets is refused. A change that lets more leave the house needs a sign-in within the last\nminutes and the `fingerprint` of a preview that is still what would be sent. Turning it off, or\ntaking a list back, needs neither. Admin interactive LAN session only; refused for agent tokens\n(`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`).",
+        "operationId": "cloud_sync_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The policy sync after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An invalid list name, or a preview is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The policy changed since the preview (`preview_stale`), a file sets the key, the cluster is not linked, this node is not the primary, or a member does not know the setting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/sync/preview": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Show exactly what the policy sync would send.",
+        "description": "Makes the view from the policy in force, with the lists of the request ticked, and returns it\nwhole. It changes nothing and sends nothing. The `fingerprint` in the answer is what\n`PUT /api/v1/cloud/sync` asks for. Admin session only; refused for agent tokens.",
+        "operationId": "cloud_sync_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSyncPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The view that would be sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin session (`agent_not_allowed` or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This node cannot make a view, for example because its time zone has no name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/sync/send": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Send the policy copy again, or start again from this cluster's policy.",
+        "description": "Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this\ncluster's policy and device keys replace whatever the cloud holds, also something later: for a\ncluster that was restored from a backup. That is never automatic, needs a sign-in within the last\nminutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.\nAdmin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over\nthe cloud relay (`403 remote_not_allowed`).",
+        "operationId": "cloud_sync_send",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSyncSendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The policy sync; the copy goes in the background.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The preview is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18916,7 +19476,7 @@
           "config"
         ],
         "summary": "Publish a local name in a public zone, or change how it is published.",
-        "description": "DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them\nup. The body has the fields of `[[public_name]]` (the public name comes from the path):\n`provider`, one of `device` (a configured device, whose address the routers report) and `record`\n(a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,\n`debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without\n`mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they\nare now. So that an admin confirms only what they saw, check with `dryRun` first and send the\n`mac`, `address4` and `address6` of its `after` back with the write: when the device or record\nchanged in between, the write is refused (422). Leave out a field that `after` does not have: a\ndevice without a picked address is followed. When someone changes them later, nothing more is\nwritten until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a\nprivate location, is refused (422). Saving it writes nothing by itself: the record follows after the\ndebounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,\nnever agents (403). An entry the config files define is read-only here (409 `set_by_file`). The\nfirst entry waits until every cluster member's build knows the table (409 `upgrade_required`;\ndry runs too).",
+        "description": "DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them\nup. The body has the fields of `[[public_name]]` (the public name comes from the path):\n`provider`, one of `device` (a configured device, whose address the routers report), `record`\n(a configured A or AAAA record) and `location` (that location's router's WAN address, for port\nforwarding, with `router` and `wan` as in `[[dynamic_dns]]`; only from a signed-in session, API\ntokens and Basic credentials get 403), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,\n`debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without\n`mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they\nare now. So that an admin confirms only what they saw, check with `dryRun` first and send the\n`mac`, `address4` and `address6` of its `after` back with the write: when the device or record\nchanged in between, the write is refused (422). Leave out a field that `after` does not have: a\ndevice without a picked address is followed. When someone changes them later, nothing more is\nwritten until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a\nprivate location, is refused (422). Saving it writes nothing by itself: the record follows after the\ndebounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,\nnever agents (403). An entry the config files define is read-only here (409 `set_by_file`). The\nfirst entry waits until every cluster member's build knows the table (409 `upgrade_required`;\ndry runs too).",
         "operationId": "put_public_name",
         "parameters": [
           {
@@ -19124,7 +19684,7 @@
           "config"
         ],
         "summary": "Publish a local name's address now.",
-        "description": "DSC-917. Writes the address without waiting for the debounce. Every check stands: a private,\ncarrier-grade NAT, link-local or reserved address and anything of a private location is refused, so\nis a device or record that changed since an admin confirmed it, and a record this node did not\nmake is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says\nwhat would change (audited as a dry run). Admin only, never for agents.",
+        "description": "DSC-917. Writes the address without waiting for the debounce. Every check stands: a private,\ncarrier-grade NAT, link-local or reserved address and anything of a private location is refused, so\nis a device or record that changed since an admin confirmed it, and a record this node did not\nmake is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says\nwhat would change (audited as a dry run). Admin only, never for agents; for a name that\nstands for a location's WAN address, only from a signed-in session.",
         "operationId": "update_public_name",
         "parameters": [
           {
@@ -21930,6 +22490,66 @@
       }
     },
     "/api/v1/self": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "This computer's own state (the app on the computer).",
+        "description": "API-908. With the link token, over HTTPS. The state of the link, the device as the node knows it, whether\nthe node knows this call's address as the computer's, whether the computer used WrenDNS in the last\n15 to 20 minutes, and where the node is reached. It names no other device, address or list. While the\nlink waits or is being removed the answer is short. At most 12 calls a minute for each token.",
+        "operationId": "read_self",
+        "responses": {
+          "200": {
+            "description": "The state of the link, and of the computer once the link is active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not accepted. The answer never says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a link token, or `insecure_transport`: over plain HTTP, and the link is ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 12 calls in a minute; `Retry-After` says when.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: identities_stale`: this node has not heard from the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "auth"
@@ -21963,6 +22583,109 @@
           },
           "503": {
             "description": "`reason: primary_unreachable` or `identities_stale`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/self/blocked": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The names blocked for this computer lately (the app on the computer).",
+        "description": "API-908. With the link token, over HTTPS. One row for each name, the latest first. Only what this node and\nthe other members logged for this computer by a matcher that is its alone: a device that shares its\nmatcher, or has none, gets `available: false`. Where more than one person uses the computer, names are\nleft out and times are whole hours, unless an administrator shows them on this link. Counts as one of\nthe 12 reads a minute.",
+        "operationId": "read_self_blocked",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "`-24h` (the default), `-90m`, `-7d`, or an RFC 3339 time: at most 7 days back.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 50, 20 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`nextCursor` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The names, or why there are none to show.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfBlocked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`field`: `from`, `limit` or `cursor`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not accepted. The answer never says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`link_not_active` with `reason` `pending` or `removing`, not a link token, or `insecure_transport`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 12 calls in a minute; `Retry-After` says when.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: identities_stale`: this node has not heard from the primary.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26249,7 +26972,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,\n`maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,\n`cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or\n`note`.",
+            "description": "`config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,\n`maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,\n`cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),\n`cloud.certificate` (CLD-929), or\n`note`.",
             "example": "config.applied"
           },
           "lists": {
@@ -26653,6 +27376,141 @@
               "type": "string"
             },
             "description": "`[api] trusted_proxies`, as in force now: each address or network."
+          }
+        }
+      },
+      "ApiKey": {
+        "type": "object",
+        "description": "The keys of this node's API certificate.",
+        "required": [
+          "node",
+          "source",
+          "told",
+          "announced"
+        ],
+        "properties": {
+          "announced": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyAnnounced"
+            }
+          },
+          "next": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiKeyNext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "node": {
+            "type": "string",
+            "description": "This node. Each node has its own keys."
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`sha256/` and the base64 of the SHA-256 of the public key in use."
+          },
+          "source": {
+            "type": "string",
+            "description": "Who made the key in use: `node`, `own` (an administrator's certificate) or `none` (the API is not\nserved over TLS by the node itself).",
+            "example": "node"
+          },
+          "told": {
+            "type": "boolean",
+            "description": "Linked computers are told this key. False for an administrator's certificate whose key was not\nannounced: they check it by its chain."
+          },
+          "unannounced": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiKeyUnannounced"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ApiKeyAnnounce": {
+        "type": "object",
+        "description": "`PUT /api/v1/api-key/announced`.",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "At most 2, each a pin (`sha256/…`) or a certificate as PEM. They replace those announced before."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiKeyAnnounced": {
+        "type": "object",
+        "description": "A key that an administrator will bring.",
+        "required": [
+          "pin",
+          "announcedAt",
+          "readyAt"
+        ],
+        "properties": {
+          "announcedAt": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "readyAt": {
+            "type": "string",
+            "description": "30 days later by this node's clock: a certificate with this key can be installed."
+          }
+        }
+      },
+      "ApiKeyNext": {
+        "type": "object",
+        "description": "The key that this node serves next.",
+        "required": [
+          "pin",
+          "madeAt"
+        ],
+        "properties": {
+          "madeAt": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          },
+          "servedFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the node serves it, as an estimate: when linked computers could read it for 30 days in which this\nnode was running. Null while they can't."
+          }
+        }
+      },
+      "ApiKeyUnannounced": {
+        "type": "object",
+        "description": "A key in use that linked computers were never told of.",
+        "required": [
+          "pin",
+          "since"
+        ],
+        "properties": {
+          "pin": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
           }
         }
       },
@@ -28191,6 +29049,17 @@
         },
         "additionalProperties": false
       },
+      "BlockedBy": {
+        "type": "string",
+        "description": "What blocked a name.",
+        "enum": [
+          "category",
+          "list",
+          "rule",
+          "service",
+          "schedule"
+        ]
+      },
       "BlockingBody": {
         "type": "object",
         "description": "Body of `POST /api/dns/blocking`.",
@@ -29176,6 +30045,24 @@
           }
         }
       },
+      "Category": {
+        "type": "object",
+        "description": "A category of the catalog.",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "adult"
+          },
+          "title": {
+            "type": "string",
+            "example": "Adult content"
+          }
+        }
+      },
       "CategoryEnv": {
         "type": "object",
         "description": "What the node knows that bounds a selection (read from the primary in a cluster: it fetches\nand compiles, ADR-994 item 10).",
@@ -29510,6 +30397,13 @@
             },
             "description": "The groups that actually apply, highest priority first: `groups` when set, else the\ngroup of the network its addresses are in (ADR-050), else the default group. Empty\nwhen it depends on the address it's seen at (a device known only by MAC)."
           },
+          "fixed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer."
+          },
           "groups": {
             "type": "array",
             "items": {
@@ -29634,6 +30528,19 @@
           "match"
         ],
         "properties": {
+          "fixed": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP\nreservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.",
+            "example": [
+              "192.168.1.42"
+            ]
+          },
           "groups": {
             "type": "array",
             "items": {
@@ -29894,9 +30801,291 @@
         },
         "additionalProperties": false
       },
+      "CloudCertificate": {
+        "type": "object",
+        "description": "REQ: CLD-929 (T36.7, ADR-1183) — a certificate for a hosted name that a node of this home asked\nWrenDNS Cloud for.",
+        "properties": {
+          "askedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the node first asked with the key, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "certificateSha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The SHA-256 of the certificate; absent while none has come for the key.",
+            "default": null
+          },
+          "heardAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this node last heard of the key, to the day, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "keySha256": {
+            "type": "string",
+            "description": "The SHA-256 of the public key (`SubjectPublicKeyInfo`), 64 hexadecimal characters.",
+            "default": ""
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name, as it was last known.",
+            "default": null
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "The node that made the key, 16 hexadecimal characters.",
+            "default": ""
+          },
+          "notAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last moment that the certificate is good, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "notBefore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The first moment that the certificate is good, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "`true`: the node is not in the cluster any more. Its certificate stays good until `notAfter`, and\nwhoever has the node can pose as this home's DNS site until then.",
+            "default": false
+          },
+          "site": {
+            "type": "string",
+            "description": "The site that the certificate is for, `<slug>-dns.<suffix>`; it is good for the names one label\nbelow it too.",
+            "default": ""
+          }
+        }
+      },
+      "CloudCertificates": {
+        "type": "object",
+        "description": "The home's own record of those certificates (`GET /api/v1/cloud/certificates`).",
+        "required": [
+          "certificates"
+        ],
+        "properties": {
+          "certificates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudCertificate"
+            },
+            "description": "The one that ends last comes first, after the keys that have no certificate yet. A certificate\nstays for a week after its end, and a key without one for 100 days."
+          },
+          "missingNodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Members that did not answer, so that their newest keys can be missing."
+          }
+        }
+      },
+      "CloudCtCertificate": {
+        "type": "object",
+        "description": "REQ: CLD-929 (T36.7, ADR-1183) — a certificate that the search found for this home's names, and what the\nwatch makes of it.",
+        "properties": {
+          "acknowledgedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When an admin acknowledged it, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "acknowledgedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who did.",
+            "default": null
+          },
+          "acknowledgedLevel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The level that it had then; at a higher one it needs a new acknowledgement.",
+            "default": null
+          },
+          "beforeRecord": {
+            "type": "boolean",
+            "description": "It began before this home kept a record of what it asked for, so an unexplained one may be its own.",
+            "default": false
+          },
+          "certificateSha256": {
+            "type": "string",
+            "description": "The SHA-256 of the certificate as the search gave it.",
+            "default": ""
+          },
+          "firstSeen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the watch found it, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "Names this certificate in an acknowledgement: a hash of its issuer and serial number, which stays\nthe same when a log shows the certificate in another form.",
+            "default": ""
+          },
+          "issuer": {
+            "type": "string",
+            "description": "Who issued it.",
+            "default": ""
+          },
+          "keySha256": {
+            "type": "string",
+            "description": "The SHA-256 of its public key, to compare with `GET /api/v1/cloud/certificates`.",
+            "default": ""
+          },
+          "level": {
+            "type": "string",
+            "description": "`known`; `waiting` (a member that may have asked for it can't be reached); `warning`; `severe`; or\n`alarm`, which blocks remote sign-in until an admin acknowledges it on the local network.",
+            "default": ""
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names that it is good for.",
+            "default": []
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node that asked for it, or the members that can't be reached.",
+            "default": null
+          },
+          "notAfter": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last moment that it is good, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "notBefore": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first moment that it is good, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: `member` or `removed_node` (this home asked for it), `member_away`, `before_link` (from before\nthis home was linked), `resolver_expected` (probably the cloud resolver's), `unexplained` (for the\nDNS site, and nobody here asked for it), `ui_name` (for the web UI's name) or `other_names` (it is\ngood for names that are not this home's too).",
+            "default": ""
+          }
+        }
+      },
+      "CloudCtWatch": {
+        "type": "object",
+        "description": "The certificate watch (`GET /api/v1/cloud/ct-watch`).",
+        "properties": {
+          "certificates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudCtCertificate"
+            },
+            "description": "Those that need an admin first. A certificate stays for a week after its end.",
+            "default": []
+          },
+          "home": {
+            "type": "string",
+            "description": "The home that it is about, `<slug>.<suffix>`.",
+            "default": ""
+          },
+          "lastAnswer": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the search last answered in full, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last question got no good answer.",
+            "default": null
+          },
+          "lastTry": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last asked, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "since": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Since when it asks, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no\ngood answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or\nempty while the cluster is not linked.",
+            "default": ""
+          }
+        }
+      },
+      "CloudCtWatchAckRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/ct-watch/ack`.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `id` of each certificate to acknowledge; no other one is."
+          }
+        },
+        "additionalProperties": false
+      },
       "CloudHostedCertificate": {
         "type": "object",
-        "description": "The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`\n§4.7). The private key never leaves the node.",
+        "description": "The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`\n§4.7), or for the web UI's names (§4.8). The private key never leaves the node.",
         "required": [
           "site",
           "state"
@@ -29924,6 +31113,13 @@
             "format": "int64",
             "description": "The earliest time of the next request, Unix seconds.",
             "minimum": 0
+          },
+          "nodeSite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never\nshows the node's configured name, because certificates are public."
           },
           "notAfter": {
             "type": [
@@ -29954,7 +31150,7 @@
           },
           "site": {
             "type": "string",
-            "description": "The DNS site's name."
+            "description": "The name that all nodes of the cluster share: the DNS site's, or the web UI's."
           },
           "state": {
             "type": "string",
@@ -30775,7 +31971,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is\nsevere; plain DNS is not affected."
+            "description": "Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and\n`hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected."
           },
           "homeAddresses": {
             "type": "array",
@@ -30789,6 +31985,17 @@
               {
                 "$ref": "#/components/schemas/CloudHostedCertificate",
                 "description": "The certificate for this node's DNS site, when linked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hostedUiCertificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudHostedCertificate",
+                "description": "The certificate for the web UI's names, when linked. `unsupported`: this cloud does not offer\nit yet, and browsers warn at the names away from home."
               },
               {
                 "type": "null"
@@ -30963,6 +32170,561 @@
           "tunnelUp": {
             "type": "boolean",
             "description": "True while the outbound tunnel is up and heartbeating."
+          }
+        }
+      },
+      "CloudSyncDevice": {
+        "type": "object",
+        "description": "One device that has a key: an opaque ID, never a name or an address.",
+        "required": [
+          "deviceId",
+          "groups",
+          "dotLabels",
+          "dohKeys"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "dohKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many DoH keys go. Only the SHA-256 of each is sent.",
+            "minimum": 0
+          },
+          "dotLabels": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many DoT labels go. They are sent as they are.",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CloudSyncEntry": {
+        "type": "object",
+        "description": "One entry of the policy as the cloud would get it.",
+        "required": [
+          "kind",
+          "name",
+          "origin",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "object",
+            "description": "Every field that is sent, and nothing else of the entry."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`filter`, `group`, `rule`, `schedule` or `special`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "description": "`api` or `file`."
+          }
+        }
+      },
+      "CloudSyncList": {
+        "type": "object",
+        "description": "A list that the policy uses, and whether it goes to the cloud.",
+        "required": [
+          "name",
+          "state"
+        ],
+        "properties": {
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size of its text in bytes, when it goes.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),\n`private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of\nit)."
+          }
+        }
+      },
+      "CloudSyncLocal": {
+        "type": "object",
+        "description": "What helps an admin to read the preview, and never leaves the node.",
+        "required": [
+          "deviceNames",
+          "listSources"
+        ],
+        "properties": {
+          "deviceNames": {
+            "type": "object",
+            "description": "The devices of the preview by ID, with the names that they have here.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "listSources": {
+            "type": "object",
+            "description": "The allowed lists of the request by name, with the fingerprint of the source of each: what\n`[cloud.sync] lists` holds.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CloudSyncOmitted": {
+        "type": "object",
+        "description": "What the cloud is not told, counted. It never says the name or address itself.",
+        "required": [
+          "kind",
+          "code",
+          "count",
+          "groups"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or\n`client_name_rule` (that list goes, and the cloud ignores its rules for a device's name)."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The groups it touches: their devices are protected less away from home than at home."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`group`, `rule`, `rewrite`, `schedule` or `list`."
+          }
+        }
+      },
+      "CloudSyncPreview": {
+        "type": "object",
+        "description": "The view that would be sent, whole.",
+        "required": [
+          "fingerprint",
+          "bytes",
+          "listBytes",
+          "nodeVersion",
+          "timezone",
+          "privacyLevel",
+          "entries",
+          "lists",
+          "devices",
+          "safeSearch",
+          "omitted",
+          "staysHome"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size of the view in bytes, without the lists' texts.",
+            "minimum": 0
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncDevice"
+            }
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncEntry"
+            }
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "The fingerprint of what is shown here. `PUT /api/v1/cloud/sync` takes it."
+          },
+          "listBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lists' texts together, in bytes, before compression.",
+            "minimum": 0
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncPreviewList"
+            }
+          },
+          "nodeVersion": {
+            "type": "string",
+            "description": "The node's version, which is in the view."
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncOmitted"
+            }
+          },
+          "privacyLevel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The privacy level that the cloud applies to what it reports back.",
+            "minimum": 0
+          },
+          "safeSearch": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The safe search engines whose table is in the view."
+          },
+          "staysHome": {
+            "$ref": "#/components/schemas/CloudSyncLocal",
+            "description": "For this page only: nothing of it is sent."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "The time zone of schedules that name none."
+          }
+        }
+      },
+      "CloudSyncPreviewList": {
+        "type": "object",
+        "description": "One list as the cloud would get it: its text goes with it, word for word.",
+        "required": [
+          "name",
+          "kind",
+          "match",
+          "format",
+          "mode",
+          "sha256",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 of its text."
+          }
+        }
+      },
+      "CloudSyncPreviewRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/sync/preview`.",
+        "properties": {
+          "lists": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The lists to tick. Omit for the ones that are ticked now."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSyncProgress": {
+        "type": "object",
+        "description": "REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "actualValue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "answered": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the cloud last said something new about it (Unix seconds).",
+            "minimum": 0
+          },
+          "canStartAgain": {
+            "type": "boolean",
+            "description": "The cloud holds something later than this cluster, the copy or the device keys: an admin can\nstart again from this cluster's policy."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry and field, or the list, that the reason is about."
+          },
+          "judgedAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.",
+            "minimum": 0
+          },
+          "judgedLater": {
+            "type": "boolean",
+            "description": "The same, more than 24 hours ahead: only that it is later."
+          },
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `view_limit`: which limit, its value, and the copy's."
+          },
+          "limitValue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "newest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncVersion",
+                "description": "The newest copy that this cluster made."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was refused, as the cloud's code. A code that this build does not know is still a refusal."
+          },
+          "served": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncVersion",
+                "description": "The copy that roaming devices are filtered by. Absent: none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),\n`checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a\nrestore), `unsupported` (the cloud does not know something in it) or `refused`."
+          },
+          "waitingFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The nodes that have not the version of the newest copy yet, by name."
+          }
+        }
+      },
+      "CloudSyncRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/sync`.",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the policy is sent. Omit to leave unchanged."
+          },
+          "lists": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave\nunchanged."
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `fingerprint` of the preview that the admin saw, for a change that lets more leave the\nhouse: turning it on, or ticking another list."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSyncSendRequest": {
+        "type": "object",
+        "description": "Sending the newest copy again.",
+        "properties": {
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw."
+          },
+          "startAgain": {
+            "type": "boolean",
+            "description": "Start again from this cluster's policy and device keys: they replace whatever the cloud\nholds, also when that is later. Without it, only a refused copy is offered again."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSyncStatus": {
+        "type": "object",
+        "description": "`[cloud.sync]` and what it means for the policy in force.",
+        "required": [
+          "linked",
+          "enabled",
+          "enabledByFile",
+          "listsByFile",
+          "ticked",
+          "lists",
+          "omitted"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the filtering policy is sent to the cloud. Off by default."
+          },
+          "enabledByFile": {
+            "type": "boolean",
+            "description": "A configuration file sets the switch, and wins."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "Whether the cluster is linked to WrenDNS Cloud."
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncList"
+            },
+            "description": "The lists that the policy uses."
+          },
+          "listsByFile": {
+            "type": "boolean",
+            "description": "A configuration file sets the ticked lists, and wins."
+          },
+          "offered": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent\nand it cannot be turned on. Absent while the node is not connected."
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncOmitted"
+            }
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no view can be made on this node, in words."
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncProgress",
+                "description": "Where the newest copy is. Absent while the cluster is not linked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ticked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The lists that an admin allowed and that still have the source they were allowed for."
+          }
+        }
+      },
+      "CloudSyncVersion": {
+        "type": "object",
+        "description": "A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds).",
+        "required": [
+          "generation",
+          "epoch",
+          "seq"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The epoch and number of the cluster's version that it is of.",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "made": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Absent for a copy that this cluster does not know (after a restore).",
+            "minimum": 0
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -35990,6 +37752,7 @@
           "state",
           "managed",
           "userMayStopDns",
+          "showNames",
           "createdAt",
           "findings"
         ],
@@ -36112,6 +37875,10 @@
             ],
             "description": "In a removal: when the node completes it by itself."
           },
+          "showNames": {
+            "type": "boolean",
+            "description": "An administrator shows this profile the names blocked on a computer that several people use. Only on\na link that is not managed."
+          },
           "sources": {
             "type": "array",
             "items": {
@@ -36209,12 +37976,20 @@
       "DeviceLinkPatch": {
         "type": "object",
         "description": "`PATCH /api/v1/clients/{id}/links/{linkId}`.",
-        "required": [
-          "userMayStopDns"
-        ],
         "properties": {
+          "showNames": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only on a link that is not managed. One of the two in a call."
+          },
           "userMayStopDns": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only on a managed link."
           }
         },
         "additionalProperties": false
@@ -40213,7 +41988,7 @@
               "string",
               "null"
             ],
-            "description": "REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:\n`private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,\n`chaos`, or `localhost`. A rule's name, not a field of `[special]`: the UI maps it to the\nswitch that controls it."
+            "description": "REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:\n`private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,\n`chaos`, `localhost`, or `onion` (REQ: DNS-910, which has no switch). A rule's name, not a\nfield of `[special]`: the UI maps it to the switch that controls it."
           },
           "summary": {
             "type": "string",
@@ -42023,7 +43798,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,\n`locations_held`.",
+            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,\n`hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
             "example": "upstream_down"
           },
           "level": {
@@ -43472,6 +45247,13 @@
                     "type": "string"
                   },
                   "description": "The groups that actually apply, highest priority first: `groups` when set, else the\ngroup of the network its addresses are in (ADR-050), else the default group. Empty\nwhen it depends on the address it's seen at (a device known only by MAC)."
+                },
+                "fixed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer."
                 },
                 "groups": {
                   "type": "array",
@@ -53378,6 +55160,127 @@
           }
         }
       },
+      "SelfAttribution": {
+        "type": "object",
+        "description": "Whether the node knows this call's address as this computer's.",
+        "required": [
+          "matched"
+        ],
+        "properties": {
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`client_id`, `mac`, `workload`, `address`, `network`, `router_name` or `default`; null when the\naddress is another device's. Left out on a managed link."
+          },
+          "matched": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SelfBlocked": {
+        "type": "object",
+        "description": "`GET /api/v1/self/blocked`.",
+        "required": [
+          "items",
+          "available",
+          "missingNodes"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "False when the node has nothing that it can show."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelfBlockedItem"
+            }
+          },
+          "missingNodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Members that could not be read."
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`privacy_level`, `querylog_off`, `unmatched` or `shared_attribution`."
+          }
+        }
+      },
+      "SelfBlockedItem": {
+        "type": "object",
+        "description": "A blocked name, for the computer.",
+        "required": [
+          "count",
+          "lastAt",
+          "blockedBy"
+        ],
+        "properties": {
+          "blockedBy": {
+            "$ref": "#/components/schemas/BlockedBy"
+          },
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Category",
+                "description": "Null when no category's list did it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often, in the time that was asked for.",
+            "minimum": 0
+          },
+          "lastAt": {
+            "type": "string",
+            "description": "The last time. When names are hidden: the start of its hour."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In ASCII: any octet but `a-z`, `0-9`, `-` and `_` is `\\DDD`. Null when `read.names` is `hidden`."
+          }
+        }
+      },
+      "SelfDevice": {
+        "type": "object",
+        "description": "The device as its linked computer sees it.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Left out until the link is active."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "SelfDeviceName": {
         "type": "object",
         "description": "The device's name, until the link is confirmed.",
@@ -53437,6 +55340,162 @@
               "null"
             ],
             "description": "Only on a managed link."
+          }
+        }
+      },
+      "SelfRead": {
+        "type": "object",
+        "description": "How the computer's blocked names are read.",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "string",
+            "description": "`shown` or `hidden`."
+          },
+          "namesReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`shared_computer` when hidden."
+          }
+        }
+      },
+      "SelfState": {
+        "type": "object",
+        "description": "`GET /api/v1/self`. While the link waits or is being removed, only `link`, `device.name`, `contracts`,\n`apiAddresses` and `apiPins` are here.",
+        "required": [
+          "link",
+          "device",
+          "contracts",
+          "apiAddresses",
+          "apiPins"
+        ],
+        "properties": {
+          "apiAddresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every member's API address, to try in order."
+          },
+          "apiPins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every member's certificate key, `sha256/` and base64. Empty: the certificates are checked by chain."
+          },
+          "attribution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfAttribution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contracts": {
+            "type": "object",
+            "description": "The versions this node serves of each contract, by its name.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "blocked": [
+                1
+              ],
+              "link": [
+                1
+              ]
+            }
+          },
+          "device": {
+            "$ref": "#/components/schemas/SelfDevice"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The display name of the device's group, or null. Left out until the link is active, as is all below."
+          },
+          "link": {
+            "$ref": "#/components/schemas/SelfLink"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The member that answered."
+          },
+          "read": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolvers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses the devices here should use for DNS."
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SelfUsage": {
+        "type": "object",
+        "description": "Whether this computer used WrenDNS lately.",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`privacy_level`, `querylog_off`, `unmatched`, `shared_attribution` or `incomplete`."
+          },
+          "recentQuery": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A query in the current 5-minute step of the node's clock or the three before it. Only with\n`available: true`."
           }
         }
       },

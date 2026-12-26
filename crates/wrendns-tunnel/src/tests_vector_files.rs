@@ -102,6 +102,11 @@ fn cld_901_vector_files_read_back() {
                     let got = crate::vector_files::hosted::judge_csr(v);
                     assert_eq!(got, str_of(v, "expect"), "{id}");
                 }
+                // REQ: CLD-930 — the neutral label of a node.
+                "(object)" if v["object"] == "NodeLabel" => {
+                    let got = crate::vector_files::hosted::judge_label(v);
+                    assert_eq!(got, str_of(v, "expect"), "{id}");
+                }
                 "(object)" => {
                     let (got, step) = crate::vector_files::cloud::judge_object(v);
                     assert_eq!(got, str_of(v, "expect"), "{id}");

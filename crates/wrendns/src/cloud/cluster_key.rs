@@ -89,6 +89,13 @@ pub(crate) fn statement(
     })
 }
 
+/// REQ: CLD-922 — a signature of `input` by the cluster signing key `pem`, and the SHA-256 of its public
+/// half.
+pub(crate) fn sign(pem: &str, input: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let spki = signing::public_of(pem).map(|p| ed25519_spki(&p))?;
+    Ok((signing::sign_bytes(input, pem)?, sha256(&spki)))
+}
+
 fn sha256(b: &[u8]) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, b)
         .as_ref()
@@ -231,6 +238,20 @@ pub(crate) struct Due {
 /// What the primary has to tell the cloud, read from its disk; `None` when the cluster is
 /// unlinking.
 pub(crate) fn due(src: &Arc<Sources>, cluster: &Cluster, now: u64) -> Result<Option<Due>, String> {
+    due_while(src, cluster, now, || ())
+}
+
+/// [`due`], with what happens between its two reads.
+pub(super) fn due_while(
+    src: &Arc<Sources>,
+    cluster: &Cluster,
+    now: u64,
+    between: impl FnOnce(),
+) -> Result<Option<Due>, String> {
+    // The key first. A rotation keeps its statement before the new key signs, so a state that is read later
+    // leads to this key. The other way round a new key could go without its chain, as a stranger's.
+    let (id, key) = cluster.identity.reload_with_key();
+    between();
     let Some(file) = sync::identity_of(src, cluster)?
         .load_binding()
         .map_err(|e| e.to_string())?
@@ -241,7 +262,6 @@ pub(crate) fn due(src: &Arc<Sources>, cluster: &Cluster, now: u64) -> Result<Opt
     if state.unlink.is_some() {
         return Ok(None);
     }
-    let (id, key) = cluster.identity.reload_with_key();
     let signer = Fingerprint::of_spki(&signing_spki(&id).ok_or("no cluster signing key")?);
     let owner = Owner::of(&state, &id.meta.cluster_id).ok_or("malformed owner")?;
     Ok(Some(Due {

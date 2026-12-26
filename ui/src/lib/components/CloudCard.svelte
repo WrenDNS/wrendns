@@ -7,6 +7,7 @@
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import CtWatch from './CtWatch.svelte';
   import HostedAuthCard from './HostedAuthCard.svelte';
 
   const isAdmin = $derived(can('admin'));
@@ -121,6 +122,18 @@
           join([`Expires ${dateTime(s.certNotAfter)} (${ago(s.certNotAfter)})`, s.certNotBefore != null && `issued ${dateTime(s.certNotBefore)}`, s.renewAt != null && `renews ${dateTime(s.renewAt)}`]),
           'cloud-cert',
           S,
+        ],
+        !!s.hostedUiCertificate && [
+          'Web UI names',
+          join([
+            s.hostedUiCertificate.site,
+            s.hostedUiCertificate.nodeSite && `this node: ${s.hostedUiCertificate.nodeSite}`,
+            s.hostedUiCertificate.notAfter != null
+              ? `certificate until ${dateTime(s.hostedUiCertificate.notAfter)}`
+              : s.hostedUiCertificate.state === 'unsupported' ? 'no certificate: not offered yet' : 'waiting for a certificate',
+          ]),
+          'cloud-ui-names',
+          M,
         ],
         !!p && [
           'Platform keys',
@@ -391,7 +404,7 @@
           <div>{CONFIRM[confirmAction][1]}</div>
           {#if confirmAction === 'unlink' && hosted}
             <div class="mt2" data-testid="cloud-hosted-devices">
-              {#if hosted.site}<div><code class="mono">{hosted.site}</code> stops working away at once, and at home {hosted.worksUntil ? `on ${dateTime(hosted.worksUntil)}` : 'when the certificate ends'}.</div>{/if}
+              {#if hosted.site}<div><code class="mono">{hosted.site}</code> stops working away at once, and at home {hosted.worksUntil ? `on ${dateTime(hosted.worksUntil)}` : 'when the certificate ends'}. The certificate stays good until then.</div>{/if}
               {#if !hosted.known}<div>The privacy level keeps no list of devices. Check each phone and laptop for that name.</div>
               {:else if hosted.devices.length}
                 <div>Move these devices to another DNS setting first (used since {dateTime(hosted.since)}):</div>
@@ -399,6 +412,9 @@
               {:else}<div>No device used these names since {dateTime(hosted.since)}.</div>{/if}
               {#if hosted.missingNodes?.length}<div>Not asked: {hosted.missingNodes.join(', ')}.</div>{/if}
             </div>
+          {/if}
+          {#if confirmAction === 'unlink' && status?.slug}
+            <div class="mt2">Bookmarks to <code class="mono">{status.slug}.{status.suffix}</code> stop working too, and a passkey made there works under no other name.</div>
           {/if}
           <div class="row mt2">
             <button type="button" class="danger" disabled={busy} onclick={confirmRun} data-testid="cloud-{confirmAction}-confirm">{CONFIRM[confirmAction][0]}</button>
@@ -421,4 +437,5 @@
     {/if}
   {/if}
 </section>
+<CtWatch />
 <HostedAuthCard allowRemoteAdmin={status?.allowRemoteAdmin ?? false} onRemoteAdminSave={saveRemoteAdmin} />

@@ -114,6 +114,17 @@ async fn admit(backend: &Shared, auth: &Arc<Auth>, req: &mut Request) -> Result<
     if basic.is_some() {
         return Err(not_a_link());
     }
+    // REQ: API-908 (AC 8) - 12 reads a minute for each token, on this node.
+    let reads = req.method() == Method::GET || req.method() == Method::HEAD;
+    if let Some(t) = bearer.as_deref().filter(|_| reads)
+        && let Err(wait) = auth.links().count_read(t, now())
+    {
+        return Err(Problem::new(
+            Code::RateLimited,
+            "this computer asked more than 12 times in a minute",
+        )
+        .retry_after(wait));
+    }
     let auth2 = Arc::clone(auth);
     let linked = blocking(move || {
         let refused = match auth2.links().authenticate(bearer.as_deref().unwrap_or("")) {

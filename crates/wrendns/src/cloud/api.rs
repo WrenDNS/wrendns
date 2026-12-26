@@ -32,6 +32,7 @@ use super::binding::{
     BUILTIN_PORTAL_BASE, RemovalAnswer, UnlinkMarker, UnlinkReason, portal_base_ok,
 };
 use super::cluster_ops::{CertRelayPurpose, CertRetryState};
+use super::hosted_cert::Kind;
 use super::identity::{Fingerprint, Identity, NodeKind, SystemClock, write_atomic};
 use super::link::{
     DeviceAuthResponse, ExchangeError, ExchangeObserver, LinkMember, LinkRequestInput,
@@ -488,19 +489,23 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
     }
     let platform = Some(sources.platform.status_summary(true, now));
 
-    // REQ: CLD-926 (spec/14 §4.7) — the DNS site's certificate, read off the runtime's threads.
+    // REQ: CLD-926, CLD-930 (spec/14 §4.7, §4.8) — the two certificates, read off the runtime's threads.
     let hosted = {
         let (src, dir) = (Arc::clone(&sources), data_dir.clone());
-        let dns_site = super::hosted_cert::site_of(&state.binding.slug, &state.binding.suffix);
+        let (slug, suffix) = (state.binding.slug.clone(), state.binding.suffix.clone());
         tokio::task::spawn_blocking(move || {
-            let report = (src.cloud.hosted_report())
-                .unwrap_or_else(|| super::hosted_loop::report_from_disk(&dir, &dns_site));
-            (report, src.cloud.hosted_health(&dir))
+            let [dns, ui] = super::hosted_loop::reports_from_disk(&dir, &slug, &suffix);
+            let now = |kind| src.cloud.hosted_report(kind);
+            let reports = [now(Kind::Dns).or(dns), now(Kind::Ui).or(ui)];
+            (reports, src.cloud.hosted_health(&dir))
         })
         .await
         .map_err(|e| Problem::internal(format!("cloud status worker failed: {e}")))?
     };
-    health_reasons.extend(hosted.1.map(|r| r.code));
+    let ([hosted, hosted_ui], why) = hosted;
+    health_reasons.extend(why.into_iter().map(|r| r.code));
+    let view = super::view_sync::state_word(state.view.as_ref(), cfg.cloud.sync.enabled);
+    health_reasons.extend(super::view_sync::health_code(view).map(str::to_owned));
 
     Ok(CloudStatus {
         linked: true,
@@ -526,7 +531,8 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         renew_at: validity
             .as_ref()
             .map(super::identity::Validity::renewal_due_at),
-        hosted_certificate: Some(hosted.0),
+        hosted_certificate: hosted,
+        hosted_ui_certificate: hosted_ui,
         lease_status,
         pending_disconnect,
         pending_move_slug,

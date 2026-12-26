@@ -3,6 +3,7 @@
 //! short lock. Memory is bounded by construction (fixed windows, capped keys).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use hdrhistogram::Histogram;
 
@@ -37,9 +38,10 @@ pub struct Counts {
     pub qtype: [u32; N_QTYPE],
     pub rcode: [u32; N_RCODE],
     pub proto: [u32; N_PROTO],
-    /// By primary group index (the last column also holds every higher index).
+    /// By the primary group's number ([`crate::groups::Groups`]; the last column holds all who have
+    /// none of their own).
     pub groups: Vec<u32>,
-    /// Blocked queries by primary group index (ADR-050), like `groups`.
+    /// Blocked queries by the primary group's number (ADR-050), like `groups`.
     pub group_blocked: Vec<u32>,
     /// Upstream exchanges by upstream index, and how many failed.
     pub upstreams: Vec<u32>,
@@ -124,6 +126,18 @@ impl Flow {
             Ok(i) => self.live[i].1 = self.live[i].1.saturating_add(1),
             Err(i) => self.live.insert(i, (key, 1)),
         }
+    }
+
+    /// REQ: OBS-004 (ADR-1206) — moves a group's answers to the shared column.
+    fn give_up_group(&mut self, number: u16) {
+        let g = usize::from(number);
+        let of = |k: u32| matches!(flow_unkey(k), (Joint::GroupStatus, x, _) if x == g);
+        let mut moved = Self::default();
+        for (k, n) in self.live.extract_if(.., |(k, _)| of(*k)) {
+            let to = flow_key(Joint::GroupStatus, MAX_IDS - 1, flow_unkey(k).2);
+            moved.live.push((to, n));
+        }
+        self.merge(&moved);
     }
 
     /// Adds `b` into `self` (both the packed and the named keys).
@@ -446,6 +460,18 @@ impl Counts {
         }
     }
 
+    /// REQ: OBS-004 (ADR-1206) — moves a group's counts to the shared column.
+    fn give_up_group(&mut self, number: u16) {
+        for v in [&mut self.groups, &mut self.group_blocked] {
+            if let Some(n) = v.get_mut(usize::from(number)).map(std::mem::take) {
+                add_at(v, MAX_IDS - 1, n);
+            }
+        }
+        if let Some(f) = self.flow.as_deref_mut() {
+            f.give_up_group(number);
+        }
+    }
+
     fn add_upstream(&mut self, e: &UpstreamEvent) {
         bump(&mut self.upstreams, usize::from(e.upstream));
         if !e.ok {
@@ -586,7 +612,7 @@ struct Hour {
     other_clients: Hist,
     stage_upstream: Hist,
     upstreams: Vec<Hist>,
-    /// Per primary group (ADR-050), allocated when a group first shows up.
+    /// By the primary group's number (ADR-050), allocated when a group first shows up.
     per_group: Vec<Option<Box<GroupTops>>>,
     /// REQ: OBS-027 — bad answers' names and clients, from the hour's first bad answer.
     bad: Option<Box<BadTops>>,
@@ -882,6 +908,8 @@ pub struct Aggregates {
     seen: crate::seen::Seen,
     /// REQ: CLU-014 — per client during a drill anywhere in the cluster (this node's part).
     window: Option<crate::seen::Window>,
+    /// REQ: OBS-004 (ADR-1206) — which group an event is of, and the number it is counted by.
+    groups: Arc<crate::groups::Groups>,
 }
 
 /// The latency objective's default threshold (`[slo] latency_ms = 250`).
@@ -919,6 +947,42 @@ impl Aggregates {
             workloads: std::collections::HashMap::new(),
             seen: crate::seen::Seen::default(),
             window: None,
+            groups: Arc::default(),
+        }
+    }
+
+    /// REQ: OBS-004 (ADR-1206) — the groups by the numbers the counts here are kept by.
+    pub fn groups(&self) -> &Arc<crate::groups::Groups> {
+        &self.groups
+    }
+
+    /// REQ: OBS-004 (ADR-1206) — the groups of configuration `number`, by place. Called before the
+    /// first event can carry the number.
+    /// Returns the numbers that were given up.
+    pub fn put_groups(&mut self, number: u16, groups: &[&str]) -> Vec<u16> {
+        let given_up = Arc::make_mut(&mut self.groups).put(number, groups);
+        for &g in &given_up {
+            for series in [&mut self.seconds, &mut self.minutes] {
+                for (_, c) in &mut series.slots {
+                    c.give_up_group(g);
+                }
+            }
+            // Two top lists can't be added up: this one ends.
+            for h in std::iter::once(&mut self.current).chain(&mut self.previous) {
+                if let Some(t) = h.per_group.get_mut(usize::from(g)) {
+                    *t = None;
+                }
+            }
+            self.exported.give_up_group(g);
+        }
+        given_up
+    }
+
+    /// `e` with its group's number in place of the group's place.
+    fn by_number(&self, e: &QueryEvent) -> QueryEvent {
+        QueryEvent {
+            group: self.groups.of(e.numbered, e.group),
+            ..*e
         }
     }
 
@@ -1031,6 +1095,7 @@ impl Aggregates {
         let in_hour = hour == self.current.index;
         match r {
             Record::Query(e, name, _) => {
+                let e = &self.by_number(e);
                 self.exported.add_query(e);
                 // REQ: CLD-901 — a relayed query's address is the cloud's claim: the tables of
                 // devices on this network (identification, the drill's targets) leave it out.
@@ -1088,6 +1153,7 @@ impl Aggregates {
         let hour = ts_s / 3600;
         self.seq += 1;
         let slow_us = self.slo_latency_us;
+        let e = &self.by_number(e);
         // A name the query log keeps hashed (privacy 1+) can't be told apart: it counts as a
         // domain.
         let internal = self.internal.is_internal(name.as_wire());
@@ -1148,7 +1214,8 @@ impl Aggregates {
         }
     }
 
-    /// The heaviest names (or clients) for `kind` among one group's queries (ADR-050).
+    /// The heaviest names (or clients) for `kind` among one group's queries (ADR-050), the group by
+    /// its number.
     /// `Nxdomain` isn't tracked per group (empty).
     pub fn top_names_in_group(
         &self,

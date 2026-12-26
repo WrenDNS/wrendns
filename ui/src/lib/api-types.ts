@@ -687,6 +687,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/api-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The keys of this node's API certificate (admin).
+         * @description API-908. Linked computers accept the keys they were told of. Here is the one in use, the one this node
+         *     serves next, those an administrator announced, and a warning when a key came without being announced.
+         */
+        get: operations["get_api_key"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/announced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Announce the key of your own certificate (admin).
+         * @description API-908. Do this 30 days before you install the certificate, and use the same key for its renewals: linked
+         *     computers then follow. Needs a signed-in admin session. Audited as `api_key.announce`.
+         */
+        put: operations["announce_api_keys"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make this node's next key (admin).
+         * @description API-908. The node makes a new key and tells linked computers its pin at once. It goes on using the key it has
+         *     for 30 days after they could read the new one, and then changes by itself. Needs a signed-in admin
+         *     session. Audited as `api_key.next.create`.
+         */
+        post: operations["make_next_api_key"];
+        /**
+         * Take the next key back (admin).
+         * @description API-908. The key in use stays. Needs a signed-in admin session. Audited as `api_key.next.cancel`.
+         */
+        delete: operations["cancel_next_api_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/unannounced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Clear the warning about a key that was not announced (admin).
+         * @description API-908. Nothing else changes: a computer that knew the earlier key only needs a new link. Needs a signed-in
+         *     admin session. Audited as `api_key.warning.dismiss`.
+         */
+        delete: operations["dismiss_api_key_warning"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assistant/conversations": {
         parameters: {
             query?: never;
@@ -1757,10 +1846,11 @@ export interface paths {
         get?: never;
         /**
          * Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).
-         * @description Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which
-         *     names devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`
-         *     stays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent
-         *     can change it.
+         * @description `mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that
+         *     announce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a
+         *     linked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).
+         *     `mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and
+         *     no agent can change it.
          */
         put: operations["put_clients_settings"];
         post?: never;
@@ -2049,10 +2139,12 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Let the person stop the app's DNS part, or no longer (admin).
-         * @description API-909. Only on a managed link, off by default. The app learns it at its next read. Nothing on the
-         *     node changes, and the finding about 24 hours of silence stays. Needs a signed-in admin session.
-         *     Audited as `device.link.update` with the old and the new value.
+         * Change what a link allows (admin).
+         * @description API-909, API-908. One switch in a call, both off by default. `userMayStopDns` (managed links only): the person
+         *     may stop the app's DNS part. Nothing on the node changes, and the finding about 24 hours of silence
+         *     stays. `showNames` (links that are not managed only): on a computer that several people use, this
+         *     profile sees the names that were blocked, whoever asked for them. The app learns either at its next
+         *     read. Needs a signed-in admin session. Audited as `device.link.update` with the old and the new value.
          */
         patch: operations["patch_device_link"];
         trace?: never;
@@ -2225,6 +2317,78 @@ export interface paths {
         get: operations["client_timeline"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the certificates that this home's nodes asked WrenDNS Cloud for.
+         * @description The home's own record, kept by the nodes themselves: which node made which key, the certificate that
+         *     came for it and its dates. A node that was removed stays in the list with `removed`, until its
+         *     certificate has ended. Compare it with what a public search of the Certificate Transparency logs
+         *     shows for the site: a certificate there whose key is not in this list was not asked for by this home
+         *     (the cloud resolver of WrenDNS Cloud has certificates of its own). Readable by viewers and by agents
+         *     with the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_certificates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/ct-watch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the certificate watch: what exists for this home's cloud names, and who asked for it.
+         * @description While an admin's own API key for the search is stored (the secret `cloud.ct_search_key`), the primary
+         *     asks a public search of the Certificate Transparency logs once an hour for this home's names, and
+         *     compares each certificate with the home's own record (`GET /api/v1/cloud/certificates`). Without a key
+         *     `state` is `off` and nobody is asked. An `alarm` blocks remote sign-in on every member; DNS is never
+         *     affected. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_ct_watch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/ct-watch/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge certificates that the watch found.
+         * @description Exactly the certificates named are acknowledged; one that shows up later is not. An acknowledged alarm
+         *     stops blocking remote sign-in on every member within a minute or two. Only an admin signed in on the
+         *     local network may do it, whatever the relay settings: never through the cloud, never an agent. A member
+         *     sends it to the primary.
+         */
+        post: operations["cloud_ct_watch_ack"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2670,6 +2834,84 @@ export interface paths {
         get: operations["cloud_status"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what WrenDNS Cloud is told about the filtering policy.
+         * @description Whether the policy sync is on, which of the policy's lists go to the cloud and which stay home,
+         *     and what is left out, counted and with the groups it touches. Never returns a device's name, an
+         *     address or a key. Readable by viewers and by agents with the `cloud:read` scope (MCP
+         *     `cloud_sync_status`).
+         */
+        get: operations["cloud_sync_status"];
+        /**
+         * Turn the policy sync on or off, and tick the lists that may go.
+         * @description Stored for the cluster as `[cloud.sync]`, behind an upgrade gate; a key that a configuration
+         *     file sets is refused. A change that lets more leave the house needs a sign-in within the last
+         *     minutes and the `fingerprint` of a preview that is still what would be sent. Turning it off, or
+         *     taking a list back, needs neither. Admin interactive LAN session only; refused for agent tokens
+         *     (`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`).
+         */
+        put: operations["cloud_sync_update"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Show exactly what the policy sync would send.
+         * @description Makes the view from the policy in force, with the lists of the request ticked, and returns it
+         *     whole. It changes nothing and sends nothing. The `fingerprint` in the answer is what
+         *     `PUT /api/v1/cloud/sync` asks for. Admin session only; refused for agent tokens.
+         */
+        post: operations["cloud_sync_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send the policy copy again, or start again from this cluster's policy.
+         * @description Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this
+         *     cluster's policy and device keys replace whatever the cloud holds, also something later: for a
+         *     cluster that was restored from a backup. That is never automatic, needs a sign-in within the last
+         *     minutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.
+         *     Admin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over
+         *     the cloud relay (`403 remote_not_allowed`).
+         */
+        post: operations["cloud_sync_send"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6335,8 +6577,10 @@ export interface paths {
          * Publish a local name in a public zone, or change how it is published.
          * @description DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
          *     up. The body has the fields of `[[public_name]]` (the public name comes from the path):
-         *     `provider`, one of `device` (a configured device, whose address the routers report) and `record`
-         *     (a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+         *     `provider`, one of `device` (a configured device, whose address the routers report), `record`
+         *     (a configured A or AAAA record) and `location` (that location's router's WAN address, for port
+         *     forwarding, with `router` and `wan` as in `[[dynamic_dns]]`; only from a signed-in session, API
+         *     tokens and Basic credentials get 403), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
          *     `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
          *     `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
          *     are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
@@ -6378,7 +6622,8 @@ export interface paths {
          *     carrier-grade NAT, link-local or reserved address and anything of a private location is refused, so
          *     is a device or record that changed since an admin confirmed it, and a record this node did not
          *     make is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says
-         *     what would change (audited as a dry run). Admin only, never for agents.
+         *     what would change (audited as a dry run). Admin only, never for agents; for a name that
+         *     stands for a location's WAN address, only from a signed-in session.
          */
         post: operations["update_public_name"];
         delete?: never;
@@ -7005,7 +7250,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * This computer's own state (the app on the computer).
+         * @description API-908. With the link token, over HTTPS. The state of the link, the device as the node knows it, whether
+         *     the node knows this call's address as the computer's, whether the computer used WrenDNS in the last
+         *     15 to 20 minutes, and where the node is reached. It names no other device, address or list. While the
+         *     link waits or is being removed the answer is short. At most 12 calls a minute for each token.
+         */
+        get: operations["read_self"];
         put?: never;
         post?: never;
         /**
@@ -7015,6 +7267,30 @@ export interface paths {
          *     `device.link.revoke` by `device:<deviceId>/<linkId>`.
          */
         delete: operations["unlink_self"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self/blocked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The names blocked for this computer lately (the app on the computer).
+         * @description API-908. With the link token, over HTTPS. One row for each name, the latest first. Only what this node and
+         *     the other members logged for this computer by a matcher that is its alone: a device that shares its
+         *     matcher, or has none, gets `available: false`. Where more than one person uses the computer, names are
+         *     left out and times are whole hours, unless an administrator shows them on this link. Counts as one of
+         *     the 12 reads a minute.
+         */
+        get: operations["read_self_blocked"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8407,7 +8683,8 @@ export interface components {
             /**
              * @description `config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,
              *     `maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,
-             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or
+             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),
+             *     `cloud.certificate` (CLD-929), or
              *     `note`.
              * @example config.applied
              */
@@ -8603,6 +8880,54 @@ export interface components {
             scheme: string;
             /** @description `[api] trusted_proxies`, as in force now: each address or network. */
             trustedProxies: string[];
+        };
+        /** @description The keys of this node's API certificate. */
+        ApiKey: {
+            announced: components["schemas"]["ApiKeyAnnounced"][];
+            next?: components["schemas"]["ApiKeyNext"] | null;
+            /** @description This node. Each node has its own keys. */
+            node: string;
+            /** @description `sha256/` and the base64 of the SHA-256 of the public key in use. */
+            pin?: string | null;
+            /**
+             * @description Who made the key in use: `node`, `own` (an administrator's certificate) or `none` (the API is not
+             *     served over TLS by the node itself).
+             * @example node
+             */
+            source: string;
+            /**
+             * @description Linked computers are told this key. False for an administrator's certificate whose key was not
+             *     announced: they check it by its chain.
+             */
+            told: boolean;
+            unannounced?: components["schemas"]["ApiKeyUnannounced"] | null;
+        };
+        /** @description `PUT /api/v1/api-key/announced`. */
+        ApiKeyAnnounce: {
+            /** @description At most 2, each a pin (`sha256/…`) or a certificate as PEM. They replace those announced before. */
+            keys: string[];
+        };
+        /** @description A key that an administrator will bring. */
+        ApiKeyAnnounced: {
+            announcedAt: string;
+            pin: string;
+            /** @description 30 days later by this node's clock: a certificate with this key can be installed. */
+            readyAt: string;
+        };
+        /** @description The key that this node serves next. */
+        ApiKeyNext: {
+            madeAt: string;
+            pin: string;
+            /**
+             * @description When the node serves it, as an estimate: when linked computers could read it for 30 days in which this
+             *     node was running. Null while they can't.
+             */
+            servedFrom?: string | null;
+        };
+        /** @description A key in use that linked computers were never told of. */
+        ApiKeyUnannounced: {
+            pin: string;
+            since: string;
         };
         /** @description Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`. */
         ApprovePendingRequest: {
@@ -9142,6 +9467,11 @@ export interface components {
              */
             passphrase?: string | null;
         };
+        /**
+         * @description What blocked a name.
+         * @enum {string}
+         */
+        BlockedBy: "category" | "list" | "rule" | "service" | "schedule";
         /** @description Body of `POST /api/dns/blocking`. */
         BlockingBody: {
             /** @description `true` ends every pause, `false` pauses blocking for everyone. */
@@ -9567,6 +9897,13 @@ export interface components {
             /** @description What all of them cost together (distinct sources). */
             total: Record<string, never>;
         };
+        /** @description A category of the catalog. */
+        Category: {
+            /** @example adult */
+            id: string;
+            /** @example Adult content */
+            title: string;
+        };
         /**
          * @description What the node knows that bounds a selection (read from the primary in a cluster: it fetches
          *     and compiles, ADR-994 item 10).
@@ -9690,6 +10027,8 @@ export interface components {
              *     when it depends on the address it's seen at (a device known only by MAC).
              */
             effectiveGroups?: string[];
+            /** @description REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer. */
+            fixed?: string[];
             /** @description Highest priority first. */
             groups: string[];
             /**
@@ -9777,6 +10116,14 @@ export interface components {
         };
         /** @description A device to create, rename, or change (`PUT /api/v1/clients/{name}`, API-010). */
         ClientInput: {
+            /**
+             * @description REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP
+             *     reservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.
+             * @example [
+             *       "192.168.1.42"
+             *     ]
+             */
+            fixed?: string[] | null;
             /** @description Groups, highest priority first (default `["default"]`). */
             groups?: string[];
             /**
@@ -9881,8 +10228,218 @@ export interface components {
             reason?: string | null;
         };
         /**
+         * @description REQ: CLD-929 (T36.7, ADR-1183) — a certificate for a hosted name that a node of this home asked
+         *     WrenDNS Cloud for.
+         */
+        CloudCertificate: {
+            /**
+             * Format: int64
+             * @description When the node first asked with the key, Unix seconds.
+             * @default 0
+             */
+            askedAt: number;
+            /**
+             * @description The SHA-256 of the certificate; absent while none has come for the key.
+             * @default null
+             */
+            certificateSha256: string | null;
+            /**
+             * Format: int64
+             * @description When this node last heard of the key, to the day, Unix seconds.
+             * @default 0
+             */
+            heardAt: number;
+            /**
+             * @description The SHA-256 of the public key (`SubjectPublicKeyInfo`), 64 hexadecimal characters.
+             * @default
+             */
+            keySha256: string;
+            /**
+             * @description Its name, as it was last known.
+             * @default null
+             */
+            node: string | null;
+            /**
+             * @description The node that made the key, 16 hexadecimal characters.
+             * @default
+             */
+            nodeId: string;
+            /**
+             * Format: int64
+             * @description The last moment that the certificate is good, Unix seconds.
+             * @default null
+             */
+            notAfter: number | null;
+            /**
+             * Format: int64
+             * @description The first moment that the certificate is good, Unix seconds.
+             * @default null
+             */
+            notBefore: number | null;
+            /**
+             * @description `true`: the node is not in the cluster any more. Its certificate stays good until `notAfter`, and
+             *     whoever has the node can pose as this home's DNS site until then.
+             * @default false
+             */
+            removed: boolean;
+            /**
+             * @description The site that the certificate is for, `<slug>-dns.<suffix>`; it is good for the names one label
+             *     below it too.
+             * @default
+             */
+            site: string;
+        };
+        /** @description The home's own record of those certificates (`GET /api/v1/cloud/certificates`). */
+        CloudCertificates: {
+            /**
+             * @description The one that ends last comes first, after the keys that have no certificate yet. A certificate
+             *     stays for a week after its end, and a key without one for 100 days.
+             */
+            certificates: components["schemas"]["CloudCertificate"][];
+            /** @description Members that did not answer, so that their newest keys can be missing. */
+            missingNodes?: string[];
+        };
+        /**
+         * @description REQ: CLD-929 (T36.7, ADR-1183) — a certificate that the search found for this home's names, and what the
+         *     watch makes of it.
+         */
+        CloudCtCertificate: {
+            /**
+             * Format: int64
+             * @description When an admin acknowledged it, Unix seconds.
+             * @default null
+             */
+            acknowledgedAt: number | null;
+            /**
+             * @description Who did.
+             * @default null
+             */
+            acknowledgedBy: string | null;
+            /**
+             * @description The level that it had then; at a higher one it needs a new acknowledgement.
+             * @default null
+             */
+            acknowledgedLevel: string | null;
+            /**
+             * @description It began before this home kept a record of what it asked for, so an unexplained one may be its own.
+             * @default false
+             */
+            beforeRecord: boolean;
+            /**
+             * @description The SHA-256 of the certificate as the search gave it.
+             * @default
+             */
+            certificateSha256: string;
+            /**
+             * Format: int64
+             * @description When the watch found it, Unix seconds.
+             * @default 0
+             */
+            firstSeen: number;
+            /**
+             * @description Names this certificate in an acknowledgement: a hash of its issuer and serial number, which stays
+             *     the same when a log shows the certificate in another form.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Who issued it.
+             * @default
+             */
+            issuer: string;
+            /**
+             * @description The SHA-256 of its public key, to compare with `GET /api/v1/cloud/certificates`.
+             * @default
+             */
+            keySha256: string;
+            /**
+             * @description `known`; `waiting` (a member that may have asked for it can't be reached); `warning`; `severe`; or
+             *     `alarm`, which blocks remote sign-in until an admin acknowledges it on the local network.
+             * @default
+             */
+            level: string;
+            /**
+             * @description The names that it is good for.
+             * @default []
+             */
+            names: string[];
+            /**
+             * @description The node that asked for it, or the members that can't be reached.
+             * @default null
+             */
+            node: string | null;
+            /**
+             * Format: int64
+             * @description The last moment that it is good, Unix seconds.
+             * @default 0
+             */
+            notAfter: number;
+            /**
+             * Format: int64
+             * @description The first moment that it is good, Unix seconds.
+             * @default 0
+             */
+            notBefore: number;
+            /**
+             * @description Why: `member` or `removed_node` (this home asked for it), `member_away`, `before_link` (from before
+             *     this home was linked), `resolver_expected` (probably the cloud resolver's), `unexplained` (for the
+             *     DNS site, and nobody here asked for it), `ui_name` (for the web UI's name) or `other_names` (it is
+             *     good for names that are not this home's too).
+             * @default
+             */
+            reason: string;
+        };
+        /** @description The certificate watch (`GET /api/v1/cloud/ct-watch`). */
+        CloudCtWatch: {
+            /**
+             * @description Those that need an admin first. A certificate stays for a week after its end.
+             * @default []
+             */
+            certificates: components["schemas"]["CloudCtCertificate"][];
+            /**
+             * @description The home that it is about, `<slug>.<suffix>`.
+             * @default
+             */
+            home: string;
+            /**
+             * Format: int64
+             * @description When the search last answered in full, Unix seconds.
+             * @default null
+             */
+            lastAnswer: number | null;
+            /**
+             * @description Why the last question got no good answer.
+             * @default null
+             */
+            lastError: string | null;
+            /**
+             * Format: int64
+             * @description When it was last asked, Unix seconds.
+             * @default null
+             */
+            lastTry: number | null;
+            /**
+             * Format: int64
+             * @description Since when it asks, Unix seconds.
+             * @default null
+             */
+            since: number | null;
+            /**
+             * @description `off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no
+             *     good answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or
+             *     empty while the cluster is not linked.
+             * @default
+             */
+            state: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/ct-watch/ack`. */
+        CloudCtWatchAckRequest: {
+            /** @description The `id` of each certificate to acknowledge; no other one is. */
+            ids: string[];
+        };
+        /**
          * @description The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
-         *     §4.7). The private key never leaves the node.
+         *     §4.7), or for the web UI's names (§4.8). The private key never leaves the node.
          */
         CloudHostedCertificate: {
             /**
@@ -9899,6 +10456,11 @@ export interface components {
              */
             nextRequestAt?: number | null;
             /**
+             * @description Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never
+             *     shows the node's configured name, because certificates are public.
+             */
+            nodeSite?: string | null;
+            /**
              * Format: int64
              * @description `notAfter` of the certificate in use, Unix seconds.
              */
@@ -9913,7 +10475,7 @@ export interface components {
              * @description When the node renews it, Unix seconds.
              */
             renewAt?: number | null;
-            /** @description The DNS site's name. */
+            /** @description The name that all nodes of the cluster share: the DNS site's, or the web UI's. */
             site: string;
             /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
             state: string;
@@ -10278,8 +10840,8 @@ export interface components {
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
             /**
-             * @description Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
-             *     severe; plain DNS is not affected.
+             * @description Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and
+             *     `hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected.
              */
             healthReasons: string[];
             /**
@@ -10288,6 +10850,7 @@ export interface components {
              */
             homeAddresses?: string[];
             hostedCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
+            hostedUiCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
             /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
             keyFingerprint?: string | null;
             /** @description Configured `[cloud] lan_networks` CIDRs refused on relayed streams. */
@@ -10351,6 +10914,229 @@ export interface components {
             tunnelState: string;
             /** @description True while the outbound tunnel is up and heartbeating. */
             tunnelUp: boolean;
+        };
+        /** @description One device that has a key: an opaque ID, never a name or an address. */
+        CloudSyncDevice: {
+            deviceId: string;
+            /**
+             * Format: int32
+             * @description How many DoH keys go. Only the SHA-256 of each is sent.
+             */
+            dohKeys: number;
+            /**
+             * Format: int32
+             * @description How many DoT labels go. They are sent as they are.
+             */
+            dotLabels: number;
+            groups: string[];
+        };
+        /** @description One entry of the policy as the cloud would get it. */
+        CloudSyncEntry: {
+            /** @description Every field that is sent, and nothing else of the entry. */
+            body: Record<string, never>;
+            /** @description `filter`, `group`, `rule`, `schedule` or `special`. */
+            kind: string;
+            name: string;
+            /** @description `api` or `file`. */
+            origin: string;
+        };
+        /** @description A list that the policy uses, and whether it goes to the cloud. */
+        CloudSyncList: {
+            /**
+             * Format: int64
+             * @description The size of its text in bytes, when it goes.
+             */
+            bytes?: number | null;
+            name: string;
+            /**
+             * @description `public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),
+             *     `private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of
+             *     it).
+             */
+            state: string;
+        };
+        /** @description What helps an admin to read the preview, and never leaves the node. */
+        CloudSyncLocal: {
+            /** @description The devices of the preview by ID, with the names that they have here. */
+            deviceNames: {
+                [key: string]: string;
+            };
+            /**
+             * @description The allowed lists of the request by name, with the fingerprint of the source of each: what
+             *     `[cloud.sync] lists` holds.
+             */
+            listSources: {
+                [key: string]: string;
+            };
+        };
+        /** @description What the cloud is not told, counted. It never says the name or address itself. */
+        CloudSyncOmitted: {
+            /**
+             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or
+             *     `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
+             */
+            code: string;
+            /** Format: int32 */
+            count: number;
+            /** @description The groups it touches: their devices are protected less away from home than at home. */
+            groups: string[];
+            /** @description `group`, `rule`, `rewrite`, `schedule` or `list`. */
+            kind: string;
+        };
+        /** @description The view that would be sent, whole. */
+        CloudSyncPreview: {
+            /**
+             * Format: int64
+             * @description The size of the view in bytes, without the lists' texts.
+             */
+            bytes: number;
+            devices: components["schemas"]["CloudSyncDevice"][];
+            entries: components["schemas"]["CloudSyncEntry"][];
+            /** @description The fingerprint of what is shown here. `PUT /api/v1/cloud/sync` takes it. */
+            fingerprint: string;
+            /**
+             * Format: int64
+             * @description The lists' texts together, in bytes, before compression.
+             */
+            listBytes: number;
+            lists: components["schemas"]["CloudSyncPreviewList"][];
+            /** @description The node's version, which is in the view. */
+            nodeVersion: string;
+            omitted: components["schemas"]["CloudSyncOmitted"][];
+            /**
+             * Format: int32
+             * @description The privacy level that the cloud applies to what it reports back.
+             */
+            privacyLevel: number;
+            /** @description The safe search engines whose table is in the view. */
+            safeSearch: string[];
+            /** @description For this page only: nothing of it is sent. */
+            staysHome: components["schemas"]["CloudSyncLocal"];
+            /** @description The time zone of schedules that name none. */
+            timezone: string;
+        };
+        /** @description One list as the cloud would get it: its text goes with it, word for word. */
+        CloudSyncPreviewList: {
+            /** Format: int64 */
+            bytes: number;
+            format: string;
+            kind: string;
+            match: string;
+            mode: string;
+            name: string;
+            /** @description The SHA-256 of its text. */
+            sha256: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/sync/preview`. */
+        CloudSyncPreviewRequest: {
+            /** @description The lists to tick. Omit for the ones that are ticked now. */
+            lists?: string[] | null;
+        };
+        /** @description REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves. */
+        CloudSyncProgress: {
+            /** Format: int64 */
+            actualValue?: number | null;
+            /**
+             * Format: int64
+             * @description When the cloud last said something new about it (Unix seconds).
+             */
+            answered?: number | null;
+            /**
+             * @description The cloud holds something later than this cluster, the copy or the device keys: an admin can
+             *     start again from this cluster's policy.
+             */
+            canStartAgain?: boolean;
+            /** @description The entry and field, or the list, that the reason is about. */
+            detail?: string | null;
+            /**
+             * Format: int64
+             * @description The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.
+             */
+            judgedAfter?: number | null;
+            /** @description The same, more than 24 hours ahead: only that it is later. */
+            judgedLater?: boolean;
+            /** @description With `view_limit`: which limit, its value, and the copy's. */
+            limit?: string | null;
+            /** Format: int64 */
+            limitValue?: number | null;
+            newest?: components["schemas"]["CloudSyncVersion"] | null;
+            /** @description Why it was refused, as the cloud's code. A code that this build does not know is still a refusal. */
+            reason?: string | null;
+            served?: components["schemas"]["CloudSyncVersion"] | null;
+            /**
+             * @description `not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
+             *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+             *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
+             */
+            state: string;
+            /** @description The nodes that have not the version of the newest copy yet, by name. */
+            waitingFor?: string[];
+        };
+        /** @description Request body for `PUT /api/v1/cloud/sync`. */
+        CloudSyncRequest: {
+            /** @description Whether the policy is sent. Omit to leave unchanged. */
+            enabled?: boolean | null;
+            /**
+             * @description The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave
+             *     unchanged.
+             */
+            lists?: string[] | null;
+            /**
+             * @description The `fingerprint` of the preview that the admin saw, for a change that lets more leave the
+             *     house: turning it on, or ticking another list.
+             */
+            preview?: string | null;
+        };
+        /** @description Sending the newest copy again. */
+        CloudSyncSendRequest: {
+            /** @description With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw. */
+            preview?: string | null;
+            /**
+             * @description Start again from this cluster's policy and device keys: they replace whatever the cloud
+             *     holds, also when that is later. Without it, only a refused copy is offered again.
+             */
+            startAgain?: boolean;
+        };
+        /** @description `[cloud.sync]` and what it means for the policy in force. */
+        CloudSyncStatus: {
+            /** @description Whether the filtering policy is sent to the cloud. Off by default. */
+            enabled: boolean;
+            /** @description A configuration file sets the switch, and wins. */
+            enabledByFile: boolean;
+            /** @description Whether the cluster is linked to WrenDNS Cloud. */
+            linked: boolean;
+            /** @description The lists that the policy uses. */
+            lists: components["schemas"]["CloudSyncList"][];
+            /** @description A configuration file sets the ticked lists, and wins. */
+            listsByFile: boolean;
+            /**
+             * @description `false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent
+             *     and it cannot be turned on. Absent while the node is not connected.
+             */
+            offered?: boolean | null;
+            omitted: components["schemas"]["CloudSyncOmitted"][];
+            /** @description Why no view can be made on this node, in words. */
+            problem?: string | null;
+            progress?: components["schemas"]["CloudSyncProgress"] | null;
+            /** @description The lists that an admin allowed and that still have the source they were allowed for. */
+            ticked: string[];
+        };
+        /** @description A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds). */
+        CloudSyncVersion: {
+            /**
+             * Format: int64
+             * @description The epoch and number of the cluster's version that it is of.
+             */
+            epoch: number;
+            /** Format: int64 */
+            generation: number;
+            /**
+             * Format: int64
+             * @description Absent for a copy that this cluster does not know (after a restore).
+             */
+            made?: number | null;
+            /** Format: int64 */
+            seq: number;
         };
         /** @description Response body for `POST /api/v1/cloud/unlink`. */
         CloudUnlinkResponse: {
@@ -12315,6 +13101,11 @@ export interface components {
             offeredMatcher?: components["schemas"]["DeviceLinkMatcher"] | null;
             /** @description In a removal: when the node completes it by itself. */
             removalEndsAt?: string | null;
+            /**
+             * @description An administrator shows this profile the names blocked on a computer that several people use. Only on
+             *     a link that is not managed.
+             */
+            showNames: boolean;
             /** @description Where the code was used from. Operators and administrators only. */
             sources?: components["schemas"]["DeviceLinkSource"][];
             state: components["schemas"]["DeviceLinkState"];
@@ -12359,7 +13150,10 @@ export interface components {
         };
         /** @description `PATCH /api/v1/clients/{id}/links/{linkId}`. */
         DeviceLinkPatch: {
-            userMayStopDns: boolean;
+            /** @description Only on a link that is not managed. One of the two in a call. */
+            showNames?: boolean | null;
+            /** @description Only on a managed link. */
+            userMayStopDns?: boolean | null;
         };
         /** @description One use of a link's code. */
         DeviceLinkSource: {
@@ -14099,8 +14893,8 @@ export interface components {
             /**
              * @description REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:
              *     `private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,
-             *     `chaos`, or `localhost`. A rule's name, not a field of `[special]`: the UI maps it to the
-             *     switch that controls it.
+             *     `chaos`, `localhost`, or `onion` (REQ: DNS-910, which has no switch). A rule's name, not a
+             *     field of `[special]`: the UI maps it to the switch that controls it.
              */
             special?: string | null;
             /** @description One sentence for people. */
@@ -14951,7 +15745,9 @@ export interface components {
              *     `discovery_agent_failing`,
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
              *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
-             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,
+             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
+             *     `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+             *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
              */
@@ -15433,6 +16229,8 @@ export interface components {
                  *     when it depends on the address it's seen at (a device known only by MAC).
                  */
                 effectiveGroups?: string[];
+                /** @description REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer. */
+                fixed?: string[];
                 /** @description Highest priority first. */
                 groups: string[];
                 /**
@@ -19790,6 +20588,46 @@ export interface components {
             /** @description `starting`, `ready`, `locked`, or `ephemeral` (a resolver pod: it holds none). */
             state: string;
         };
+        /** @description Whether the node knows this call's address as this computer's. */
+        SelfAttribution: {
+            /**
+             * @description `client_id`, `mac`, `workload`, `address`, `network`, `router_name` or `default`; null when the
+             *     address is another device's. Left out on a managed link.
+             */
+            by?: string | null;
+            matched: boolean;
+        };
+        /** @description `GET /api/v1/self/blocked`. */
+        SelfBlocked: {
+            /** @description False when the node has nothing that it can show. */
+            available: boolean;
+            items: components["schemas"]["SelfBlockedItem"][];
+            /** @description Members that could not be read. */
+            missingNodes: string[];
+            nextCursor?: string | null;
+            /** @description `privacy_level`, `querylog_off`, `unmatched` or `shared_attribution`. */
+            reason?: string | null;
+        };
+        /** @description A blocked name, for the computer. */
+        SelfBlockedItem: {
+            blockedBy: components["schemas"]["BlockedBy"];
+            category?: components["schemas"]["Category"] | null;
+            /**
+             * Format: int64
+             * @description How often, in the time that was asked for.
+             */
+            count: number;
+            /** @description The last time. When names are hidden: the start of its hour. */
+            lastAt: string;
+            /** @description In ASCII: any octet but `a-z`, `0-9`, `-` and `_` is `\DDD`. Null when `read.names` is `hidden`. */
+            name?: string | null;
+        };
+        /** @description The device as its linked computer sees it. */
+        SelfDevice: {
+            /** @description Left out until the link is active. */
+            id?: string | null;
+            name: string;
+        };
         /** @description The device's name, until the link is confirmed. */
         SelfDeviceName: {
             name: string;
@@ -19806,6 +20644,59 @@ export interface components {
             state: components["schemas"]["DeviceLinkState"];
             /** @description Only on a managed link. */
             userMayStopDns?: boolean | null;
+        };
+        /** @description How the computer's blocked names are read. */
+        SelfRead: {
+            /** @description `shown` or `hidden`. */
+            names: string;
+            /** @description `shared_computer` when hidden. */
+            namesReason?: string | null;
+        };
+        /**
+         * @description `GET /api/v1/self`. While the link waits or is being removed, only `link`, `device.name`, `contracts`,
+         *     `apiAddresses` and `apiPins` are here.
+         */
+        SelfState: {
+            /** @description Every member's API address, to try in order. */
+            apiAddresses: string[];
+            /** @description Every member's certificate key, `sha256/` and base64. Empty: the certificates are checked by chain. */
+            apiPins: string[];
+            attribution?: components["schemas"]["SelfAttribution"] | null;
+            /**
+             * @description The versions this node serves of each contract, by its name.
+             * @example {
+             *       "blocked": [
+             *         1
+             *       ],
+             *       "link": [
+             *         1
+             *       ]
+             *     }
+             */
+            contracts: {
+                [key: string]: number[];
+            };
+            device: components["schemas"]["SelfDevice"];
+            /** @description The display name of the device's group, or null. Left out until the link is active, as is all below. */
+            group?: string | null;
+            link: components["schemas"]["SelfLink"];
+            /** @description The member that answered. */
+            node?: string | null;
+            read?: components["schemas"]["SelfRead"] | null;
+            /** @description The addresses the devices here should use for DNS. */
+            resolvers?: string[] | null;
+            usage?: components["schemas"]["SelfUsage"] | null;
+        };
+        /** @description Whether this computer used WrenDNS lately. */
+        SelfUsage: {
+            available: boolean;
+            /** @description `privacy_level`, `querylog_off`, `unmatched`, `shared_attribution` or `incomplete`. */
+            reason?: string | null;
+            /**
+             * @description A query in the current 5-minute step of the node's clock or the three before it. Only with
+             *     `available: true`.
+             */
+            recentQuery?: boolean | null;
         };
         /** @description Request body for `POST /api/v1/assistant/conversations/{id}/answers`. */
         SendAnswerRequest: {
@@ -23020,6 +23911,182 @@ export interface operations {
             };
         };
     };
+    get_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description This node's keys, public parts only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+        };
+    };
+    announce_api_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiKeyAnnounce"];
+            };
+        };
+        responses: {
+            /** @description The keys as announced now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description `field: keys`: not a pin or a certificate, or more than 2. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    make_next_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, with the next one. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description One is announced already, or this node does not serve its API with a key it made. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancel_next_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, without a next one. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No next key is announced. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismiss_api_key_warning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, without the warning. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such warning. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_assistant_conversations: {
         parameters: {
             query?: {
@@ -25109,7 +26176,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin may change `mdns`; agents never. */
+            /** @description Only an admin may change these; agents never. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -25118,7 +26185,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files set `mdns`, and they win. */
+            /** @description `set_by_file`: the config files set the field, and they win. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -25171,7 +26238,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin may change `mdns`; agents never. */
+            /** @description Only an admin may change these; agents never. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -25962,7 +27029,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceLinkInfo"];
                 };
             };
-            /** @description Another member in the body, or a link that is not managed. */
+            /** @description Not one switch in the body, or one that this link does not have. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -26343,6 +27410,133 @@ export interface operations {
             };
         };
     };
+    cloud_certificates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The certificates and keys. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCertificates"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_ct_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The watch and what it found. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCtWatch"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_ct_watch_ack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudCtWatchAckRequest"];
+            };
+        };
+        responses: {
+            /** @description The watch after it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCtWatch"];
+                };
+            };
+            /** @description No certificate, more than 100, or one that the watch doesn't have. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an admin's session on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_hosted_state: {
         parameters: {
             query?: never;
@@ -26435,6 +27629,15 @@ export interface operations {
             };
             /** @description Requires a LAN interactive admin session. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The certificate watch raised it: acknowledge the certificate itself. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -27223,6 +28426,179 @@ export interface operations {
             };
             /** @description Agent token lacks the `cloud:read` scope. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policy sync of this cluster. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy sync after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description An invalid list name, or a preview is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy changed since the preview (`preview_stale`), a file sets the key, the cluster is not linked, this node is not the primary, or a member does not know the setting. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description The view that would be sent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncPreview"];
+                };
+            };
+            /** @description Not an admin session (`agent_not_allowed` or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node cannot make a view, for example because its time zone has no name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_send: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncSendRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy sync; the copy goes in the background. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description The preview is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -38103,6 +39479,62 @@ export interface operations {
             };
         };
     };
+    read_self: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the link, and of the computer once the link is active. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfState"];
+                };
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a link token, or `insecure_transport`: over plain HTTP, and the link is ended. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 12 calls in a minute; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: identities_stale`: this node has not heard from the primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     unlink_self: {
         parameters: {
             query?: never;
@@ -38138,6 +39570,78 @@ export interface operations {
                 };
             };
             /** @description `reason: primary_unreachable` or `identities_stale`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_self_blocked: {
+        parameters: {
+            query?: {
+                /** @description `-24h` (the default), `-90m`, `-7d`, or an RFC 3339 time: at most 7 days back. */
+                from?: string;
+                /** @description 1 to 50, 20 when absent. */
+                limit?: number;
+                /** @description `nextCursor` of the page before. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The names, or why there are none to show. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfBlocked"];
+                };
+            };
+            /** @description `field`: `from`, `limit` or `cursor`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `link_not_active` with `reason` `pending` or `removing`, not a link token, or `insecure_transport`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 12 calls in a minute; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: identities_stale`: this node has not heard from the primary. */
             503: {
                 headers: {
                     [name: string]: unknown;

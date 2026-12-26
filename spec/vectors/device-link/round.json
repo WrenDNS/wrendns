@@ -173,5 +173,26 @@
       "counts": false,
       "name": "another credential"
     }
-  ]
+  ],
+  "trust": {
+    "cases": [
+      {
+        "apiPins": [
+          "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        ],
+        "counts": false,
+        "countsAsPinFailure": true,
+        "failure": "pin",
+        "name": "a pinned key that was changed"
+      },
+      {
+        "apiPins": [],
+        "counts": false,
+        "countsAsPinFailure": true,
+        "failure": "chain",
+        "name": "no pins, and the member's key changed while the client was away"
+      }
+    ],
+    "description": "What an address that fails the check of its key means. A failure is no answer: it never counts toward a lost link. One that lasts lets the client offer a replacement link, whether it was the pin or the certificate chain that failed."
+  }
 }

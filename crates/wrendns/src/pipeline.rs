@@ -246,6 +246,9 @@ impl Refresh {
 pub(crate) struct Dynamic {
     pub(crate) router: Arc<Router>,
     pub(crate) policy: Policy,
+    /// The number of this configuration, which its events carry
+    /// ([`wrendns_telemetry::numbered`]).
+    pub(crate) number: u16,
 }
 
 /// Shared state for every query.
@@ -400,6 +403,13 @@ fn bogus_text(code: u16) -> &'static str {
     }
 }
 
+/// REQ: OBS-004 (ADR-1206) — the analytics know the groups of `policy` before an event carries its
+/// `number`.
+fn put_groups(telemetry: &Hub, number: u16, policy: &Policy) {
+    let groups: Vec<&str> = policy.clients.groups().iter().map(|g| &*g.name).collect();
+    telemetry.put_groups(number, &groups);
+}
+
 impl Pipeline {
     pub(crate) fn new(
         settings: Settings,
@@ -408,13 +418,19 @@ impl Pipeline {
         policy: Policy,
     ) -> Arc<Self> {
         policy.warn_passed_over();
+        let telemetry = Hub::new(settings.ring_bytes);
+        put_groups(&telemetry, 0, &policy);
         Arc::new(Self {
             inflight: Arc::new(Semaphore::new(settings.max_inflight.max(1))),
             metrics: Arc::new(Metrics::new(wrendns_net::default_workers() * 2 + 4)),
-            telemetry: Hub::new(settings.ring_bytes),
+            telemetry,
             settings,
             cache,
-            state: ArcSwap::from_pointee(Dynamic { router, policy }),
+            state: ArcSwap::from_pointee(Dynamic {
+                router,
+                policy,
+                number: 0,
+            }),
             filter: ArcSwapOption::empty(),
             filter_lock: std::sync::Mutex::new(()),
             neighbors: Arc::new(Neighbors::default()),
@@ -516,7 +532,7 @@ impl Pipeline {
         let st = self.state.load();
         st.router
             .group("default")
-            .or_else(|| st.router.group_by_view(0))
+            .or_else(|| st.router.first_group())
             .cloned()
     }
 
@@ -610,11 +626,30 @@ impl Pipeline {
 
     /// Swaps in new routing/policy (OPS-009). In-flight queries finish with the state they
     /// started with; new queries see the new state immediately.
+    ///
+    /// Whoever reads devices from events by their place must know the places of
+    /// [`Self::next_number`] before.
     pub(crate) fn reload(&self, router: Arc<Router>, policy: Policy) {
         policy.warn_passed_over();
-        retire(self.state.swap(Arc::new(Dynamic { router, policy })));
+        // REQ: DNS-006, UPS-007 (ADR-1209) — before the first query can be routed by it.
+        let old = self.state.load_full();
+        if !Arc::ptr_eq(&old.router, &router) && !router.keep_views(&old.router) {
+            self.cache.flush_all();
+        }
+        let number = self.next_number();
+        put_groups(&self.telemetry, number, &policy);
+        retire(self.state.swap(Arc::new(Dynamic {
+            router,
+            policy,
+            number,
+        })));
         // Group/client changes re-derive the per-client list masks for the current snapshot.
         self.set_filter(None);
+    }
+
+    /// The number the configuration of the next [`Self::reload`] gets.
+    pub(crate) fn next_number(&self) -> u16 {
+        wrendns_telemetry::numbered::next(self.state.load().number)
     }
 
     /// Installs `matcher` (or, with `None`, re-installs the current one) with masks for the
@@ -634,12 +669,9 @@ impl Pipeline {
         let state = self.state.load();
         let clients = Arc::clone(&state.policy.clients);
         let sched = self.schedules.load();
-        retire(self.filter.swap(Some(Arc::new(FilterState::new(
-            matcher,
-            clients,
-            &sched,
-            &state.policy.shadow_lists,
-        )))));
+        let mut filter = FilterState::new(matcher, clients, &sched, &state.policy.shadow_lists);
+        filter.number = state.number;
+        retire(self.filter.swap(Some(Arc::new(filter))));
     }
 
     /// The current routing/policy state.
@@ -657,7 +689,7 @@ impl Pipeline {
         )
     }
 
-    fn key(&self, q: &Query<'_>, view: u16) -> CacheKey {
+    pub(crate) fn key(&self, q: &Query<'_>, view: u16) -> CacheKey {
         CacheKey::new(q, q.qname.hash64(self.seed), view)
     }
 
@@ -773,6 +805,18 @@ impl Pipeline {
         };
         let ident = self.identify_who(&st.policy.clients, who);
         oc.client_ref = ident.client.map_or(0, |c| u32::from(c) + 1);
+        // REQ: API-908 (T42.5) - plain DNS has no client ID and stops at the first test.
+        if let Some(id) = &who.client_id
+            && ident.source == wrendns_policy::IdSource::ClientId
+        {
+            use wrendns_telemetry::event::{ATTEMPTS_BY_ID, ATTEMPTS_ID_IN_PATH};
+            oc.id_marks = if id.in_path() {
+                ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH
+            } else {
+                ATTEMPTS_BY_ID
+            };
+        }
+        oc.numbered = st.number;
         oc.group = st
             .policy
             .clients
@@ -1388,9 +1432,10 @@ impl Pipeline {
         let orig = req.to_vec();
         let target = *target;
         let transport = meta.transport;
-        // A private reverse name stays local (RFC 6303), as when asked directly (T9.10).
+        // A private reverse name stays local (RFC 6303), as when asked directly (T9.10);
+        // REQ: DNS-910 — so does an `onion` name.
         let special = wrendns_policy::classify(&tq, &self.state.load().policy.special)
-            .filter(|s| *s == Special::PrivatePtr);
+            .filter(|s| matches!(s, Special::PrivatePtr | Special::Onion));
         match self.resolve_or_defer(&treq, &tq, special, groups, who, meta, out, start, oc) {
             Response::Ready(n) => {
                 oc.answer_at = 0;
@@ -1584,10 +1629,17 @@ impl Pipeline {
         // REQ: FLT-005, UPS-007 — routes can match the client's groups.
         let selection = st.router.select(&question, groups);
         // Private reverse lookups stay local unless a route explicitly forwards them (RFC 6303);
-        // REQ: DNS-019 (ADR-904) — so do single-label names with domain-needed on.
-        if matches!(special, Some(Special::PrivatePtr | Special::SingleLabel))
-            && (public_only(meta) || !selection.is_some_and(|s| s.routed))
-        {
+        // REQ: DNS-019 (ADR-904) — so do single-label names with domain-needed on;
+        // REQ: DNS-910 — and `onion` names, unless a route names them (RFC 7686): one that sends
+        // all queries of a group somewhere must not take them along.
+        let stays = match special {
+            Some(Special::PrivatePtr | Special::SingleLabel) => {
+                !selection.is_some_and(|s| s.routed)
+            }
+            Some(Special::Onion) => !selection.is_some_and(|s| s.named),
+            _ => false,
+        };
+        if stays || (special.is_some() && public_only(meta)) {
             return self.simple(&q, out, rcode::NXDOMAIN, None, meta);
         }
         // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear gets public answers only, and a
@@ -2260,6 +2312,8 @@ pub(crate) struct Outcome {
     pub(crate) qtype: u16,
     /// Configured client index + 1 (0 = unknown) and primary group (OBS-001).
     pub(crate) client_ref: u32,
+    /// The number of the configuration both are of.
+    pub(crate) numbered: u16,
     pub(crate) group: u16,
     /// The block or allow rule that decided (FLT-013).
     pub(crate) rule: Option<Rule>,
@@ -2275,6 +2329,8 @@ pub(crate) struct Outcome {
     /// REQ: OBS-902 (ADR-1122 section 1) — the answer is rebuilt for another name (safe search, a
     /// name rewrite): the query that resolves the target records no address.
     pub(crate) no_answer: bool,
+    /// REQ: API-908 (T42.5) - `ATTEMPTS_BY_ID` and `ATTEMPTS_ID_IN_PATH` for the event; 0 without a client ID.
+    pub(crate) id_marks: u8,
 }
 
 /// REQ: OBS-902 — `Outcome::answer_at` for a DNS64-synthesized answer, whose recorded address is
@@ -2402,6 +2458,7 @@ impl Pipeline {
             ts_us: self.telemetry.ts_us(start),
             client_ip: ip.octets(),
             client_ref: oc.client_ref,
+            numbered: oc.numbered,
             group: oc.group,
             qtype: oc.qtype,
             qclass,
@@ -2413,11 +2470,12 @@ impl Pipeline {
             upstream: oc.upstream,
             // REQ: CLD-901 (spec/14 §12.2) — the row says the address is the relay's claim.
             // (arithmetic, not a branch: this runs for every UDP query too)
-            attempts: if RELAYED {
-                wrendns_telemetry::event::ATTEMPTS_RELAYED
-            } else {
-                0
-            },
+            attempts: oc.id_marks
+                | if RELAYED {
+                    wrendns_telemetry::event::ATTEMPTS_RELAYED
+                } else {
+                    0
+                },
             t_total_us: micros(start.elapsed()),
             t_upstream_us: micros(t_upstream),
             resp_size: resp.map_or(0, |r| u16::try_from(r.len()).unwrap_or(u16::MAX)),
@@ -2516,12 +2574,14 @@ impl Handler {
             status: Status::Dropped,
             qtype: 0,
             client_ref: 0,
+            numbered: 0,
             group: 0,
             rule: None,
             upstream: 0,
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let resp = self
             .0
@@ -4346,21 +4406,25 @@ groups = ["kids"]
         );
         let r = ask_from(&p, "10.0.0.5", "v4ex.example", rtype::AAAA);
         assert_eq!(summarize(&r).unwrap().answers, 0);
-        // Reverse: 64:ff9b::192.0.2.33 → 33.2.0.192.in-addr.arpa's PTR.
+        // Reverse: 64:ff9b::192.0.0.170 → 170.0.0.192.in-addr.arpa's PTR (RFC 7050's address: a
+        // documentation address would stay local, DNS-910).
         let host = NameBuf::from_presentation("host.example").unwrap();
         cache_records(
             &p,
-            "33.2.0.192.in-addr.arpa",
+            "170.0.0.192.in-addr.arpa",
             rtype::PTR,
             &[(rtype::PTR, host.as_wire().to_vec())],
         );
-        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c000:221"), rtype::PTR);
+        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c000:aa"), rtype::PTR);
         let sr = summarize(&r).unwrap();
         assert_eq!((sr.rcode, sr.answers), (rcode::NOERROR, 2), "CNAME + PTR");
         assert!(contains(&r, host.as_wire()));
-        // An embedded private address stays local (RFC 6303).
-        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c0a8:105"), rtype::PTR);
-        assert_eq!(summarize(&r).unwrap().rcode, rcode::NXDOMAIN);
+        // An embedded private address stays local (RFC 6303); REQ: DNS-910 — a documentation
+        // address too.
+        for stays in ["64:ff9b::c0a8:105", "64:ff9b::c000:221"] {
+            let r = ask_from(&p, "10.0.0.5", &rev6(stays), rtype::PTR);
+            assert_eq!(summarize(&r).unwrap().rcode, rcode::NXDOMAIN, "{stays}");
+        }
         // Outside the prefix: not ours.
         let other = NameBuf::from_presentation(&rev6("2001:db8::c000:221")).unwrap();
         assert!(
@@ -6044,6 +6108,7 @@ members = [\"u\"]
             ts_us: 1,
             client_ip: Ipv4Addr::new(10, 0, 0, 5).to_ipv6_mapped().octets(),
             client_ref: 0,
+            numbered: pipe.current().number,
             group: 0,
             qtype: rtype::A,
             qclass: 1,
@@ -6082,6 +6147,75 @@ members = [\"u\"]
         let v = shadow.lists_view(&["candidate".into()]);
         assert_eq!((v[0].hits, v[0].devices), (1, 1));
         assert_eq!(v[0].top_names[0].name, "shop.example");
+    }
+
+    /// REQ: OBS-018 — a trial rule for one device, and a reload that swaps it with another: a query of
+    /// before that is still to come is not judged for the device that stands in its place now.
+    #[test]
+    fn obs_018_a_trial_is_never_judged_for_another_device() {
+        use wrendns_telemetry::ring::Sink as _;
+        let tablet = "[[client]]\nname = \"tablet\"\nmatch = [\"10.0.0.5\"]\n";
+        let tv = "[[client]]\nname = \"tv\"\nmatch = [\"10.0.0.6\"]\n";
+        let pipe = pipeline_with(UPSTREAM, "");
+        let reload = |clients: &str| {
+            let cfg = wrendns_config::Loader::new()
+                .toml_str("t.toml", format!("{UPSTREAM}{clients}"))
+                .env(Vec::<(String, String)>::new())
+                .load()
+                .unwrap()
+                .config;
+            let policy = Policy {
+                clients: Arc::new(ClientTable::from_config(&cfg)),
+                shadow_lists: vec!["candidate".into()],
+                ..Policy::open()
+            };
+            pipe.reload(Arc::clone(&pipe.current().router), policy);
+            pipe.current().number
+        };
+        let first = reload(&format!("{tablet}{tv}"));
+        install_lists(&pipe, &[("candidate", "||shop.example^$client=tablet\n")]);
+        let shadow = Arc::new(crate::shadow::Shadow::new(0, 0));
+        let mut sink = crate::shadow::ShadowSink::new(Arc::clone(&shadow), Arc::clone(&pipe));
+        let mut hits = |host: u8, client_ref: u32, numbered: u16| {
+            let ev = QueryEvent {
+                ts_us: 1,
+                client_ip: Ipv4Addr::new(10, 0, 0, host).to_ipv6_mapped().octets(),
+                client_ref,
+                numbered,
+                group: 0,
+                qtype: rtype::A,
+                qclass: 1,
+                rcode: Some(0),
+                status: Status::Cached,
+                proto: Proto::Udp,
+                flags: 0,
+                rule: None,
+                upstream: 0,
+                attempts: 0,
+                t_total_us: 10,
+                t_upstream_us: 0,
+                resp_size: 60,
+                answers: 1,
+            };
+            let wire = NameBuf::from_presentation("shop.example").unwrap();
+            sink.record(&wrendns_telemetry::event::Record::Query(
+                ev,
+                wrendns_telemetry::event::Name::from_wire(wire.as_wire()),
+                wrendns_telemetry::event::Answer::NONE,
+            ));
+            shadow.hits().first().map_or(0, |(_, n)| *n)
+        };
+        assert_eq!(hits(5, 1, first), 1, "the tablet");
+        assert_eq!(hits(6, 2, first), 1, "the tv");
+        let second = reload(&format!("{tv}{tablet}"));
+        assert_ne!(first, second);
+        assert_eq!(
+            hits(6, 2, first),
+            1,
+            "the tv, of before: the tablet's place now"
+        );
+        assert_eq!(hits(5, 2, second), 2, "the tablet");
+        assert_eq!(hits(6, 1, second), 2, "the tv");
     }
 
     /// REQ: DNS-021 (T12.4) — a query that asks for NSID gets this node's name in the answer's
@@ -7029,12 +7163,14 @@ value = "10.50.5.100"
                 status: Status::Dropped,
                 qtype: 0,
                 client_ref: 0,
+                numbered: 0,
                 group: 0,
                 rule: None,
                 upstream: 0,
                 answer_at: 0,
                 synth: [0; 4],
                 no_answer: false,
+                id_marks: 0,
             };
             let req = raw.unwrap_or(&buf[..len]);
             let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
@@ -7650,12 +7786,14 @@ mod relayed_tests {
             status: Status::Dropped,
             qtype: 0,
             client_ref: 0,
+            numbered: 0,
             group: 0,
             rule: None,
             upstream: 0,
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
         (oc.status, oc.client_ref, oc.group)

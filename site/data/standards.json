@@ -344,9 +344,10 @@
       "title": "Special-use domain names",
       "status": "supported",
       "reqs": [
-        "DNS-019"
+        "DNS-019",
+        "DNS-910"
       ],
-      "summary": "localhost answers with loopback, .invalid, the Firefox canary, and iCloud Private Relay's names get NXDOMAIN, CHAOS queries are refused, and reverse lookups for private addresses (RFC 6303) stay local unless a route covers them. Optionally (domain-needed), bare single-label names get NXDOMAIN instead of going upstream.",
+      "summary": "localhost answers with loopback, .invalid, the Firefox canary, and iCloud Private Relay's names get NXDOMAIN, CHAOS queries are refused, and Tor's .onion names (RFC 7686) and reverse lookups for private and documentation addresses (RFC 6303) stay local unless you configure them. Optionally (domain-needed), bare single-label names get NXDOMAIN instead of going upstream.",
       "diagram": "rfc6761"
     },
     {

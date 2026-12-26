@@ -56,12 +56,14 @@ pub(super) async fn run_on(
             update(w, src, &who, (Kind::Wan, &location), dry_run).await?
         }
         DynamicDnsAction::NameUpdate { name, dry_run } => {
+            needs_session(src, &name, op.session)?;
             update(w, src, &who, (Kind::Name, &name), dry_run).await?
         }
         DynamicDnsAction::Withdraw { location, dry_run } => {
             withdraw(w, src, &who, (Kind::Wan, &location), dry_run).await?
         }
         DynamicDnsAction::NameWithdraw { name, dry_run } => {
+            needs_session(src, &name, op.session)?;
             withdraw(w, src, &who, (Kind::Name, &name), dry_run).await?
         }
     };
@@ -103,6 +105,15 @@ fn find(src: &Sources, (kind, id): (Kind, &str)) -> Result<Entry, Problem> {
                 Kind::Name => format!("`{id}` is not a published name"),
             })
         })
+}
+
+/// REQ: DSC-917 (ADR-1231 point 12) - a name for the home's own address is changed by a signed-in admin
+/// only: no token publishes or withdraws it.
+fn needs_session(src: &Sources, name: &str, session: bool) -> Result<(), Problem> {
+    match find(src, (Kind::Name, name))? {
+        Entry::Name(d) if d.location.is_some() && !session => Err(super::settings::no_session()),
+        _ => Ok(()),
+    }
 }
 
 fn may_write(src: &Sources, kind: Kind) -> Result<(), Problem> {

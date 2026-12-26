@@ -99,6 +99,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         probes: Arc::default(),
         network_dns: Arc::default(),
         device_last_seen: Arc::default(),
+        link_seen: Arc::default(),
         shadow: Arc::new(crate::shadow::Shadow::new(0, 0)),
         traces: Arc::default(),
         discovery: Arc::default(),
@@ -355,6 +356,7 @@ fn ops_003_masked_client_ips_reach_metrics_and_api() {
             .to_ipv6_mapped()
             .octets(),
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,
@@ -401,6 +403,7 @@ fn obs_005_ring_series_are_unique_per_thread_name() {
         ts_us: 1,
         client_ip: [0; 16],
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,

@@ -10,6 +10,7 @@ mod anchors;
 mod annotations;
 mod anomaly;
 mod api_backend;
+mod api_pins;
 mod api_tls;
 mod api_url;
 mod archive;
@@ -31,6 +32,8 @@ mod backup_api_tests;
 mod build_info;
 mod cache_history;
 mod cache_sizing;
+#[cfg(test)]
+mod cache_view_tests;
 mod checks;
 mod client_ids;
 mod client_names;
@@ -60,6 +63,7 @@ mod credential_tests;
 mod ctl;
 mod datadir;
 mod device_backups;
+mod device_blocks;
 mod device_dns;
 mod device_key_ops;
 mod device_keys;
@@ -101,6 +105,8 @@ mod geoip;
 #[cfg(test)]
 mod geoip_providers_tests;
 mod gitsource;
+#[cfg(test)]
+mod group_numbers_tests;
 mod group_sources;
 mod guarded;
 mod health;
@@ -114,6 +120,7 @@ mod import;
 mod key_gate;
 mod kubernetes;
 mod legacy;
+mod link_seen;
 mod lists;
 #[cfg(test)]
 mod located_rows_tests;

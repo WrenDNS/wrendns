@@ -22,6 +22,7 @@ fn api_909_link_string_form() {
             .map(|i| format!("https://{}{i}.example:8053", "n".repeat(110)))
             .collect(),
         pins: (0..18).map(|i| format!("sha256/{i:0>44}")).collect(),
+        dns: Vec::new(),
     };
     let s = link_string(&a, &code).unwrap();
     assert!(s.len() <= 4096, "{}", s.len());
@@ -37,6 +38,7 @@ fn api_909_link_string_form() {
     let plain = Addresses {
         api: vec!["http://192.0.2.7:8053".into()],
         pins: Vec::new(),
+        dns: Vec::new(),
     };
     let p = link_string(&plain, &code).unwrap_err();
     assert_eq!((p.status, p.reason_of()), (409, Some("no_https_address")));
@@ -225,6 +227,7 @@ fn api_909_link_string_version() {
     let a = Addresses {
         api: vec!["https://dns.example".into()],
         pins: Vec::new(),
+        dns: Vec::new(),
     };
     let s = link_string(&a, &new_code()).unwrap();
     let version = v["contract"]["link"].as_u64().unwrap();
@@ -235,4 +238,26 @@ fn api_909_link_string_version() {
         (&old["status"], &old["counts"]),
         (&json!(404), &json!(false))
     );
+}
+
+// REQ: API-908 (T42.5) - one address of each member before a second of any, and no pins at all when one member is
+// checked by its chain: a computer with pins would refuse it.
+#[test]
+fn api_908_members_addresses_and_pins() {
+    let of = |api: &[&str], pins: &[&str]| Addresses {
+        api: api.iter().map(ToString::to_string).collect(),
+        pins: pins.iter().map(ToString::to_string).collect(),
+        dns: Vec::new(),
+    };
+    let (a, b) = (of(&["a1", "a2"], &["p1"]), of(&["b1"], &["p2"]));
+    assert_eq!(
+        join_addresses([&a, &b]),
+        of(&["a1", "b1", "a2"], &["p1", "p2"])
+    );
+    let chain = of(&["c1"], &[]);
+    assert_eq!(join_addresses([&a, &chain]), of(&["a1", "c1", "a2"], &[]));
+    // A member that serves no HTTPS has no say.
+    assert_eq!(join_addresses([&a, &of(&[], &[])]), a);
+    let ten: Vec<_> = (0..10).map(|i| of(&[&format!("m{i}")], &["p"])).collect();
+    assert_eq!(join_addresses(&ten).api.len(), 8);
 }

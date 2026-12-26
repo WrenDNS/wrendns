@@ -43,6 +43,7 @@ const GUARDED_IDS: &[&str] = &[
     "cloud-new-key",
     "cloud-move-slug",
     "cloud-settings",
+    "cloud-sync",
     "companions",
     "assistant-remote",
 ];

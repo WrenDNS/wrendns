@@ -310,6 +310,14 @@ pub(crate) async fn commit_binding(
     Ok(file)
 }
 
+/// Gives the members a state that [`commit_local`] stored, each in a task of its own. Outside a runtime
+/// they get it with the next look.
+pub(crate) fn push_later(cluster: &Arc<Cluster>, file: &BindingFile) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(push_to_full_members(Arc::clone(cluster), file.clone()));
+    }
+}
+
 /// The part of [`commit_binding`] on this node's disk, for a caller that already is on a blocking
 /// thread or holds a lock: whether the state changed. The members get it with the next push.
 pub(crate) fn commit_local(
@@ -800,10 +808,11 @@ pub(crate) async fn run_once(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mu
     cluster.set_cloud_binding_head(local_head);
 
     if cluster.is_primary() {
-        push_lagging_members(cluster, local_binding, st).await;
+        // Boxed: the cloud state in them makes these futures large.
+        Box::pin(push_lagging_members(cluster, local_binding, st)).await;
     } else {
-        pull_if_behind(src, cluster, local_head, st).await;
-        super::cluster_ops::drive_member_background(src, cluster).await;
+        Box::pin(pull_if_behind(src, cluster, local_head, st)).await;
+        Box::pin(super::cluster_ops::drive_member_background(src, cluster)).await;
     }
 }
 
@@ -852,6 +861,7 @@ mod tests {
             key_statements: Vec::new(),
             cluster_key: None,
             device_keys: None,
+            view: None,
         }
     }
 

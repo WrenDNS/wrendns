@@ -1410,8 +1410,10 @@ pub(crate) async fn delete_dynamic_dns(
 ///
 /// DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
 /// up. The body has the fields of `[[public_name]]` (the public name comes from the path):
-/// `provider`, one of `device` (a configured device, whose address the routers report) and `record`
-/// (a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+/// `provider`, one of `device` (a configured device, whose address the routers report), `record`
+/// (a configured A or AAAA record) and `location` (that location's router's WAN address, for port
+/// forwarding, with `router` and `wan` as in `[[dynamic_dns]]`; only from a signed-in session, API
+/// tokens and Basic credentials get 403), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
 /// `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
 /// `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
 /// are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
@@ -2857,17 +2859,18 @@ pub(crate) async fn delete_local(
 
 /// Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).
 ///
-/// Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which
-/// names devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`
-/// stays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent
-/// can change it.
+/// `mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that
+/// announce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a
+/// linked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).
+/// `mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and
+/// no agent can change it.
 #[utoipa::path(put, path = "/api/v1/clients-settings/default", tag = "config",
     params(DryRun),
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
-        (status = 403, body = Problem, description = "Only an admin may change `mdns`; agents never."),
-        (status = 409, body = Problem, description = "`set_by_file`: the config files set `mdns`, and they win."),
+        (status = 403, body = Problem, description = "Only an admin may change these; agents never."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files set the field, and they win."),
         (status = 422, body = Problem, description = "A field is unknown (`mdns_port` is set in the file)."),
     ))]
 pub(crate) async fn put_clients_settings(
@@ -3658,7 +3661,7 @@ pub(crate) async fn delete_dnstap_settings(
     params(DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
-        (status = 403, body = Problem, description = "Only an admin may change `mdns`; agents never."),
+        (status = 403, body = Problem, description = "Only an admin may change these; agents never."),
         (status = 404, body = Problem, description = "Nothing was changed through the API: the file's setting is in effect already."),
     ))]
 pub(crate) async fn delete_clients_settings(

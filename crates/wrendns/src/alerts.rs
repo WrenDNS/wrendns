@@ -3022,6 +3022,7 @@ mod tests {
         wrendns_api::model::ClientInfo {
             name: name.into(),
             matches: vec!["10.0.0.10".into()],
+            fixed: Vec::new(),
             groups: vec!["default".into()],
             source: "api".into(),
             effective_groups: vec!["default".into()],

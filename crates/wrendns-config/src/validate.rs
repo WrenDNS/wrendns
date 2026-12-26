@@ -188,6 +188,31 @@ fn cloud(cfg: &Config, r: &mut Report<'_>) {
     if let Err((i, why)) = cloud_home_addresses_ok(&cfg.cloud.home_addresses) {
         r.err(format!("cloud.home_addresses[{i}]"), why);
     }
+    // REQ: CLD-922 — a ticked list that is not there any more is no error: removing a list must not
+    // need two changes.
+    let lists = &cfg.cloud.sync.lists;
+    if lists.len() > crate::schema::MAX_CLOUD_SYNC_LISTS {
+        r.err(
+            "cloud.sync.lists",
+            format!("at most {} lists", crate::schema::MAX_CLOUD_SYNC_LISTS),
+        );
+    }
+    let mut seen = HashSet::new();
+    for (i, t) in lists.iter().enumerate() {
+        if t.name.trim().is_empty() || !seen.insert(t.name.as_str()) {
+            r.err(
+                format!("cloud.sync.lists[{i}].name"),
+                "a list's name, each one once",
+            );
+        }
+        let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+        if t.source.len() != 64 || !t.source.bytes().all(hex) {
+            r.err(
+                format!("cloud.sync.lists[{i}].source"),
+                "the list's fingerprint from the policy sync page: 64 characters of 0-9 and a-f",
+            );
+        }
+    }
 }
 
 // REQ: UPS-011 (T7.16) — TLS settings only for TLS upstreams; both halves of a client
@@ -2819,6 +2844,19 @@ pub(crate) fn router_label_ok(label: &str) -> bool {
 }
 
 impl MatchKey {
+    /// The address, when the key is one: an address, or a network of one address.
+    #[must_use]
+    pub fn one_address(&self) -> Option<std::net::IpAddr> {
+        match self {
+            Self::Ip(ip) => Some(*ip),
+            Self::Cidr(c) => {
+                let whole = if c.addr.is_ipv4() { 32 } else { 128 };
+                (c.prefix == whole).then_some(c.addr)
+            }
+            _ => None,
+        }
+    }
+
     /// Parses `192.168.1.20`, `10.0.5.0/24`, `aa:bb:cc:dd:ee:ff` (or `-` separated), or
     /// `id:<client-id>` (1–63 of `a-z0-9-`, the DoH path / SNI label form).
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -3315,6 +3353,17 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
         {
             r.err(format!("{p}.color"), "must be a color like #3b82f6");
         }
+        // REQ: API-908 (T42.5) - this one is shown on other people's screens.
+        if let Some(d) = &g.display_name {
+            let bad =
+                |c: char| c.is_control() || wrendns_observation::safe_string::is_hidden_format(c);
+            if d.trim().is_empty() || d.chars().count() > 64 || d.chars().any(bad) {
+                r.err(
+                    format!("{p}.display_name"),
+                    "1 to 64 characters, without control, hidden or text-direction characters",
+                );
+            }
+        }
         for (j, n) in g.networks.iter().enumerate() {
             if let Some(other) = networks.insert(n.to_string(), g.name.as_str()) {
                 r.err(
@@ -3414,6 +3463,28 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 }
             }
         }
+        // REQ: API-908 (T42.5, ADR-1223) - only one address can be one computer's.
+        for (j, f) in c.fixed.iter().enumerate() {
+            let one = MatchKey::parse(f)
+                .ok()
+                .filter(|k| k.one_address().is_some());
+            let known = |k: &MatchKey| {
+                c.match_keys
+                    .iter()
+                    .any(|m| MatchKey::parse(m).is_ok_and(|m| m.one_address() == k.one_address()))
+            };
+            if one.is_none() {
+                r.err(
+                    format!("{p}.fixed[{j}]"),
+                    format!("`{f}` is not one address: only an address can be fixed to a computer"),
+                );
+            } else if !one.as_ref().is_some_and(known) {
+                r.err(
+                    format!("{p}.fixed[{j}]"),
+                    format!("`{f}` is not in this device's `match`"),
+                );
+            }
+        }
         for (j, g) in c.groups.iter().enumerate() {
             if !groups.contains(g.as_str()) {
                 r.err(format!("{p}.groups[{j}]"), format!("unknown group `{g}`"));
@@ -3431,6 +3502,24 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
     }
     if cfg.clients.neighbor_refresh_secs < 5 {
         r.err("clients.neighbor_refresh_secs", "must be at least 5");
+    }
+    // REQ: API-908 (T42.5) - what a linked computer is told to use.
+    let resolvers = &cfg.clients.resolvers;
+    if resolvers.len() > 16 {
+        r.err("clients.resolvers", "at most 16");
+    }
+    for (i, a) in resolvers.iter().enumerate() {
+        if a.is_unspecified() || a.is_loopback() || a.is_multicast() {
+            r.err(
+                format!("clients.resolvers[{i}]"),
+                format!("`{a}` is not an address that another computer can ask"),
+            );
+        } else if resolvers[..i].contains(a) {
+            r.err(
+                format!("clients.resolvers[{i}]"),
+                format!("`{a}` is listed twice"),
+            );
+        }
     }
 }
 
@@ -4287,6 +4376,38 @@ mod tests {
                 "{shown}: {e:?}"
             );
         }
+    }
+
+    // REQ: CLD-922 (T36.16b) — `[cloud.sync]`: off by default and then not written, so an older member
+    // never sees it; a ticked list is named once.
+    #[test]
+    fn cld_922_the_sync_section_is_checked() {
+        let load = |t: &str| crate::Loader::new().toml_str("t", t.to_owned()).load();
+        let tick = |n: &str| format!("{{ name = \"{n}\", source = \"{}\" }}", "0a".repeat(32));
+        let none = load("").unwrap().config;
+        assert!(!none.cloud.sync.enabled);
+        assert!(none.cloud.is_default());
+        let on = load(&format!(
+            "[cloud.sync]\nenabled = true\nlists = [{}]\n",
+            tick("mine")
+        ))
+        .unwrap();
+        assert!(on.config.cloud.sync.enabled);
+        assert!(on.config.file_set.iter().any(|k| k == "cloud.sync.enabled"));
+        for bad in [
+            format!("lists = [{0}, {0}]", tick("a")),
+            format!("lists = [{}]", tick(" ")),
+            // A name alone would be a tick for whatever stands behind it.
+            "lists = [\"mine\"]".to_owned(),
+            "lists = [{ name = \"mine\" }]".to_owned(),
+            "lists = [{ name = \"mine\", source = \"abc\" }]".to_owned(),
+            "on = true".to_owned(),
+        ] {
+            assert!(load(&format!("[cloud.sync]\n{bad}\n")).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (0..1025).map(|i| tick(&format!("l{i}"))).collect();
+        let e = load(&format!("[cloud.sync]\nlists = [{}]\n", many.join(", ")));
+        assert!(format!("{:?}", e.unwrap_err()).contains("at most 1024 lists"));
     }
 
     // REQ: CLD-927 (ADR-1180 point 8) — one address of each family, and only one that a device can reach.

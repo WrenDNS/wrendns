@@ -115,7 +115,13 @@ pub struct LinkStore {
     /// REQ: API-909 (ADR-1123 points 13 and 15) - the last call of each token this node answered, until
     /// the primary has it.
     uses: Mutex<BTreeMap<String, Use>>,
+    /// REQ: API-908 (ADR-1123 point 8) - the last reads of each token, on this node.
+    reads: Mutex<BTreeMap<String, std::collections::VecDeque<u64>>>,
 }
+
+/// Reads a link token may make in [`READ_WINDOW`] seconds.
+const READS: usize = 12;
+const READ_WINDOW: u64 = 60;
 
 impl std::fmt::Debug for LinkStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -164,6 +170,7 @@ impl LinkStore {
             ),
             wake: tokio::sync::Notify::new(),
             uses: Mutex::default(),
+            reads: Mutex::default(),
         }
     }
 
@@ -285,6 +292,31 @@ impl LinkStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains_key(token_id)
+    }
+
+    /// REQ: API-908 (AC 8) - counts a read at `now` made with `presented`, whatever its answer will be; the
+    /// error is how long to wait. Every call of a known token counts, a refused one too; an unknown
+    /// token gets its 401 and no count.
+    pub fn count_read(&self, presented: &str, now: u64) -> Result<(), u64> {
+        let Some(l) = self.held.load().as_ref().and_then(|h| find(h, presented)) else {
+            return Ok(());
+        };
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        if !reads.contains_key(&l.token_id) {
+            // As many tokens as there are links read at once.
+            reads.retain(|_, at| at.back().is_some_and(|t| now < t + READ_WINDOW));
+        }
+        let at = reads.entry(l.token_id).or_default();
+        let full = at.len() >= READS && at.front().is_some_and(|t| now < t + READ_WINDOW);
+        if at.len() >= READS {
+            at.pop_front();
+        }
+        at.push_back(now);
+        if full {
+            let free = at.front().map_or(now, |t| t + READ_WINDOW);
+            return Err(free.saturating_sub(now).max(1));
+        }
+        Ok(())
     }
 
     /// Whether `presented` is the token of a live link, current or not.

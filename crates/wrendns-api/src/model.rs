@@ -1007,8 +1007,8 @@ pub struct Explanation {
     pub outcome: String,
     /// REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:
     /// `private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,
-    /// `chaos`, or `localhost`. A rule's name, not a field of `[special]`: the UI maps it to the
-    /// switch that controls it.
+    /// `chaos`, `localhost`, or `onion` (REQ: DNS-910, which has no switch). A rule's name, not a
+    /// field of `[special]`: the UI maps it to the switch that controls it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub special: Option<String>,
     /// One sentence for people.
@@ -1883,6 +1883,9 @@ pub struct ClientInfo {
     /// IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by.
     #[serde(rename = "match")]
     pub matches: Vec<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
     /// Highest priority first.
     pub groups: Vec<String>,
     /// `file` (defined in the config files: read-only here) or `api` (named in the UI or
@@ -2143,6 +2146,11 @@ pub struct ClientInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Alex Example")]
     pub owner: Option<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP
+    /// reservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["192.168.1.42"]))]
+    pub fixed: Option<Vec<String>>,
 }
 
 /// What a device change did, or would do with `dryRun=true` (AGT-002).
@@ -4692,7 +4700,9 @@ pub struct HealthReason {
     /// `discovery_agent_failing`,
     /// `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
     /// `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
-    /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,
+    /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
+    /// `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+    /// `cloud_certificate_unknown`, `upgrade_gate_holding`,
     /// `locations_held`.
     #[schema(example = "upstream_down")]
     pub code: String,
@@ -5375,7 +5385,8 @@ pub struct Annotation {
     pub t_unix_ms: u64,
     /// `config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,
     /// `maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,
-    /// `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or
+    /// `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),
+    /// `cloud.certificate` (CLD-929), or
     /// `note`.
     #[schema(example = "config.applied")]
     pub kind: String,

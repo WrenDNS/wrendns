@@ -134,6 +134,8 @@ pub(crate) struct Sources {
     pub(crate) network_dns: Arc<crate::network_dns::NetworkDns>,
     /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last-seen tracking.
     pub(crate) device_last_seen: Arc<crate::device_last_seen::DeviceLastSeen>,
+    /// REQ: API-908 (T42.5) - what a linked computer's read needs of the queries.
+    pub(crate) link_seen: Arc<crate::link_seen::LinkSeen>,
     /// REQ: OBS-018 (T11.5) — shadow lists' would-be blocks and over-blocking suspects.
     pub(crate) shadow: Arc<crate::shadow::Shadow>,
     /// REQ: OBS-017 (T11.6) — latency exemplars and the queries waiting to go out as traces.
@@ -2157,7 +2159,7 @@ fn render_upstream_connections(w: &mut PromWriter, router: &Router) {
 fn render_groups(
     w: &mut PromWriter,
     counts: &[[u64; wrendns_telemetry::N_STATUS]],
-    groups: &[wrendns_policy::Group],
+    groups: &wrendns_telemetry::groups::Groups,
 ) {
     w.family(
         "wrendns_group_queries_total",
@@ -2165,16 +2167,15 @@ fn render_groups(
         "Queries by the client's primary group and how they were answered.",
     );
     for (g, row) in counts.iter().enumerate() {
-        let group = groups
-            .get(g)
-            .map_or_else(|| "other".to_owned(), |g| g.name.to_string());
+        let group = u16::try_from(g).ok().and_then(|g| groups.name(g));
+        let group = group.map_or("other", |g| &**g);
         for (si, n) in row.iter().enumerate() {
             if *n > 0
                 && let Some(st) = wrendns_telemetry::Status::ALL.get(si)
             {
                 w.sample(
                     "wrendns_group_queries_total",
-                    &[("group", group.as_str()), ("status", st.label())],
+                    &[("group", group), ("status", st.label())],
                     *n,
                 );
             }
@@ -2183,7 +2184,11 @@ fn render_groups(
 }
 
 fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::Dynamic) {
-    let ex = src.pipeline.telemetry.aggregates().exported.clone();
+    // REQ: OBS-005 (ADR-1206) — read in one step: the counters go by the groups' numbers.
+    let (ex, groups) = {
+        let agg = src.pipeline.telemetry.aggregates();
+        (agg.exported.clone(), Arc::clone(agg.groups()))
+    };
     w.family(
         "wrendns_stage_duration_seconds",
         "histogram",
@@ -2212,7 +2217,6 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
         }
     }
 
-    let groups = state.policy.clients.groups();
     let lists: Vec<String> = src
         .pipeline
         .filter
@@ -2221,7 +2225,7 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
         .and_then(|f| f.matcher.snapshot().cloned())
         .map(|s| s.manifest.lists.iter().map(|l| l.name.clone()).collect())
         .unwrap_or_default();
-    render_groups(w, &ex.groups, groups);
+    render_groups(w, &ex.groups, &groups);
     w.family(
         "wrendns_blocked_total",
         "counter",
@@ -2230,13 +2234,11 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
     let mut blocked: Vec<_> = ex.blocked.iter().collect();
     blocked.sort();
     for ((g, l), n) in blocked {
-        let group = groups
-            .get(usize::from(*g))
-            .map_or_else(|| "unknown".to_owned(), |g| g.name.to_string());
+        let group = groups.name(*g).map_or("other", |g| &**g);
         let list = wrendns_telemetry::export::blocked_label(*l, &lists);
         w.sample(
             "wrendns_blocked_total",
-            &[("group", group.as_str()), ("list", list)],
+            &[("group", group), ("list", list)],
             *n,
         );
     }

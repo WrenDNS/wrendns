@@ -541,6 +541,7 @@ fn obs_025_a_pass_over_1024_devices_is_fast() {
                     .to_ipv6_mapped()
                     .octets(),
                 client_ref: 0,
+                numbered: 0,
                 group: 0,
                 qtype: 1,
                 qclass: 1,

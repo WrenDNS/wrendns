@@ -61,6 +61,7 @@ fn op(
     let actor = auth.actor(p, remote(auth, ext, headers), reason(headers));
     DynamicDnsOp {
         action,
+        session: matches!(p.via, crate::auth::Via::Session { .. }) && p.agent.is_none(),
         by: actor.name,
         remote: actor.remote,
         reason: actor.reason,
@@ -235,7 +236,8 @@ pub(crate) async fn list_public_names(
 /// carrier-grade NAT, link-local or reserved address and anything of a private location is refused, so
 /// is a device or record that changed since an admin confirmed it, and a record this node did not
 /// make is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says
-/// what would change (audited as a dry run). Admin only, never for agents.
+/// what would change (audited as a dry run). Admin only, never for agents; for a name that
+/// stands for a location's WAN address, only from a signed-in session.
 #[utoipa::path(post, path = "/api/v1/public-names/{name}/update", tag = "config",
     params(("name" = String, Path, description = "The public name."), PlainDryRun),
     responses(

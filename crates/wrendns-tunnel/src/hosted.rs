@@ -11,6 +11,33 @@ use crate::proto::{Body, Fault, is_code, is_id};
 /// The feature group of §4.7.
 pub const HOSTED_CERTS_V1: &str = "hosted-certs-v1";
 
+/// The feature group of §4.8: the same frames, for the certificate of the web UI's names.
+pub const HOSTED_UI_CERTS_V1: &str = "hosted-ui-certs-v1";
+
+/// REQ: CLD-930 (§4.8 "The label"; ADR-1185 point 2) — the label of a node's own UI name,
+/// `<label>.<slug>.<suffix>`: `n-` and the first 40 bits of a hash over both IDs, in base32. It is
+/// public for good once a certificate names it, so it never shows the node's name.
+#[must_use]
+pub fn node_label(cluster_id: &[u8; 8], node_id: &[u8; 8]) -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+    for part in [
+        b"wrendns-node-label-v1\0".as_slice(),
+        cluster_id.as_slice(),
+        node_id.as_slice(),
+    ] {
+        h.update(part);
+    }
+    let hash = h.finish();
+    let bits = (hash.as_ref().iter().take(5)).fold(0u64, |n, b| n << 8 | u64::from(*b));
+    let mut label = String::from("n-");
+    for i in (0..8).rev() {
+        let at = usize::try_from(bits >> (5 * i) & 31).unwrap_or(0);
+        label.push(char::from(ALPHABET[at]));
+    }
+    label
+}
+
 /// The largest CSR, the most certificates of a chain, and the largest of them.
 pub const MAX_CSR_BYTES: usize = 4096;
 pub const MAX_CHAIN: usize = 6;

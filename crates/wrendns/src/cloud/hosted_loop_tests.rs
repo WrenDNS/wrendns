@@ -5,7 +5,7 @@
 use rcgen::PublicKeyData as _;
 use rustls::pki_types::pem::PemObject as _;
 
-use super::super::hosted_cert::tests::{Ca, NOW, SITE, ca, key_of};
+use super::super::hosted_cert::tests::{Ca, NOW, SITE, UI_SITE, ca, key_of, ui_names};
 use super::*;
 
 fn node(dir: &Path, ca: &Ca) -> HostedLoop {
@@ -242,18 +242,62 @@ fn cld_927_health_warns_when_a_renewal_is_late_and_is_severe_at_the_end() {
         assert_eq!(got, want, "at {}", now.saturating_sub(NOW) / DAY);
     }
     // Without the tunnel the node knows the dates only: due at day 60.
-    let disk = |now| health_from_disk(dir.path(), now).map(|r| r.code);
+    let disk = |now| {
+        health_from_disk(
+            &HostedFiles::new(dir.path(), std::sync::Arc::default()),
+            now,
+        )
+        .map(|r| r.code)
+    };
     assert_eq!(disk(NOW + 61 * DAY), None);
     assert_eq!(
         disk(NOW + 61 * DAY + 1).as_deref(),
         Some("hosted_certificate_overdue")
     );
     assert_eq!(disk(end).as_deref(), Some("hosted_certificate_expiring"));
-    let r = report_from_disk(dir.path(), SITE);
+    let r = report_from_disk(
+        &HostedFiles::new(dir.path(), std::sync::Arc::default()),
+        SITE,
+    );
     assert_eq!((r.state.as_str(), r.not_after), ("in_use", Some(end)));
     // The reason says what went wrong the last time.
     let ask = n.next_request(NOW + 70 * DAY).unwrap();
     n.on_answer(&said(&ask, status::NOT_CONFIRMED, 0), NOW + 70 * DAY);
     let why = n.health(NOW + 70 * DAY).unwrap().summary;
     assert!(why.contains("has not confirmed this node"), "{why}");
+}
+
+// REQ: CLD-930 — the web UI's certificate has health reasons and a report of its own.
+#[test]
+fn cld_930_the_ui_certificate_is_reported_under_its_own_names() {
+    let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
+    let files = HostedFiles::with_roots(dir.path(), std::sync::Arc::default(), ca.roots());
+    let n = HostedLoop::new(files.for_ui(), UI_SITE.into());
+    let r = n.report(Some(false));
+    assert_eq!(r.state, "unsupported");
+    assert_eq!(r.site, "example.wrendns.net");
+    assert_eq!(r.node_site.as_deref(), Some(UI_SITE));
+    assert!(
+        n.health(NOW).is_none(),
+        "nothing is missing before there is one"
+    );
+    let ask = n.next_request(NOW).unwrap();
+    let mut answer = issued(&ca, &ask, NOW, 0);
+    answer.certificate_chain = ca.chain(&key_of(&ask.csr), |p| {
+        let at = |t: u64| time::OffsetDateTime::from_unix_timestamp(t.cast_signed()).unwrap();
+        (p.not_before, p.not_after) = (at(NOW), at(NOW + 90 * DAY));
+        ui_names(p, UI_SITE);
+    });
+    assert!(n.on_answer(&answer, NOW));
+    assert_eq!(n.report(None).state, "in_use");
+    for (days, code) in [
+        (60, None),
+        (62, Some("hosted_ui_certificate_overdue")),
+        (84, Some("hosted_ui_certificate_expiring")),
+        (91, Some("hosted_ui_certificate_expiring")),
+    ] {
+        let r = n.health(NOW + days * DAY);
+        assert_eq!(r.as_ref().map(|r| r.code.as_str()), code, "{days}");
+        assert!(r.is_none_or(|r| r.summary.contains("the web UI's names")));
+    }
 }

@@ -106,7 +106,14 @@ fn recognise(meta: &RequestMeta, clients: &ClientTable) -> Option<ClientId> {
     } else {
         None
     };
-    Some(found.map_or(id, |k| ClientId::of_key(&k)))
+    Some(found.map_or(id, |k| {
+        let of_key = ClientId::of_key(&k);
+        if id.in_path() {
+            of_key.from_path()
+        } else {
+            of_key
+        }
+    }))
 }
 
 /// The SHA-256 a DoH key is kept as.

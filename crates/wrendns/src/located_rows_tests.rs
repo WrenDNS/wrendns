@@ -90,7 +90,7 @@ fn backend(
     geo: &Arc<GeoIp>,
 ) -> (ApiBackend, Option<Box<dyn Sink>>) {
     let cfg = cfg_in(dir, toml);
-    let (sink, stats) = crate::server::query_log(&cfg);
+    let (sink, stats) = crate::server::query_log(&cfg, None);
     let mut src = crate::http::tests::sources_in(dir);
     src.qlog = stats;
     src.geoip = Arc::clone(geo);
@@ -105,6 +105,7 @@ fn event(ts_us: u64) -> QueryEvent {
         ts_us,
         client_ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 198, 51, 100, 9],
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,
@@ -392,7 +393,7 @@ fn obs_902_locate_stream_rows_follow_the_privacy_level() {
     for (level, expect) in [(0u8, true), (1, false), (2, false)] {
         let tail = crate::tail::Tail::new(level).unwrap();
         let (mut rx, _slot) = tail.subscribe().unwrap();
-        let mut sink = tail.sink();
+        let mut sink = tail.sink(wrendns_telemetry::Hub::new(4096));
         sink.record(&record);
         let got = rx.try_recv().unwrap();
         assert_eq!(got.answer.is_some(), expect, "level {level}");

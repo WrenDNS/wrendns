@@ -782,6 +782,10 @@ impl Decider {
         if special == Some(Special::SingleLabel) && !selection.as_ref().is_some_and(|s| s.routed) {
             return Verdict::Answered(Arc::from("single-label name: NXDOMAIN"));
         }
+        // REQ: DNS-910
+        if special == Some(Special::Onion) && !selection.as_ref().is_some_and(|s| s.named) {
+            return Verdict::Answered(Arc::from("onion name: NXDOMAIN"));
+        }
         Verdict::Resolved {
             allowed_by,
             route: selection.map(|s| Arc::from(s.group.name.as_str())),

@@ -189,6 +189,7 @@ fn seed_identity_with_cert(
             key_statements: Vec::new(),
             cluster_key: None,
             device_keys: None,
+            view: None,
         },
     );
     identity.save_binding(&binding).unwrap();

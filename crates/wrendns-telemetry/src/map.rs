@@ -387,12 +387,24 @@ impl Sampler {
         u64::from((self.settings.event_rate / 4).max(1))
     }
 
+    /// REQ: OBS-901 (ADR-1206) — what is kept of these groups is of groups that are gone.
+    pub(crate) fn give_up_groups(&mut self, numbers: &[u16]) {
+        for (k, _) in self.slots.iter_mut().flat_map(|s| &mut s.rows) {
+            if numbers.contains(&k.group) {
+                k.group = crate::groups::OTHER;
+            }
+        }
+    }
+
     /// One record from the aggregator's analytics stage (already privacy-applied for the name;
     /// the client and the finer keys are reduced here by the level). Upstream exchanges and
     /// unanswered lookups are not part of the map.
-    pub fn offer_record(&mut self, r: &Record) {
+    ///
+    /// REQ: OBS-901 (ADR-1206) — the window keeps the group by its number in `groups`.
+    pub fn offer_record(&mut self, r: &Record, groups: &crate::groups::Groups) {
         if let Record::Query(e, _, answer) = r {
-            self.offer_answer(e, answer);
+            let group = groups.of(e.numbered, e.group);
+            self.offer_answer(&QueryEvent { group, ..*e }, answer);
         }
     }
 

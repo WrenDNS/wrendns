@@ -115,6 +115,7 @@ impl Rig {
             &self.h.src,
             DynamicDnsOp {
                 action,
+                session: true,
                 by: "ada".to_owned(),
                 remote: None,
                 reason: None,

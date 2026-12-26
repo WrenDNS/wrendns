@@ -1687,6 +1687,14 @@
       "description": "A known device (FLT-006).",
       "type": "object",
       "properties": {
+        "fixed": {
+          "description": "REQ: API-908 (T42.5, ADR-1223) - the addresses in `match` that always belong to this one computer, for\nexample by a DHCP reservation: `[\"192.168.1.20\"]`. A linked computer is shown its own data only\nwhen the device is known by a MAC, a client ID or an address marked here; an address that may\npass to another computer would show that one's. A network cannot be marked.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
         "groups": {
           "description": "Groups it belongs to, highest priority first.\nEmpty (the default): the group of the device's network (`[[group]] networks`), else\n`default` (ADR-050).",
           "type": "array",
@@ -1788,6 +1796,14 @@
           "type": "boolean",
           "default": true
         },
+        "resolvers": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - the addresses your devices should use for DNS, as a linked computer\nis told them (at most 16, addresses only). Add a router that forwards to WrenDNS here if the\ndevices are given its address. Empty (the default): every member's plain DNS listeners.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
+        },
         "trust_edns_mac_from": {
           "description": "Forwarders whose EDNS MAC option (dnsmasq `add-mac`) is trusted. Empty = ignore the\noption: any client could send it and claim another device's identity.",
           "type": "array",
@@ -1801,7 +1817,7 @@
       "additionalProperties": false
     },
     "CloudConfig": {
-      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
+      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. The cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
       "type": "object",
       "properties": {
         "home_addresses": {
@@ -1817,9 +1833,53 @@
           "items": {
             "type": "string"
           }
+        },
+        "sync": {
+          "description": "REQ: CLD-922 (T36.16b, `spec/14` §6.4) — what the cloud is told about the filtering policy. Off\nby default.",
+          "$ref": "#/$defs/CloudSync"
         }
       },
       "additionalProperties": false
+    },
+    "CloudSync": {
+      "description": "REQ: CLD-922 (T36.16b, `spec/14` §6.4, ADR-1176) — `[cloud.sync]`: whether the cluster tells WrenDNS\nCloud its filtering policy, so that roaming devices get the same answers while home is\nunreachable. DNS at home never depends on it (CLU-004).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether the policy is sent. An admin turns it on, on the LAN.",
+          "type": "boolean",
+          "default": false
+        },
+        "lists": {
+          "description": "The lists that may be sent although they are not public (typed in, from a file, or from an\naddress with a token). Their text goes word for word.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CloudSyncTick"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CloudSyncTick": {
+      "description": "REQ: CLD-922 (ADR-1191 point 10) — one list that an admin allowed, and what it was allowed for: a name\nalone would let whoever may change lists put another text behind it.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The list's name.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "source": {
+          "description": "The SHA-256 of the list's source, in hexadecimal: its address, its file, or its typed rules.\nThe policy sync page shows it. When the list has another source, it stays home again.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source"
+      ]
     },
     "ClusterConfig": {
       "type": "object",
@@ -3858,6 +3918,14 @@
             "$ref": "#/$defs/DeviceClass"
           }
         },
+        "display_name": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - what a linked computer in this group shows as its group (at most\n64 characters). Unset: it shows none. The group's own name never leaves the node this way.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
         "dns64": {
           "description": "REQ: DNS-016 (T7.21) — DNS64 (RFC 6147): IPv6-only devices behind NAT64 get AAAA\nanswers made from A records when a name has no AAAA.",
           "type": "boolean"
@@ -5258,7 +5326,7 @@
           "minimum": 0
         },
         "device": {
-          "description": "The `[[client]]` whose address is published, as the routers report it. Set this or `record`.",
+          "description": "The `[[client]]` whose address is published, as the routers report it. Set this, `record` or\n`location`.",
           "type": [
             "string",
             "null"
@@ -5279,6 +5347,14 @@
           "description": "Publish an IPv6 address as an AAAA record. On by default.",
           "type": "boolean",
           "default": true
+        },
+        "location": {
+          "description": "REQ: DSC-917 (ADR-1231 point 12) - the slug of the `[[location]]` whose router's WAN address is\npublished, for port forwarding: the home's own public address. It is followed as dynamic DNS\nfollows it. Through the API only an admin's signed-in session sets it, never a token.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "mac": {
           "description": "With `device`: the MAC address the admin confirmed. When the device no longer has it, nothing\nmore is published until an admin confirms the device again.",
@@ -5306,7 +5382,15 @@
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "record": {
-          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this or `device`.",
+          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this, `device` or\n`location`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "router": {
+          "description": "With `location`: the `[[router]]` (UniFi or OPNsense) whose WAN address is used. Needed when\nmore than one could answer.",
           "type": [
             "string",
             "null"
@@ -5319,6 +5403,14 @@
           "format": "uint32",
           "default": 60,
           "minimum": 0
+        },
+        "wan": {
+          "description": "With `location`: the router's WAN interface, as in `[[dynamic_dns]]`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         }
       },
       "additionalProperties": false,
@@ -6543,7 +6635,7 @@
           "default": true
         },
         "private_ptr_nxdomain": {
-          "description": "Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,\nunless a local record or route covers them (Pi-hole \"bogus-priv\").",
+          "description": "Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,\nunless a local record or route covers them (Pi-hole \"bogus-priv\"). Also for the addresses\nno computer has: the documentation networks, `255.255.255.255` and `::` (RFC 6303).",
           "type": "boolean",
           "default": true
         },

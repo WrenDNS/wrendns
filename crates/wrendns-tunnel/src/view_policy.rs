@@ -12,42 +12,7 @@ use wrendns_config::{
 
 use crate::cloud::CloudViewSigned;
 
-/// RFC 8785: no spaces, members sorted by name. The bodies hold strings, whole numbers, booleans and
-/// `null`, for which `serde_json` writes the canonical form itself.
-pub(super) fn canonical(v: &Value) -> Vec<u8> {
-    fn write(v: &Value, out: &mut String) {
-        match v {
-            Value::Object(m) => {
-                let mut names: Vec<&String> = m.keys().collect();
-                names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-                out.push('{');
-                for (i, n) in names.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&json!(n).to_string());
-                    out.push(':');
-                    write(&m[n], out);
-                }
-                out.push('}');
-            }
-            Value::Array(a) => {
-                out.push('[');
-                for (i, x) in a.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write(x, out);
-                }
-                out.push(']');
-            }
-            other => out.push_str(&other.to_string()),
-        }
-    }
-    let mut out = String::new();
-    write(v, &mut out);
-    out.into_bytes()
-}
+pub(crate) use crate::cloud::canonical_json as canonical;
 
 /// The configuration that the vectors' view is made from.
 fn config() -> Config {
@@ -89,8 +54,8 @@ fn body(fields: &[(&str, Value)]) -> Value {
 }
 
 /// The entries of the view as (`kind`, `name`, body), in their order. `category_lists` of `kids` is
-/// what the node's catalog resolved: one list of a category and one of none, as ad block's.
-pub(super) fn entries() -> Vec<(&'static str, String, Value)> {
+/// what the node's catalog resolved: one list of a category and one of none.
+pub(crate) fn entries() -> Vec<(&'static str, String, Value)> {
     let cfg = config();
     let mut out = vec![(
         "filter",
@@ -263,7 +228,8 @@ fn fields(kind: &str) -> Vec<String> {
 }
 
 /// The policy step for a view that `open_view` took: `accept`, `malformed` or `unsupported`.
-pub(super) fn judge(v: &CloudViewSigned) -> &'static str {
+#[must_use]
+pub fn judge(v: &CloudViewSigned) -> &'static str {
     let mut lists_used: Vec<String> = Vec::new();
     for e in &v.entries {
         let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&e.body) else {

@@ -17,6 +17,7 @@ mod cluster_key_tests;
 pub(crate) mod cluster_ops;
 #[cfg(test)]
 mod cluster_ops_tests;
+pub(crate) mod ct_watch;
 pub(crate) mod device_key_sync;
 #[cfg(test)]
 mod device_key_sync_tests;
@@ -30,6 +31,7 @@ pub(crate) mod hosted_use;
 pub(crate) mod identity;
 #[allow(dead_code)]
 pub(crate) mod link;
+pub(crate) mod own_certs;
 pub(crate) mod platform;
 pub(crate) mod renewal;
 #[allow(dead_code)]
@@ -37,6 +39,19 @@ pub(crate) mod requests;
 #[allow(dead_code)]
 pub(crate) mod runtime;
 pub(crate) mod sync;
+pub(crate) mod sync_ops;
+#[cfg(test)]
+mod sync_ops_tests;
+pub(crate) mod view;
+pub(crate) mod view_send;
+#[cfg(test)]
+mod view_send_tests;
+pub(crate) mod view_source;
+pub(crate) mod view_sync;
+#[cfg(test)]
+mod view_sync_tests;
+#[cfg(test)]
+mod view_tests;
 
 #[cfg(test)]
 mod binding_tests;

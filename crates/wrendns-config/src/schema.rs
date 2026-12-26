@@ -1024,6 +1024,10 @@ pub struct GroupConfig {
     /// Color for this group in charts and chips (`#rrggbb`); one is picked when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<SafeString>,
+    /// REQ: API-908 (T42.5, ADR-1123) - what a linked computer in this group shows as its group (at most
+    /// 64 characters). Unset: it shows none. The group's own name never leaves the node this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<SafeString>,
     /// REQ: FLT-012 (T7.9) — services this group blocks (`tiktok`, `fortnite`, ...: see
     /// `wrendns services list`), on top of its lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2032,6 +2036,12 @@ pub struct ClientConfig {
     /// show it hashed, as they show names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SafeString>,
+    /// REQ: API-908 (T42.5, ADR-1223) - the addresses in `match` that always belong to this one computer, for
+    /// example by a DHCP reservation: `["192.168.1.20"]`. A linked computer is shown its own data only
+    /// when the device is known by a MAC, a client ID or an address marked here; an address that may
+    /// pass to another computer would show that one's. A network cannot be marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<SafeString>,
 }
 
 /// REQ: DSC-919 (T31.10a) - the most bytes a device's `owner` may hold.
@@ -2136,6 +2146,11 @@ pub struct ClientsConfig {
     pub mdns: bool,
     /// The mDNS port (5353; shared with avahi or the OS responder).
     pub mdns_port: u16,
+    /// REQ: API-908 (T42.5, ADR-1123) - the addresses your devices should use for DNS, as a linked computer
+    /// is told them (at most 16, addresses only). Add a router that forwards to WrenDNS here if the
+    /// devices are given its address. Empty (the default): every member's plain DNS listeners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolvers: Vec<IpAddr>,
 }
 
 impl Default for ClientsConfig {
@@ -2147,6 +2162,7 @@ impl Default for ClientsConfig {
             infrastructure: Vec::new(),
             mdns: false,
             mdns_port: 5353,
+            resolvers: Vec::new(),
         }
     }
 }
@@ -2979,7 +2995,8 @@ pub struct SpecialConfig {
     /// `localhost` and `*.localhost` → `127.0.0.1` / `::1` (RFC 6761 §6.3).
     pub localhost: bool,
     /// Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,
-    /// unless a local record or route covers them (Pi-hole "bogus-priv").
+    /// unless a local record or route covers them (Pi-hole "bogus-priv"). Also for the addresses
+    /// no computer has: the documentation networks, `255.255.255.255` and `::` (RFC 6303).
     pub private_ptr_nxdomain: bool,
     /// CHAOS-class `version.bind`, `id.server`, ... → REFUSED.
     pub refuse_chaos: bool,
@@ -4237,7 +4254,7 @@ pub enum UserRole {
 pub const MAX_CLOUD_LAN_NETWORKS: usize = 64;
 
 /// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay
-/// configuration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's
+/// configuration (`[cloud]`): shared across the cluster. The cluster's
 /// cloud binding is cluster state replicated outside the configuration manifest, and the relay
 /// opt-ins stay node-local guarded settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -4253,6 +4270,46 @@ pub struct CloudConfig {
     /// its own networks with its own address there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub home_addresses: Vec<String>,
+    /// REQ: CLD-922 (T36.16b, `spec/14` §6.4) — what the cloud is told about the filtering policy. Off
+    /// by default.
+    #[serde(default, skip_serializing_if = "CloudSync::is_default")]
+    pub sync: CloudSync,
+}
+
+/// Most entries `[cloud.sync] lists` may hold: as many as a view may (`spec/14` Appendix A).
+pub const MAX_CLOUD_SYNC_LISTS: usize = 1024;
+
+/// REQ: CLD-922 (T36.16b, `spec/14` §6.4, ADR-1176) — `[cloud.sync]`: whether the cluster tells WrenDNS
+/// Cloud its filtering policy, so that roaming devices get the same answers while home is
+/// unreachable. DNS at home never depends on it (CLU-004).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudSync {
+    /// Whether the policy is sent. An admin turns it on, on the LAN.
+    pub enabled: bool,
+    /// The lists that may be sent although they are not public (typed in, from a file, or from an
+    /// address with a token). Their text goes word for word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<CloudSyncTick>,
+}
+
+/// REQ: CLD-922 (ADR-1191 point 10) — one list that an admin allowed, and what it was allowed for: a name
+/// alone would let whoever may change lists put another text behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloudSyncTick {
+    /// The list's name.
+    pub name: SafeString,
+    /// The SHA-256 of the list's source, in hexadecimal: its address, its file, or its typed rules.
+    /// The policy sync page shows it. When the list has another source, it stays home again.
+    pub source: SafeString,
+}
+
+impl CloudSync {
+    /// True when the section is left at its defaults (it is then not serialized, CLU-010).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl CloudConfig {

@@ -84,6 +84,8 @@ const TABLE: &[(&str, Class)] = &[
     ("auth.oidc.provider[].scopes[]", Plain),
     ("auth.oidc.provider[].username_claim", Plain),
     ("auth.oidc.public_url", Url),
+    // REQ: API-908 (T42.5) - an address of `match` again.
+    ("client[].fixed[]", NameOrAddress(C::Device)),
     ("client[].groups[]", Name(C::Group)),
     // REQ: DSC-919 (T42.1) - the registry device ID: a stable key for the device, given a pseudonym.
     ("client[].id", Name(C::Device)),
@@ -93,6 +95,7 @@ const TABLE: &[(&str, Class)] = &[
     // REQ: DSC-919 (T31.10a) - the device's owner: a person's name, given a pseudonym.
     ("client[].owner", Name(C::User)),
     ("clients.infrastructure[]", Scan),
+    ("clients.resolvers[]", Scan),
     ("clients.trust_edns_mac_from[]", Scan),
     ("cache.max_bytes", Plain),
     ("cluster.bootstrap_secret_file", Scan),
@@ -116,6 +119,8 @@ const TABLE: &[(&str, Class)] = &[
     // REQ: CLD-902, OPS-011 (T36.5, ADR-1120 point 5) — additional LAN CIDRs for relayed traffic.
     ("cloud.home_addresses[]", Scan),
     ("cloud.lan_networks[]", Scan),
+    ("cloud.sync.lists[].name", Plain),
+    ("cloud.sync.lists[].source", Plain),
     // REQ: API-906, OPS-011 (T31.20; ADR-1121) - companion pages in shared configuration.
     ("companion[].address[]", Scan),
     ("companion[].blocked_paths[]", Plain),
@@ -187,10 +192,13 @@ const TABLE: &[(&str, Class)] = &[
     ("public_name[].address4", Scan),
     ("public_name[].address6", Scan),
     ("public_name[].device", Name(C::Device)),
+    ("public_name[].location", Scan),
     ("public_name[].mac", Scan),
     ("public_name[].name", Scan),
     ("public_name[].provider", Plain),
     ("public_name[].record", Free),
+    ("public_name[].router", Plain),
+    ("public_name[].wan", Scan),
     // REQ: DSC-002 — the designated node is a node name; a subnet is an address range.
     ("discovery.node", Name(C::Node)),
     ("discovery.subnet[].cidr", Scan),
@@ -227,6 +235,7 @@ const TABLE: &[(&str, Class)] = &[
     ("group[].content.categories[]", Plain),
     ("group[].content.tiers.{}", Plain),
     ("group[].safe_search_engines[]", Plain),
+    ("group[].display_name", Name(C::Group)),
     ("group[].dns64_exclude[]", Scan),
     ("group[].dns64_prefix", Scan),
     ("group[].lists[]", Plain),

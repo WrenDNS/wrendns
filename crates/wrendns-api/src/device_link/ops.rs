@@ -99,6 +99,12 @@ pub enum LinkOp {
         link: String,
         allow: bool,
     },
+    /// REQ: API-908 (T42.6) - an administrator shows the names on a shared computer, or no longer.
+    ShowNames {
+        device: String,
+        link: String,
+        show: bool,
+    },
     /// An administrator changes the answers about a computer.
     Answers {
         device: String,
@@ -134,6 +140,10 @@ pub enum LinkOp {
     Report { token: TokenOf },
     /// A member hands over writes that this primary never saw. No person did this.
     KeepLost { lost: Vec<Lost> },
+    /// The primary writes down where the members are reached.
+    Members {
+        members: std::collections::BTreeMap<String, super::api::Addresses>,
+    },
     /// The primary writes down what is over by itself, and ends the links of removed devices.
     Tidy { gone: Vec<String> },
 }
@@ -177,6 +187,7 @@ impl LinkWrite {
         match (&self.op, &self.caller) {
             (
                 LinkOp::KeepLost { .. }
+                | LinkOp::Members { .. }
                 | LinkOp::Expose { .. }
                 | LinkOp::ExposeCode { .. }
                 | LinkOp::Used { .. }
@@ -190,6 +201,7 @@ impl LinkWrite {
                 | LinkOp::Remove { .. }
                 | LinkOp::Revoke { .. }
                 | LinkOp::MayStopDns { .. }
+                | LinkOp::ShowNames { .. }
                 | LinkOp::Answers { .. }
                 | LinkOp::ClearInstalls { .. }
                 | LinkOp::Reapply { .. }
@@ -430,6 +442,24 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
             let e = entry("device.link.update", l, link, what);
             Ok(done(rows, link, vec![e]))
         }
+        LinkOp::ShowNames { device, link, show } => {
+            of(rows, device, link, now)?;
+            // Off is always possible: a link that became managed keeps no switch that is on.
+            if *show && rows.managed_reason(link).is_some() {
+                return Err(
+                    Problem::invalid("names are shown only on a link that is not managed")
+                        .field("showNames"),
+                );
+            }
+            let l = of(rows, device, link, now)?;
+            let old = std::mem::replace(&mut l.show_names, *show);
+            if old == *show {
+                return Ok(done(rows, link, Vec::new()));
+            }
+            let what = json!({ "showNames": { "old": old, "new": show } });
+            let e = entry("device.link.update", l, link, what);
+            Ok(done(rows, link, vec![e]))
+        }
         LinkOp::Answers {
             device,
             shared_use,
@@ -527,6 +557,10 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
         LinkOp::Report { .. } => Err(Problem::unavailable(
             "this node does not take device reports yet",
         )),
+        LinkOp::Members { members } => {
+            rows.members.clone_from(members);
+            Ok(Outcome::default())
+        }
         LinkOp::KeepLost { lost } => {
             // Only what is still a difference here.
             let lost = lost

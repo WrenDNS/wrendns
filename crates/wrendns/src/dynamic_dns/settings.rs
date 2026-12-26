@@ -105,7 +105,7 @@ pub(crate) fn plan(
         let d = parse(&location, v)?;
         warnings.extend(dry_run_note(&before_cfg, d.provider.as_str()));
         if d.enabled
-            && let Err(why) = super::router_of(&before_cfg, &d)
+            && let Err(why) = super::router_of(&before_cfg, d.router.as_deref())
         {
             warnings.push(format!("Nothing is published yet: {why}."));
         }
@@ -195,6 +195,11 @@ pub(crate) fn plan_name(
             .and_then(|d| serde_json::to_value(d).ok())
     };
     let before = find(&before_cfg);
+    // An entry that is, or becomes, one for the home's own address: whoever changes it is signed in.
+    let of_location = |v: &serde_json::Value| v.get("location").is_some_and(|l| !l.is_null());
+    if !w.session && (before.iter().chain(&w.body).any(of_location)) {
+        return Err(no_session());
+    }
     entries.public_name.retain(|(n, _)| *n != name);
     let mut warnings = Vec::new();
     let mut saved = None;
@@ -223,7 +228,9 @@ pub(crate) fn plan_name(
         None => impact,
     };
     // REQ: DSC-908, CLU-010 - the first entry waits for every member's build to know the table.
-    crate::upgrade_gate::enforce_public_names(src.cluster.as_deref(), &src.config.load(), &merged)
+    let (cluster, running) = (src.cluster.as_deref(), src.config.load());
+    crate::upgrade_gate::enforce_public_names(cluster, &running, &merged)
+        .and_then(|()| crate::upgrade_gate::enforce_public_wan_names(cluster, &running, &merged))
         .map_err(|why| {
             Problem::new(Code::UpgradeRequired, why)
                 .hint("Upgrade the member named, then repeat the write. DNS is unaffected.")
@@ -243,6 +250,16 @@ pub(crate) fn plan_name(
         node: None,
         hidden_by_file: false,
     })
+}
+
+/// REQ: DSC-917 (ADR-1231 point 12) - the refusal of a token for a name that stands for a location's WAN
+/// address.
+pub(super) fn no_session() -> Problem {
+    Problem::new(
+        Code::Forbidden,
+        "a name for a location's internet address is changed only from an admin's signed-in session, never with a token",
+    )
+    .hint("Sign in to the web UI as an admin and make the change on the Locations page.")
 }
 
 fn wrong(why: impl Into<String>) -> Problem {
@@ -351,7 +368,8 @@ fn judge_name(
     let mut now = Vec::new();
     for rtype in Entry::Name(d.clone()).families() {
         let v6 = rtype == crate::dns_provider::RecordType::Aaaa;
-        match super::source::address(src, merged, d, v6) {
+        let entry = Entry::Name(d.clone());
+        match super::wanted_now(super::worker(), src, merged, &entry, rtype, None) {
             Wanted::Address(a) => now.push(a.to_string()),
             Wanted::Refused { why, .. } | Wanted::Confirm(why) => {
                 return Err(wrong(format!(
@@ -366,6 +384,17 @@ fn judge_name(
                 rtype.as_str()
             )),
         }
+    }
+    if let Some(l) = d.location.as_ref().filter(|_| d.enabled) {
+        let address = if now.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", now.join(" and "))
+        };
+        return Ok(format!(
+            "Everyone on the internet can look up `{}` and see the internet address of `{l}`, your home's own address{address}. It follows the router's WAN address and opens no port. A record of that name that this node did not make is left alone until an admin adopts it.",
+            d.name
+        ));
     }
     Ok(if d.enabled {
         format!(

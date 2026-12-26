@@ -1588,6 +1588,7 @@ fn write_test_cloud_binding(data_dir: &std::path::Path, tenant_id: &str, now: u6
             key_statements: Vec::new(),
             cluster_key: None,
             device_keys: None,
+            view: None,
         },
     };
     id.save_binding(&file).unwrap();

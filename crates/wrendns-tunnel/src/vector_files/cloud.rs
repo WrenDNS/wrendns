@@ -3,7 +3,7 @@
 //! `device-keys-v1` and `cloud-view-v1`: the control frames in the form of the other files, and
 //! the objects signed by the cluster signing key in a form of their own (`object`). Test data only.
 
-mod policy;
+use crate::view_policy as policy;
 
 use prost::Message as _;
 use serde_json::{Map, Value, json};

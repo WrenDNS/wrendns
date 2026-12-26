@@ -2006,7 +2006,7 @@ impl Backend for ApiBackend {
         limit: usize,
         group: &str,
     ) -> Result<Vec<TopItem>, Problem> {
-        let gi = self.group_index(group)?;
+        self.group_index(group)?; // a group that exists, or a 400
         let k = match kind {
             TopKind::Domains => wrendns_telemetry::agg::TopKind::Domains,
             TopKind::Blocked => wrendns_telemetry::agg::TopKind::Blocked,
@@ -2015,6 +2015,8 @@ impl Backend for ApiBackend {
             TopKind::Internal => wrendns_telemetry::agg::TopKind::Internal,
         };
         let agg = self.src.pipeline.telemetry.aggregates();
+        // REQ: OBS-004 (ADR-1206)
+        let gi = agg.groups().number(group).unwrap_or(u16::MAX);
         let tops = if kind == TopKind::Clients {
             agg.top_clients(hour(h), Some(gi), limit)
                 .into_iter()
@@ -2289,7 +2291,9 @@ impl Backend for ApiBackend {
                     ts_unix_micros: e.ts_us,
                     client: wrendns_telemetry::agg::client_text(e.client_ip),
                     client_name: device_name(&src, e.client_ip),
-                    group: groups.get(usize::from(e.group)).cloned(),
+                    // REQ: OBS-008 (ADR-1206) — named when the query was seen, so a stream that
+                    // outlives a reload names it right.
+                    group: t.group.as_deref().map(str::to_owned),
                     name: wrendns_telemetry::event::dotted(&t.name),
                     qtype: qtype_name(e.qtype),
                     status: e.status.label().to_owned(),
@@ -2791,32 +2795,14 @@ impl Backend for ApiBackend {
                 .into_iter()
                 .map(|i| (i.client.clone(), i))
                 .collect();
-        // Last 24 hours from the minute series, per group: (queries, blocked).
         let agg = self.src.pipeline.telemetry.aggregates();
-        let mut day = (Vec::<u64>::new(), Vec::<u64>::new());
-        for (_, c) in agg.series(
-            wrendns_telemetry::agg::Resolution::Minute,
-            now.saturating_sub(86_400),
-            now + 60,
-        ) {
-            for (i, n) in c.groups.iter().enumerate() {
-                if day.0.len() <= i {
-                    day.0.resize(i + 1, 0);
-                }
-                day.0[i] += u64::from(*n);
-            }
-            for (i, n) in c.group_blocked.iter().enumerate() {
-                if day.1.len() <= i {
-                    day.1.resize(i + 1, 0);
-                }
-                day.1[i] += u64::from(*n);
-            }
-        }
+        let day = GroupDay::of(&agg, now);
         let groups = policy.clients.groups();
         groups
             .iter()
             .enumerate()
-            .map(|(i, g)| GroupInfo {
+            .map(|(i, g)| (i, g, day.told(&agg, &g.name)))
+            .map(|(i, g, [queries, blocked, devices])| GroupInfo {
                 networks: g.networks.iter().map(ToString::to_string).collect(),
                 // The group's place among the configured groups, `default` not counted.
                 color: g.color.as_deref().map_or_else(
@@ -2828,13 +2814,9 @@ impl Backend for ApiBackend {
                     },
                     str::to_owned,
                 ),
-                queries_24h: day.0.get(i).copied().unwrap_or(0),
-                blocked_24h: day.1.get(i).copied().unwrap_or(0),
-                devices_this_hour: u64::try_from(agg.group_devices(
-                    wrendns_telemetry::agg::HourSel::Current,
-                    u16::try_from(i).unwrap_or(u16::MAX),
-                ))
-                .unwrap_or(0),
+                queries_24h: queries,
+                blocked_24h: blocked,
+                devices_this_hour: devices,
                 name: g.name.to_string(),
                 blocked_services: g.services.iter().map(ToString::to_string).collect(),
                 schedules: cfg
@@ -2969,6 +2951,44 @@ impl Backend for ApiBackend {
     // REQ: CLD-903 (T36.7, ADR-1186)
     fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
         self.src.cloud.hosted_use.read(&self.src)
+    }
+
+    // REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch, as this node has it.
+    fn ct_watch(&self) -> wrendns_api::cloud_api::CloudCtWatch {
+        crate::cloud::ct_watch::view(&self.src)
+    }
+    fn ct_watch_ack(
+        &self,
+        w: wrendns_api::cloud_api::CtWatchAck,
+    ) -> BoxFuture<Result<wrendns_api::cloud_api::CloudCtWatch, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::cloud::ct_watch::acknowledge(&src, &w))
+                .await
+                .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+        })
+    }
+
+    // REQ: CLD-929 (T36.7, ADR-1183) — as this node knows them.
+    fn own_certificates(&self) -> Vec<wrendns_api::cloud_api::CloudCertificate> {
+        use crate::cloud::own_certs;
+        let dir = self.src.config.load().node.data_dir.clone();
+        let (me, label, present) = self
+            .src
+            .cluster
+            .as_ref()
+            .map_or_else(Default::default, |c| {
+                let me = c.identity.meta.node_id.clone();
+                let label = crate::federated::own_label_of(c);
+                (me, Some(label), own_certs::present(c))
+            });
+        own_certs::list(
+            std::path::Path::new(dir.as_str()),
+            &me,
+            label.as_deref(),
+            &present,
+            crate::pipeline::unix_now(),
+        )
     }
 
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — strictly this node's own observations.
@@ -3934,6 +3954,10 @@ impl Backend for ApiBackend {
                 .platform
                 .health_reasons(self.src.cloud.is_linked(), self.src.cloud.now_unix()),
         ));
+        // REQ: CLD-922 (`spec/14` §6.4) — the cloud cannot take this cluster's policy as it is.
+        reasons.extend(crate::health::platform_reasons(
+            crate::cloud::sync_ops::health_reasons(&self.src),
+        ));
         // REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1051 point 6) — unacknowledged CT alert raises
         // severe health and blocks relayed sign-in until acknowledged on the LAN (DNS unaffected).
         if let Some(auth) = self.src.auth.get()
@@ -3944,6 +3968,11 @@ impl Backend for ApiBackend {
                 hs.ct_alert_reason.as_deref(),
             ));
         }
+        // REQ: CLD-929 (T36.7, ADR-1183) — what the certificate watch found, and whether it runs.
+        reasons.extend(crate::cloud::ct_watch::health(
+            &crate::cloud::ct_watch::view(&self.src),
+            crate::pipeline::unix_now(),
+        ));
         // REQ: OPS-010 — a standalone node in maintenance leaves its own conditions out (in a
         // cluster, the federated health does it from every node's heartbeats).
         let mut maintenance = Vec::new();
@@ -6925,6 +6954,37 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::device_links::addresses(&src).await })
     }
 
+    fn api_key(&self) -> Result<wrendns_api::device_link::keys::ApiKey, Problem> {
+        let node = crate::device_links::this_node(&self.src);
+        crate::api_pins::status(&self.src.config.load(), node, wrendns_verdict::unix_now())
+    }
+
+    fn api_key_change(
+        &self,
+        op: wrendns_api::device_link::keys::ApiKeyOp,
+    ) -> Result<Vec<String>, Problem> {
+        crate::api_pins::change(&self.src.config.load(), op, wrendns_verdict::unix_now())
+    }
+
+    fn device_link_self(
+        &self,
+        device: String,
+        from: std::net::IpAddr,
+    ) -> BoxFuture<wrendns_api::device_link::api::SelfFacts> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_links::facts(&src, &device, from).await })
+    }
+
+    fn device_link_blocked(
+        &self,
+        device: String,
+        window: (u64, u64),
+        hours: bool,
+    ) -> BoxFuture<wrendns_api::device_link::blocked::BlockedNames> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_blocks::blocked(&src, device, window, hours).await })
+    }
+
     // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
     // refuses it.
     fn device_link_write(
@@ -7142,6 +7202,7 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String], level: u8) 
         name_origin: None,
         name: c.name.to_string(),
         matches: c.match_keys.iter().map(ToString::to_string).collect(),
+        fixed: c.fixed.iter().map(ToString::to_string).collect(),
         groups: c.groups.iter().map(ToString::to_string).collect(),
         source: if managed.iter().any(|m| m == c.name.as_str()) {
             "api".to_owned()
@@ -7369,6 +7430,7 @@ fn new_device_name(name: &str) -> Result<(), Problem> {
 
 /// Checks a device write against the running configuration (ADR-040): files win, names are
 /// unique, and the resulting configuration must validate.
+#[allow(clippy::too_many_lines)] // one write, checked from top to bottom
 fn plan_client(
     src: &Sources,
     state: &wrendns_store::state::State,
@@ -7445,8 +7507,16 @@ fn plan_client(
                 current.and_then(|c| c.owner.as_deref()),
                 input.owner.as_deref(),
             )?;
+            // REQ: API-908 (T42.5) - a mark goes with its address: it is dropped with the matcher.
+            let fixed = input.fixed.clone().unwrap_or_else(|| {
+                current
+                    .iter()
+                    .flat_map(|c| c.fixed.iter().map(ToString::to_string))
+                    .filter(|f| input.matches.iter().any(|m| m.trim() == f))
+                    .collect()
+            });
             // REQ: OBS-025 — `kind` overrides identification (a class name, or `unknown`).
-            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
+            let json = serde_json::json!({ "fixed": fixed, "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
             let c: wrendns_config::ClientConfig = serde_json::from_value(json)
                 .map_err(|e| Problem::new(Code::InvalidConfig, format!("device: {e}")))?;
             Some(c)
@@ -7460,6 +7530,9 @@ fn plan_client(
     if let Some(c) = &after {
         candidate.client.push(c.clone());
     }
+    // REQ: API-908, CLU-010 (T42.5) - a mark waits for every member's build.
+    crate::upgrade_gate::enforce_device_link_settings(src.cluster.as_deref(), &cfg, &candidate)
+        .map_err(link_settings_wait)?;
     let warnings = wrendns_config::validate_config(&candidate).map_err(|errs| {
         Problem::new(
             Code::InvalidConfig,
@@ -7484,6 +7557,11 @@ fn plan_client(
         candidate: Arc::new(candidate),
         baseline: src.config.load_full(),
     })
+}
+
+fn link_settings_wait(why: String) -> Problem {
+    Problem::new(Code::UpgradeRequired, why)
+        .hint("Upgrade the member named, then set it again. DNS is unaffected.")
 }
 
 /// REQ: DSC-919 (T31.10a) - the owner a device write stores: absent (`sent` is `None`) keeps the
@@ -7616,6 +7694,41 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
     {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::cloud::api::update_settings(src, caller, req).await })
+    }
+
+    fn cloud_sync_status(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::status(src).await })
+    }
+
+    fn cloud_sync_preview(
+        &self,
+        req: wrendns_api::cloud_sync_api::CloudSyncPreviewRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncPreview, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::preview(src, req).await })
+    }
+
+    fn cloud_sync_update(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_sync_api::CloudSyncRequest,
+        recent: bool,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::update(src, caller, req, recent).await })
+    }
+
+    fn cloud_sync_send(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_sync_api::CloudSyncSendRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::send(src, caller, req).await })
     }
 }
 
@@ -8983,7 +9096,27 @@ fn plan_settings(
     let before = crate::settings_kinds::section_json(w.kind, &before_cfg);
     let file_section = crate::settings_kinds::section_json(w.kind, &file);
     let stored = if let Some(v) = &w.body {
-        let s = crate::settings_kinds::prepare(w.kind, v, &file_section, &file)?;
+        // REQ: API-908 (T42.5) - the two settings of `[clients]` have a page each: a caller that sends one
+        // does not take the other away.
+        let mut v = v.clone();
+        if w.kind == ManagedKind::Clients
+            && let Some(o) = v.as_object_mut()
+        {
+            let other = if o.contains_key("resolvers") {
+                "mdns"
+            } else {
+                "resolvers"
+            };
+            if !o.contains_key(other)
+                && !file
+                    .file_set
+                    .iter()
+                    .any(|f| *f == format!("clients.{other}"))
+            {
+                o.insert(other.to_owned(), before[other].clone());
+            }
+        }
+        let s = crate::settings_kinds::prepare(w.kind, &v, &file_section, &file)?;
         // REQ: DSC-004 (review of T25.6, ADR-903 §4) - an SNMP credential's files are held to the
         // path rules as every credential file is.
         if w.kind == ManagedKind::Discovery {
@@ -9006,6 +9139,9 @@ fn plan_settings(
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
     let after = crate::settings_kinds::section_json(w.kind, &merged);
     crate::settings_kinds::check_admin_fields(w.kind, &before, &after, w.role, w.agent.as_deref())?;
+    // REQ: API-908, CLU-010 (T42.5) - `resolvers` waits for every member's build.
+    crate::upgrade_gate::enforce_device_link_settings(src.cluster.as_deref(), &before_cfg, &merged)
+        .map_err(link_settings_wait)?;
     let mut warnings = wrendns_config::validate_config(&merged).unwrap_or_default();
     if w.kind == ManagedKind::Filter {
         warnings.extend(filter_budget_check(src, &before_cfg, &merged)?);
@@ -9017,7 +9153,7 @@ fn plan_settings(
     }
     // REQ: DNS-023 (H1) — the mDNS listener starts once, at start-up: a change to `[clients]`
     // says so here, as the dry run's answer does.
-    if w.kind == ManagedKind::Clients && before != after {
+    if w.kind == ManagedKind::Clients && before.get("mdns") != after.get("mdns") {
         warnings.push(
             "`[clients] mdns` takes effect after a restart on every node: the mDNS listener starts once, at start-up.".to_owned(),
         );
@@ -9987,6 +10123,15 @@ pub(crate) fn plan_override(
                     .hint("Upgrade the member named, then save the list again. DNS is unaffected.")
             },
         )?;
+    }
+    // REQ: API-908, CLU-010 (T42.5) - a group's display name waits for every member's build.
+    if w.kind == ManagedKind::Group && body_in.is_some() {
+        crate::upgrade_gate::enforce_device_link_settings(
+            src.cluster.as_deref(),
+            &before_cfg,
+            &merged,
+        )
+        .map_err(link_settings_wait)?;
     }
     // REQ: DNS-909, CLU-010 (T40.8) - likewise an upstream that keeps a copy of the root zone.
     if w.kind == ManagedKind::Upstream && body_in.is_some() {
@@ -11426,17 +11571,40 @@ fn cache_settings(c: &wrendns_config::CacheConfig) -> wrendns_api::model::CacheS
     }
 }
 
-/// Count buckets as API time buckets (groups by their current names).
+/// The queries and blocks of the last 24 hours, by the groups' numbers.
+struct GroupDay([Vec<u64>; 2]);
+
+impl GroupDay {
+    fn of(agg: &wrendns_telemetry::Aggregates, now: u64) -> Self {
+        let mut day = Self(Default::default());
+        for (_, c) in agg.series(Resolution::Minute, now.saturating_sub(86_400), now + 60) {
+            for (sum, counts) in day.0.iter_mut().zip([&c.groups, &c.group_blocked]) {
+                sum.resize(sum.len().max(counts.len()), 0);
+                for (x, n) in sum.iter_mut().zip(counts) {
+                    *x += u64::from(*n);
+                }
+            }
+        }
+        day
+    }
+
+    /// REQ: OBS-004 (ADR-1206) — a group's queries, blocks, and devices of this hour. Nothing for one
+    /// that shares the column of "other".
+    fn told(&self, agg: &wrendns_telemetry::Aggregates, group: &str) -> [u64; 3] {
+        let shared = wrendns_telemetry::groups::OTHER;
+        let Some(number) = agg.groups().number(group).filter(|n| *n < shared) else {
+            return [0; 3];
+        };
+        let sum = |v: &Vec<u64>| v.get(usize::from(number)).copied().unwrap_or(0);
+        let devices = agg.group_devices(HourSel::Current, number);
+        let devices = u64::try_from(devices).unwrap_or(0);
+        [sum(&self.0[0]), sum(&self.0[1]), devices]
+    }
+}
+
+/// Count buckets as API time buckets (groups by the names their numbers stand for, ADR-1206).
 fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
-    let groups: Vec<String> = src
-        .pipeline
-        .current()
-        .policy
-        .clients
-        .groups()
-        .iter()
-        .map(|g| g.name.to_string())
-        .collect();
+    let groups = src.pipeline.telemetry.groups().names();
     let ups = crate::rollups::upstream_names(&src.pipeline);
     series
         .into_iter()
@@ -11470,7 +11638,7 @@ fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
                     b.by_rcode.insert(key, *n);
                 }
             }
-            // ADR-050 — by group (index → name; indexes past the table are "other").
+            // ADR-050 — by group (number → name; numbers past the table are "other").
             for (i, n) in c.groups.iter().enumerate() {
                 if *n > 0 {
                     let key = groups.get(i).cloned().unwrap_or_else(|| "other".into());
@@ -12397,6 +12565,7 @@ mod top_range_tests {
                 ts_us: ts_s * 1_000_000,
                 client_ip: std::net::Ipv4Addr::from(ip).to_ipv6_mapped().octets(),
                 client_ref: 0,
+                numbered: 0,
                 group: 0,
                 qtype: 1,
                 qclass: 1,
@@ -12873,6 +13042,7 @@ mod picker_clients_tests {
             ts_us: ts_s * 1_000_000 + i,
             client_ip: ip.to_ipv6_mapped().octets(),
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype: wrendns_proto::rtype::A,
             qclass: 1,
@@ -12946,7 +13116,7 @@ mod picker_clients_tests {
         cfg.telemetry.qlog.enabled = true;
         let mut src = crate::http::tests::sources();
         src.config.store(Arc::new(cfg.clone()));
-        let (qlog, stats) = crate::server::query_log(&cfg);
+        let (qlog, stats) = crate::server::query_log(&cfg, None);
         src.qlog = stats;
         let src = Arc::new(src);
         let sink = crate::tail::combine(qlog, None, None);
@@ -13051,7 +13221,7 @@ mod picker_clients_tests {
         cfg.telemetry.qlog.enabled = true;
         let mut src = crate::http::tests::sources();
         src.config.store(Arc::new(cfg.clone()));
-        let (qlog, stats) = crate::server::query_log(&cfg);
+        let (qlog, stats) = crate::server::query_log(&cfg, None);
         src.qlog = stats;
         let src = Arc::new(src);
         let t0 = crate::pipeline::unix_now() - 600;
@@ -13154,7 +13324,7 @@ mod picker_clients_tests {
         // New rows arrive in a new segment: next poll returns only the new rows.
         // Each Hub owns a single ring Drainer, so a fresh Hub writes the new segment part.
         let src2 = crate::http::tests::sources();
-        let (qlog2, _stats2) = crate::server::query_log(&cfg);
+        let (qlog2, _stats2) = crate::server::query_log(&cfg, None);
         let sink2 = crate::tail::combine(qlog2, None, None);
         emit_batch(
             &src2.pipeline.telemetry,

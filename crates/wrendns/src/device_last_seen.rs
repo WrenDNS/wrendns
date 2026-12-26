@@ -17,6 +17,7 @@ use wrendns_api::model::DeviceLastSeenRecord;
 use wrendns_config::{Cidr, ClientConfig, Config};
 use wrendns_store::state::State;
 use wrendns_telemetry::event::Record;
+use wrendns_telemetry::numbered::Numbered;
 use wrendns_telemetry::ring::Sink;
 
 /// How often the primary merges per-member last-seen snapshots (5 minutes).
@@ -74,6 +75,14 @@ struct ClientSlot {
     key: String,
     name: String,
     matchers: Vec<ParsedMatcher>,
+}
+
+impl ClientSlot {
+    /// The same device with the same matchers (its name may have changed).
+    fn same(&self, other: &Self) -> bool {
+        let raw = |s: &'_ Self| s.matchers.iter().map(|m| m.raw.clone()).collect::<Vec<_>>();
+        self.key == other.key && raw(self) == raw(other)
+    }
 }
 
 fn parse_mac(s: &str) -> Option<[u8; 6]> {
@@ -252,7 +261,8 @@ pub(crate) fn merge_snapshots(
 
 #[derive(Debug, Default)]
 struct Inner {
-    slots: Vec<ClientSlot>,
+    /// The devices of the last configurations, by the configurations' numbers.
+    slots: Numbered<Arc<Vec<ClientSlot>>>,
     /// Strictly this node's own observations (never re-gossips peer data).
     local: BTreeMap<String, DeviceLastSeenRecord>,
     /// Primary/standalone merged view: persisted + local + peers, pruned to configured devices.
@@ -280,10 +290,12 @@ impl Default for DeviceLastSeen {
 
 impl DeviceLastSeen {
     pub(crate) fn new(cfg: &Config) -> Self {
+        let mut slots = Numbered::default();
+        slots.put(0, Arc::new(build_slots(cfg)));
         Self {
             privacy: AtomicU8::new(cfg.telemetry.qlog.privacy_level),
             inner: Mutex::new(Inner {
-                slots: build_slots(cfg),
+                slots,
                 ..Inner::default()
             }),
         }
@@ -293,6 +305,13 @@ impl DeviceLastSeen {
         self.privacy.load(Ordering::Relaxed)
     }
 
+    /// The devices by their places in the configuration `number`, before a query can be answered
+    /// with it ([`wrendns_telemetry::numbered`]). [`Self::reconfigure`] follows with the rest.
+    pub(crate) fn expect(&self, number: u16, cfg: &Config) {
+        let slots = Arc::new(build_slots(cfg));
+        lock(&self.inner).slots.put(number, slots);
+    }
+
     /// Re-sync privacy level and configured client slots on reload. Raising privacy to `>= 1`
     /// clears in-memory and persisted state immediately (ADR-102).
     pub(crate) fn reconfigure(&self, cfg: &Config, state: Option<&State>) {
@@ -300,14 +319,15 @@ impl DeviceLastSeen {
         self.privacy.store(level, Ordering::Relaxed);
         let clear_db = {
             let mut inner = lock(&self.inner);
-            inner.slots = build_slots(cfg);
+            let slots = Arc::new(build_slots(cfg));
+            let number = inner.slots.newest().map_or(0, |(n, _)| n);
+            inner.slots.put(number, Arc::clone(&slots));
             if level >= 1 {
                 inner.local.clear();
                 inner.merged.clear();
                 inner.dirty = false;
                 true
             } else {
-                let slots = inner.slots.clone();
                 let _ = migrate_and_prune(&mut inner.local, &slots);
                 if migrate_and_prune(&mut inner.merged, &slots) {
                     inner.dirty = true;
@@ -324,10 +344,12 @@ impl DeviceLastSeen {
     }
 
     /// Record a query observed on this node (called off the DNS hot path by [`DeviceSeenSink`]).
+    /// `client_ref` is the device's place in the configuration `numbered`. An event of one before
+    /// counts for a device that is still there unchanged, and is let go otherwise.
     pub(crate) fn record_query(
         &self,
         ts_s: u64,
-        client_ref: u32,
+        (client_ref, numbered): (u32, u16),
         ip: Option<IpAddr>,
         mac: Option<[u8; 6]>,
     ) {
@@ -344,9 +366,15 @@ impl DeviceLastSeen {
         if self.privacy_level() >= 1 {
             return;
         }
-        let Some(slot) = inner.slots.get(idx).cloned() else {
+        let Some(slot) = inner.slots.of(numbered).and_then(|s| s.get(idx)).cloned() else {
             return;
         };
+        if let Some((now, slots)) = inner.slots.newest()
+            && now != numbered
+            && !slots.iter().any(|s| s.same(&slot))
+        {
+            return;
+        }
         let mut matched: Vec<&str> = Vec::new();
         for m in &slot.matchers {
             let hit = match m.kind {
@@ -443,7 +471,7 @@ impl DeviceLastSeen {
     }
 
     /// Load persisted timestamps from `state.db` `meta` (safe on corrupt/missing data, CLU-004).
-    pub(crate) fn load_from_state(&self, state: &State, cfg: &Config) {
+    pub(crate) fn load_from_state(&self, state: &State) {
         if self.privacy_level() >= 1 {
             let _ = state.meta_set(META_KEY, None);
             lock(&self.inner).loaded = true;
@@ -467,8 +495,8 @@ impl DeviceLastSeen {
             })
             .unwrap_or_default();
         let mut inner = lock(&self.inner);
-        inner.slots = build_slots(cfg);
-        let slots = inner.slots.clone();
+        let slots = inner.slots.newest().map(|(_, s)| Arc::clone(s));
+        let slots = slots.unwrap_or_default();
         for rec in &parsed {
             let _ = merge_record_into(&mut inner.merged, rec);
         }
@@ -598,7 +626,8 @@ impl Sink for DeviceSeenSink {
             });
             (ip, mac)
         };
-        self.store.record_query(ts_s, e.client_ref, ip, mac);
+        self.store
+            .record_query(ts_s, (e.client_ref, e.numbered), ip, mac);
     }
 }
 
@@ -618,7 +647,7 @@ pub(crate) fn merge_once(
     if let Some(auth) = sources.auth.get()
         && !sources.device_last_seen.is_loaded()
     {
-        sources.device_last_seen.load_from_state(auth.state(), &cfg);
+        sources.device_last_seen.load_from_state(auth.state());
     }
     let incoming = backend.device_last_seen();
     let valid_keys: HashSet<String> = cfg.client.iter().map(device_key).collect();
@@ -707,7 +736,7 @@ mod tests {
 
         store.record_query(
             1_000,
-            1,
+            (1, 0),
             Some("192.168.1.20".parse().unwrap()),
             Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]),
         );
@@ -718,13 +747,13 @@ mod tests {
         assert_eq!(rec.matchers.get("aa:bb:cc:dd:ee:ff"), Some(&1_000));
 
         // Relayed query (ip=None, mac=None) still updates the unique `id:` matcher for phone.
-        store.record_query(1_200, 2, None, None);
+        store.record_query(1_200, (2, 0), None, None);
         let phone = store.merged_record(phone_id).unwrap();
         assert_eq!(phone.last_seen, 1_200);
         assert_eq!(phone.matchers.get("id:phone-1"), Some(&1_200));
 
         // Relayed query for multi-matcher laptop updates device last_seen without guessing IP/MAC.
-        store.record_query(1_300, 1, None, None);
+        store.record_query(1_300, (1, 0), None, None);
         let rec2 = store.merged_record(laptop_id).unwrap();
         assert_eq!(rec2.last_seen, 1_300);
         assert_eq!(rec2.matchers.get("192.168.1.20"), Some(&1_000));
@@ -764,12 +793,58 @@ mod tests {
             "[[client]]\nname = \"nas\"\nid = \"dev_00000000000000000000000000000009\"\nmatch = [\"10.0.0.5\"]\n",
         );
         let reloaded = DeviceLastSeen::new(&cfg_with_id);
-        reloaded.load_from_state(&state, &cfg_with_id);
+        reloaded.load_from_state(&state);
         let rec = reloaded
             .merged_record("dev_00000000000000000000000000000009")
             .unwrap();
         assert_eq!(rec.last_seen, 2_000);
         assert_eq!(rec.matchers.get("10.0.0.5"), Some(&2_000));
+    }
+
+    // REQ: DSC-919 — around a reload, a query counts for the device that asked it: the device's place
+    // is read in the configuration that answered, whether the event comes before or after the change.
+    #[test]
+    fn dsc_919_a_query_counts_for_its_own_device_across_a_reload() {
+        let tv = "[[client]]\nname = \"tv\"\nid = \"dev_00000000000000000000000000000001\"\nmatch = [\"10.0.0.7\"]\n";
+        let nas = "[[client]]\nname = \"nas\"\nid = \"dev_00000000000000000000000000000002\"\nmatch = [\"10.0.0.8\"]\n";
+        let (tv_id, nas_id) = (
+            "dev_00000000000000000000000000000001",
+            "dev_00000000000000000000000000000002",
+        );
+        let ip = |s: &str| Some(s.parse().unwrap());
+        // The policy is swapped between `expect` and `reconfigure`: events of both sides are read at
+        // each step.
+        let store = DeviceLastSeen::new(&load_cfg(&format!("{tv}{nas}")));
+        let swapped = load_cfg(&format!("{nas}{tv}"));
+        store.expect(1, &swapped);
+        store.record_query(10, (1, 0), ip("10.0.0.7"), None);
+        assert_eq!(store.merged_last_seen(tv_id), Some(10));
+        assert_eq!(store.merged_last_seen(nas_id), None);
+        store.record_query(20, (1, 1), ip("10.0.0.8"), None);
+        assert_eq!(store.merged_last_seen(nas_id), Some(20));
+        store.reconfigure(&swapped, None);
+        store.record_query(31, (1, 1), ip("10.0.0.8"), None);
+        store.record_query(30, (1, 0), ip("10.0.0.7"), None);
+        assert_eq!(store.merged_last_seen(tv_id), Some(30));
+        assert_eq!(store.merged_last_seen(nas_id), Some(31));
+
+        // A device that is gone, or is told apart in another way since, is not counted any more.
+        let other = nas.replace("10.0.0.8", "10.0.0.9");
+        let next = load_cfg(&other);
+        store.expect(2, &next);
+        store.reconfigure(&next, None);
+        store.record_query(40, (2, 1), ip("10.0.0.7"), None);
+        store.record_query(41, (1, 1), ip("10.0.0.8"), None);
+        assert_eq!(store.merged_last_seen(tv_id), None);
+        assert_eq!(store.merged_last_seen(nas_id), Some(31));
+        // Nor one of a configuration that is too long ago, or of none.
+        for n in 3..7 {
+            store.expect(n, &next);
+        }
+        for n in [2, wrendns_telemetry::numbered::UNNUMBERED] {
+            store.record_query(50, (1, n), ip("10.0.0.9"), None);
+        }
+        assert_eq!(store.merged_last_seen(nas_id), Some(31));
     }
 
     // REQ: DSC-919, ADR-102 (T31.10b) — privacy level >= 1 stops recording and clears both
@@ -782,7 +857,7 @@ mod tests {
         );
         let store = DeviceLastSeen::new(&cfg0);
         let id = "dev_00000000000000000000000000000003";
-        store.record_query(500, 1, Some("10.0.0.7".parse().unwrap()), None);
+        store.record_query(500, (1, 0), Some("10.0.0.7".parse().unwrap()), None);
         assert!(store.maybe_flush(&state, 500, true));
         assert!(state.meta_get(META_KEY).unwrap().is_some());
 
@@ -795,7 +870,7 @@ mod tests {
         assert_eq!(store.merged_last_seen(id), None);
         assert_eq!(state.meta_get(META_KEY).unwrap(), None);
 
-        store.record_query(600, 1, Some("10.0.0.7".parse().unwrap()), None);
+        store.record_query(600, (1, 0), Some("10.0.0.7".parse().unwrap()), None);
         assert_eq!(store.local_snapshot(), []);
         assert_eq!(store.merged_last_seen(id), None);
     }

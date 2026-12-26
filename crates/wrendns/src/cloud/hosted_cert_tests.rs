@@ -66,6 +66,15 @@ impl Ca {
     }
 }
 
+/// Asks and names of the web UI's certificate for the node with the IDs of the shared vectors.
+pub(in crate::cloud) const UI_SITE: &str = "n-yl4ylhz6.example.wrendns.net";
+
+/// `p` for the web UI's names of `site` in place of the DNS site's.
+pub(in crate::cloud) fn ui_names(p: &mut CertificateParams, site: &str) {
+    let names = Kind::Ui.names(site).to_vec();
+    p.subject_alt_names = CertificateParams::new(names).unwrap().subject_alt_names;
+}
+
 /// The public key of a request, as the cloud reads it.
 pub(in crate::cloud) fn key_of(csr: &[u8]) -> rcgen::SubjectPublicKeyInfo {
     let (_, csr) = X509CertificationRequest::from_der(csr).unwrap();
@@ -81,7 +90,7 @@ fn files(dir: &Path, ca: &Ca) -> HostedFiles {
 #[test]
 fn cld_926_the_request_names_the_site_and_nothing_else() {
     let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let der = request(&key, SITE).unwrap();
+    let der = request(Kind::Dns, &key, SITE).unwrap();
     let (rest, csr) = X509CertificationRequest::from_der(&der).unwrap();
     assert!(rest.is_empty() && csr.verify_signature().is_ok());
     let info = &csr.certification_request_info;
@@ -338,6 +347,7 @@ fn cld_926_another_site_gets_neither_the_certificate_nor_the_waiting_key() {
             key_statements: Vec::new(),
             cluster_key: None,
             device_keys: None,
+            view: None,
         };
         Some(BindingFile::new(1, 1, state))
     };
@@ -357,13 +367,26 @@ fn cld_926_another_site_gets_neither_the_certificate_nor_the_waiting_key() {
         ("another slug", link("another", None), (false, false)),
         ("no link", None, (true, false)),
     ];
-    for (what, link, (serves, waits)) in cases {
+    let cases = [Kind::Dns, Kind::Ui].map(|kind| cases.clone().map(|c| (kind, c)));
+    for (kind, (what, link, (serves, waits))) in cases.into_iter().flatten() {
         let dir = tempfile::tempdir().unwrap();
-        let f = files(dir.path(), &ca);
-        let key = f.next_key(SITE).unwrap();
-        f.install(&ca.chain(&key, |_| {}), SITE, NOW, Asked::Next)
-            .unwrap();
-        let waiting = f.next_key(SITE).unwrap();
+        let mut f = files(dir.path(), &ca);
+        let mut site = SITE.to_owned();
+        if kind == Kind::Ui {
+            // REQ: CLD-930 — the same for the web UI's names, which this node's IDs make its own.
+            f = f.for_ui();
+            wrendns_cluster::node::Identity::init(dir.path(), "home", vec![], "pi-a").unwrap();
+            site = own_ui_site(dir.path(), "example", "wrendns.net").unwrap();
+        }
+        let site = site.as_str();
+        let key = f.next_key(site).unwrap();
+        let chain = ca.chain(&key, |p| {
+            if kind == Kind::Ui {
+                ui_names(p, site);
+            }
+        });
+        f.install(&chain, site, NOW, Asked::Next).unwrap();
+        let waiting = f.next_key(site).unwrap();
         let binding = dir.path().join("cloud").join("binding.json");
         std::fs::write(&binding, "cut off").unwrap();
         f.settle(dir.path(), NOW);
@@ -381,7 +404,7 @@ fn cld_926_another_site_gets_neither_the_certificate_nor_the_waiting_key() {
         assert_eq!(f.shared.is_loaded(), serves, "{what}");
         assert_eq!(f.in_use.exists(), serves, "{what}");
         assert_eq!(f.next_key.exists(), waits, "{what}");
-        let same = f.next_key(SITE).unwrap().serialize_der() == waiting.serialize_der();
+        let same = f.next_key(site).unwrap().serialize_der() == waiting.serialize_der();
         assert_eq!(same, waits, "{what}");
         // After its end only a node that is still linked serves it on.
         f.settle(dir.path(), NOW + 60 * DAY.cast_unsigned());
@@ -416,4 +439,81 @@ fn cld_926_an_answer_does_not_bring_back_what_a_move_deleted() {
         assert_eq!(late, Err(ChainFault::Names));
         assert!(!f.in_use.exists() && !f.shared.is_loaded());
     }
+}
+
+// REQ: CLD-930 (ADR-1185 points 1 and 2; spec/14 §4.8) — the request for the web UI's names has the shared
+// name and the node's own label, which is that of the shared vectors and not the node's name.
+#[test]
+fn cld_930_the_request_names_the_ui_and_this_nodes_label() {
+    let (cluster, node) = (
+        [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef],
+        [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10],
+    );
+    let site = ui_site_of("Example", "wrendns.net", cluster, node);
+    assert_eq!(site, UI_SITE);
+    assert_eq!(Kind::Ui.main(&site), "example.wrendns.net");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let der = request(Kind::Ui, &key, &site).unwrap();
+    let (_, csr) = X509CertificationRequest::from_der(&der).unwrap();
+    let asked: Vec<_> = csr.requested_extensions().unwrap().collect();
+    let [x509_parser::extensions::ParsedExtension::SubjectAlternativeName(san)] = asked[..] else {
+        panic!("{asked:?}")
+    };
+    let names = [
+        GeneralName::DNSName("example.wrendns.net"),
+        GeneralName::DNSName(UI_SITE),
+    ];
+    assert_eq!(san.general_names, names);
+}
+
+// REQ: CLD-930 — the two certificates have files and keys of their own, and a chain is taken only for the
+// names that it was asked for.
+#[test]
+fn cld_930_the_two_certificates_stand_beside_each_other() {
+    let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
+    let dns = files(dir.path(), &ca);
+    let ui = files(dir.path(), &ca).for_ui();
+    let (dns_key, ui_key) = (dns.next_key(SITE).unwrap(), ui.next_key(UI_SITE).unwrap());
+    assert_ne!(dns_key.serialize_der(), ui_key.serialize_der());
+    dns.install(&ca.chain(&dns_key, |_| {}), SITE, NOW, Asked::Next)
+        .unwrap();
+    let before = std::fs::read(&dns.in_use).unwrap();
+    let with = |list: &[&str]| {
+        let list: Vec<_> = list.iter().map(|n| (*n).to_owned()).collect();
+        ca.chain(&ui_key, |p| {
+            p.subject_alt_names = CertificateParams::new(list).unwrap().subject_alt_names;
+        })
+    };
+    let main = "example.wrendns.net";
+    for (what, chain) in [
+        ("a wildcard", with(&[main, "*.example.wrendns.net"])),
+        ("the node's name", with(&[main, "pi-a.example.wrendns.net"])),
+        ("the DNS site's names", ca.chain(&ui_key, |_| {})),
+        ("one more", with(&[main, UI_SITE, SITE])),
+        ("the label alone", with(&[UI_SITE])),
+    ] {
+        let got = ui.install(&chain, UI_SITE, NOW, Asked::Next);
+        assert_eq!(got, Err(ChainFault::Names), "{what}");
+    }
+    // The other key is not one that this certificate was asked for with.
+    let crossed = ca.chain(&dns_key, |p| ui_names(p, UI_SITE));
+    let got = ui.install(&crossed, UI_SITE, NOW, Asked::Next);
+    assert_eq!(got, Err(ChainFault::WrongKey));
+    assert!(!ui.shared.is_loaded() && !ui.in_use.exists());
+
+    let good = ca.chain(&ui_key, |p| ui_names(p, UI_SITE));
+    let got = ui.install(&good, UI_SITE, NOW, Asked::Next);
+    assert_eq!(got, Ok(Installed::New));
+    assert_eq!(std::fs::read(&dns.in_use).unwrap(), before);
+    assert_eq!(ui.site_in_use().as_deref(), Some(UI_SITE));
+    let valid = |at: u64| ui.shared.valid_for(Some(UI_SITE), at.cast_signed());
+    assert_eq!(valid(NOW), Some(true));
+    assert_eq!(valid(NOW + 60 * DAY.cast_unsigned() + 1), Some(false));
+    let restarted = files(dir.path(), &ca).for_ui();
+    assert!(restarted.load().unwrap());
+    let main = restarted.shared.valid_for(Some(main), NOW.cast_signed());
+    assert_eq!(main, Some(true));
+    // The home's record has both, each under the name that the nodes share.
+    let record = std::fs::read_to_string(super::super::own_certs::path(dir.path())).unwrap();
+    assert!(record.contains("\"example.wrendns.net\"") && record.contains(SITE));
 }

@@ -19,8 +19,18 @@ struct Rr {
     rtype: u16,
     ttl: u32,
     rdata: Box<[u8]>,
-    /// Target for CNAME records, for chasing within local data.
-    target: Option<NameBuf>,
+    /// Target for CNAME records, for chasing within local data. Boxed: a [`NameBuf`] has room for the
+    /// longest name (256 bytes), and nearly every record is an A, AAAA or PTR without a target.
+    target: Option<Box<NameBuf>>,
+}
+
+/// REQ: NFR-001 - adds a record. Nearly every name has one, and a `Vec` makes room for four at the
+/// first `push`; with a full DHCP pool of named devices that was most of the table.
+fn push_rr(list: &mut Vec<Rr>, rr: Rr) {
+    if list.is_empty() {
+        list.reserve_exact(1);
+    }
+    list.push(rr);
 }
 
 /// All local records.
@@ -227,12 +237,15 @@ impl LocalData {
                     let rev = reverse_name(ip);
                     let list = data.exact.entry(rev.as_wire().into()).or_default();
                     if list.iter().all(|r| r.rtype != rtype::PTR) {
-                        list.push(Rr {
-                            rtype: rtype::PTR,
-                            ttl: ttl_default,
-                            rdata: target.as_wire().into(),
-                            target: None,
-                        });
+                        push_rr(
+                            list,
+                            Rr {
+                                rtype: rtype::PTR,
+                                ttl: ttl_default,
+                                rdata: target.as_wire().into(),
+                                target: None,
+                            },
+                        );
                         data.count += 1;
                     }
                 }
@@ -265,10 +278,10 @@ impl LocalData {
             rtype,
             ttl,
             rdata: rdata.into(),
-            target,
+            target: target.map(Box::new),
         };
         if !list.contains(&rr) {
-            list.push(rr);
+            push_rr(list, rr);
             self.count += 1;
         }
         Ok(())
@@ -326,12 +339,15 @@ impl LocalData {
         for (rev, target) in ptrs {
             let list = self.exact.entry(rev.as_wire().into()).or_default();
             if list.iter().all(|r| r.rtype != rtype::PTR) {
-                list.push(Rr {
-                    rtype: rtype::PTR,
-                    ttl,
-                    rdata: target.as_wire().into(),
-                    target: None,
-                });
+                push_rr(
+                    list,
+                    Rr {
+                        rtype: rtype::PTR,
+                        ttl,
+                        rdata: target.as_wire().into(),
+                        target: None,
+                    },
+                );
                 self.count += 1;
             }
         }
@@ -443,7 +459,7 @@ impl LocalData {
                     b.answer_rdata(owner.as_ref(), rtype::CNAME, c.ttl, &c.rdata)
                         .ok()?;
                     wrote = true;
-                    let target = c.target?;
+                    let target = *c.target.as_deref()?;
                     match self.lookup(&target) {
                         Some(next) => {
                             owner = Some(target);
@@ -512,6 +528,17 @@ mod tests {
             .map(|r| (r.rtype, r.rdata(resp).to_vec()))
             .collect();
         Some((s.rcode, ans, s.header.flags.aa()))
+    }
+
+    /// REQ: NFR-001, OPS-008 - a record without a CNAME target stays small, and a name with one
+    /// record holds room for one: a full DHCP pool has 32,768 of them.
+    #[test]
+    fn nfr_001_a_device_name_costs_little_memory() {
+        assert!(size_of::<Rr>() <= 40, "{} bytes", size_of::<Rr>());
+        let ip: IpAddr = "192.0.2.10".parse().unwrap();
+        let data = LocalData::from_device_names([("printer.home.arpa", ip)], 60);
+        assert_eq!(data.exact.len(), 2, "the A and the PTR");
+        assert!(data.exact.values().all(|v| v.capacity() == 1));
     }
 
     /// REQ: API-906, DNS-010 (T31.20 AC 4; ADR-1121 point 4) — the managed companion record is built

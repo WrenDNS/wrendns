@@ -256,3 +256,25 @@ fn clu_901_a_write_before_the_members_are_heard_hides_no_revoke() {
         .collect();
     assert_eq!(ended, ["l1"], "the revoke was dropped without a word");
 }
+
+// REQ: API-908 (AC 8) - 12 reads in any 60 seconds; a refused one counts too, so a computer that goes on asking stays
+// refused, and one that waits as long as it was told is served. A 503 of a cut-off member counts like any answer.
+#[test]
+fn api_908_read_limit_counts_every_answer() {
+    let st = state();
+    let (s, currency) = on_member(&st);
+    let (known, t) = token();
+    add(&s, &st, "l1", row(t));
+    currency.store(2, Ordering::SeqCst);
+    for i in 0..12 {
+        assert_eq!(s.count_read(&known, 100 + i), Ok(()));
+    }
+    // The calls at 100 to 111 are in the window. This one drops the first and is the last of the twelve.
+    assert_eq!(s.count_read(&known, 120), Err(101 + 60 - 120));
+    assert_eq!(s.count_read(&known, 121), Err(102 + 60 - 121));
+    assert_eq!(s.count_read(&known, 162), Ok(()));
+    let (other, _) = token();
+    for _ in 0..30 {
+        assert_eq!(s.count_read(&other, 121), Ok(()), "unknown here");
+    }
+}

@@ -287,6 +287,26 @@
       "docs": "device-keys"
     },
     {
+      "id": "device-link-names",
+      "title": "Blocked names on a shared computer",
+      "term": "Shown and hidden names",
+      "summary": "When more than one person uses a computer, the Wren app on it shows what was blocked without the names: only the category, the count and the hour. WrenDNS sees queries by computer and not by person, so a name could be another person's. This switch shows the names on one profile.",
+      "when": "One person looks after the computer and needs the names, for example to tell you which one to allow.",
+      "example": "Turn it on for the profile of the adult who maintains a family computer, and leave it off for the others.",
+      "caution": "The profile then sees every name that was blocked on that computer, whoever asked for it. A managed link never has this switch.",
+      "docs": "linking-a-computer"
+    },
+    {
+      "id": "api-key",
+      "title": "The key that linked computers know",
+      "term": "API key pin",
+      "summary": "A computer linked to WrenDNS knows each node by the key of its API certificate, not by its name. The node keeps that key when it makes its certificate again. A new key must be announced first: linked computers learn it the next time they connect, and the node changes to it by itself 30 days later.",
+      "when": "You want to change the key, or you will install a certificate of your own on a node that computers are linked with.",
+      "example": "You will put a certificate of your own on the node. Paste it here today, install it in 30 days, and every computer that connected in between goes on working.",
+      "caution": "A key that was not announced cuts off every computer linked with that node until you put the earlier certificate back or make new links. When you renew a certificate of your own, keep its key.",
+      "docs": "the-key-that-linked-computers-know"
+    },
+    {
       "id": "device-links",
       "title": "Linking a computer",
       "term": "Device link",
@@ -404,7 +424,7 @@
       "summary": "One local name at a time gets an A or AAAA record in your own public domain, through one of your DNS providers. It stands for a device you configured, whose address is followed as your router reports it, or for a record you configured, at the address you confirmed.",
       "when": "A device at home has a public IPv6 address and people outside should reach it by name.",
       "example": "nas.example.net for the device nas: the AAAA record holds its public address, and follows when the router reports a new one that has stood for two minutes.",
-      "caution": "A published name and its address are visible to everyone on the internet; publishing opens nothing in your firewall. A private, carrier-grade NAT, link-local or reserved address is never published, and neither is anything of a private location. When someone changes the device's MAC address or the record, WrenDNS stops, keeps the old record and waits until an admin confirms with Change or confirm. A device with several public addresses needs you to pick one, and nothing takes its place when it is gone. Turning a name off leaves the record in public DNS: use Remove the record to delete it. Only an admin can do this, never an agent.",
+      "caution": "A published name and its address are visible to everyone on the internet; publishing opens nothing in your firewall. A private, carrier-grade NAT, link-local or reserved address is never published, and neither is anything of a private location. When someone changes the device's MAC address or the record, WrenDNS stops, keeps the old record and waits until an admin confirms with Change or confirm. A device with several public addresses needs you to pick one, and nothing takes its place when it is gone. A name can also stand for your router's internet address, for port forwarding: everyone can then see your home's own address, and only a signed-in admin can add or change it. Turning a name off leaves the record in public DNS: use Remove the record to delete it. Only an admin can do this, never an agent.",
       "docs": "locations"
     },
     {
@@ -2226,7 +2246,7 @@
       "id": "special-names",
       "title": "Names with a special meaning",
       "term": "Special names",
-      "summary": "Names that have a standard meaning are answered here, not on the internet: iCloud Private Relay's names, Firefox's DoH canary, localhost, CHAOS queries, reverse lookups of private addresses, and one-label names like nas.",
+      "summary": "Names that have a standard meaning are answered here, not on the internet: iCloud Private Relay's names, Firefox's DoH canary, localhost, Tor's onion names, CHAOS queries, reverse lookups of private addresses, and one-label names like nas.",
       "when": "Apple devices bypass your filters because Private Relay is on, a bare name like nas goes out to the internet, or a browser setting skips this resolver.",
       "example": "Leave Private Relay names blocked: an iPhone on your Wi-Fi then uses this resolver and its filters. It shows Private Relay as off for this network, which is what Apple expects.",
       "caution": "Turning a switch off sends its names to the internet again, at once and on every node. The DDR name is one name for the whole cluster, and it must be on every encrypted listener's certificate: only an admin sets it.",
@@ -3323,6 +3343,16 @@
       "when": "You want encrypted remote access to your cluster UI or roaming DNS through WrenDNS Cloud without opening inbound firewall ports.",
       "example": "On the cluster primary under Settings -> WrenDNS Cloud, select Link to WrenDNS Cloud, compare the grouped 8x8 cloud key fingerprint with the portal confirmation page, and confirm the code.",
       "caution": "Linking, unlinking, key recovery, slug moves, and cloud settings are admin-only and LAN-only by default (refused over the cloud relay and refused to agent tokens). Replace a cloud key only for manual recovery after removal or key_in_use; losing the cloud raises degraded health only and never interrupts local DNS.",
+      "docs": "wrendns-cloud"
+    },
+    {
+      "id": "cloud-sync",
+      "title": "Send your filtering policy to WrenDNS Cloud",
+      "term": "Policy sync",
+      "summary": "Gives WrenDNS Cloud a signed copy of your filtering policy: groups, quick rules, schedules, the text of the filter lists in use, and the keys of your devices as labels and fingerprints. The cloud uses it to filter your devices away from home while your home cannot be reached. Device names, addresses, local records and passwords stay home. It is off until an admin turns it on.",
+      "when": "You want devices away from home to be filtered also while your home connection or your nodes are down.",
+      "example": "Under Settings -> WrenDNS Cloud -> Policy sync, select Turn on, read the exact copy that will be sent, and agree to it.",
+      "caution": "Admins on the local network only, never agents. A list that you typed in or that has a token in its address stays home until you allow it, because its whole text is sent. What stays home does not apply away from home, so a device can be blocked less there.",
       "docs": "wrendns-cloud"
     },
     {

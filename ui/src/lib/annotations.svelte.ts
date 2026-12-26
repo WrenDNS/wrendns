@@ -27,6 +27,7 @@ export const KINDS: { id: string; label: string }[] = [
   { id: 'blocking.paused', label: 'Pauses' },
   { id: 'cache.flushed', label: 'Cache' },
   { id: 'upstream.breaker', label: 'Breakers' },
+  { id: 'cloud.certificate', label: 'Certificates' },
 ];
 /** Kinds a chip stands for besides its own. */
 const ALSO: Record<string, string[]> = {

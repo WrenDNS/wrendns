@@ -135,6 +135,35 @@ test.describe('dsc_917 published names in the UI', () => {
     await page.close();
   });
 
+  test("dsc_917 a name for the home's own address warns before it is saved", async ({ browser }) => {
+    const loc = 'pn-e2e-home';
+    const made = await api.request.put(`/api/v1/locations/${loc}`, { headers, data: { networks: ['203.0.113.128/25'], domain: 'example.org' } });
+    expect(made.status(), await made.text()).toBe(200);
+    const page = await open(browser, ADMIN);
+    await page.getByTestId('pn-add').click();
+    const form = page.getByTestId('pn-form');
+    await form.getByLabel('Public name').fill(NAME);
+    await form.getByLabel('What it stands for').selectOption(`l:${loc}`);
+    await expect(form.getByTestId('pn-warning')).toContainText("your home's own internet address");
+    await expect(form.getByLabel('Publish IPv4 (A)')).toBeChecked();
+    await expect(form.getByLabel('Publish IPv6 (AAAA)')).not.toBeChecked();
+    await form.getByLabel('DNS provider').selectOption(PROVIDER);
+    await form.getByRole('button', { name: 'Check' }).click();
+    // No router integration on this server: saved with a warning, and nothing is published.
+    await expect(page.getByTestId('pn-preview')).toContainText("your home's own address");
+    await expect(page.getByTestId('pn-preview')).toContainText('Nothing is published yet');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(form).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId('pn-entry')).toContainText(`the internet address of ${loc}`);
+    await page.getByTestId('pn-update').click();
+    await expect(page.getByTestId('pn-done')).toContainText('A refused: ');
+    await page.getByTestId('pn-delete').click();
+    await page.getByTestId('pn-yes').click();
+    await expect(page.getByTestId('pn-none')).toBeVisible();
+    await page.close();
+    expect((await api.request.delete(`/api/v1/locations/${loc}`, { headers })).status()).toBe(200);
+  });
+
   test('dsc_917 the card says why a name is not published, and a viewer changes nothing', async ({ browser }) => {
     const states = [
       { recordType: 'AAAA', state: 'refused', reason: 'the address is a unique local IPv6 address, which is private, so it is not published' },

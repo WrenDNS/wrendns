@@ -222,6 +222,7 @@ fn sample_linked_status() -> CloudStatus {
         cert_not_after: Some(1_802_592_000),
         renew_at: Some(1_801_728_000),
         hosted_certificate: None,
+        hosted_ui_certificate: None,
         lease_status: Some("ok".into()),
         pending_disconnect: false,
         pending_move_slug: Some(CloudPendingMoveSlug {
@@ -442,9 +443,12 @@ async fn cld_902_api_mcp_cloud_status_requires_cloud_read_and_has_no_write_tools
         .collect();
     assert_eq!(
         cloud_tools.len(),
-        1,
-        "only cloud_status should exist in MCP catalog: {cloud_tools:?}"
+        2,
+        "only two that read exist in the MCP catalog: {cloud_tools:?}"
     );
+    // REQ: CLD-922 (T36.16b)
+    assert_eq!(cloud_tools[1]["name"], "cloud_sync_status");
+    assert_eq!(cloud_tools[1]["annotations"]["readOnlyHint"], true);
     assert_eq!(cloud_tools[0]["name"], "cloud_status");
     assert_eq!(cloud_tools[0]["annotations"]["readOnlyHint"], true);
 
@@ -495,6 +499,44 @@ async fn cld_902_api_mcp_cloud_status_requires_cloud_read_and_has_no_write_tools
     assert_eq!(parsed["cloud"]["slug"], "example");
     assert_eq!(parsed["cloud"]["leaseStatus"], "ok");
     assert_eq!(parsed["hostedDevices"]["site"], "example-dns.wrendns.net");
+    assert_eq!(parsed["certificates"]["certificates"][0]["node"], "pi-a");
+}
+
+// REQ: CLD-929, AGT-006 (T36.7, ADR-1183) — the home's own record: read by a viewer and with
+// `cloud:read`, refused without it.
+#[tokio::test]
+async fn cld_929_api_certificates_are_read_with_the_cloud_scope_only() {
+    let (app, fake) = app();
+    fake.hosted_use.lock().unwrap().1 = vec!["pi-b".into()];
+    let get = |token: &str| {
+        Request::get("/api/v1/cloud/certificates")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let reader = mint_agent_token(&app, "reader", &["cloud:read"]).await;
+    for token in [app.bearer.as_str(), reader.as_str()] {
+        let (status, _, v) = send(&app, get(token)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["missingNodes"], json!(["pi-b"]));
+        let row = &v["certificates"][0];
+        assert_eq!(row["keySha256"], "ab".repeat(32));
+        assert_eq!(
+            (&row["removed"], &row["notAfter"]),
+            (&json!(true), &Value::Null)
+        );
+    }
+    let other = mint_agent_token(&app, "other", &["analytics:read"]).await;
+    assert_eq!(send(&app, get(&other)).await.0, StatusCode::FORBIDDEN);
+    let bare = Request::get("/api/v1/cloud/certificates")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, bare).await.0, StatusCode::UNAUTHORIZED);
+    let post = Request::post("/api/v1/cloud/certificates")
+        .header("authorization", format!("Bearer {reader}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_ne!(send(&app, post).await.0, StatusCode::OK);
 }
 
 // REQ: CLD-903, AGT-006 (T36.7 AC 7, ADR-1186) — the devices to move before an unlink: read by a viewer
@@ -648,4 +690,182 @@ async fn cld_902_api_admin_cloud_actions_and_settings_roundtrip() {
     assert!(calls.contains(&"key.new".to_owned()));
     assert!(calls.contains(&"move_slug:confirm".to_owned()));
     assert!(calls.contains(&"settings".to_owned()));
+}
+
+// REQ: CLD-922 (T36.16b AC 1; `spec/14` §6.4) — who may see and change the policy sync: an agent only
+// reads the status; the change is an admin's own, on the LAN, never through the remote connection
+// whatever the opt-ins say; more leaving the house needs a sign-in of the last 10 minutes, less does
+// not.
+#[tokio::test]
+async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
+    let (app, fake) = app();
+    let mut st = sample_linked_status();
+    st.allow_remote_guarded = true;
+    st.allow_remote_admin = true;
+    *fake.cloud_state.lock().unwrap() = Some(st);
+    let (sync, preview) = ("/api/v1/cloud/sync", "/api/v1/cloud/sync/preview");
+    let on = json!({"enabled": true, "preview": "00"});
+    let (again, start) = ("/api/v1/cloud/sync/send", json!({"startAgain": true}));
+
+    let tok = mint_agent_token(&app, "reader", &["cloud:read", "config:read"]).await;
+    let agent = |method: &str, uri: &str, body: &Value| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let (s, _, v) = send(&app, agent("GET", sync, &Value::Null)).await;
+    assert_eq!((s, &v["enabled"]), (StatusCode::OK, &json!(false)), "{v}");
+    for (method, uri, body) in [
+        ("PUT", sync, &on),
+        ("POST", preview, &json!({})),
+        ("POST", again, &json!({})),
+        ("POST", again, &start),
+    ] {
+        let (s, _, v) = send(&app, agent(method, uri, body)).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("agent_not_allowed")),
+            "{method} {uri}: {v}"
+        );
+    }
+
+    let (rcookie, rcsrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
+    for (method, uri, body) in [("PUT", sync, &on), ("POST", again, &json!({}))] {
+        let mut req = with_session(&rcookie, &rcsrf, method, uri, body.clone());
+        req.extensions_mut().insert(relay_ctx());
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("remote_not_allowed")),
+            "{method} {uri}: {v}"
+        );
+    }
+
+    // An operator on the LAN, who may write lists.
+    let op = (app.auth.state())
+        .create_user("op", "unused", "operator", false, 1)
+        .unwrap();
+    let lan = "127.0.0.1".parse().unwrap();
+    let op = app.auth.start_session(&op, lan, super::auth_now()).unwrap();
+    let cookie = format!("{}={}", crate::auth::routes::COOKIE, op.cookie);
+    for (method, uri, body) in [
+        ("PUT", sync, on.clone()),
+        ("POST", preview, json!({})),
+        ("POST", again, json!({})),
+    ] {
+        let req = with_session(&cookie, &op.csrf, method, uri, body);
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {v}");
+    }
+
+    // An admin's session of 11 minutes ago, on the LAN.
+    let user = app.auth.state().user_by_name("root").unwrap().unwrap();
+    let then = super::auth_now() - 660;
+    let old = app
+        .auth
+        .start_session(&user, "127.0.0.1".parse().unwrap(), then)
+        .unwrap();
+    let cookie = format!("{}={}", crate::auth::routes::COOKIE, old.cookie);
+    let ask = |body: Value| with_session(&cookie, &old.csrf, "PUT", sync, body);
+    let (s, _, v) = send(&app, ask(on.clone())).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("reauth_required")),
+        "{v}"
+    );
+    let ask_again = |body: Value| with_session(&cookie, &old.csrf, "POST", again, body);
+    let (s, _, v) = send(&app, ask_again(start)).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("reauth_required")),
+        "{v}"
+    );
+    // The backend of these tests answers 503: the call has passed every guard.
+    let (s, _, v) = send(&app, ask(json!({"enabled": false, "lists": []}))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let (s, _, v) = send(&app, app.signed_in("PUT", sync, on)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    // Offering a refused copy once more lets nothing new out: no new sign-in.
+    let (s, _, v) = send(&app, ask_again(json!({}))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+}
+
+// REQ: CLD-929, AGT-006 (T36.7, ADR-1183 point 9) — the watch is read with `cloud:read`; a certificate is
+// acknowledged only by an admin's session on the local network, whatever the relay settings, and by name.
+#[tokio::test]
+async fn cld_929_api_only_an_admin_at_home_acknowledges_a_certificate() {
+    let (app, fake) = app();
+    let reader = mint_agent_token(&app, "reader", &["cloud:read", "cluster:admin"]).await;
+    let get = Request::get("/api/v1/cloud/ct-watch")
+        .header("authorization", format!("Bearer {reader}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, v) = send(&app, get).await;
+    assert_eq!(
+        (status, &v["certificates"]),
+        (StatusCode::OK, &json!([])),
+        "{v}"
+    );
+
+    let uri = "/api/v1/cloud/ct-watch/ack";
+    let one = || json!({"ids": ["ab"]});
+    let (status, _, v) = send(&app, app.signed_in("POST", uri, one())).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let calls = || fake.cloud_calls.lock().unwrap().clone();
+    assert_eq!(calls(), ["ct.ack ab"]);
+    for bad in [
+        json!({"ids": []}),
+        json!({}),
+        json!({"ids": ["ab"], "all": true}),
+    ] {
+        let (status, _, _) = send(&app, app.signed_in("POST", uri, bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    for token in [&reader, &app.bearer] {
+        let post = Request::post(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(one().to_string()))
+            .unwrap();
+        assert_eq!(send(&app, post).await.0, StatusCode::FORBIDDEN);
+    }
+    // Through the relay it stays refused, with every opt-in on.
+    *fake.cloud_state.lock().unwrap() = Some(CloudStatus {
+        allow_remote_admin: true,
+        allow_remote_guarded: true,
+        ..sample_linked_status()
+    });
+    let (cookie, csrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
+    let mut relayed = with_session(&cookie, &csrf, "POST", uri, one());
+    relayed.extensions_mut().insert(relay_ctx());
+    let (status, _, v) = send(&app, relayed).await;
+    assert_eq!(
+        (status, &v["code"]),
+        (StatusCode::FORBIDDEN, &json!("remote_not_allowed"))
+    );
+    assert_eq!(calls().len(), 1);
+}
+
+// REQ: CLD-929 (ADR-1183 point 9) — the older acknowledgement, which names no certificate, does not end an
+// alarm of the watch, and still ends any other.
+#[tokio::test]
+async fn cld_929_api_an_alarm_of_the_watch_ends_with_its_certificate_only() {
+    let (app, _) = app();
+    let uri = "/api/v1/cloud/hosted/ct-alert/ack";
+    let raise = |why: &str| app.auth.raise_ct_alert(why, 1_791_072_000).unwrap();
+    raise(&format!("{}example", crate::cloud_api::CT_WATCH_ALARM));
+    let (status, _, v) = send(&app, app.signed_in("POST", uri, json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert!(app.auth.ct_alert_active());
+    app.auth.state().ack_ct_alert("x", 1_791_072_000).unwrap();
+    raise("by hand");
+    assert_eq!(
+        send(&app, app.signed_in("POST", uri, json!({}))).await.0,
+        StatusCode::OK
+    );
+    assert!(!app.auth.ct_alert_active());
 }

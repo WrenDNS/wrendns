@@ -6,7 +6,7 @@
 //! The rule itself is `wrendns_cluster::gate`; nothing here is on the query path.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use wrendns_cluster::gate::{self, Feature};
@@ -119,6 +119,35 @@ pub(crate) fn enforce_rpz(
         return Ok(());
     }
     enforce(cluster, Feature::RpzLists)
+}
+
+/// REQ: API-908, CLU-010 (T42.5) - `Ok` unless `after` sets a device link's setting anew (`fixed`,
+/// `display_name`, `resolvers`) while a member's build does not know it. Taking one away never waits.
+pub(crate) fn enforce_device_link_settings(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new_fixed = after.client.iter().any(|c| {
+        !c.fixed.is_empty()
+            && !before
+                .client
+                .iter()
+                .any(|b| b.id == c.id && b.fixed == c.fixed)
+    });
+    let new_name = after.group.iter().any(|g| {
+        g.display_name.is_some()
+            && !before
+                .group
+                .iter()
+                .any(|b| b.name == g.name && b.display_name == g.display_name)
+    });
+    let new_resolvers =
+        !after.clients.resolvers.is_empty() && after.clients.resolvers != before.clients.resolvers;
+    if new_fixed || new_name || new_resolvers {
+        return enforce(cluster, Feature::DeviceLinkSettings);
+    }
+    Ok(())
 }
 
 /// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) - `Ok` unless `after` adds or changes an upstream with
@@ -347,6 +376,24 @@ pub(crate) fn enforce_public_names(
     enforce(cluster, Feature::PublicNames)
 }
 
+/// REQ: DSC-917, CLU-010 (ADR-1231 point 12) - `Ok` unless `after` adds or changes a published name that
+/// stands for a location's WAN address while a member's build does not know those fields.
+pub(crate) fn enforce_public_wan_names(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .public_name
+        .iter()
+        .filter(|d| d.location.is_some())
+        .any(|d| !before.public_name.contains(d));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::PublicWanNames)
+}
+
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
@@ -357,6 +404,12 @@ pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
 /// which a build that knows only the rest of `[cloud]` refuses.
 pub(crate) fn uses_home_addresses(cfg: &wrendns_config::Config) -> bool {
     !cfg.cloud.home_addresses.is_empty()
+}
+
+/// REQ: CLD-922 (T36.16b) — whether a configuration uses `[cloud.sync]`, which a build that knows only the
+/// rest of `[cloud]` refuses.
+pub(crate) fn uses_cloud_sync(cfg: &wrendns_config::Config) -> bool {
+    !cfg.cloud.sync.is_default()
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the gate for the first `[cloud]` setting: `Ok` unless
@@ -372,6 +425,9 @@ pub(crate) fn enforce_cloud(
     }
     if uses_home_addresses(after) && !uses_home_addresses(before) {
         enforce(cluster, Feature::CloudHomeAddresses)?;
+    }
+    if uses_cloud_sync(after) && !uses_cloud_sync(before) {
+        enforce(cluster, Feature::CloudSync)?;
     }
     Ok(())
 }
@@ -542,7 +598,7 @@ pub(crate) fn enforce_cmdb_companion(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 8] = [
+pub(crate) const HOLDABLE: [Feature; 9] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
@@ -551,6 +607,7 @@ pub(crate) const HOLDABLE: [Feature; 8] = [
     Feature::DynamicDns,
     Feature::CloudHomeAddresses,
     Feature::PublicNames,
+    Feature::CloudSync,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -561,6 +618,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::DnsProviderDelegation => uses_dns_delegation(cfg),
         Feature::Cloud => uses_cloud(cfg),
         Feature::CloudHomeAddresses => uses_home_addresses(cfg),
+        Feature::CloudSync => uses_cloud_sync(cfg),
         Feature::Companions => uses_companions(cfg),
         Feature::DynamicDns => uses_dynamic_dns(cfg),
         Feature::PublicNames => uses_public_names(cfg),
@@ -593,15 +651,16 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
         Feature::Cloud => cfg.cloud = wrendns_config::CloudConfig::default(),
         Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
+        Feature::CloudSync => cfg.cloud.sync = wrendns_config::CloudSync::default(),
         Feature::Companions => cfg.companion.clear(),
         _ => {}
     }
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16, dynamic DNS 32, the home address 64, published
-/// names 128).
-const fn bit(f: Feature) -> u8 {
+/// companions 16, dynamic DNS 32, the home address 64, published names 128, the policy sync
+/// 256). The set is this process's own and is never stored or sent.
+const fn bit(f: Feature) -> u16 {
     match f {
         Feature::Locations => 1,
         Feature::DnsProviders => 2,
@@ -611,6 +670,7 @@ const fn bit(f: Feature) -> u8 {
         Feature::DynamicDns => 32,
         Feature::CloudHomeAddresses => 64,
         Feature::PublicNames => 128,
+        Feature::CloudSync => 256,
         _ => 0,
     }
 }
@@ -628,7 +688,7 @@ pub(crate) struct Hold {
     /// Entries are held out.
     active: AtomicBool,
     /// The features held out, as bits (see [`bit`]); meaningful while `active`.
-    features: AtomicU8,
+    features: AtomicU16,
     /// A release reload is running: it builds the configuration with the entries, and the hold
     /// stays on (the blob stays stripped) until that reload has applied them.
     releasing: AtomicBool,
@@ -645,7 +705,7 @@ impl Hold {
     pub(crate) const fn new() -> Self {
         Self {
             active: AtomicBool::new(false),
-            features: AtomicU8::new(0),
+            features: AtomicU16::new(0),
             releasing: AtomicBool::new(false),
             reload_failed: AtomicBool::new(false),
             lost: Mutex::new(None),
@@ -852,6 +912,9 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
             "home addresses: {}",
             cfg.cloud.home_addresses.join(", ")
         ));
+    }
+    if uses_cloud_sync(cfg) {
+        parts.push("the policy sync of WrenDNS Cloud".to_owned());
     }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));

@@ -879,12 +879,19 @@ export const api = {
   cloudStatus: () => get<S['CloudStatus']>('/cloud/status'),
   cloudLinkStart: (b: S['CloudLinkStartRequest'] = {}) => post<S['CloudLinkStartResponse']>('/cloud/link/start', b),
   cloudLinkPoll: (attemptId: string) => get<S['CloudLinkPollResponse']>(`/cloud/link/poll/${enc(attemptId)}`),
+  cloudCtWatch: () => get<S['CloudCtWatch']>('/cloud/ct-watch'),
+  cloudCtAck: (ids: string[]) => post<S['CloudCtWatch']>('/cloud/ct-watch/ack', { ids }),
   cloudHostedDevices: () => get<S['CloudHostedDevices']>('/cloud/hosted-devices'),
   cloudUnlink: (b: S['CloudActionRequest'] = {}) => post<S['CloudUnlinkResponse']>('/cloud/unlink', b),
   cloudNewKey: (b: S['CloudActionRequest'] = {}) => post<S['CloudNewKeyResponse']>('/cloud/key/new', b),
   cloudMoveSlug: (b: S['CloudMoveSlugRequestBody']) => post<S['CloudMoveSlugResponse']>('/cloud/move-slug', b),
   cloudRetry: (b: S['CloudActionRequest'] = {}) => post<S['CloudRetryResponse']>('/cloud/retry', b),
   cloudUpdateSettings: (b: S['CloudSettingsRequest']) => call<S['CloudSettingsResponse']>('PUT', '/cloud/settings', { body: b }),
+  // REQ: CLD-922 (T36.16b; spec/14 §6.4) — the policy sync: its status, the exact preview (changes nothing) and the change.
+  cloudSync: () => get<S['CloudSyncStatus']>('/cloud/sync'),
+  cloudSyncPreview: (b: S['CloudSyncPreviewRequest']) => post<S['CloudSyncPreview']>('/cloud/sync/preview', b),
+  cloudSyncSend: (b: S['CloudSyncSendRequest']) => post<S['CloudSyncStatus']>('/cloud/sync/send', b),
+  cloudSyncUpdate: (b: S['CloudSyncRequest']) => call<S['CloudSyncStatus']>('PUT', '/cloud/sync', { body: b }),
   // REQ: API-004, API-016, CLD-902 (T36.6) — hosted sign-in approvals, node factors, settings, and relayed verification.
   hostedVerify: (b: S['HostedVerifyRequest']) => post<S['HostedVerifyResponse']>('/auth/hosted/verify', b),
   hostedTotpSetup: (sub?: string) => post<S['TotpSetup']>(sub ? hs(sub, '/totp/setup') : '/auth/hosted/totp/setup'),
@@ -935,13 +942,19 @@ export const api = {
   deviceLinks: (id: string) => call<S['DeviceLinks']>('GET', `/clients/${enc(id)}/links`),
   createDeviceLink: (id: string, body: S['DeviceLinkInput']) => post<S['NewDeviceLink']>(`/clients/${enc(id)}/links`, body),
   patchDeviceAnswers: (id: string, body: S['DeviceAnswersInput']) => call<void>('PATCH', `/clients/${enc(id)}/links`, { body }),
-  patchDeviceLink: (id: string, link: string, userMayStopDns: boolean) =>
-    call<S['DeviceLinkInfo']>('PATCH', `/clients/${enc(id)}/links/${enc(link)}`, { body: { userMayStopDns } }),
+  patchDeviceLink: (id: string, link: string, body: S['DeviceLinkPatch']) =>
+    call<S['DeviceLinkInfo']>('PATCH', `/clients/${enc(id)}/links/${enc(link)}`, { body }),
   confirmDeviceLink: (id: string, link: string, fingerprint: string) =>
     post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/confirm`, { fingerprint }),
   removeDeviceLink: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/remove`),
   revokeDeviceLink: (id: string, link: string) => call<S['DeviceLinkInfo']>('DELETE', `/clients/${enc(id)}/links/${enc(link)}`),
   clearDeviceLinkInstalls: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/clear-installs`),
+  // REQ: API-908 (T42.5) — the keys of this node's API certificate.
+  apiKey: () => get<S['ApiKey']>('/api-key'),
+  makeNextApiKey: () => post<S['ApiKey']>('/api-key/next'),
+  cancelNextApiKey: () => del<S['ApiKey']>('/api-key/next'),
+  announceApiKeys: (keys: string[]) => call<S['ApiKey']>('PUT', '/api-key/announced', { body: { keys } }),
+  dismissApiKeyWarning: () => del<S['ApiKey']>('/api-key/unannounced'),
   settleDeviceLink: (id: string, link: string, body: S['DeviceLinkConflictInput']) =>
     post<void>(`/clients/${enc(id)}/links/${enc(link)}/conflict`, body),
 };

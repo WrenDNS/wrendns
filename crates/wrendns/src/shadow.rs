@@ -372,6 +372,11 @@ impl Sink for ShadowSink {
                 if f.shadow_group_masks.is_empty() || e.rule.is_some_and(|r| r.allow) {
                     return;
                 }
+                // Another configuration's event, around a reload: its device and group may stand in
+                // other places here, so the trial would be judged for somebody else.
+                if e.numbered != f.number {
+                    return;
+                }
                 let Some(mask) = f.shadow_group_masks.get(usize::from(e.group)) else {
                     return;
                 };
@@ -417,6 +422,7 @@ mod tests {
             ts_us,
             client_ip: ip,
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype: 1,
             qclass: 1,

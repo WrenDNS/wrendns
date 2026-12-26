@@ -5328,6 +5328,14 @@ test('dns_019 special names card switches private relay off', async () => {
   await expect(page.getByTestId('explain-special')).toContainText('Block iCloud Private Relay names', { timeout: 30_000 });
 });
 
+// REQ: DNS-910 — a Tor name is a special answer in Explain, with the reason and no switch.
+test('dns_910 explain says why a tor name is not forwarded', async () => {
+  await page.goto('/#/explain?name=shop.onion&client=127.0.0.1');
+  const card = page.getByTestId('explain-special');
+  await expect(card).toContainText('A Tor name', { timeout: 30_000 });
+  await expect(page.getByTestId('explain-special-switch')).toHaveCount(0);
+});
+
 // REQ: DNS-019 (T24.12, ADR-914) — a listener's certificate that doesn't cover the DDR name
 // is said so in the card's hint (the listener checks' results are mocked here).
 test('dns_019 ddr name warns when not on the certificate', async () => {
@@ -6452,6 +6460,9 @@ test('obs_033 change markers', async () => {
   await expect(list).not.toHaveAttribute('open', '');
   await list.locator('summary').click();
   await expect(list).toHaveAttribute('open', '');
+  // The browser opens the list at once, and the page keeps that when its `toggle` event comes, a
+  // moment later. A reload in between would lose it.
+  await page.waitForFunction(() => localStorage.getItem('wrendns.settings.changesOpen') === '1');
   await page.reload();
   await expect(list).toHaveAttribute('open', '');
   await expect(list).toContainText(applied);

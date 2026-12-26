@@ -32,6 +32,10 @@ use utoipa::ToSchema;
 
 use crate::auth::routes::{principal, reason, remote};
 use crate::auth::{Actor, Auth, is_relayed};
+use crate::cloud_sync_api::{
+    CloudSyncPreview, CloudSyncPreviewRequest, CloudSyncRequest, CloudSyncSendRequest,
+    CloudSyncStatus,
+};
 use crate::guarded_api::require_admin_session;
 use crate::problem::{Code, Problem};
 use crate::{Backend, BoxFuture};
@@ -92,12 +96,16 @@ pub struct CloudMemberStatus {
 }
 
 /// The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
-/// §4.7). The private key never leaves the node.
+/// §4.7), or for the web UI's names (§4.8). The private key never leaves the node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudHostedCertificate {
-    /// The DNS site's name.
+    /// The name that all nodes of the cluster share: the DNS site's, or the web UI's.
     pub site: String,
+    /// Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never
+    /// shows the node's configured name, because certificates are public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_site: Option<String>,
     /// `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet).
     pub state: String,
     /// `notBefore` of the certificate in use, Unix seconds.
@@ -224,8 +232,8 @@ pub struct CloudStatus {
     pub clock_offset_secs: Option<i64>,
     /// True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1).
     pub renew_only: bool,
-    /// Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
-    /// severe; plain DNS is not affected.
+    /// Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and
+    /// `hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected.
     pub health_reasons: Vec<String>,
     /// SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +266,10 @@ pub struct CloudStatus {
     /// The certificate for this node's DNS site, when linked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_certificate: Option<CloudHostedCertificate>,
+    /// The certificate for the web UI's names, when linked. `unsupported`: this cloud does not offer
+    /// it yet, and browsers warn at the names away from home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_ui_certificate: Option<CloudHostedCertificate>,
     /// Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_status: Option<String>,
@@ -319,6 +331,7 @@ impl CloudStatus {
             cert_not_after: None,
             renew_at: None,
             hosted_certificate: None,
+            hosted_ui_certificate: None,
             lease_status: None,
             pending_disconnect: false,
             pending_move_slug: None,
@@ -491,6 +504,141 @@ pub struct CloudHostedDevices {
     /// Members that did not answer, so that their devices can be missing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_nodes: Vec<String>,
+}
+
+/// REQ: CLD-929 (T36.7, ADR-1183) — a certificate for a hosted name that a node of this home asked
+/// WrenDNS Cloud for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudCertificate {
+    /// The node that made the key, 16 hexadecimal characters.
+    pub node_id: String,
+    /// Its name, as it was last known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// `true`: the node is not in the cluster any more. Its certificate stays good until `notAfter`, and
+    /// whoever has the node can pose as this home's DNS site until then.
+    pub removed: bool,
+    /// The site that the certificate is for, `<slug>-dns.<suffix>`; it is good for the names one label
+    /// below it too.
+    pub site: String,
+    /// The SHA-256 of the public key (`SubjectPublicKeyInfo`), 64 hexadecimal characters.
+    pub key_sha256: String,
+    /// The SHA-256 of the certificate; absent while none has come for the key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+    /// When the node first asked with the key, Unix seconds.
+    pub asked_at: u64,
+    /// When this node last heard of the key, to the day, Unix seconds.
+    pub heard_at: u64,
+    /// The first moment that the certificate is good, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<u64>,
+    /// The last moment that the certificate is good, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<u64>,
+}
+
+/// The home's own record of those certificates (`GET /api/v1/cloud/certificates`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCertificates {
+    /// The one that ends last comes first, after the keys that have no certificate yet. A certificate
+    /// stays for a week after its end, and a key without one for 100 days.
+    pub certificates: Vec<CloudCertificate>,
+    /// Members that did not answer, so that their newest keys can be missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_nodes: Vec<String>,
+}
+
+/// REQ: CLD-929 (T36.7, ADR-1183) — a certificate that the search found for this home's names, and what the
+/// watch makes of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudCtCertificate {
+    /// Names this certificate in an acknowledgement: a hash of its issuer and serial number, which stays
+    /// the same when a log shows the certificate in another form.
+    pub id: String,
+    /// The SHA-256 of the certificate as the search gave it.
+    pub certificate_sha256: String,
+    /// The SHA-256 of its public key, to compare with `GET /api/v1/cloud/certificates`.
+    pub key_sha256: String,
+    /// The names that it is good for.
+    pub names: Vec<String>,
+    /// Who issued it.
+    pub issuer: String,
+    /// The first moment that it is good, Unix seconds.
+    pub not_before: u64,
+    /// The last moment that it is good, Unix seconds.
+    pub not_after: u64,
+    /// When the watch found it, Unix seconds.
+    pub first_seen: u64,
+    /// `known`; `waiting` (a member that may have asked for it can't be reached); `warning`; `severe`; or
+    /// `alarm`, which blocks remote sign-in until an admin acknowledges it on the local network.
+    pub level: String,
+    /// Why: `member` or `removed_node` (this home asked for it), `member_away`, `before_link` (from before
+    /// this home was linked), `resolver_expected` (probably the cloud resolver's), `unexplained` (for the
+    /// DNS site, and nobody here asked for it), `ui_name` (for the web UI's name) or `other_names` (it is
+    /// good for names that are not this home's too).
+    pub reason: String,
+    /// The node that asked for it, or the members that can't be reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// It began before this home kept a record of what it asked for, so an unexplained one may be its own.
+    pub before_record: bool,
+    /// When an admin acknowledged it, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acknowledged_at: Option<u64>,
+    /// Who did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acknowledged_by: Option<String>,
+    /// The level that it had then; at a higher one it needs a new acknowledgement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acknowledged_level: Option<String>,
+}
+
+/// The certificate watch (`GET /api/v1/cloud/ct-watch`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudCtWatch {
+    /// `off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no
+    /// good answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or
+    /// empty while the cluster is not linked.
+    pub state: String,
+    /// The home that it is about, `<slug>.<suffix>`.
+    pub home: String,
+    /// Since when it asks, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// When the search last answered in full, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_answer: Option<u64>,
+    /// When it was last asked, Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_try: Option<u64>,
+    /// Why the last question got no good answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Those that need an admin first. A certificate stays for a week after its end.
+    pub certificates: Vec<CloudCtCertificate>,
+}
+
+/// Request body for `POST /api/v1/cloud/ct-watch/ack`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudCtWatchAckRequest {
+    /// The `id` of each certificate to acknowledge; no other one is.
+    pub ids: Vec<String>,
+}
+
+/// What the reason of an alert of the certificate watch begins with, to tell it from any other.
+pub const CT_WATCH_ALARM: &str = "certificate watch: ";
+
+/// An acknowledgement as a member sends it to the primary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CtWatchAck {
+    pub ids: Vec<String>,
+    pub by: String,
 }
 
 /// Response body for `POST /api/v1/cloud/unlink`.
@@ -714,6 +862,46 @@ pub trait CloudBackend: Send + Sync + 'static {
             "WrenDNS Cloud settings aren't available on this node",
         ))))
     }
+
+    /// REQ: CLD-922 — `[cloud.sync]` and what it means for the policy in force.
+    fn cloud_sync_status(&self) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Ok(CloudSyncStatus::default())))
+    }
+
+    /// The view that would be sent. Changes nothing.
+    fn cloud_sync_preview(
+        &self,
+        _req: CloudSyncPreviewRequest,
+    ) -> BoxFuture<Result<CloudSyncPreview, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
+
+    /// Updates `[cloud.sync]`. The caller's session is checked already; `recent`: also that it is of the
+    /// last minutes.
+    fn cloud_sync_update(
+        &self,
+        _caller: CloudCaller,
+        _req: CloudSyncRequest,
+        _recent: bool,
+    ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
+
+    /// Offers the newest view again, or starts again from this cluster's policy. The caller's session is
+    /// checked already, with `start_again` also that it is of the last minutes.
+    fn cloud_sync_send(
+        &self,
+        _caller: CloudCaller,
+        _req: CloudSyncSendRequest,
+    ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
 }
 
 /// Read route (`GET /api/v1/cloud/status`): viewers and agents with `cloud:read`.
@@ -721,6 +909,8 @@ pub(crate) fn read_routes(backend: Arc<dyn Backend>) -> Router {
     Router::new()
         .route("/api/v1/cloud/status", get(cloud_status))
         .route("/api/v1/cloud/hosted-devices", get(cloud_hosted_devices))
+        .route("/api/v1/cloud/certificates", get(cloud_certificates))
+        .route("/api/v1/cloud/ct-watch", get(cloud_ct_watch))
         .with_state(backend)
 }
 
@@ -734,6 +924,7 @@ pub(crate) fn admin_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router
         .route("/api/v1/cloud/move-slug", post(cloud_move_slug))
         .route("/api/v1/cloud/retry", post(cloud_retry))
         .route("/api/v1/cloud/settings", put(cloud_update_settings))
+        .route("/api/v1/cloud/ct-watch/ack", post(cloud_ct_watch_ack))
         .with_state((backend, auth))
 }
 
@@ -751,7 +942,7 @@ fn parse_optional_body<T: Default>(body: Result<Json<T>, JsonRejection>) -> Resu
     }
 }
 
-fn json_err(e: &JsonRejection) -> Problem {
+pub(crate) fn json_err(e: &JsonRejection) -> Problem {
     let what = match e {
         JsonRejection::JsonSyntaxError(_) => "isn't valid JSON",
         JsonRejection::JsonDataError(_) => "has an unknown, missing or wrongly typed field",
@@ -761,13 +952,15 @@ fn json_err(e: &JsonRejection) -> Problem {
     Problem::invalid(format!("the request body {what}"))
 }
 
-fn require_cloud_backend(backend: &Arc<dyn Backend>) -> Result<&dyn CloudBackend, Problem> {
+pub(crate) fn require_cloud_backend(
+    backend: &Arc<dyn Backend>,
+) -> Result<&dyn CloudBackend, Problem> {
     backend
         .cloud_backend()
         .ok_or_else(|| Problem::unavailable("WrenDNS Cloud isn't available on this node"))
 }
 
-fn check_guarded_cloud_caller(
+pub(crate) fn check_guarded_cloud_caller(
     cloud: &dyn CloudBackend,
     auth: &Arc<Auth>,
     headers: &HeaderMap,
@@ -870,6 +1063,116 @@ pub async fn cloud_hosted_devices(
     })
     .await
     .map_err(|e| Problem::internal(format!("the list of devices failed: {e}")))
+}
+
+/// List the certificates that this home's nodes asked WrenDNS Cloud for.
+///
+/// The home's own record, kept by the nodes themselves: which node made which key, the certificate that
+/// came for it and its dates. A node that was removed stays in the list with `removed`, until its
+/// certificate has ended. Compare it with what a public search of the Certificate Transparency logs
+/// shows for the site: a certificate there whose key is not in this list was not asked for by this home
+/// (the cloud resolver of WrenDNS Cloud has certificates of its own). Readable by viewers and by agents
+/// with the `cloud:read` scope (MCP `cloud_status`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/cloud/certificates",
+    tag = "cloud",
+    responses(
+        (status = 200, body = CloudCertificates, description = "The certificates and keys."),
+        (status = 401, body = Problem, description = "Authentication required."),
+        (status = 403, body = Problem, description = "Agent token lacks the `cloud:read` scope."),
+    )
+)]
+pub async fn cloud_certificates(
+    State(backend): State<Arc<dyn Backend>>,
+) -> Result<Json<CloudCertificates>, Problem> {
+    let b = crate::request_backend(&backend);
+    tokio::task::spawn_blocking(move || {
+        let certificates = b.own_certificates();
+        Json(CloudCertificates {
+            certificates,
+            missing_nodes: b.missing_nodes(),
+        })
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("the list of certificates failed: {e}")))
+}
+
+/// Read the certificate watch: what exists for this home's cloud names, and who asked for it.
+///
+/// While an admin's own API key for the search is stored (the secret `cloud.ct_search_key`), the primary
+/// asks a public search of the Certificate Transparency logs once an hour for this home's names, and
+/// compares each certificate with the home's own record (`GET /api/v1/cloud/certificates`). Without a key
+/// `state` is `off` and nobody is asked. An `alarm` blocks remote sign-in on every member; DNS is never
+/// affected. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/cloud/ct-watch",
+    tag = "cloud",
+    responses(
+        (status = 200, body = CloudCtWatch, description = "The watch and what it found."),
+        (status = 401, body = Problem, description = "Authentication required."),
+        (status = 403, body = Problem, description = "Agent token lacks the `cloud:read` scope."),
+    )
+)]
+pub async fn cloud_ct_watch(
+    State(backend): State<Arc<dyn Backend>>,
+) -> Result<Json<CloudCtWatch>, Problem> {
+    let b = crate::request_backend(&backend);
+    tokio::task::spawn_blocking(move || Json(b.ct_watch()))
+        .await
+        .map_err(|e| Problem::internal(format!("the certificate watch can't be read: {e}")))
+}
+
+/// Acknowledge certificates that the watch found.
+///
+/// Exactly the certificates named are acknowledged; one that shows up later is not. An acknowledged alarm
+/// stops blocking remote sign-in on every member within a minute or two. Only an admin signed in on the
+/// local network may do it, whatever the relay settings: never through the cloud, never an agent. A member
+/// sends it to the primary.
+#[utoipa::path(
+    post,
+    path = "/api/v1/cloud/ct-watch/ack",
+    tag = "cloud",
+    request_body = CloudCtWatchAckRequest,
+    responses(
+        (status = 200, body = CloudCtWatch, description = "The watch after it."),
+        (status = 400, body = Problem, description = "No certificate, more than 100, or one that the watch doesn't have."),
+        (status = 403, body = Problem, description = "Not an admin's session on the local network."),
+        (status = 503, body = Problem, description = "The primary can't be reached."),
+    )
+)]
+pub async fn cloud_ct_watch_ack(
+    State((backend, auth)): State<Ctx>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    body: Result<Json<CloudCtWatchAckRequest>, JsonRejection>,
+) -> Result<Json<CloudCtWatch>, Problem> {
+    let p = principal(&ext)?;
+    crate::auth::routes::require_lan_admin_session(
+        &auth,
+        &p,
+        &ext,
+        &headers,
+        "acknowledging a certificate",
+    )?;
+    let Json(req) = body.map_err(|e| json_err(&e))?;
+    if req.ids.is_empty() || req.ids.len() > 100 {
+        return Err(Problem::invalid("`ids`: name 1 to 100 certificates"));
+    }
+    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let done = crate::request_backend(&backend)
+        .ct_watch_ack(CtWatchAck {
+            ids: req.ids.clone(),
+            by: p.username.clone(),
+        })
+        .await;
+    let mut detail = serde_json::json!({ "ids": req.ids });
+    if let Err(e) = &done {
+        detail["error"] = serde_json::json!(e.detail);
+    }
+    auth.record(&actor, "cloud.ct_watch.ack", "cloud", &detail);
+    done.map(Json)
 }
 
 /// Start an RFC 8628 device-code link attempt with WrenDNS Cloud.
