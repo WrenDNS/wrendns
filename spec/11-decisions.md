@@ -8633,6 +8633,8 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 11. **Removing an entry** stops the renewal. The stored pair stays until the certificate has ended, because a listener may serve it; then the issuer deletes it.
 12. **No build that runs tests can reach Let's Encrypt.** Test builds use an authority on the loopback address, and the browser tests' build has an address that nothing answers.
 
+**Open (owner).** The image. `instant-acme` was accepted on the condition that the image stays inside its gate (ADR-1085). `main` is at 24.92 of 25 MiB on amd64 and this change adds about 0.21 MiB. The choices are to raise the gate, to find the space elsewhere, or to hold the change back. The numbers are in `spec/10`, T36.10d.
+
 **Left out, each for a later task.** A name for each node (ADR-1082 point 4), use by the web page's own listener (`[api.tls]`; its pins are ADR-1224's), DNS-PERSIST-01 (ADR-1085 point 6; Let's Encrypt has it in staging only), and a download of the key (ADR-1097 point 1).
 
 **Consequences.** Every full member holds the wildcard key of every entry, as ADR-1082 point 3 says. A wildcard on a DNS listener makes the first label of a name a possible device key (DNS-901), as any wildcard certificate does. Rejected: ordering for each device (public logs), an ACME sidecar (ADR-1085), and counting only orders that succeeded (a zone that fails each time would use up the authority's limit).
