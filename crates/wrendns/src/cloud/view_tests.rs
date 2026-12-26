@@ -196,7 +196,7 @@ fn cld_922_a_view_holds_nothing_of_the_home() {
         domain = "games.example"
         devices = ["192.168.7.30"]
         note = "Annas homework"
-        created_by = "nathan"
+        created_by = "some-author"
         [[rule]]
         id = "r2"
         action = "block"
@@ -215,7 +215,7 @@ fn cld_922_a_view_holds_nothing_of_the_home() {
         "192.168.",
         "02:00:00",
         "Anna",
-        "nathan",
+        "some-author",
         "hearth",
         "vault",
         "zone.example",
