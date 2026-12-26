@@ -23,6 +23,7 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import socket
 import statistics
@@ -597,14 +598,59 @@ def run_cluster_flood(args: argparse.Namespace) -> int:
         tmp.cleanup()
 
 
+def cpu_model() -> str:
+    """CI's runners are not all the same, and the slowest kind reacts to a flood on its own."""
+    try:
+        text = pathlib.Path("/proc/cpuinfo").read_text()
+    except OSError:
+        return "unknown"
+    m = re.search(r"^model name\s*:\s*(.+)$", text, re.M)
+    return m[1] if m else "unknown"
+
+
+def sched_snapshot(pid: int | None, cpus: str | None) -> dict[str, float]:
+    """Milliseconds since boot, to explain a slow window: how long the node's DNS workers waited for a
+    core although they could run, how long its DHCP threads ran, how long anything waited on the
+    benchmark's cores, and what the hypervisor took."""
+    out = {"dns_wait_ms": 0.0, "dhcp_run_ms": 0.0, "steal_ms": 0.0}
+    if pid is not None:
+        for task in pathlib.Path(f"/proc/{pid}/task").glob("*"):
+            try:
+                name = (task / "comm").read_text().strip()
+                run_ns, wait_ns, _ = (int(v) for v in (task / "schedstat").read_text().split())
+            except (OSError, ValueError):
+                continue  # the thread ended, or the kernel keeps no such figures
+            if name.startswith("udp-"):
+                out["dns_wait_ms"] += wait_ns / 1e6
+            elif name.startswith("wrendns-dhcp"):
+                out["dhcp_run_ms"] += run_ns / 1e6
+    wanted = {f"cpu{c}" for c in parse_cpu_list(cpus)} if cpus else None
+    try:
+        for line in pathlib.Path("/proc/schedstat").read_text().splitlines():
+            f = line.split()
+            if f and re.fullmatch(r"cpu\d+", f[0]) and (wanted is None or f[0] in wanted):
+                out["cores_wait_ms"] = out.get("cores_wait_ms", 0.0) + int(f[8]) / 1e6
+    except (OSError, ValueError, IndexError):
+        pass  # not in every kernel: the figure is then left out
+    tick_ms = 1000 / os.sysconf("SC_CLK_TCK")
+    for line in pathlib.Path("/proc/stat").read_text().splitlines():
+        f = line.split()
+        if f and re.fullmatch(r"cpu\d+", f[0]) and (wanted is None or f[0] in wanted):
+            out["steal_ms"] += int(f[8]) * tick_ms
+    return out
+
+
 def run_window(
     dns_target: tuple[str, int],
     datafile: pathlib.Path,
     seconds: int,
     args: argparse.Namespace,
     flooder: Flooder | None,
+    pid: int | None = None,
 ) -> dict:
     sent_dhcp = 0
+    cpus = ",".join(c for c in (args.server_cpus, args.dns_cpus) if c) or None
+    before = sched_snapshot(pid, cpus)
     t0 = time.monotonic()
     if flooder is not None:
         flooder.start()
@@ -624,6 +670,8 @@ def run_window(
     elapsed = max(0.001, time.monotonic() - t0)
     res["dhcp_packets_sent"] = sent_dhcp
     res["dhcp_pps"] = round(sent_dhcp / elapsed, 1)
+    after = sched_snapshot(pid, cpus)
+    res["sched"] = {k: round(after[k] - before[k], 1) for k in after}
     return res
 
 
@@ -740,6 +788,10 @@ def main() -> int:
 
     quiet_runs: list[dict] = []
     flood_runs: list[dict] = []
+    control_runs: list[dict] = []
+    sink = socket.socket(socket.AF_INET6 if args.v6 else socket.AF_INET, socket.SOCK_DGRAM)
+    sink.bind(("::1" if args.v6 else "127.0.0.1", 0))
+    print(f"processor: {cpu_model()}, kernel {os.uname().release}", file=sys.stderr)
     try:
         # Warm DNS cache.
         bench.measure(
@@ -751,24 +803,32 @@ def main() -> int:
             outstanding=args.outstanding,
         )
         for rnd in range(args.rounds):
-            order = ("quiet", "flood") if rnd % 2 == 0 else ("flood", "quiet")
+            # `control` sends the same packets to a socket that nobody reads. What it does to DNS is
+            # the machine's doing; only what `flood` does beyond that is the node's.
+            order = ("quiet", "flood", "control") if rnd % 2 == 0 else ("control", "flood", "quiet")
             for mode in order:
+                target = {"flood": dhcp_target, "control": sink.getsockname()}.get(mode)
                 fl = (
-                    Flooder(dhcp_target, args.flood_threads, frames, cpus=args.flood_cpus)
-                    if mode == "flood"
+                    Flooder(target, args.flood_threads, frames, cpus=args.flood_cpus)
+                    if target
                     else None
                 )
-                res = run_window(dns_target, hot, args.duration, args, fl)
+                res = run_window(
+                    dns_target, hot, args.duration, args, fl, server.pid if server else None
+                )
                 res["round"] = rnd + 1
                 res["mode"] = mode
                 if mode == "quiet":
                     quiet_runs.append(res)
-                else:
+                elif mode == "flood":
                     flood_runs.append(res)
+                else:
+                    control_runs.append(res)
                 print(
-                    f"round {rnd + 1} {mode:5s}: qps={res['qps']:,.0f} loss={res['loss_pct']}% "
+                    f"round {rnd + 1} {mode:7s}: qps={res['qps']:,.0f} loss={res['loss_pct']}% "
                     f"p50={res['latency_us']['p50']}us p99={res['latency_us']['p99']}us "
-                    f"dhcp_pps={res['dhcp_pps']:,.0f}",
+                    f"dhcp_pps={res['dhcp_pps']:,.0f} "
+                    + " ".join(f"{k}={v:,.0f}" for k, v in res["sched"].items()),
                     file=sys.stderr,
                 )
         rss = bench.proc_stats(server.pid) if server else None
@@ -786,6 +846,7 @@ def main() -> int:
     f_p99 = statistics.median(r["latency_us"]["p99"] for r in flood_runs)
     max_loss = max(r["loss_pct"] for r in quiet_runs + flood_runs)
     servfails = sum(r.get("rcodes", {}).get("SERVFAIL", 0) for r in quiet_runs + flood_runs)
+    c_p99 = statistics.median(r["latency_us"]["p99"] for r in control_runs)
     med_pps = statistics.median(r["dhcp_pps"] for r in flood_runs)
 
     p50_delta_us = round(f_p50 - q_p50, 1)
@@ -822,6 +883,9 @@ def main() -> int:
             "flood_p99_us": f_p99,
             "p99_delta_us": p99_delta_us,
             "p99_delta_pct": round(p99_delta, 2),
+            "control_p50_us": statistics.median(r["latency_us"]["p50"] for r in control_runs),
+            "control_p99_us": c_p99,
+            "cpu": cpu_model(),
             "max_dns_loss_pct": max_loss,
             "dns_servfails": servfails,
             "median_dhcp_pps": round(med_pps, 1),
@@ -829,6 +893,7 @@ def main() -> int:
         },
         "quiet_runs": quiet_runs,
         "flood_runs": flood_runs,
+        "control_runs": control_runs,
     }
 
     out = pathlib.Path(args.out)
@@ -846,7 +911,10 @@ def main() -> int:
             f"FAIL: DNS regressed under DHCP flood (loss={max_loss}%, servfails={servfails}, "
             f"p50_delta={p50_delta_us:+.1f}us/{p50_delta:+.2f}%, "
             f"p99_delta={p99_delta_us:+.1f}us/{p99_delta:+.2f}%, "
-            f"max={args.max_regression}% or {args.min_abs_us}us)",
+            f"max={args.max_regression}% or {args.min_abs_us}us)\n"
+            f"The same packets to a socket that nobody reads gave p99={c_p99}us. Near the flood's "
+            f"{f_p99}us, the machine is slow under packets; near the quiet {q_p99}us, the node is. "
+            "dns_wait_ms above is how long the DNS workers waited for a core.",
             file=sys.stderr,
         )
         return 1

@@ -452,3 +452,28 @@ fn ops_908_check_now_needs_a_listener() {
     let press = crate::dhcp::probe::AdminPress::for_tests();
     assert!(Runtime::default().check(press).is_err());
 }
+
+/// REQ: CLU-004, OPS-908 - the listener never competes with a DNS worker for a core.
+#[cfg(target_os = "linux")]
+#[test]
+fn clu_004_the_dhcpv6_thread_runs_only_when_a_core_is_free() {
+    /// `SCHED_IDLE`, field 41 of `/proc/<pid>/task/<tid>/stat`.
+    const IDLE: &str = "5";
+    let rt = Runtime::default();
+    rt.reconcile(1, &cfg(true), &own(), false, alone(), &wire(free_addr()));
+    wait(&rt, "the listener", |s| s.listening_since.is_some());
+    // Other tests run their own listeners at the same time; one that is idle is enough, because
+    // without the call none is.
+    let idle = std::fs::read_dir("/proc/self/task").unwrap().any(|t| {
+        let stat = std::fs::read_to_string(t.unwrap().path().join("stat")).unwrap_or_default();
+        // The fields after the name in brackets begin with field 3.
+        stat.contains("(wrendns-dhcp6)")
+            && stat
+                .rsplit(')')
+                .next()
+                .and_then(|rest| rest.split_whitespace().nth(41 - 3))
+                == Some(IDLE)
+    });
+    rt.stop();
+    assert!(idle);
+}
