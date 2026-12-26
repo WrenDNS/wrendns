@@ -134,6 +134,7 @@ fn row(rng: &mut Rng, ts_us: u64, needle: bool) -> (QueryEvent, Vec<u8>, Option<
             .to_ipv6_mapped()
             .octets(),
         client_ref: u32::from(client % 12),
+        numbered: 0,
         group: u16::from(client % 3),
         qtype,
         qclass: 1,

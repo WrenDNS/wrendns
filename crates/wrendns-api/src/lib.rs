@@ -2340,6 +2340,10 @@ pub enum DnsProviderAction {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DynamicDnsOp {
     pub action: DynamicDnsAction,
+    /// REQ: DSC-917 (ADR-1231 point 12) - whether a signed-in session asked (not a token or Basic), set by the
+    /// entry node. `false` from an older node.
+    #[serde(default)]
+    pub session: bool,
     /// Who asked: the actor's name.
     pub by: String,
     /// Where from, for the audit entry.

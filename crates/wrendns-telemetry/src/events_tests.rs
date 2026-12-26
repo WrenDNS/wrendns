@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::agg::{HourSel, LatencyKey, Resolution, TopKind};
-use crate::event::{self, MAX_RECORD, Record};
+use crate::event::{self, Answer, MAX_RECORD, Name, Record, decode, encode_query};
 use crate::topk::SpaceSaving;
 use crate::{Aggregates, Hub, Path, Proto, QueryEvent, Rule, RuleKind, Status, UpstreamEvent};
 
@@ -30,6 +30,7 @@ fn query(ts_us: u64, client: [u8; 16], status: Status, total_us: u32) -> QueryEv
         ts_us,
         client_ip: client,
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,
@@ -1155,12 +1156,13 @@ impl crate::ring::Sink for Names {
 fn obs_903_log_exclusions_keep_queries_out_of_the_log_only() {
     let hub = Arc::new(Hub::new(1 << 16));
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    hub.set_log_exclusions(Some(crate::exclude::LogExclusions::new(
+    let x = crate::exclude::LogExclusions::new(
         [wire("localhost")],
         [],
         &[("127.0.0.0".parse().unwrap(), 8)],
         [],
-    )));
+    );
+    hub.set_log_exclusions(0, Some(x), Vec::new());
     let agg = hub
         .spawn_aggregator(
             Duration::from_millis(5),
@@ -1195,7 +1197,7 @@ fn obs_903_log_exclusions_keep_queries_out_of_the_log_only() {
     assert_eq!(hub.log_excluded_total(), 2);
     assert_eq!(hub.excluded_total(), 0, "[exclusions] is another list");
     assert_eq!(seen.lock().unwrap().len(), 1, "one query is logged");
-    hub.set_log_exclusions(None);
+    hub.set_log_exclusions(0, None, Vec::new());
     // The aggregator reads the exclusions once at the start of a drain (the spec says "from the
     // next drain on"), so a drain already under way when they were cleared still leaves the
     // first 127.x query out. Send it until a drain that started after the change logs one.
@@ -1294,4 +1296,92 @@ fn obs_902_answer_address_round_trips_in_the_record() {
     let len = event::encode_query(&ev, &name, &[192, 0, 2, 7], &mut buf);
     buf[61] = 7;
     assert!(event::decode(&buf[..len]).is_none());
+}
+
+/// REQ: OBS-903 — around a reload that swaps two devices, a query of the one left out of the log is
+/// not logged and one of the other is, whether the event comes before or after the change, and also
+/// when both are read in one drain that began before it.
+#[test]
+fn obs_903_a_device_left_out_stays_out_across_a_reload() {
+    use crate::exclude::{LogExclusions, LogRules};
+    let names = |n: &[&str]| n.iter().map(|n| Box::from(*n)).collect::<Vec<Box<str>>>();
+    let out = |place: u32| LogExclusions::new([], [], &[], [place]);
+    let q = |place: u32, number: u16| {
+        let mut e = query(1, ipv4(192, 168, 1, 5), Status::Cached, 20);
+        (e.client_ref, e.numbered) = (place, number);
+        Record::Query(e, Name::from_wire(&wire("shop.example")), Answer::NONE)
+    };
+    // The tablet is left out: at place 1, then at place 2.
+    let before = LogRules::default().follow(0, out(1), names(&["tablet", "tv"]));
+    let after = before.follow(1, out(2), names(&["tv", "tablet"]));
+    assert!(before.excludes(&q(1, 0)) && !before.excludes(&q(2, 0)));
+    assert!(
+        after.excludes(&q(1, 0)) && !after.excludes(&q(2, 0)),
+        "of before"
+    );
+    assert!(
+        after.excludes(&q(2, 1)) && !after.excludes(&q(1, 1)),
+        "of after"
+    );
+    assert!(!after.excludes(&q(0, 0)), "no configured device");
+    // Left out only now: the queries of before that are still to come stay out too.
+    let now = LogRules::default()
+        .follow(0, LogExclusions::default(), names(&["tablet", "tv"]))
+        .follow(1, out(2), names(&["tv", "tablet"]));
+    assert!(now.excludes(&q(1, 0)) && !now.excludes(&q(2, 0)));
+    // No longer left out, or gone: a query of before is judged as it was then.
+    let gone = after.follow(2, LogExclusions::default(), names(&["tv"]));
+    assert!(gone.excludes(&q(1, 0)) && gone.excludes(&q(2, 1)) && !gone.excludes(&q(1, 2)));
+    // Of a configuration nobody knows any more: it may have been the tablet.
+    let mut old = gone;
+    for n in 3..8 {
+        old = old.follow(n, LogExclusions::default(), names(&["tv"]));
+    }
+    assert!(old.excludes(&q(1, 0)) && !old.excludes(&q(1, 7)) && !old.excludes(&q(0, 0)));
+    // Where no device ever was left out there is nothing to know.
+    assert!(!LogRules::default().excludes(&q(1, 9)));
+
+    // Through the ring: the reload comes while the first event waits in it, and the drain read the
+    // rules before the reload.
+    let hub = Arc::new(Hub::new(1 << 16));
+    hub.set_log_exclusions(0, Some(out(1)), names(&["tablet", "tv"]));
+    let emit = |r: &Record| {
+        let Record::Query(e, n, _) = r else { return };
+        hub.emit_query(e, n.as_wire());
+    };
+    emit(&q(1, 0));
+    emit(&q(2, 0));
+    let mut rules = hub.log_rules();
+    hub.set_log_exclusions(1, Some(out(2)), names(&["tv", "tablet"]));
+    emit(&q(2, 1));
+    emit(&q(1, 1));
+    let mut logged = Vec::new();
+    hub.drainer().drain(|r| {
+        if !hub.log_left_out(&mut rules, &r)
+            && let Record::Query(e, _, _) = r
+        {
+            logged.push((e.client_ref, e.numbered));
+        }
+    });
+    assert_eq!(logged, [(2, 0), (1, 1)], "the tv's, each by its own place");
+    assert_eq!(hub.log_excluded_total(), 2);
+}
+
+/// REQ: OBS-903, NFR-001 — the number travels in the client field's free bits: the record is as long
+/// as before, and the largest place and number both come back.
+#[test]
+fn obs_903_the_configurations_number_takes_no_room() {
+    let mut e = query(1, ipv4(192, 168, 1, 5), Status::Cached, 20);
+    let mut buf = [0; MAX_RECORD];
+    let len = |e: &QueryEvent, buf: &mut _| encode_query(e, &wire("a.example"), &[], buf);
+    let plain = len(&e, &mut buf);
+    for (place, number) in [(0, 0), (65_536, 32_767), (1, 32_767), (65_536, 0)] {
+        (e.client_ref, e.numbered) = (place, number);
+        let n = len(&e, &mut buf);
+        assert_eq!(n, plain);
+        let Some(Record::Query(back, _, _)) = decode(&buf[..n]) else {
+            panic!("a query");
+        };
+        assert_eq!(back, e);
+    }
 }

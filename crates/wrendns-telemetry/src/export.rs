@@ -169,6 +169,7 @@ mod tests {
             ts_us: 0,
             client_ip: ip,
             client_ref: 0,
+            numbered: 0,
             group: 1,
             qtype: 1,
             qclass: 1,
