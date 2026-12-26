@@ -6460,6 +6460,9 @@ test('obs_033 change markers', async () => {
   await expect(list).not.toHaveAttribute('open', '');
   await list.locator('summary').click();
   await expect(list).toHaveAttribute('open', '');
+  // The browser opens the list at once, and the page keeps that when its `toggle` event comes, a
+  // moment later. A reload in between would lose it.
+  await page.waitForFunction(() => localStorage.getItem('wrendns.settings.changesOpen') === '1');
   await page.reload();
   await expect(list).toHaveAttribute('open', '');
   await expect(list).toContainText(applied);

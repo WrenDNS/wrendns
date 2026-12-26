@@ -386,6 +386,40 @@ fn obs_901_sampler_counts_fields() {
     assert_eq!(all, 4, "dropped and drilled aren't kept");
 }
 
+/// REQ: OBS-901 (ADR-1206) — the window outlives a reload that moves or removes a group: each
+/// lookup is shown under its own group's place of now, or under none.
+#[test]
+fn obs_901_the_window_follows_the_groups() {
+    let hub = crate::Hub::new(1 << 16);
+    hub.set_map(Some(Settings::default()));
+    let mut drainer = hub.drainer();
+    let at = hub.ts_us(std::time::Instant::now());
+    let mut ask = |numbered, group, client| {
+        let e = QueryEvent {
+            numbered,
+            group,
+            ..ev(at, client, Status::Cached, 0, 10)
+        };
+        hub.emit_query(&e, b"\x04test\x00");
+        hub.drain_once(&mut drainer);
+    };
+    hub.put_groups(0, &["kids", "lab"]);
+    ask(0, 0, 1);
+    ask(0, 1, 2);
+    hub.put_groups(1, &["lab", "kids"]);
+    ask(0, 0, 1); // began before the reload
+    ask(1, 1, 1);
+    let groups = |hub: &crate::Hub| {
+        let w = hub.map_window(at / 1_000_000).unwrap();
+        let mut g: Vec<(u16, u32)> = w.entries.iter().map(|e| (e.group, e.c.sampled)).collect();
+        g.sort_unstable();
+        g
+    };
+    assert_eq!(groups(&hub), [(0, 1), (1, 3)]);
+    hub.put_groups(2, &["teens", "lab"]);
+    assert_eq!(groups(&hub), [(1, 1), (u16::MAX, 3)]);
+}
+
 /// A window part crosses the cluster channel as JSON and comes back the same.
 #[test]
 fn obs_901_window_round_trips_as_json() {

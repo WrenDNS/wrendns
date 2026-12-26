@@ -102,6 +102,8 @@ mod geoip;
 #[cfg(test)]
 mod geoip_providers_tests;
 mod gitsource;
+#[cfg(test)]
+mod group_numbers_tests;
 mod group_sources;
 mod guarded;
 mod health;

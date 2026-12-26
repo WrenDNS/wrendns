@@ -35,6 +35,8 @@ pub(crate) struct TailEvent {
     /// REQ: OBS-902 (T26.12) - the first A or AAAA address of the answer sent (v4-mapped, as the
     /// log keeps it), only at privacy level 0: levels 1 and above keep no answer address.
     pub(crate) answer: Option<[u8; 16]>,
+    /// REQ: OBS-008 (ADR-1206) — the group's name, by the configuration that answered the query.
+    pub(crate) group: Option<Arc<str>>,
 }
 
 /// The node's live-tail hub.
@@ -57,8 +59,9 @@ impl Tail {
         })
     }
 
-    pub(crate) fn sink(&self) -> TailSink {
+    pub(crate) fn sink(&self, telemetry: Arc<wrendns_telemetry::Hub>) -> TailSink {
         TailSink {
+            telemetry,
             tx: self.tx.clone(),
             privacy: self.privacy,
         }
@@ -88,6 +91,7 @@ impl Drop for Slot {
 /// Runs on the aggregator thread.
 #[derive(Debug)]
 pub(crate) struct TailSink {
+    telemetry: Arc<wrendns_telemetry::Hub>,
     tx: broadcast::Sender<Arc<TailEvent>>,
     privacy: u8,
 }
@@ -101,6 +105,8 @@ impl Sink for TailSink {
             return;
         }
         let mut ev = *e;
+        let group = self.telemetry.groups();
+        let group = group.name_of(e.numbered, e.group).cloned();
         if self.privacy >= 2 {
             ev.client_ip = [0; 16];
             ev.client_ref = 0;
@@ -115,7 +121,12 @@ impl Sink for TailSink {
         } else {
             None
         };
-        let _ = self.tx.send(Arc::new(TailEvent { ev, name, answer }));
+        let _ = self.tx.send(Arc::new(TailEvent {
+            ev,
+            name,
+            answer,
+            group,
+        }));
     }
 }
 
@@ -148,12 +159,12 @@ impl Sink for Fanout {
 /// The aggregator's sink: the query log, the live tail, both, or neither.
 pub(crate) fn combine(
     qlog: Option<Box<dyn Sink>>,
-    tail: Option<&Tail>,
+    tail: Option<(&Tail, &Arc<wrendns_telemetry::Hub>)>,
     extra: Option<Box<dyn Sink>>,
 ) -> Option<Box<dyn Sink>> {
     let mut sinks: Vec<Box<dyn Sink>> = qlog.into_iter().chain(extra).collect();
-    if let Some(t) = tail {
-        sinks.push(Box::new(t.sink()));
+    if let Some((t, telemetry)) = tail {
+        sinks.push(Box::new(t.sink(Arc::clone(telemetry))));
     }
     match sinks.len() {
         0 | 1 => sinks.pop(),
@@ -179,7 +190,7 @@ pub(crate) struct Filter {
     /// REQ: FLT-017 — Kubernetes workloads: whichever pod address one holds when a query comes.
     workloads: Vec<Box<str>>,
     pods: Option<Arc<wrendns_policy::Workloads>>,
-    group: Option<u16>,
+    group: Option<Arc<str>>,
     statuses: Vec<Status>,
     qtypes: Vec<u16>,
     upstream: Option<u16>,
@@ -233,8 +244,8 @@ impl Filter {
             Some(g) => Some(
                 groups
                     .iter()
-                    .position(|x| x == g)
-                    .and_then(|i| u16::try_from(i).ok())
+                    .find(|x| *x == g)
+                    .map(|x| x.as_str().into())
                     .ok_or_else(|| {
                         Problem::invalid(format!("`group`: no group named `{g}`"))
                             .hint("See GET /api/v1/groups.")
@@ -282,7 +293,7 @@ impl Filter {
         let e = &t.ev;
         let n = self.not;
         // Each negatable filter keeps the event when "it matches" differs from "negated".
-        if self.group.is_some_and(|g| g != e.group)
+        if (self.group.is_some() && self.group != t.group)
             || (!self.statuses.is_empty() && self.statuses.contains(&e.status) == n.status)
             || (!self.qtypes.is_empty() && self.qtypes.contains(&e.qtype) == n.qtype)
             || self.upstream.is_some_and(|u| u != e.upstream)
@@ -466,6 +477,7 @@ mod tests {
             },
             name: wire(name),
             answer: None,
+            group: Some("kids".into()),
         }
     }
 
@@ -630,7 +642,7 @@ mod tests {
     fn obs_008_privacy_and_subscriber_cap() {
         assert!(Tail::new(3).is_none(), "level 3: no tail at all");
         let tail = Tail::new(2).unwrap();
-        let mut sink = tail.sink();
+        let mut sink = tail.sink(wrendns_telemetry::Hub::new(4096));
         let rec = |e: &TailEvent| {
             Record::Query(
                 e.ev,
