@@ -23,7 +23,7 @@ pub use self::http::{
     BasicAuth, BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response,
     Streamed, SystemResolver, is_link_local_or_metadata,
 };
-pub use self::store::{ListMeta, Store, content_hash, count_lines, sha256_hex};
+pub use self::store::{ListMeta, SourceInfo, Store, content_hash, count_lines};
 
 /// Where a list's rules come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub enum ListSource {
 impl ListSource {
     /// Identifies the source in stored metadata; a change invalidates the stored copy's
     /// validators. Inline rules are identified by their hash, so editing them re-stores.
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         match self {
             Self::Url(u) => u.clone(),
             Self::UrlMeta { meta_url, .. } => format!("meta:{meta_url}"),
@@ -669,7 +669,7 @@ impl Fetcher {
                     .commit(&self.store.src_path(&spec.name))
                     .map_err(|e| format!("cannot store source: {e}"))?;
                 meta.content_hash = Some(spooled.hash);
-                meta.source_sha256 = Some(spooled.sha256);
+                meta.info = Some(spooled.info);
                 meta.bytes = spooled.bytes;
                 meta.lines = spooled.lines;
                 meta.last_changed = Some(now);
@@ -970,7 +970,7 @@ fn accept_body(
         .save_source(name, data)
         .map_err(|e| format!("cannot store source: {e}"))?;
     meta.content_hash = Some(hash);
-    meta.source_sha256 = Some(sha256_hex(data));
+    meta.info = Some(SourceInfo::of(data));
     meta.bytes = data.len() as u64;
     meta.lines = lines;
     meta.last_changed = Some(now);

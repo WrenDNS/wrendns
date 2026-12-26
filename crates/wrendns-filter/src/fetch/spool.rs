@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use zstd::stream::write::Encoder;
 
 use super::http::BodySink;
-use super::store::{Sums, ZSTD_LEVEL};
+use super::store::{SourceInfo, Sums, ZSTD_LEVEL};
 use crate::parse::{ListOptions, ParseStats, RpzReader, parse_list};
 
 /// Complete lines are checked in blocks of about this many bytes.
@@ -29,8 +29,7 @@ const MAX_LINE: usize = 1024 * 1024;
 pub(crate) struct Spooled {
     /// BLAKE3 of the raw body, hex.
     pub(crate) hash: String,
-    /// SHA-256 of the same bytes, hex.
-    pub(crate) sha256: String,
+    pub(crate) info: SourceInfo,
     pub(crate) bytes: u64,
     pub(crate) lines: u64,
     pub(crate) rules: u64,
@@ -149,10 +148,10 @@ impl Spool {
                 .sync_all()?;
         }
         let lines = self.newlines + u64::from(self.last.is_some_and(|b| b != b'\n'));
-        let (hash, sha256) = std::mem::take(&mut self.sums).finish();
+        let (hash, info) = std::mem::take(&mut self.sums).finish();
         let done = Spooled {
             hash,
-            sha256,
+            info,
             bytes: self.bytes,
             lines,
             rules: self.rules,
@@ -270,7 +269,7 @@ mod tests {
             .read_to_end(&mut back)
             .unwrap();
         assert_eq!(back, body);
-        assert_eq!(done.sha256, super::super::store::sha256_hex(&body));
+        assert_eq!(done.info, SourceInfo::of(&body));
         assert!(!path.exists(), "the temp file became the stored copy");
     }
 

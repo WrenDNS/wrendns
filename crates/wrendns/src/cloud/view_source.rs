@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use wrendns_config::{Config, categories};
-use wrendns_filter::fetch::Store;
+use wrendns_filter::fetch::{ListSpec, SourceInfo, Store};
+use wrendns_filter::snapshot::ManifestList;
 use wrendns_tunnel::cloud::Owner;
 
 use super::view::{Built, Inputs, Source, build};
+use crate::http::Sources;
 
 /// By the store's directory and the list: the content hash that the [`Source`] was made from. A text
 /// is read again only when it changed.
@@ -21,67 +23,82 @@ static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 /// The most text that is hashed (`spec/14` §6.5). A longer list has no source, and is left out.
 const MAX_BYTES: u64 = wrendns_tunnel::cloud::MAX_LIST_BYTES;
 
-fn source_of(text: &[u8]) -> Source {
-    let sum = ring::digest::digest(&ring::digest::SHA256, text);
-    let mut sha256 = [0; 32];
-    sha256.copy_from_slice(sum.as_ref());
-    // `$client=` and `,client=`, in a line that is no comment.
-    let client_rules = text.split(|b| *b == b'\n').any(|l| {
-        let l = l.trim_ascii_start();
-        !l.starts_with(b"!")
-            && !l.starts_with(b"#")
-            && (l.windows(8)).any(|w| matches!(w[0], b'$' | b',') && &w[1..] == b"client=")
-    });
-    Source {
+fn source(info: &SourceInfo, size: u64) -> Option<Source> {
+    let sha256 = unhex(&info.sha256)?;
+    Some(Source {
         sha256,
-        size: text.len() as u64,
-        client_rules,
-    }
+        size,
+        client_rules: info.client_rules,
+    })
 }
 
-/// The stored text of each list that the compiler sees, by name. A list that was never fetched, or that
-/// cannot be read, is not in it.
-pub(crate) fn sources(cfg: &Config) -> HashMap<String, Source> {
+/// 32 bytes from their hexadecimal form.
+pub(crate) fn unhex(s: &str) -> Option<[u8; 32]> {
+    let mut out = [0; 32];
+    (s.len() == 64 && s.is_ascii()).then_some(())?;
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// The lists of the snapshot that this node answers with. A member that never fetched a list knows its
+/// text by them.
+pub(crate) fn running(src: &Sources) -> Vec<ManifestList> {
+    let filter = src.pipeline.filter.load();
+    let snap = filter.as_ref().and_then(|f| f.matcher.snapshot().cloned());
+    snap.map(|s| s.manifest.lists.clone()).unwrap_or_default()
+}
+
+/// The text of each list that the compiler sees, by name: the one of the snapshot in use, or the stored
+/// one. Only a text from where the list comes from **now**: a list that was private and got a public
+/// address still has its private text until the next download. A list without one is not in it.
+pub(crate) fn sources(cfg: &Config, running: &[ManifestList]) -> HashMap<String, Source> {
     let dir = Path::new(cfg.node.data_dir.as_str());
     let Ok(store) = Store::open(dir) else {
         return HashMap::new();
     };
     let mut out = HashMap::new();
-    for l in categories::expand_lists(cfg).list {
-        let name = l.name.to_string();
-        let meta = store.load_meta(&name);
-        let Some(hash) = meta.content_hash.filter(|_| meta.bytes <= MAX_BYTES) else {
-            continue;
-        };
-        let key = (dir.to_path_buf(), name.clone());
-        let known = {
-            let k = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-            k.as_ref()
-                .and_then(|m| m.get(&key))
-                .filter(|(h, _)| *h == hash)
-                .map(|(_, s)| s.clone())
-        };
-        let source = if let Some(s) = known {
-            s
-        } else {
-            let Ok(text) = store.read_source(&name) else {
-                continue;
-            };
-            // The text and its hash are two files: between their writes they do not belong together.
-            if wrendns_filter::fetch::content_hash(&text) != hash {
-                continue;
-            }
-            let s = source_of(&text);
-            KNOWN
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert_default()
-                .insert(key, (hash, s.clone()));
-            s
-        };
-        out.insert(name, source);
+    for l in ListSpec::from_config(&categories::expand_lists(cfg)) {
+        let from = l.source.key();
+        // The snapshot first: a text that was fetched since is not in the published version yet.
+        let of = wrendns_filter::fetch::content_hash(from.as_bytes());
+        let compiled = running
+            .iter()
+            .find(|r| r.name == l.name)
+            .and_then(|r| r.source.as_ref())
+            .filter(|s| s.from == of)
+            .and_then(|s| source(&s.info, s.bytes));
+        let found = compiled.or_else(|| stored(&store, dir, &l.name, &from));
+        if let Some(s) = found.filter(|s| s.size <= MAX_BYTES) {
+            out.insert(l.name, s);
+        }
     }
     out
+}
+
+/// The stored text of `name`, when it came from `from`.
+fn stored(store: &Store, dir: &Path, name: &str, from: &str) -> Option<Source> {
+    let meta = store.load_meta(name);
+    let hash = meta.content_hash.filter(|_| meta.source == from)?;
+    let key = (dir.to_path_buf(), name.to_owned());
+    let known = {
+        let k = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        k.as_ref()
+            .and_then(|m| m.get(&key))
+            .filter(|(h, _)| *h == hash)
+            .map(|(_, s)| s.clone())
+    };
+    if known.is_some() {
+        return known;
+    }
+    let s = source(&store.source_info(name, &hash)?, meta.bytes)?;
+    KNOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(key, (hash, s.clone()));
+    Some(s)
 }
 
 /// The entries of `cfg` that no file defines: they came through the API.
@@ -131,6 +148,7 @@ pub(crate) fn view_of(
     owner: &Owner,
     order: (u64, u64, u64),
     now: u64,
+    running: &[ManifestList],
 ) -> Result<Built, String> {
     let timezone = wrendns_config::schedule::own_zone_name()?;
     Ok(build(
@@ -142,7 +160,7 @@ pub(crate) fn view_of(
             node_version: crate::build_info::VERSION,
             timezone: &timezone,
             privacy_level: cfg.telemetry.qlog.privacy_level,
-            sources: &sources(cfg),
+            sources: &sources(cfg, running),
             from_api: &from_api(cfg, file),
         },
     ))
@@ -163,6 +181,8 @@ mod tests {
             store.save_source(name, text.as_bytes()).unwrap();
             let mut m = store.load_meta(name);
             m.content_hash = Some(wrendns_filter::fetch::content_hash(text.as_bytes()));
+            m.info = Some(SourceInfo::of(text.as_bytes()));
+            m.source = format!("https://lists.example.org/{}.txt", &name[..1]);
             m.bytes = text.len() as u64;
             store.save_meta(name, &m).unwrap();
         };
@@ -183,7 +203,11 @@ mod tests {
             tenant_id: vec![1; 16],
             cluster_id: vec![2; 8],
         };
-        let view = || view_of(&cfg, &file, &owner, (9, 1, 1), 9).unwrap().view;
+        let view = || {
+            view_of(&cfg, &file, &owner, (9, 1, 1), 9, &[])
+                .unwrap()
+                .view
+        };
         let v = view();
         assert_eq!(v.lists.len(), 1);
         let sum = |t: &str| ring::digest::digest(&ring::digest::SHA256, t.as_bytes());
@@ -208,8 +232,65 @@ mod tests {
         // A text that is not the one of the hash is not used.
         store.save_source("ads", b"other").unwrap();
         let mut m = store.load_meta("ads");
-        m.content_hash = Some("0".repeat(64));
+        (m.content_hash, m.info) = (Some("1".repeat(64)), None);
         store.save_meta("ads", &m).unwrap();
         assert_eq!(view().lists.len(), 0);
+    }
+
+    // REQ: CLD-924 (§6.5 "After a failover", AC 3 and 5) — a member without the text names it by the
+    // snapshot; and neither the store nor the snapshot speaks for a list that has another source now:
+    // its old text can be a private one.
+    #[test]
+    fn cld_924_a_text_counts_only_for_the_source_it_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let load = |url: &str| -> Config {
+            let mut c: Config =
+                toml::from_str(&format!("[[list]]\nname = \"ads\"\n{url}\n")).unwrap();
+            c.node.data_dir =
+                wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+            c
+        };
+        let typed = load("rules = [\"||secret.example^\"]");
+        let public = load("url = \"https://lists.example.org/a.txt\"");
+        let from = |c: &Config| ListSpec::from_config(c)[0].source.key();
+        let text = b"||secret.example^";
+        let info = SourceInfo::of(text);
+        let manifest = |from: &str| ManifestList {
+            id: 0,
+            name: "ads".into(),
+            source_hash: wrendns_filter::fetch::content_hash(text),
+            source: Some(wrendns_filter::snapshot::ManifestSource {
+                info: info.clone(),
+                bytes: 17,
+                from: wrendns_filter::fetch::content_hash(from.as_bytes()),
+            }),
+            kind: wrendns_config::ListKind::Block,
+            match_mode: wrendns_config::ListMatch::Subtree,
+            format: wrendns_config::ListFormat::Auto,
+        };
+        let of_typed = [manifest(&from(&typed))];
+        assert!(sources(&typed, &[]).is_empty());
+        let s = sources(&typed, &of_typed);
+        assert_eq!(
+            (s["ads"].sha256, s["ads"].size),
+            (unhex(&info.sha256).unwrap(), 17)
+        );
+        assert!(
+            sources(&public, &of_typed).is_empty(),
+            "the snapshot's is the old one"
+        );
+
+        store.save_source("ads", text).unwrap();
+        let meta = wrendns_filter::fetch::ListMeta {
+            source: from(&typed),
+            content_hash: Some(wrendns_filter::fetch::content_hash(text)),
+            info: Some(info.clone()),
+            bytes: 17,
+            ..Default::default()
+        };
+        store.save_meta("ads", &meta).unwrap();
+        assert_eq!(sources(&typed, &[]).len(), 1);
+        assert!(sources(&public, &of_typed).is_empty(), "nor the stored one");
     }
 }

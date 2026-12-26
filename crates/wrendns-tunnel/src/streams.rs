@@ -311,7 +311,7 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
 /// `GET`: the broker fetches an object the node offered.
 fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
     let sh = &conn.sh;
-    let bytes = {
+    let source = {
         let Ok(mut b) = conn.blob.lock() else {
             return refuse(StatusCode::NOT_FOUND, "blob_unknown", None);
         };
@@ -323,13 +323,13 @@ fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
             Metrics::bump(&conn.metrics().refused_blob);
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "blob_offer_streams", None);
         }
-        let bytes = Arc::clone(&o.bytes);
+        let source = o.body.clone();
         if b.gets_active >= sh.cfg.limits.blob_each_way {
             Metrics::bump(&conn.metrics().refused_blob);
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "budget_blob", None);
         }
         b.gets_active += 1;
-        bytes
+        source
     };
     let guard = StreamGuard::take(&sh.status, GaugeKind::Blob, u64::MAX);
     let (mut tx, body) = Channel::<Bytes, h2::Error>::new(4);
@@ -338,12 +338,27 @@ fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
     tokio::spawn(async move {
         let _guard = guard;
         // The send buffer of a blob stream is 64 KiB: four frames of 16 KiB queue at most.
-        for chunk in bytes.chunks(16 * 1024) {
-            if tx.send_data(Bytes::copy_from_slice(chunk)).await.is_err() {
-                break;
+        // What is read ahead is one frame more, whatever the object's size.
+        let mut at = 0u64;
+        loop {
+            match source.read(at, 16 * 1024).await {
+                Ok(chunk) if chunk.is_empty() => {
+                    drop(tx);
+                    break;
+                }
+                Ok(chunk) => {
+                    at += chunk.len() as u64;
+                    if tx.send_data(Bytes::from(chunk)).await.is_err() {
+                        break;
+                    }
+                }
+                // A short object must not look like a whole one.
+                Err(_) => {
+                    tx.abort(h2::Reason::INTERNAL_ERROR.into());
+                    break;
+                }
             }
         }
-        drop(tx);
         if let Ok(mut b) = c.blob.lock() {
             b.gets_active = b.gets_active.saturating_sub(1);
         }
@@ -586,6 +601,34 @@ pub(crate) async fn offer_out(
     let mut hash = [0u8; 32];
     hash.copy_from_slice(d.as_ref());
     let size = bytes.len() as u64;
+    let body = crate::conn::OutBody::Bytes(Arc::new(bytes));
+    offer_body(conn, kind, hash, size, body)?;
+    Ok(hash)
+}
+
+/// REQ: CLD-924 (`spec/14` §6.5) — offers an open file whose SHA-256 and size the caller took from the same
+/// open file. It is read as the broker fetches it, never whole.
+pub(crate) fn offer_file(
+    conn: &Arc<Conn>,
+    kind: &str,
+    file: std::fs::File,
+    hash: [u8; 32],
+    size: u64,
+) -> Result<(), ()> {
+    if size == 0 || kind.len() > 64 {
+        return Err(());
+    }
+    let body = crate::conn::OutBody::File(Arc::new(file), size);
+    offer_body(conn, kind, hash, size, body)
+}
+
+fn offer_body(
+    conn: &Arc<Conn>,
+    kind: &str,
+    hash: [u8; 32],
+    size: u64,
+    body: crate::conn::OutBody,
+) -> Result<(), ()> {
     {
         let mut b = conn.blob.lock().map_err(|_| ())?;
         if b.outbound.contains_key(&hash) || b.outbound.len() >= 16 {
@@ -594,7 +637,7 @@ pub(crate) async fn offer_out(
         b.outbound.insert(
             hash,
             crate::conn::OutOffer {
-                bytes: Arc::new(bytes),
+                body,
                 sent: Instant::now(),
                 streams: 0,
                 ended: false,
@@ -614,5 +657,5 @@ pub(crate) async fn offer_out(
         }
         return Err(());
     }
-    Ok(hash)
+    Ok(())
 }

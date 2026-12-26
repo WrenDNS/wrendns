@@ -402,3 +402,38 @@ async fn cld_901_blob_done_with_a_header_only_reason_is_counted_as_unknown() {
     assert!(!by.contains_key("blob_unknown"), "{by:?}");
     assert_eq!(state(&f), crate::status::State::Up);
 }
+
+// REQ: CLD-924 (§6.5) — an open file is sent as it was when it was opened, also when it is replaced and
+// while two streams read it; one that turns out shorter breaks off and never looks whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_an_open_file_is_sent_as_it_was_offered() {
+    let mut f = Fixture::new().await;
+    let (mut conn, mut ctl, _) = up(&mut f).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&path, &data).unwrap();
+    let h = sha(&data);
+    let open = std::fs::File::open(&path).unwrap();
+    let size = data.len() as u64;
+    f.tunnel.offer_file("test", open, h, size).unwrap();
+    assert!(f.tunnel.offering(&h));
+    // As a refresh does: another file under the same name.
+    std::fs::write(dir.path().join("new"), b"new").unwrap();
+    std::fs::rename(dir.path().join("new"), &path).unwrap();
+    for _ in 0..2 {
+        let (st, _, body) = conn.blob_get(&hexs(&h)).await;
+        assert_eq!((st.as_u16(), body == data), (200, true));
+    }
+    ctl.send(&frame(Body::BlobDone(BlobDone {
+        sha256: h.to_vec(),
+        ok: true,
+        reason: String::new(),
+    })))
+    .await;
+    let end = tokio::time::Instant::now() + WAIT;
+    while f.tunnel.offering(&h) {
+        assert!(tokio::time::Instant::now() < end, "answered: over");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

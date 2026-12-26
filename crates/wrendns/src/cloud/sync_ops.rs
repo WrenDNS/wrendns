@@ -15,6 +15,7 @@ use wrendns_api::cloud_sync_api::{
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::{CloudSyncTick, Config, SafeString};
+use wrendns_filter::snapshot::ManifestList;
 use wrendns_tunnel::cloud::{CloudViewSigned, Owner, privacy_level, view_bytes};
 
 use super::binding::{CloudState, ViewMark};
@@ -27,12 +28,17 @@ use crate::managed::{CLOUD_SETTINGS, cloud_file_sets, stored_cloud};
 
 /// The view of `cfg` with nothing in it that changes by itself: no order, no time, no owner. Two of
 /// them are equal exactly when the same policy would be sent.
-fn plain_view(cfg: &Config, file: &Config, now: u64) -> Result<Built, String> {
+fn plain_view(
+    cfg: &Config,
+    file: &Config,
+    now: u64,
+    running: &[ManifestList],
+) -> Result<Built, String> {
     let nobody = Owner {
         tenant_id: Vec::new(),
         cluster_id: Vec::new(),
     };
-    let mut b = view_source::view_of(cfg, file, &nobody, (0, 0, 0), now)?;
+    let mut b = view_source::view_of(cfg, file, &nobody, (0, 0, 0), now, running)?;
     b.view.created = 0;
     Ok(b)
 }
@@ -262,7 +268,7 @@ fn status_now(src: &Sources) -> CloudSyncStatus {
     };
     let now = crate::pipeline::unix_now();
     out.progress = state.map(|s| progress(src, &s, out.enabled, now));
-    match plain_view(&cfg, &file, now) {
+    match plain_view(&cfg, &file, now, &view_source::running(src)) {
         Ok(b) => {
             out.lists = lists(&cfg, &b);
             out.omitted = omitted(&b.view);
@@ -332,8 +338,13 @@ pub(crate) async fn preview(
             cfg.cloud.sync.lists = ticks(&cfg, l)?;
         }
         let file = src.file_config.load_full();
-        let b = plain_view(&cfg, &file, crate::pipeline::unix_now())
-            .map_err(|why| Problem::new(Code::Conflict, why))?;
+        let b = plain_view(
+            &cfg,
+            &file,
+            crate::pipeline::unix_now(),
+            &view_source::running(&src),
+        )
+        .map_err(|why| Problem::new(Code::Conflict, why))?;
         Ok(shown(&cfg, &b.view))
     })
     .await
@@ -374,8 +385,13 @@ pub(crate) async fn send(
         let s = Arc::clone(&src);
         blocking(move || {
             let (cfg, file) = (s.config.load_full(), s.file_config.load_full());
-            let b = plain_view(&cfg, &file, crate::pipeline::unix_now())
-                .map_err(|why| Problem::new(Code::Conflict, why))?;
+            let b = plain_view(
+                &cfg,
+                &file,
+                crate::pipeline::unix_now(),
+                &view_source::running(&s),
+            )
+            .map_err(|why| Problem::new(Code::Conflict, why))?;
             if fingerprint(&cfg, &b.view) == seen {
                 Ok(())
             } else {
@@ -502,7 +518,7 @@ pub(crate) async fn update(
                     ));
                 }
                 let file = s.file_config.load_full();
-                let now = plain_view(&after, &file, crate::pipeline::unix_now())
+                let now = plain_view(&after, &file, crate::pipeline::unix_now(), &view_source::running(&s))
                     .map_err(|why| Problem::new(Code::Conflict, why))?;
                 if fingerprint(&after, &now.view) != *seen {
                     return Err(stale_preview());

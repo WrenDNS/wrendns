@@ -57,7 +57,7 @@ action = "block"
 domain = "blocked.example"
 "#;
 
-fn set(p: &NodeHarness, text: &str) {
+pub(super) fn set(p: &NodeHarness, text: &str) {
     let from: Config = toml::from_str(text).unwrap();
     let mut cfg = (**p.src.config.load()).clone();
     (cfg.client, cfg.rule, cfg.cloud) = (from.client, from.rule, from.cloud);
@@ -65,7 +65,7 @@ fn set(p: &NodeHarness, text: &str) {
 }
 
 /// Publishes the configuration in force as version `seq`.
-fn publish(p: &NodeHarness, seq: u64) {
+pub(super) fn publish(p: &NodeHarness, seq: u64) {
     let shared =
         serde_json::to_vec(&wrendns_config::shared::shared_part(&p.src.config.load())).unwrap();
     let epoch = p.cluster.role().1;
@@ -83,16 +83,16 @@ fn publish(p: &NodeHarness, seq: u64) {
     assert!(p.cluster.publish_as(epoch, signed, HashMap::default()));
 }
 
-fn look(p: &NodeHarness) {
+pub(super) fn look(p: &NodeHarness) {
     p.src.cloud.refresh_config(&p.src.config.load());
 }
 
-struct Home {
-    p: NodeHarness,
+pub(super) struct Home {
+    pub(super) p: NodeHarness,
     net: FakeBroker,
     stop: watch::Sender<bool>,
-    clock: Arc<ManualClock>,
-    now: u64,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) now: u64,
     key: CaKey,
 }
 
@@ -115,7 +115,7 @@ impl Home {
         }
     }
 
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::with(start_primary("pi-a").await.0).await
     }
 
@@ -136,12 +136,12 @@ impl Home {
         wait_until(word, Duration::from_secs(5), || self.word() == word).await;
     }
 
-    async fn up(&mut self) -> (BrokerConn, Control) {
+    pub(super) async fn up(&mut self) -> (BrokerConn, Control) {
         accept(&mut self.net, GROUPS, self.now).await
     }
 
     /// The next view: its offer, its bytes, and what they say under the cluster's key.
-    async fn view(&self, conn: &mut BrokerConn, ctrl: &mut Control) -> Got {
+    pub(super) async fn view(&self, conn: &mut BrokerConn, ctrl: &mut Control) -> Got {
         let o = offer(ctrl, self.now).await;
         assert_eq!(o.kind, VIEW_KIND);
         let (status, _, bytes) = conn.blob_get(&hex_bytes(&o.sha256)).await;
@@ -161,15 +161,15 @@ impl Home {
         }
     }
 
-    fn end(self) {
+    pub(super) fn end(self) {
         self.stop.send(true).ok();
         self.p.stop.send(true).ok();
     }
 }
 
-struct Got {
-    sha: Vec<u8>,
-    view: CloudViewSigned,
+pub(super) struct Got {
+    pub(super) sha: Vec<u8>,
+    pub(super) view: CloudViewSigned,
 }
 
 impl Got {
@@ -220,7 +220,7 @@ async fn quiet(ctrl: &mut Control, now: u64) -> bool {
     tokio::time::timeout(QUIET, any).await.is_err()
 }
 
-async fn say(ctrl: &mut Control, g: &Got, result: &str, reason: &str) {
+pub(super) async fn say(ctrl: &mut Control, g: &Got, result: &str, reason: &str) {
     ctrl.send(&frame(Body::CloudViewStatus(CloudViewStatus {
         generation: g.view.generation,
         epoch: g.view.epoch,

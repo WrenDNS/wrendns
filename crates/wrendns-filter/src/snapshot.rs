@@ -105,18 +105,27 @@ pub struct ManifestList {
     pub name: String,
     /// BLAKE3 of the list source this snapshot was compiled from.
     pub source_hash: String,
-    /// REQ: CLD-924 (`spec/14` §6.5) — SHA-256 and size of the same source, so that a member that holds only
-    /// this snapshot can name the text. Absent from a snapshot of an older build.
+    /// REQ: CLD-924 (`spec/14` §6.5) — what a member that holds only this snapshot can say of the source's
+    /// text. Absent from a snapshot of an older build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_bytes: Option<u64>,
+    pub source: Option<ManifestSource>,
     pub kind: wrendns_config::ListKind,
     #[serde(rename = "match")]
     pub match_mode: wrendns_config::ListMatch,
     /// REQ: FLT-906 (T40.9) - how the list was read; Explain reads it the same way.
     #[serde(default, skip_serializing_if = "wrendns_config::ListFormat::is_auto")]
     pub format: wrendns_config::ListFormat,
+}
+
+/// REQ: CLD-924 — a list's text, named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestSource {
+    #[serde(flatten)]
+    pub info: crate::fetch::SourceInfo,
+    pub bytes: u64,
+    /// BLAKE3 of where the text came from ([`crate::fetch::ListSource::key`], which can hold a token): a
+    /// list that has another source by now is not known by this text any more.
+    pub from: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

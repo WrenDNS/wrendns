@@ -31,6 +31,9 @@ pub(crate) mod hosted_use;
 pub(crate) mod identity;
 #[allow(dead_code)]
 pub(crate) mod link;
+pub(crate) mod list_send;
+#[cfg(test)]
+mod list_send_tests;
 pub(crate) mod own_certs;
 pub(crate) mod platform;
 pub(crate) mod renewal;

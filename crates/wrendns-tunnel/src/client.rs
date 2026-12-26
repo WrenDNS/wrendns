@@ -150,6 +150,41 @@ impl Tunnel {
         streams::offer_out(&c, kind, bytes).await
     }
 
+    /// REQ: CLD-924 (`spec/14` §6.5) — offers an open file by reference. `sha256` and `size` are of the
+    /// bytes in the file, as they travel. It is read as the broker fetches it.
+    ///
+    /// # Errors
+    /// No tunnel, 16 offers outstanding, the same object offered already, or a full queue.
+    #[allow(clippy::result_unit_err)]
+    pub fn offer_file(
+        &self,
+        kind: &str,
+        file: std::fs::File,
+        sha256: [u8; 32],
+        size: u64,
+    ) -> Result<(), ()> {
+        let c = (self.shared.current.lock().ok())
+            .and_then(|g| g.clone())
+            .ok_or(())?;
+        streams::offer_file(&c, kind, file, sha256, size)
+    }
+
+    /// REQ: CLD-924 (`spec/14` §6.5) — answers a `ListBlobRequest` on the live tunnel. An answer is of no use
+    /// on another one: the cloud asks again there.
+    pub fn answer_list(&self, r: crate::cloud::ListBlobResult) -> bool {
+        let c = self.shared.current.lock().ok().and_then(|g| g.clone());
+        c.is_some_and(|c| c.try_queue(proto::frame(proto::Body::ListBlobResult(r))))
+    }
+
+    /// Whether the offer of `sha256` still stands: neither answered nor run out.
+    #[must_use]
+    pub fn offering(&self, sha256: &[u8; 32]) -> bool {
+        let c = self.shared.current.lock().ok().and_then(|g| g.clone());
+        c.is_some_and(|c| {
+            (c.blob.lock()).is_ok_and(|b| b.outbound.get(sha256).is_some_and(|o| !o.ended))
+        })
+    }
+
     /// Replaces the relayed-stream address sanity table without reconnecting (T36.5 step B1).
     pub fn set_address_table(&self, table: AddressTable) {
         if let Ok(mut g) = self.shared.table.write() {
@@ -1202,6 +1237,16 @@ impl Ctl {
                         } else {
                             Metrics::bump(&conn.metrics().frames_ignored);
                         }
+                    }
+                    // REQ: CLD-924 (§6.5) — the text is asked for by a hash of the view.
+                    proto::Body::ListBlobRequest(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        sh.emit_identity(IdentityEvent::ListBlobRequest(r));
                     }
                     // REQ: CLD-923 (§6.6) — the answer to a set of device keys or to a revocation.
                     proto::Body::DeviceKeyResult(r)
