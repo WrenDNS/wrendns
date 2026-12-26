@@ -1206,7 +1206,7 @@ fn row(
     let name = name.map_or_else(String::new, wrendns_telemetry::event::dotted);
     let client_ip = client.unwrap_or([0; 16]);
     let rcode = c.get(Col::Rcode, r) as u8;
-    let list = super::device::list_of(c.get(Col::RuleList, r));
+    let list = c.get(Col::RuleList, r);
     let kind = c.get(Col::RuleKind, r) as u8;
     let rule_kind = match kind & 0x7F {
         1 => Some(RuleKind::Domain),

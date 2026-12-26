@@ -24,7 +24,7 @@ pub const DEVICE_BITS: u32 = 55;
 /// The bits of a reason that a row holds.
 pub const REASON_BITS: u32 = 20;
 /// A list's place and one more, as the column always held it.
-pub(super) const LIST_BITS: u32 = 17;
+const LIST_BITS: u32 = 17;
 const LOW_BITS: u32 = DEVICE_BITS - 31;
 /// Names added up for one read; from more on, only the newest are kept.
 pub const MAX_NAMES: usize = 5_000;
@@ -264,11 +264,6 @@ fn in_segment(
             .or_insert(sum);
     }
     Ok(out)
-}
-
-/// A list's place and one more, without the mark above it.
-pub(super) const fn list_of(v: u64) -> u64 {
-    v & ((1 << LIST_BITS) - 1)
 }
 
 #[cfg(test)]
