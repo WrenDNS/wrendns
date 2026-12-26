@@ -228,3 +228,67 @@ fn api_908_the_path_mark_is_no_part_of_the_id() {
     let known: std::collections::HashSet<_> = [id].into();
     assert!(known.contains(&marked));
 }
+
+// REQ: API-908 (T42.6 AC 1, ADR-1225) - the hash that a blocked row keeps: of the device and of the matcher that recognised
+// it. It is the device's for as long as it has that matcher, whatever its place, and nobody else's ever.
+#[test]
+fn api_908_a_mark_is_of_the_device_and_its_matcher() {
+    let of = |cfg: &Config, id: &str| {
+        let c = cfg
+            .client
+            .iter()
+            .find(|c| c.id.as_ref().unwrap().as_str() == id);
+        Host::of(c.unwrap(), cfg).hashes()
+    };
+    let cfg = config("");
+    let s = LinkSeen::new(&cfg);
+    let at = ip("192.0.2.7");
+    let mac = Some([2, 0, 0x5e, 0, 0x53, 1]);
+    let phone = s.mark(us(T), 1, None, true, |_| None).unwrap();
+    let fixed = s.mark(us(T), 2, Some(at), false, |_| None).unwrap();
+    let by_mac = s
+        .mark(us(T), 2, Some(ip("192.0.2.9")), false, |_| mac)
+        .unwrap();
+    assert_eq!(of(&cfg, PHONE).first(), Some(&phone));
+    assert_eq!(of(&cfg, PC), [fixed, by_mac]);
+    assert!(fixed != by_mac && !of(&cfg, PHONE).contains(&fixed));
+    // Another computer of the network that the device shares, and a device of no number.
+    let other = Some(ip("198.51.100.9"));
+    assert_eq!(s.mark(us(T), 2, other, false, |_| None), None);
+    assert_eq!(s.mark(us(T), 0, Some(at), false, |_| None), None);
+
+    // The devices changed places: the same marks, by the new numbers.
+    let mut turned = cfg.clone();
+    turned.client.reverse();
+    s.reconfigure(&turned);
+    assert_eq!(s.mark(us(T), 1, Some(at), false, |_| None), Some(fixed));
+    assert_eq!(of(&turned, PC), of(&cfg, PC));
+
+    // The address is given up, and the MAC stays: only the rows of the MAC are its own.
+    let mut less = cfg.clone();
+    less.client[1].fixed.clear();
+    less.client[1].match_keys.remove(0);
+    assert_eq!(of(&less, PC), [by_mac]);
+    // Another device that gets the address has no part in the rows of before.
+    let mut moved = less.clone();
+    moved.client[0].fixed = cfg.client[1].fixed.clone();
+    moved.client[0]
+        .match_keys
+        .push(cfg.client[1].match_keys[0].clone());
+    assert!(!of(&moved, PHONE).contains(&fixed));
+    // Another client ID is another matcher.
+    let mut renamed = cfg.clone();
+    renamed.client[0].match_keys[0] = wrendns_config::SafeString::new("id:tablet").unwrap();
+    assert!(!of(&renamed, PHONE).contains(&phone));
+}
+
+// REQ: API-908 (T42.6 AC 1) - a query of before a change of the devices is marked for nobody: its number may be another's.
+#[test]
+fn api_908_an_event_of_before_a_change_gets_no_mark() {
+    let cfg = config("");
+    let s = LinkSeen::new(&cfg);
+    let at = Some(ip("192.0.2.7"));
+    s.change(&cfg, || us(T));
+    assert_eq!(s.mark(us(T), 2, at, false, |_| None), None);
+    assert!(s.mark(us(T) + 1, 2, at, false, |_| None).is_some());
+}

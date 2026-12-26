@@ -414,6 +414,36 @@ fn cld_902_the_cloud_directory_is_not_in_a_support_package() {
     assert!(!everything(&pkg).contains("PLANTED-"));
 }
 
+// REQ: DSC-922 (T42.7 AC 7) - what a linked computer reported is on the package's list of files at no level: no
+// serial, host name or resolver of it, with a report in the node's own database.
+#[tokio::test]
+async fn dsc_922_a_device_report_is_not_in_a_support_package() {
+    use wrendns_api::device_link::report;
+    let _s = serial();
+    let h = crate::credential_tests::harness("");
+    let body = serde_json::json!({
+        "schema": 1,
+        "hostName": { "value": "PLANTED-HOST" },
+        "serial": { "value": "PLANTED-SERIAL-77" },
+        "adapters": [{ "mac": { "value": "02005e005377" } }],
+        "encryptedDns": { "os": { "server": "planted-doh.example" } },
+    });
+    let r = report::read(body.to_string().as_bytes()).unwrap();
+    report::keep(h.auth.state(), "ln_1", &r, 1, 1).unwrap();
+    let kept = h.auth.state().meta_prefix("device_links.report.").unwrap();
+    assert!(kept[0].1.contains("PLANTED-SERIAL-77"));
+    let b = ApiBackend {
+        src: Arc::clone(&h.src),
+    };
+    for level in ["strict", "standard", "none"] {
+        let all = everything(&build(&b, &req(level, 0, false), false).unwrap());
+        let all = all.to_lowercase();
+        for part in ["planted-", "02005e005377", "02:00:5e:00:53:77"] {
+            assert!(!all.contains(part), "{level}: {part}");
+        }
+    }
+}
+
 // REQ: OPS-011, OBS-902 (T26.7, ADR-1122 section 2) — the support package treats a row's `answer`
 // like its `client`: the sample's destination address is pseudonymized at the standard level (the
 // field stays, the address does not), and kept at `none`.
@@ -426,7 +456,7 @@ fn ops_011_the_answer_address_is_redacted_like_the_client() {
     cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
     cfg.telemetry.qlog.enabled = true;
     src.config.store(Arc::new(cfg.clone()));
-    let (qlog, stats) = crate::server::query_log(&cfg);
+    let (qlog, stats) = crate::server::query_log(&cfg, None);
     src.qlog = stats;
     let ts = crate::annotations::now_ms() * 1_000 - 30_000_000;
     let mut sink = qlog.unwrap();

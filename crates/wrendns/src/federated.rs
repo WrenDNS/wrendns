@@ -819,6 +819,21 @@ pub(crate) fn rpc_handler(
                 // REQ: API-908 (T42.5) - what this node saw of one device, a DNS-only member included.
                 return crate::device_links::answer_seen(&src, &body);
             }
+            if kind == crate::device_links::KIND_PASS_ON {
+                // REQ: API-908 (T42.6) - a member asks those that it has no stream to.
+                return crate::device_links::answer_pass_on(&cluster, &body).await;
+            }
+            if kind == crate::device_blocks::KIND_BLOCKED {
+                // REQ: API-908 (T42.6) - what this node logged as blocked for one device.
+                return crate::device_blocks::answer(&src, &body).await;
+            }
+            if kind == crate::device_links::KIND_REPORT {
+                // REQ: DSC-922 (T42.7) - a full member reads a linked computer's report from the primary.
+                if ephemeral {
+                    return Err("an ephemeral member reads no device report".into());
+                }
+                return crate::device_links::answer_report(&src, &cluster, &peer, body).await;
+            }
             if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
                 // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
                 // `move_applied` so the primary records the `slug_moved` unlink marker.
@@ -4613,12 +4628,28 @@ impl Backend for Federated {
     ) -> Result<Vec<String>, Problem> {
         self.local.api_key_change(op)
     }
+    fn device_link_report(
+        &self,
+        device: String,
+        link: String,
+    ) -> BoxFuture<Result<Option<wrendns_api::device_link::report::Stored>, Problem>> {
+        self.local.device_link_report(device, link)
+    }
+
     fn device_link_self(
         &self,
         device: String,
         from: std::net::IpAddr,
     ) -> BoxFuture<wrendns_api::device_link::api::SelfFacts> {
         self.local.device_link_self(device, from)
+    }
+    fn device_link_blocked(
+        &self,
+        device: String,
+        window: (u64, u64),
+        hours: bool,
+    ) -> BoxFuture<wrendns_api::device_link::blocked::BlockedNames> {
+        self.local.device_link_blocked(device, window, hours)
     }
     // REQ: DSC-919 (T31.10a) - a hint is stored where the writes are taken: a replica forwards it
     // (an older primary refuses the write it does not know, and the replica says so).
@@ -5559,6 +5590,9 @@ mod bounded_tests {
             wrendns_cluster::wire::DEVICE_LINKS_FETCH,
             crate::device_links::KIND_ADDRESSES,
             crate::device_links::KIND_SEEN,
+            crate::device_blocks::KIND_BLOCKED,
+            crate::device_links::KIND_PASS_ON,
+            crate::device_links::KIND_REPORT,
             wrendns_cluster::wire::CLOUD_KEY_QUERY,
         ] {
             assert!(!is_order_kind(k), "{k} is a read");

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::gate::device_name;
 
 /// Times of a link: none of them says where a computer was.
-const TIMES: [&str; 8] = [
+const TIMES: [&str; 9] = [
     "createdAt",
     "codeExpiresAt",
     "linkedAt",
@@ -19,6 +19,8 @@ const TIMES: [&str; 8] = [
     "endsAt",
     "removalEndsAt",
     "lastUsedAt",
+    // When the app last reported, which a viewer sees too; nothing of the report.
+    "reportedAt",
     "endedAt",
 ];
 const STATES: [&str; 5] = ["offered", "pending", "active", "removing", "ended"];
@@ -75,12 +77,13 @@ mod tests {
     // REQ: API-909, AGT-001 (AC 1, 2) - exactly the fields that are named, whatever the list holds.
     #[test]
     fn api_909_only_the_named_fields_leave() {
+        let made = "2026-12-26T00:00:00Z";
         let link = |state: &str| {
             json!({
                 "id": "ln_1", "label": "Sam\u{202e}'s\u{7} account", "state": state,
                 "createdAt": "2026-12-26T00:00:00Z", "endsAt": null, "fingerprint": "PLANTED-F",
                 "claimed": { "osAccount": "PLANTED" }, "lastSource": "PLANTED", "sources": ["PLANTED"],
-                "offeredMatcher": "PLANTED", "findings": ["PLANTED"], "later": "PLANTED",
+                "offeredMatcher": "PLANTED", "findings": ["PLANTED"], "reportedAt": made, "reportConflicts": ["PLANTED"], "later": "PLANTED",
             })
         };
         let all = ["offered", "pending", "active", "active", "new_state"].map(link);
@@ -88,8 +91,7 @@ mod tests {
             "id": "dev_1", "name": "Sam's pc", "links": all, "later": "PLANTED",
             "conflicts": [{ "label": "PLANTED" }], "max": 8, "sharedUse": true,
         }));
-        let made = "2026-12-26T00:00:00Z";
-        let said = |state: Value| json!({ "id": "ln_1", "label": "Sam's account", "state": state, "createdAt": made });
+        let said = |state: Value| json!({ "id": "ln_1", "label": "Sam's account", "state": state, "createdAt": made, "reportedAt": made });
         let mut active = said(json!("active"));
         active["fingerprint"] = json!("PLANTED-F");
         assert_eq!(

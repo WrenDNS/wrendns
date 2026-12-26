@@ -663,7 +663,10 @@ async fn api_908_self_answer_and_short_answer() {
     let (s, v) = r.me(&token, PC_IP).await;
     assert_eq!((s, keys(&v)), (200, SELF_KEYS.to_vec()), "{v}");
     assert_eq!(v["device"], json!({ "id": PC, "name": "Sam's pc" }));
-    assert_eq!(v["contracts"], json!({ "link": [1] }));
+    assert_eq!(
+        v["contracts"],
+        json!({ "blocked": [1], "link": [1], "report": [1] })
+    );
     assert_eq!(v["apiAddresses"], json!(["https://dns.example"]));
     assert_eq!(
         v["attribution"],
@@ -1009,3 +1012,247 @@ async fn api_909_mcp_withholds_claimed_fields() {
         }
     }
 }
+
+/// Logs blocked queries as the node does: (seconds ago, the client's place, its last octet, name).
+fn log_blocked(r: &Rig, rows: &[(u64, u32, u8, &str)]) {
+    let now = wrendns_verdict::unix_now();
+    let rows: Vec<_> = rows.iter().map(|r| (now - r.0, r.1, r.2, 0, r.3)).collect();
+    crate::device_blocks::tests::log(&r.h.src, &r.h.dir_path().join("qlog"), &rows);
+}
+
+impl Rig {
+    async fn blocked(&self, token: &str, query: &str) -> (u16, Value) {
+        let me = Some((token, Some(INSTALL)));
+        self.app("GET", &format!("/self/blocked{query}"), PC_IP, me, None)
+            .await
+    }
+
+    /// The names of a read, which has them.
+    async fn names(&self, token: &str) -> Vec<String> {
+        let (s, v) = self.blocked(token, "").await;
+        assert_eq!((s, &v["available"]), (200, &json!(true)), "{v}");
+        let items = v["items"].as_array().unwrap().iter();
+        items
+            .map(|i| i["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+/// A rig whose node keeps a query log.
+fn logging() -> Rig {
+    let r = rig();
+    let dir = r.h.dir_path().to_str().unwrap().to_owned();
+    r.configure(|c| c.node.data_dir = wrendns_config::SafeString::new(dir).unwrap());
+    r
+}
+
+// REQ: API-908 (T42.6 AC 1) - a computer reads its own blocked names, and never another's: not the television's, though a
+// change of the configuration gives one the other's place, and not those of an address that it gave up.
+#[tokio::test]
+async fn api_908_only_own_current_rows() {
+    let r = logging();
+    let (_, token) = r.linked(false, true).await;
+    log_blocked(
+        &r,
+        &[
+            (300, 1, 70, "own.example"),
+            (200, 2, 80, "secret-of-the-tv.example"),
+            (100, 1, 70, "own.example"),
+            (90, 0, 99, "unknown.example"),
+        ],
+    );
+    let (s, v) = r.blocked(&token, "").await;
+    assert_eq!(s, 200, "{v}");
+    let i = &v["items"];
+    assert_eq!(
+        (i.as_array().unwrap().len(), &i[0]["count"]),
+        (1, &json!(2))
+    );
+    assert_eq!(
+        (&i[0]["name"], &i[0]["blockedBy"]),
+        (&json!("own.example"), &json!("rule"))
+    );
+    assert_eq!(
+        (&i[0]["category"], &v["reason"], &v["nextCursor"]),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+    // The answer has nothing of the node's own words.
+    assert_eq!(
+        keys(&i[0]),
+        ["blockedBy", "category", "count", "lastAt", "name"]
+    );
+
+    // The two devices change places: a row's old number is the other's now.
+    r.configure(|c| c.client.reverse());
+    assert_eq!(r.names(&token).await, ["own.example"]);
+
+    // The television gets the computer's address, and the computer another one.
+    let of = |ip: &str| wrendns_config::SafeString::new(ip).unwrap();
+    r.configure(|c| {
+        for x in &mut c.client {
+            let ip = if x.id.as_ref().unwrap().as_str() == PC {
+                "192.0.2.71"
+            } else {
+                "192.0.2.70"
+            };
+            x.match_keys = vec![of(ip)];
+            x.fixed = vec![of(ip)];
+        }
+    });
+    assert!(
+        r.names(&token).await.is_empty(),
+        "rows of the address it had"
+    );
+    let (seen, src) = (crate::link_seen::Host::of, r.h.src.config.load_full());
+    let tv = src
+        .client
+        .iter()
+        .find(|c| c.id.as_ref().unwrap().as_str() == TV);
+    assert_eq!(seen(tv.unwrap(), &src).hashes().len(), 2);
+}
+
+// REQ: API-908 (T42.6 AC 5) - only an active link reads: one that waits or is being removed is told which, and no other
+// credential gets in.
+#[tokio::test]
+async fn api_908_blocked_needs_an_active_link() {
+    let r = logging();
+    let made = r.make("Sam's account", false, true).await;
+    let (_, v) = r.open(&made["code"], INSTALL).await;
+    let token = v["token"].as_str().unwrap().to_owned();
+    let not = |why: &str| (403, json!("link_not_active"), json!(why));
+    let read = async |t: &str| {
+        let (s, v) = r.blocked(t, "").await;
+        (s, v["code"].clone(), v["reason"].clone())
+    };
+    assert_eq!(read(&token).await, not("pending"));
+    let path = format!(
+        "/clients/{PC}/links/{}",
+        made["info"]["id"].as_str().unwrap()
+    );
+    let typed = json!({ "fingerprint": "OURA-7ZCF" });
+    assert_eq!(
+        r.admin("POST", &format!("{path}/confirm"), Some(typed))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(read(&token).await.0, 200);
+    assert_eq!(
+        r.admin("POST", &format!("{path}/remove"), None).await.0,
+        200
+    );
+    assert_eq!(read(&token).await, not("removing"));
+    assert_eq!(r.admin("DELETE", &path, None).await.0 / 100, 2);
+    assert_eq!(read(&token).await.0, 401);
+    assert_eq!(
+        r.admin("GET", "/self/blocked", None).await.0,
+        403,
+        "a person"
+    );
+}
+
+type Change<'a> = &'a dyn Fn(&mut wrendns_config::Config);
+
+// REQ: API-908 (T42.6) - what the node does not log or can't tell apart is said, and nothing of it is given: each reason alone.
+#[tokio::test]
+async fn api_908_blocked_reasons() {
+    let r = logging();
+    let (_, token) = r.linked(false, true).await;
+    log_blocked(
+        &r,
+        &[(50, 1, 70, "own.example"), (40, 1, 70, "kept.out.example")],
+    );
+    assert_eq!(r.names(&token).await.len(), 2);
+    let base = (**r.h.src.config.load()).clone();
+    let s = |t: &str| wrendns_config::SafeString::new(t).unwrap();
+    let cases: [(&str, Change); 6] = [
+        ("privacy_level", &|c| c.telemetry.qlog.privacy_level = 1),
+        ("querylog_off", &|c| c.telemetry.qlog.enabled = false),
+        ("querylog_off", &|c| {
+            c.exclusions.log.clients = vec![s("Sam's pc")];
+        }),
+        ("unmatched", &|c| {
+            c.client[0].match_keys.clear();
+            c.client[0].fixed.clear();
+        }),
+        ("shared_attribution", &|c| {
+            c.client[0].match_keys = vec![s("192.0.2.0/24")];
+            c.client[0].fixed.clear();
+        }),
+        ("shared_attribution", &|c| c.client[0].fixed.clear()),
+    ];
+    for (why, change) in cases {
+        r.configure(|c| {
+            *c = base.clone();
+            change(c);
+        });
+        let (st, v) = r.blocked(&token, "").await;
+        assert_eq!(
+            (st, &v["available"], &v["reason"]),
+            (200, &json!(false), &json!(why)),
+            "{v}"
+        );
+        assert_eq!(v["items"], json!([]));
+    }
+    // A name or an address that is kept out of the log now is not told either, though it was logged.
+    r.configure(|c| {
+        *c = base.clone();
+        c.exclusions.log.domains = vec![s("kept.out.example")];
+    });
+    assert_eq!(r.names(&token).await, ["own.example"]);
+    r.configure(|c| {
+        *c = base.clone();
+        c.exclusions.log.clients = vec![s("192.0.2.64/26")];
+    });
+    assert_eq!(r.names(&token).await, [""; 0]);
+}
+
+// REQ: API-908 (T42.6 AC 3) - on a computer that several people use no name leaves the node, unless an administrator shows
+// them on a link that is not managed; and a managed link never has that switch.
+#[tokio::test]
+async fn api_908_names_switch() {
+    let r = logging();
+    let (id, token) = r.linked(false, true).await;
+    log_blocked(
+        &r,
+        &[(4000, 1, 70, "own.example"), (3999, 1, 70, "own.example")],
+    );
+    assert_eq!(r.names(&token).await, ["own.example"]);
+    let answers = format!("/clients/{PC}/links");
+    let shared = json!({ "sharedUse": true });
+    assert_eq!(r.admin("PATCH", &answers, Some(shared)).await.0, 204);
+    let (s, v) = r.blocked(&token, "?from=-3h").await;
+    assert_eq!((s, v["items"].as_array().unwrap().len()), (200, 1), "{v}");
+    let i = &v["items"][0];
+    assert_eq!((&i["name"], &i["count"]), (&Value::Null, &json!(2)));
+    assert!(i["lastAt"].as_str().unwrap().contains(":00:00"), "{i}");
+    assert!(!v.to_string().contains("own"));
+    let (_, me) = r.me(&token, PC_IP).await;
+    let hidden = json!({ "names": "hidden", "namesReason": "shared_computer" });
+    assert_eq!(
+        (&me["read"], &me["contracts"]["blocked"]),
+        (&hidden, &json!([1]))
+    );
+
+    let one = format!("/clients/{PC}/links/{id}");
+    let both = json!({ "showNames": true, "userMayStopDns": true });
+    assert_eq!(r.admin("PATCH", &one, Some(both)).await.0, 400);
+    assert_eq!(r.admin("PATCH", &one, Some(json!({}))).await.0, 400);
+    let on = json!({ "showNames": true });
+    let (s, v) = r.admin("PATCH", &one, Some(on.clone())).await;
+    assert_eq!((s, &v["showNames"]), (200, &json!(true)), "{v}");
+    assert_eq!(r.names(&token).await, ["own.example"]);
+    assert!(r.audit().contains("showNames"));
+
+    // A child uses it now: the link is treated as managed, and the switch counts no more.
+    let child = json!({ "childUse": true });
+    assert_eq!(r.admin("PATCH", &answers, Some(child)).await.0, 204);
+    let (_, v) = r.blocked(&token, "?from=-3h").await;
+    assert_eq!(v["items"][0]["name"], Value::Null);
+    let (s, v) = r.admin("PATCH", &one, Some(on)).await;
+    assert_eq!((s, &v["field"]), (400, &json!("showNames")));
+    assert_eq!(ours(&r.links().await, &id)["showNames"], json!(false));
+}
+
+#[path = "device_report_tests.rs"]
+mod report_tests;

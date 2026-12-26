@@ -21,6 +21,7 @@ use tracing::{debug, warn};
 use wrendns_api::auth::{Auth, crypto};
 use wrendns_api::device_link::api::{Addresses, LinkDevice, SelfFacts, SourceView, join_addresses};
 use wrendns_api::device_link::ops::{self, Caller, LinkNow, LinkOp, LinkWrite};
+use wrendns_api::device_link::report::{self, KnownMac, Stored};
 use wrendns_api::device_link::rows::{Lost, Stamp, add_lost};
 use wrendns_api::device_link::store::{Currency, LinkStore, unknown};
 use wrendns_api::problem::{Code, Problem};
@@ -30,6 +31,7 @@ use wrendns_cluster::wire::DEVICE_LINKS_FETCH;
 use wrendns_store::state::State;
 
 use crate::cloud::sync::{current_primary_epoch, is_full_member, write_epoch};
+use crate::discovery::thread::RETENTION_SECS;
 use crate::http::Sources;
 use crate::link_seen::Host;
 
@@ -122,11 +124,22 @@ pub(crate) async fn write(src: &Arc<Sources>, w: LinkWrite) -> Result<Option<Lin
         .cloned()
         .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
     let cluster = src.cluster.clone();
+    let known = if matches!(w.op, LinkOp::Report { .. }) {
+        known_macs(&src.config.load())
+    } else {
+        Vec::new()
+    };
     tokio::task::spawn_blocking(move || {
         let now = wrendns_verdict::unix_now();
         let epoch = epoch(cluster.as_ref())?;
         let out = auth.links().change(auth.state(), epoch, |rows| {
-            let out = ops::perform(rows, &w, now)?;
+            let out = if let LinkOp::Report { token, report, .. } = &w.op {
+                let out = report::accept(rows, &w, &known, now)?;
+                report::keep(auth.state(), &token.link, report, now, RETENTION_SECS)?;
+                out
+            } else {
+                ops::perform(rows, &w, now)?
+            };
             rows.rotate_keys(now, hour_key);
             Ok(out)
         })?;
@@ -441,6 +454,94 @@ fn by_id_alone(h: &Host) -> bool {
     h.by_id && h.macs.is_empty() && h.fixed.is_empty()
 }
 
+/// REQ: DSC-922 (T42.7) - the MACs that the configured devices are matched by, to compare a report with.
+fn known_macs(cfg: &wrendns_config::Config) -> Vec<KnownMac> {
+    let mut out = Vec::new();
+    for h in cfg.client.iter().map(|c| Host::of(c, cfg)) {
+        if h.id.is_empty() {
+            continue;
+        }
+        out.extend(h.macs.iter().map(|m| {
+            let mac = wrendns_observation::normalise::Mac(*m).to_string();
+            (mac, h.id.to_string())
+        }));
+    }
+    out
+}
+
+/// The cluster RPC by which a full member reads a linked computer's last report from the primary.
+pub(crate) const KIND_REPORT: &str = "device.links.report";
+
+/// REQ: DSC-922 (T42.7) - the last report of the link `link` of `device`. The node that takes the writes has it;
+/// another asks that node.
+pub(crate) async fn report(
+    src: &Arc<Sources>,
+    device: String,
+    link: String,
+) -> Result<Option<Stored>, Problem> {
+    let Some(c) = src.cluster.as_ref().filter(|c| !c.is_primary()) else {
+        return own_report(src, device, link).await;
+    };
+    let away =
+        || no_primary("the primary, which keeps what a linked computer reported, can't be read");
+    let c2 = Arc::clone(c);
+    let primary = tokio::task::spawn_blocking(move || live_primary(&c2))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(away)?;
+    let ask = serde_json::to_vec(&(device, link)).map_err(|e| Problem::internal(e.to_string()))?;
+    let raw = c
+        .call(&primary.node_id, KIND_REPORT, ask, FETCH_DEADLINE)
+        .await
+        .map_err(|_| away())?;
+    serde_json::from_slice(&raw).map_err(|_| away())
+}
+
+async fn own_report(
+    src: &Sources,
+    device: String,
+    link: String,
+) -> Result<Option<Stored>, Problem> {
+    let auth = src
+        .auth
+        .get()
+        .cloned()
+        .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
+    tokio::task::spawn_blocking(move || {
+        let held = auth.links().held()?;
+        let now = wrendns_verdict::unix_now();
+        report::last(
+            auth.state(),
+            &held.rows,
+            &device,
+            &link,
+            now,
+            RETENTION_SECS,
+        )
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
+}
+
+/// The primary's answer to [`KIND_REPORT`]: to a full member only.
+pub(crate) async fn answer_report(
+    src: &Sources,
+    cluster: &Cluster,
+    peer: &str,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if !cluster.is_primary() {
+        return Err("only the primary keeps the device reports".into());
+    }
+    if !is_full_member(cluster, peer) {
+        return Err("only a full member reads a device report".into());
+    }
+    let (device, link) = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let r = own_report(src, device, link).await.map_err(|p| p.detail)?;
+    serde_json::to_vec(&r).map_err(|e| e.to_string())
+}
+
 /// The cluster RPC by which a node asks another what it saw of a device.
 pub(crate) const KIND_SEEN: &str = "device.links.seen";
 
@@ -467,6 +568,99 @@ fn saw(src: &Sources, a: &Asked) -> Saw {
             .is_some_and(|ip| src.link_seen.sighted(&a.device, ip, now)),
         asked: src.link_seen.asked_since(&a.device, a.since),
     }
+}
+
+/// The members that answer DNS and are not among `heard`: those that this node met, and those that it only
+/// knows from the registry, for after a start it has not met them all.
+pub(crate) fn silent(c: &wrendns_cluster::net::Cluster, heard: &[String]) -> Vec<String> {
+    let met = c.members().into_iter().map(|m| m.node_id);
+    let known = c.identity.registry().into_iter().map(|n| n.node_id);
+    let mut all: Vec<String> = met
+        .chain(known)
+        .filter(|n| *n != c.identity.meta.node_id)
+        .filter(|n| !heard.contains(n) && !c.is_witness(n) && !c.is_removed(n))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// The cluster RPC by which a member has the primary ask the members that it has no stream to: without
+/// automatic failover, members are linked to the primary only.
+pub(crate) const KIND_PASS_ON: &str = "device.links.pass_on";
+
+/// A read for other members.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct PassOn {
+    kind: String,
+    body: String,
+    nodes: Vec<String>,
+}
+
+/// REQ: API-908 (ADR-1225) - asks every member that answers DNS, through the primary where there is no other way:
+/// the answers, and the members that gave none.
+pub(crate) async fn ask_all(
+    c: &wrendns_cluster::net::Cluster,
+    kind: &'static str,
+    body: Vec<u8>,
+    wait: Duration,
+) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let answers = c.call_all(kind, &body, wait).await;
+    let tried: Vec<String> = answers.iter().map(|(p, _)| p.clone()).collect();
+    let mut out: Vec<(String, Vec<u8>)> = answers
+        .into_iter()
+        .filter_map(|(p, a)| Some((p, a.ok()?)))
+        .collect();
+    let heard = |out: &[(String, Vec<u8>)]| out.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+    // One that was asked and did not answer is not asked again.
+    let nodes = silent(c, &tried);
+    if let Some(primary) = c.reachable_primary().filter(|_| !nodes.is_empty())
+        && let Ok(body) = String::from_utf8(body)
+        && let Ok(b) = serde_json::to_vec(&PassOn {
+            kind: kind.to_owned(),
+            body,
+            nodes: nodes.clone(),
+        })
+        && let Ok(a) = c
+            .call(&primary, KIND_PASS_ON, b, wait + Duration::from_secs(1))
+            .await
+        && let Ok(more) = serde_json::from_slice::<Vec<(String, String)>>(&a)
+    {
+        let asked = more.into_iter().filter(|(p, _)| nodes.contains(p));
+        out.extend(asked.map(|(p, a)| (p, a.into_bytes())));
+    }
+    let silent = silent(c, &heard(&out));
+    (out, silent)
+}
+
+/// The answer to another member's [`KIND_PASS_ON`]: only these reads, and only to members.
+pub(crate) async fn answer_pass_on(
+    c: &Arc<wrendns_cluster::net::Cluster>,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    let p: PassOn = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    let (kind, wait) = match p.kind.as_str() {
+        KIND_SEEN => (KIND_SEEN, Duration::from_secs(2)),
+        crate::device_blocks::KIND_BLOCKED => (
+            crate::device_blocks::KIND_BLOCKED,
+            crate::device_blocks::WAIT,
+        ),
+        _ => return Err("this read is not passed on".into()),
+    };
+    let peers = c.reachable_peers();
+    let mut calls = tokio::task::JoinSet::new();
+    for n in p.nodes.into_iter().filter(|n| peers.contains(n)) {
+        let (c, body) = (Arc::clone(c), p.body.clone().into_bytes());
+        calls.spawn(async move {
+            let a = c.call(&n, kind, body, wait).await.ok()?;
+            Some((n, String::from_utf8(a).ok()?))
+        });
+    }
+    let mut answers: Vec<(String, String)> = Vec::new();
+    while let Some(a) = calls.join_next().await {
+        answers.extend(a.ok().flatten());
+    }
+    serde_json::to_vec(&answers).map_err(|e| e.to_string())
 }
 
 /// The answer to another node's [`KIND_SEEN`].
@@ -502,30 +696,24 @@ pub(crate) async fn facts(src: &Arc<Sources>, id: &str, ip: IpAddr) -> SelfFacts
     let mut seen = saw(src, &ask);
     let mut missing = false;
     if let Some(c) = &src.cluster {
-        let answers = match serde_json::to_vec(&ask) {
-            Ok(b) => c.call_all(KIND_SEEN, &b, Duration::from_secs(2)).await,
-            Err(_) => Vec::new(),
+        let (answers, silent) = match serde_json::to_vec(&ask) {
+            Ok(b) => ask_all(c, KIND_SEEN, b, Duration::from_secs(2)).await,
+            Err(_) => (Vec::new(), silent(c, &[])),
         };
-        let mut heard = Vec::new();
-        for (peer, a) in answers {
-            if let Some(s) = a.ok().and_then(|b| serde_json::from_slice::<Saw>(&b).ok()) {
-                seen.sighted |= s.sighted;
-                seen.asked |= s.asked;
-                heard.push(peer);
+        missing = !silent.is_empty();
+        for (_, a) in answers {
+            match serde_json::from_slice::<Saw>(&a) {
+                Ok(s) => {
+                    seen.sighted |= s.sighted;
+                    seen.asked |= s.asked;
+                }
+                Err(_) => missing = true,
             }
         }
-        missing = c.members().iter().any(|m| !heard.contains(&m.node_id));
     }
     out.matched = view.attributed || (ask.from.is_some() && seen.sighted);
-    let qlog = &cfg.telemetry.qlog;
-    out.recent = if qlog.privacy_level > 0 {
-        Err("privacy_level")
-    } else if !qlog.enabled {
-        Err("querylog_off")
-    } else if cfg.client[at].match_keys.is_empty() && !host.by_id {
-        Err("unmatched")
-    } else if !host.per_host() {
-        Err("shared_attribution")
+    out.recent = if let Some(why) = crate::device_blocks::why_not(&cfg, at) {
+        Err(why)
     } else if missing && !seen.asked {
         Err("incomplete")
     } else {
@@ -936,6 +1124,15 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
     let every = if cluster.is_some() { TICK } else { TICK_ALONE };
     tokio::spawn(async move {
         let mut st = Progress::default();
+        // REQ: DSC-922 (T42.7) - a stop between a link's end and this may have left its report.
+        if let Some(auth) = src.auth.get().cloned() {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(held) = auth.links().held() {
+                    report::sweep(auth.state(), &held.rows);
+                }
+            })
+            .await;
+        }
         loop {
             match &cluster {
                 Some(c) => tick(&src, c, &mut st).await,

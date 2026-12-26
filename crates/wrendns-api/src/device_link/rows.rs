@@ -139,12 +139,18 @@ pub struct Link {
     pub ends_at: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_may_stop_dns: bool,
+    /// REQ: API-908 (T42.6) - an administrator shows this profile the names blocked on a shared computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_names: bool,
     /// The code was used again after the link was confirmed: the computer may not have its token.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late_repeat: bool,
     /// The last call with its token, as the nodes passed it on (at most once a minute).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<LastUse>,
+    /// REQ: DSC-922 (T42.7) - its last report, as far as every node needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<Reported>,
     /// Two installs used the token: its reports are refused until an administrator clears this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub install_conflict: bool,
@@ -198,6 +204,44 @@ pub struct LastUse {
     pub from: String,
     /// Whether the address was this device's.
     pub attributed: bool,
+}
+
+/// What a report shares with another device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictField {
+    Mac,
+    Serial,
+}
+
+/// REQ: DSC-922 (T42.7) - a report named what is another device's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportConflict {
+    pub field: ConflictField,
+    /// The other device's registry ID.
+    pub device: String,
+}
+
+/// The last report of a link: when the primary got it, and what the app claimed there that is compared
+/// with other devices. None of it is ever a matcher. The report itself is on the primary only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reported {
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macs: Vec<String>,
+    /// A digest of the serial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<ReportConflict>,
+}
+
+impl std::fmt::Debug for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reported")
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One use of a code.
@@ -257,8 +301,10 @@ impl Link {
             removing: 0,
             ends_at: None,
             user_may_stop_dns: false,
+            show_names: false,
             late_repeat: false,
             used: None,
+            report: None,
             install_conflict: false,
             ended: None,
             changed: Stamp::default(),
@@ -304,6 +350,7 @@ impl Link {
         self.claimed = None;
         self.sources.clear();
         self.used = None;
+        self.report = None;
         self.ended = Some(Ended { at, reason });
     }
 }
@@ -403,6 +450,18 @@ impl Rows {
             .iter()
             .any(|(o, x)| o != id && x.device == l.device && x.managed && x.live())
             .then_some(ManagedReason::OtherLinkManaged)
+    }
+
+    /// REQ: API-908 (design section 0, Profiles) - the read of the link `id` gives no names: more than one person
+    /// uses the computer, or nobody said, and no administrator shows them on this link. They can only on
+    /// a link that is not managed.
+    #[must_use]
+    pub fn names_hidden(&self, id: &str) -> bool {
+        let Some(l) = self.links.get(id) else {
+            return true;
+        };
+        let shared = self.devices.get(&l.device).is_none_or(|a| a.shared_use);
+        shared && !(l.show_names && self.managed_reason(id).is_none())
     }
 
     /// The links of `device` whose token counts.

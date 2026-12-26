@@ -99,6 +99,12 @@ pub enum LinkOp {
         link: String,
         allow: bool,
     },
+    /// REQ: API-908 (T42.6) - an administrator shows the names on a shared computer, or no longer.
+    ShowNames {
+        device: String,
+        link: String,
+        show: bool,
+    },
     /// An administrator changes the answers about a computer.
     Answers {
         device: String,
@@ -131,7 +137,12 @@ pub enum LinkOp {
     /// A node passes on the calls it answered.
     Used { uses: Vec<Use> },
     /// The computer reports what its network side looks like.
-    Report { token: TokenOf },
+    Report {
+        token: TokenOf,
+        /// The SHA-256 of the install ID that the call named.
+        install: Option<String>,
+        report: Box<super::report::DeviceReport>,
+    },
     /// A member hands over writes that this primary never saw. No person did this.
     KeepLost { lost: Vec<Lost> },
     /// The primary writes down where the members are reached.
@@ -195,6 +206,7 @@ impl LinkWrite {
                 | LinkOp::Remove { .. }
                 | LinkOp::Revoke { .. }
                 | LinkOp::MayStopDns { .. }
+                | LinkOp::ShowNames { .. }
                 | LinkOp::Answers { .. }
                 | LinkOp::ClearInstalls { .. }
                 | LinkOp::Reapply { .. }
@@ -203,7 +215,7 @@ impl LinkWrite {
                     role: Role::Admin, ..
                 },
             ) => Ok(()),
-            (LinkOp::Unlink { token } | LinkOp::Report { token }, Caller::Device { name })
+            (LinkOp::Unlink { token } | LinkOp::Report { token, .. }, Caller::Device { name })
                 if *name == device_actor(&token.device, &token.link) =>
             {
                 Ok(())
@@ -247,7 +259,7 @@ pub struct Entry {
 /// write made with it: it exists, its link is not over, and the link's state, its managed flag and
 /// the finding of two installs allow the write.
 pub fn recheck(rows: &Rows, op: &LinkOp) -> Result<(), Problem> {
-    let (LinkOp::Unlink { token } | LinkOp::Report { token } | LinkOp::Expose { token }) = op
+    let (LinkOp::Unlink { token } | LinkOp::Report { token, .. } | LinkOp::Expose { token }) = op
     else {
         return Ok(());
     };
@@ -275,7 +287,9 @@ pub fn recheck(rows: &Rows, op: &LinkOp) -> Result<(), Problem> {
             Problem::new(Code::LinkNotActive, "this link is being removed").reason("removing"),
         );
     }
-    if link.install_conflict {
+    // Another install, or none, is a finding too: `Used` brings it, and maybe after this.
+    let other = matches!(op, LinkOp::Report { install, .. } if install.is_none() || *install != link.install);
+    if link.install_conflict || other {
         return Err(Problem::new(
             Code::Forbidden,
             "this link is used by two installs of the app; an administrator must look at it",
@@ -435,6 +449,24 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
             let e = entry("device.link.update", l, link, what);
             Ok(done(rows, link, vec![e]))
         }
+        LinkOp::ShowNames { device, link, show } => {
+            of(rows, device, link, now)?;
+            // Off is always possible: a link that became managed keeps no switch that is on.
+            if *show && rows.managed_reason(link).is_some() {
+                return Err(
+                    Problem::invalid("names are shown only on a link that is not managed")
+                        .field("showNames"),
+                );
+            }
+            let l = of(rows, device, link, now)?;
+            let old = std::mem::replace(&mut l.show_names, *show);
+            if old == *show {
+                return Ok(done(rows, link, Vec::new()));
+            }
+            let what = json!({ "showNames": { "old": old, "new": show } });
+            let e = entry("device.link.update", l, link, what);
+            Ok(done(rows, link, vec![e]))
+        }
         LinkOp::Answers {
             device,
             shared_use,
@@ -529,9 +561,7 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
                 ..Outcome::default()
             })
         }
-        LinkOp::Report { .. } => Err(Problem::unavailable(
-            "this node does not take device reports yet",
-        )),
+        LinkOp::Report { .. } => Err(Problem::internal("a report is taken by `report::accept`")),
         LinkOp::Members { members } => {
             rows.members.clone_from(members);
             Ok(Outcome::default())

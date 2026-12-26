@@ -260,6 +260,9 @@ struct WireProblem {
     reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     field: Option<String>,
+    /// REQ: DSC-922 (T42.7) - when to try again (absent from older primaries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_after: Option<u64>,
 }
 
 impl From<Problem> for WireProblem {
@@ -267,6 +270,7 @@ impl From<Problem> for WireProblem {
         Self {
             reason: p.reason_of().map(str::to_owned),
             field: p.field_of().map(str::to_owned),
+            retry_after: p.retry_after,
             code: p.code,
             detail: p.detail,
             hint: p.hint,
@@ -280,6 +284,7 @@ impl From<WireProblem> for Problem {
         let mut p = Problem::new(w.code, w.detail);
         p.hint = w.hint;
         p.diff = w.diff;
+        p.retry_after = w.retry_after;
         if let Some(r) = w.reason {
             p = p.reason(r);
         }

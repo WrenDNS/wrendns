@@ -382,7 +382,11 @@ async fn clu_901_a_member_forwards_and_the_primary_decides() {
         LinkOp::Unlink {
             token: mine.clone(),
         },
-        LinkOp::Report { token: mine },
+        LinkOp::Report {
+            token: mine,
+            install: None,
+            report: Box::default(),
+        },
     ] {
         let p = b.write(op, caller.clone()).await.unwrap_err();
         assert_eq!((p.status, p.reason_of()), (401, None));
@@ -415,6 +419,88 @@ async fn clu_901_a_member_forwards_and_the_primary_decides() {
         keys(&c) == keys(&a) && !c.accepts(&token)
     })
     .await;
+}
+
+// REQ: DSC-922, CLU-901 (T42.7; ADR-1123 points 4 and 9) - a report sent to one member is kept by the primary, which
+// decides, and is read on another; every member has its time, none its text. A member that wrongly holds
+// a link cannot make the primary take its report, and without the primary nobody shows an older one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dsc_922_a_report_is_kept_by_the_primary_and_read_anywhere() {
+    use wrendns_api::device_link::report;
+    let [a, b, c] = three().await;
+    let token = a.link("l1");
+    a.auth
+        .links()
+        .change(a.auth.state(), epoch(Some(&a.cluster)).unwrap(), |r| {
+            r.links.get_mut("l1").unwrap().install = Some("aa11".into());
+            Ok(())
+        })
+        .unwrap();
+    a.cluster.set_links_head(head(a.auth.links()));
+    until("the member has the link", 30, || b.accepts(&token)).await;
+    let send = async |n: &Node, link: &str| {
+        let mut t = TokenOf::from(&b.auth.links().authenticate(&token).unwrap());
+        t.link = link.into();
+        let body = br#"{"schema":1,"hostName":{"value":"PLANTED-HOST"}}"#;
+        let caller = Caller::Device {
+            name: device_actor(DEVICE, link),
+        };
+        let op = LinkOp::Report {
+            token: t,
+            install: Some("aa11".into()),
+            report: Box::new(report::read(body).unwrap()),
+        };
+        n.write(op, caller).await
+    };
+    assert_eq!(send(&b, "l9").await.unwrap_err().status, 401);
+    send(&b, "l1").await.unwrap();
+    let p = send(&b, "l1").await.unwrap_err();
+    assert_eq!(p.status, 429);
+    assert!(p.retry_after.is_some_and(|s| (1..=60).contains(&s)));
+
+    let read =
+        async |n: &Node, device: &str| n.api.device_link_report(device.into(), "l1".into()).await;
+    for n in [&a, &b, &c] {
+        until("the member has the report's time", 30, || {
+            let held = n.auth.links().held().unwrap();
+            held.rows
+                .links
+                .get("l1")
+                .is_some_and(|l| l.report.is_some())
+        })
+        .await;
+        let r = read(n, DEVICE).await.unwrap().unwrap();
+        assert_eq!(r.report.host_name.unwrap().value.unwrap(), "PLANTED-HOST");
+        assert!(read(n, "dev_other").await.unwrap().is_none());
+        assert!(!n.auth.links().held().unwrap().text().contains("PLANTED"));
+        let kept = n.auth.state().meta_keys("device_links.report.").unwrap();
+        assert_eq!(kept.len(), usize::from(n.id() == a.id()));
+    }
+    assert!(!audit(&a).contains("PLANTED"));
+    // Only a full member may ask, and only the primary answers.
+    let ask = serde_json::to_vec(&(DEVICE, "l1")).unwrap();
+    assert!(
+        answer_report(&a.src, &a.cluster, "stranger", ask.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        answer_report(&b.src, &b.cluster, &c.id(), ask)
+            .await
+            .is_err()
+    );
+    a.down();
+    let gone = Instant::now();
+    loop {
+        match read(&b, DEVICE).await {
+            Err(p) => {
+                assert_eq!((p.status, p.reason_of()), (503, Some(NO_PRIMARY)));
+                break;
+            }
+            Ok(_) => assert!(gone.elapsed() < Duration::from_secs(30), "still read"),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 // REQ: CLU-901 (AC 6; ADR-1123 point 16) - under a GitOps authority a replica forwards a link write and the
@@ -889,6 +975,11 @@ async fn api_908_doh_sightings_are_cluster_shared() {
     let f = facts(&a.src, DEVICE, from).await;
     assert_eq!((f.matched, f.by.as_deref()), (true, Some("client_id")));
     assert_eq!(f.recent, Ok(true), "seen by another member");
+    // Two members have no stream between them: the primary passes the question on.
+    assert_eq!(b.cluster.reachable_peers(), [a.id()]);
+    let f = facts(&b.src, DEVICE, from).await;
+    // It said "no" in this step already, so it goes on saying so (AC 5).
+    assert_eq!((f.matched, f.recent), (true, Ok(false)));
     assert!(!facts(&a.src, DEVICE, [192, 0, 2, 8].into()).await.matched);
 
     // The primary writes the addresses down, and every member has them.
@@ -910,4 +1001,98 @@ async fn api_908_doh_sightings_are_cluster_shared() {
     assert_eq!((api, known(&a)), (want.to_vec(), 3));
     let f = facts(&a.src, DEVICE, from).await;
     assert_eq!(f.recent, Err("incomplete"), "it saw the only query");
+    let f = facts(&b.src, DEVICE, from).await;
+    assert_eq!(f.recent, Err("incomplete"), "through the primary too");
+}
+
+// REQ: API-908 (T42.6 AC 4; ADR-1123 point 10) - in a cluster: every member gives the same names, with the counts of all
+// of them, and the same order of a hidden read, whose hour keys came with the link rows. A member that is
+// down is named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_908_hidden_order_is_cluster_wide() {
+    use wrendns_telemetry::event::ATTEMPTS_BY_ID;
+    let [a, b, c] = three().await;
+    let hour = wrendns_verdict::unix_now() / 3600 * 3600 - 3600;
+    let names: Vec<String> = (0..12).map(|i| format!("n{i:02}.example")).collect();
+    for (at, n) in [&a, &b, &c].into_iter().enumerate() {
+        let mut cfg = (**n.src.config.load()).clone();
+        let text = |s: &str| wrendns_config::SafeString::new(s).unwrap();
+        cfg.client = vec![wrendns_config::ClientConfig {
+            name: text("phone"),
+            match_keys: vec![text("id:phone")],
+            groups: Vec::new(),
+            kind: None,
+            location: None,
+            id: Some(text(DEVICE)),
+            owner: None,
+            fixed: Vec::new(),
+        }];
+        n.src.link_seen.reconfigure(&cfg);
+        n.src.config.store(Arc::new(cfg));
+        // Each member logged every name once, in another order and at other times of the hour.
+        let mut rows: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let second = (i * 7 + at * 100) as u64;
+                (hour + second, 1, 7, ATTEMPTS_BY_ID, name.as_str())
+            })
+            .collect();
+        rows.rotate_left(at * 3);
+        crate::device_blocks::tests::log(&n.src, &n.dir.path().join("qlog"), &rows);
+    }
+    let token = a.link("l1");
+    until("the members know the link", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    let window = (hour * 1_000_000, (hour + 3600) * 1_000_000);
+    let read = async |n: &Node, hours: bool| {
+        crate::device_blocks::blocked(&n.src, DEVICE.into(), window, hours).await
+    };
+    let mut orders = Vec::new();
+    for n in [&a, &b, &c] {
+        let f = read(n, true).await;
+        assert!(f.missing.is_empty() && f.not.is_none(), "{f:?}");
+        assert_eq!(f.rows.len(), 12);
+        assert!(
+            f.rows.iter().all(|r| r.count == 3 && r.at_us == window.0),
+            "{:?} {window:?}",
+            f.rows
+        );
+        let held = n.auth.links().held().unwrap();
+        orders.push(wrendns_api::device_link::blocked::hidden_names(f.rows, &held.rows).unwrap());
+    }
+    assert_eq!(orders[0], orders[1]);
+    assert_eq!(orders[0], orders[2]);
+    let shown = read(&b, false).await.rows;
+    let last = shown.iter().find(|r| r.name == wire_name("n00.example"));
+    assert_eq!(
+        last.unwrap().at_us,
+        (hour + 200) * 1_000_000,
+        "the latest of the three"
+    );
+
+    c.down();
+    until("the node is gone", 60, || {
+        a.cluster.reachable_peers().len() == 1
+    })
+    .await;
+    let f = read(&a, true).await;
+    assert_eq!(f.missing, ["pi-c"]);
+    assert!(f.rows.iter().all(|r| r.count == 2));
+    let f = read(&b, true).await;
+    assert_eq!(
+        f.missing.len(),
+        1,
+        "it never met that one, and names it all the same"
+    );
+    let other = serde_json::json!({ "kind": "federated", "body": "{}", "nodes": [b.id()] });
+    let e = answer_pass_on(&a.cluster, other.to_string().as_bytes()).await;
+    assert!(e.is_err(), "nothing but these reads is passed on");
+}
+
+fn wire_name(name: &str) -> Vec<u8> {
+    let n = wrendns_proto::NameBuf::from_presentation(name).unwrap();
+    n.as_wire().to_vec()
 }
