@@ -333,6 +333,8 @@ pub enum Code {
     /// REQ: API-906 (T31.27, §8.3) — path under `/c/` contains forbidden encoded slashes, dots,
     /// backslashes, semicolons, empty segments, or control characters.
     BadPath,
+    /// REQ: DSC-922 (T42.7) - a device report over 16 KiB.
+    TooLarge,
     /// REQ: API-906 (T31.27, §8.7) — request body exceeds the 8 MiB pass-through cap.
     BodyTooLarge,
     /// REQ: API-906 (T31.27, §8.4, §8.7) — protocol upgrades (WebSocket) are not supported over
@@ -503,6 +505,7 @@ impl Code {
             Self::PassExpired => "https://wrendns.com/problems/pass_expired",
             Self::PassOtherNode => "https://wrendns.com/problems/pass_other_node",
             Self::BadPath => "https://wrendns.com/problems/bad_path",
+            Self::TooLarge => "https://wrendns.com/problems/too_large",
             Self::BodyTooLarge => "https://wrendns.com/problems/body_too_large",
             Self::UpgradeUnsupported => "https://wrendns.com/problems/upgrade_unsupported",
             Self::RedirectOffCompanion => "https://wrendns.com/problems/redirect_off_companion",
@@ -644,6 +647,7 @@ impl Code {
             Self::PassExpired => "Companion pass expired",
             Self::PassOtherNode => "Companion pass belongs to another node",
             Self::BadPath => "Malformed companion path",
+            Self::TooLarge => "Report too large",
             Self::BodyTooLarge => "Request body too large",
             Self::UpgradeUnsupported => "Protocol upgrades are not supported",
             Self::RedirectOffCompanion => "Companion redirected outside its prefix",
@@ -684,7 +688,7 @@ impl Code {
             | Self::CompareBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::CompanionUnreachable | Self::RedirectOffCompanion => StatusCode::BAD_GATEWAY,
             Self::CompanionTimeout => StatusCode::GATEWAY_TIMEOUT,
-            Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::TooLarge | Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UpgradeUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Unauthorized

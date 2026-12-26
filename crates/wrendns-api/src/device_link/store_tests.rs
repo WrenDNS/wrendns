@@ -278,3 +278,37 @@ fn api_908_read_limit_counts_every_answer() {
         assert_eq!(s.count_read(&other, 121), Ok(()), "unknown here");
     }
 }
+
+// REQ: DSC-922 (T42.7) - a node that was the primary forgets the report of a link when it learns that the link
+// ended, and keeps that of a link that did not.
+#[test]
+fn dsc_922_a_former_primary_forgets_an_ended_links_report() {
+    use super::super::report::{DeviceReport, keep};
+    use super::super::rows::Reported;
+    let (st, new) = (state(), state());
+    let old = LinkStore::load(&st);
+    for id in ["l1", "l2"] {
+        let mut l = row(token().1);
+        l.report = Some(Reported {
+            at: 1,
+            macs: Vec::new(),
+            serial: None,
+            conflicts: Vec::new(),
+        });
+        add(&old, &st, id, l);
+        keep(&st, id, &DeviceReport::default(), 1, 1).unwrap();
+    }
+    let text = old.held().unwrap().text().to_owned();
+    let primary = LinkStore::load(&new);
+    assert!(primary.take(&new, text, |_, _| Ok(())).unwrap());
+    primary
+        .change(&new, 2, |r| {
+            r.links.get_mut("l1").unwrap().end(5, EndReason::Revoked);
+            Ok(())
+        })
+        .unwrap();
+    let text = primary.held().unwrap().text().to_owned();
+    assert!(old.take(&st, text, |_, _| Ok(())).unwrap());
+    let kept = st.meta_keys("device_links.report.").unwrap();
+    assert_eq!(kept, ["device_links.report.l2"]);
+}
