@@ -72,7 +72,14 @@
         { "key": "interval_secs", "label": "Seconds between rounds", "type": "number", "min": 5, "max": 86400, "initial": 30 },
         { "key": "timeout_ms", "label": "Timeout per check (ms)", "type": "number", "min": 100, "max": 10000, "initial": 2000 },
         { "key": "cert_warn_days", "label": "Warn when a certificate expires within (days)", "type": "number", "min": 1, "max": 365, "initial": 14 },
-        { "key": "targets", "label": "Extra addresses to check", "type": "lines", "placeholder": "udp://10.50.5.112:53\ntls://10.50.5.112:853", "help": "A load balancer or another address, one per line. Certificates aren’t verified for these." }
+        { "key": "targets", "label": "Extra addresses to check", "type": "lines", "placeholder": "udp://10.50.5.112:53\ntls://10.50.5.112:853", "help": "A load balancer or another address, one per line. Certificates aren’t verified for these." },
+        { "key": "network_dns.enabled", "label": "Check the network’s DNS servers", "type": "bool", "initial": false, "helpTopic": "network-dns-checks", "help": "Off by default. Checks gateways, DHCP DNS servers, and the extra IPs below." },
+        { "key": "network_dns.interval_secs", "label": "Network DNS: seconds between rounds", "type": "number", "min": 5, "max": 3600, "initial": 60, "advanced": true },
+        { "key": "network_dns.timeout_ms", "label": "Network DNS: timeout per query (ms)", "type": "number", "min": 100, "max": 10000, "initial": 2000, "advanced": true },
+        { "key": "network_dns.slow_ms", "label": "Network DNS: slow threshold (ms)", "type": "number", "min": 50, "max": 10000, "initial": 500, "advanced": true },
+        { "key": "network_dns.external_name", "label": "Network DNS: external domain", "type": "text", "placeholder": "example.com", "advanced": true },
+        { "key": "network_dns.local_name", "label": "Network DNS: local domain (private servers only)", "type": "text", "placeholder": "nas.home.arpa", "advanced": true, "help": "Leave blank to use the first static [[record]] A/AAAA entry. Never sent to public IPs." },
+        { "key": "network_dns.targets", "label": "Network DNS: extra server IPs (IP or IP:port)", "type": "lines", "placeholder": "192.168.1.1\n192.168.1.2:53", "advanced": true }
       ]
     },
     "upstream_check": {
@@ -80,6 +87,13 @@
         { "key": "sample_every", "label": "One answer in this many gets a second opinion (0 is off)", "type": "number", "min": 0, "max": 1000000, "initial": 0, "help": "The second upstream sees the sampled names." },
         { "key": "reference", "label": "Reference group (optional)", "type": "text", "placeholder": "quad9", "help": "The upstream group asked for second opinions. Empty: another upstream of the same group." },
         { "key": "keep", "label": "Disagreements kept", "type": "number", "min": 1, "max": 1000, "initial": 100 }
+      ]
+    },
+    "edns": {
+      "fields": [
+        { "key": "cookies", "label": "Give DNS cookies", "type": "bool", "initial": false, "help": "Over plain UDP and TCP: a device that sends a cookie gets one back, which makes a forged answer harder to slip in. A wrong or old cookie only gets a fresh one." },
+        { "key": "padding", "label": "Pad encrypted messages", "type": "bool", "initial": false, "help": "Answers over DoT, DoH and DoQ to devices that pad, and queries to encrypted upstreams, are filled up to fixed sizes, so their length says less about the name." },
+        { "key": "keepalive", "label": "Tell how long a connection stays open", "type": "bool", "initial": false, "help": "Over TCP and DoT, to devices that ask: they can keep the connection for their next question." }
       ]
     },
     "anomaly": {
@@ -152,7 +166,7 @@
       { "key": "block_icloud_private_relay", "label": "Block iCloud Private Relay names", "type": "bool", "initial": true, "help": "mask.icloud.com and mask-h2.icloud.com answer NXDOMAIN. Apple devices then turn Private Relay off on this network and keep using this resolver, so the filters apply (Pi-hole's default)." },
       { "key": "single_label_nxdomain", "label": "Keep one-label names off the internet", "type": "bool", "initial": false, "help": "A name with no dot (nas) that nothing local answers gets NXDOMAIN, instead of a lookup on the internet. A route for it still applies." },
       { "key": "block_firefox_canary", "label": "Answer Firefox's DoH canary NXDOMAIN", "type": "bool", "initial": true, "advanced": true, "help": "use-application-dns.net. Firefox then keeps the network's DNS instead of switching to its own encrypted resolver." },
-      { "key": "private_ptr_nxdomain", "label": "Private reverse lookups get NXDOMAIN", "type": "bool", "initial": true, "advanced": true, "help": "Reverse lookups for private addresses don't go to the internet, unless a local record or a route covers them (RFC 6303)." },
+      { "key": "private_ptr_nxdomain", "label": "Private reverse lookups get NXDOMAIN", "type": "bool", "initial": true, "advanced": true, "help": "Reverse lookups for private addresses, and for reserved ones that no device has, don't go to the internet, unless a local record or a route covers them (RFC 6303)." },
       { "key": "refuse_chaos", "label": "Refuse CHAOS queries", "type": "bool", "initial": true, "advanced": true, "help": "version.bind, id.server, and the like get REFUSED." },
       { "key": "localhost", "label": "Answer localhost", "type": "bool", "initial": true, "advanced": true, "help": "localhost and *.localhost answer 127.0.0.1 and ::1." },
       { "key": "ddr_name", "label": "Encrypted DNS name (DDR)", "type": "text", "placeholder": "dns.example.com", "admin": true, "help": "The name on this node's encrypted listeners' certificates. Windows 11, iOS, and macOS then find those listeners by themselves. Only an admin sets it: it is one name for the whole cluster." }
@@ -206,6 +220,8 @@
     "group": [
       { "key": "networks", "label": "Networks", "type": "lines", "placeholder": "10.20.2.0/24", "help": "One per line. Every device on these networks belongs to the group." },
       { "key": "router_names", "label": "Router names", "type": "lines", "placeholder": "kitchen-tablet", "help": "One per line, in the label form (Kitchen Tablet is kitchen-tablet): a device the router named this, and that no device entry names, belongs to the group, whatever its address." },
+      { "key": "display_name", "label": "Name on linked computers", "type": "text", "placeholder": "Family", "helpTopic": "device-links", "help": "What a computer linked to WrenDNS shows as its group (at most 64 characters). Empty: it shows no group. The group's own name is never shown there." },
+      { "key": "device_classes", "label": "Device classes", "type": "multi", "options": ["phone", "tablet", "laptop", "desktop", "tv", "streaming", "speaker", "console", "camera", "doorbell", "plug", "bulb", "thermostat", "hub", "vacuum", "printer", "nas", "network", "appliance", "wearable", "car", "other"], "helpTopic": "device-classes", "help": "Kinds of device suggested for this group. Each class belongs to one group at most; nothing moves until you accept it." },
       { "key": "lists", "label": "Lists", "type": "multi", "help": "Leave all unticked on a new group to use every enabled list." },
       { "key": "upstreams", "label": "Upstream servers", "type": "select", "help": "The upstream group this group’s questions go to. (default) uses the default group; routes for a domain still win." },
       { "key": "safe_search", "label": "Safe search", "type": "bool", "help": "Google, Bing, DuckDuckGo, Yandex, and Pixabay show only safe results; YouTube uses Restricted Mode." },
@@ -237,6 +253,8 @@
       { "key": "recursive.qname_minimization", "label": "Send each server only the part of the name it needs", "type": "bool", "initial": true, "fallback": true, "helpTopic": "recursive-options", "help": "QNAME minimisation (RFC 9156). On by default; if a zone breaks with it, the full name is asked as a fallback." },
       { "key": "recursive.case_randomization", "label": "Randomise the letter case of each query (0x20)", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-options", "help": "An extra check against forged answers. Off by default: a few servers do not echo the case." },
       { "key": "recursive.ipv6", "label": "Ask servers over IPv6 too", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-options", "help": "Needs an IPv6 route to the Internet." },
+      { "key": "recursive.local_root", "label": "Keep a local copy of the root zone", "type": "bool", "initial": false, "fallback": false, "helpTopic": "root-copy", "help": "Off by default. The root servers then see none of your lookups. The copy is checked before it is used; without a good one the root servers are asked as usual." },
+      { "key": "recursive.cookies", "label": "Send DNS cookies to servers", "type": "bool", "initial": false, "fallback": false, "helpTopic": "edns-options", "help": "Off by default. A reply that carries another cookie is dropped, and servers that insist on cookies can be asked." },
       { "key": "recursive.allow_local_servers", "label": "Ask servers at loopback and link-local addresses", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-server-addresses", "help": "Off by default: a public delegation can never aim this resolver at this machine. Turn it on only for a test setup or an authoritative server on this host." },
       { "key": "recursive.allow_private_servers", "label": "Ask servers at private addresses outside the stub zone", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-server-addresses", "help": "Off by default: private addresses are asked only inside the stub zone, so a public delegation cannot aim this resolver at your home network." },
       { "key": "recursive.stub_zone", "label": "Stub zone", "type": "text", "placeholder": "corp.example", "help": "Names at or under it are asked of the stub servers instead of the root. Send the zone here with a route." },
@@ -265,7 +283,8 @@
       { "key": "when", "label": "When", "type": "select", "initial": "upstream_down", "help": "What the rule watches. The ? above the Rules list explains each condition." },
       { "key": "to", "label": "Send to", "type": "multi" },
       { "key": "for_secs", "label": "For at least (seconds)", "type": "number", "placeholder": "60", "help": "How long the condition must hold before the alert goes out, so short blips stay quiet." },
-      { "key": "threshold", "label": "Threshold", "type": "number", "placeholder": "5 (servfail_rate), 90 (disk_full), 14 days (cert_expiring), 60 s (primary_unreachable)", "advanced": true, "help": "The unit depends on the condition: a percentage for servfail_rate (default 5, from 0 to 100) and disk_full (default 90), days for cert_expiring (default 14, from 1 to 365), and seconds for primary_unreachable (default 60, from 15 to 86400): how long a replica may go without reaching its primary before the alert. Other conditions ignore it." },
+      { "key": "threshold", "label": "Threshold", "type": "number", "placeholder": "5 (servfail_rate), 90 (disk_full, infra_cpu, infra_memory), 80 C (infra_temperature), 85 (dhcp_pool_full), 14 d (cert_expiring), 60 s (primary_unreachable), 500 ms (dns_slow), 1 (interface_errors), 3 (link_flapping), 5 (new_devices_burst)", "advanced": true, "helpTopic": "network-alert-rules", "help": "Unit depends on the condition: percent for servfail_rate (5, 0–100), disk_full (90, 0–100), infra_cpu (90, 1–100), infra_memory (90, 1–100) and dhcp_pool_full (85, 1–100); degrees C for infra_temperature (80, 20–150); days for cert_expiring (14, 1–365); seconds for primary_unreachable (60, 15–86400); ms for dns_slow (slow_ms, 50–10000); errors per round for interface_errors (1, 1–1000000); changes/h for link_flapping (3, 2–16); devices/10 min for new_devices_burst (5, 2–1000)." },
+      { "key": "quiet_after_hours", "label": "Quiet after (hours)", "type": "number", "min": 1, "max": 720, "placeholder": "24", "helpTopic": "device-quiet", "help": "Hours without seeing any matcher or key of a configured device before alerting (default 24, 1 to 720). Off at privacy level 1 and above." },
       { "key": "enabled", "label": "On", "type": "bool", "initial": true }
     ],
     "sink": [

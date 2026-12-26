@@ -89,8 +89,8 @@
     guardedId,
     validate,
   }: {
-    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings' | 'cmdb_feed';
-    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings' | 'cmdb-feed-settings';
+    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'edns' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings' | 'cmdb_feed' | 'identify';
+    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'edns-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings' | 'cmdb-feed-settings' | 'identify-settings';
     title: string;
     noun: string;
     fields: Field[];
@@ -176,8 +176,11 @@
   let dirtyFields = $state<Record<string, boolean>>({});
   const anyDirty = $derived(Object.values(dirtyFields).some(Boolean));
   const isAdmin = $derived(can('admin'));
+  function keyFileSet(key: string): boolean {
+    return fileSet.includes(key) || (key.includes('.') && fileSet.includes(key.split('.')[0]));
+  }
   function locked(f: Field): boolean {
-    if (fileSet.includes(f.key)) return true;
+    if (keyFileSet(f.key)) return true;
     if (isAdmin || !f.admin) return false;
     return typeof f.admin === 'function' ? f.admin(original, originalRedacted) : true;
   }
@@ -205,6 +208,7 @@
     slo: 'tuning',
     probe: 'tuning',
     upstream_check: 'tuning',
+    edns: 'tuning',
   };
   const custom = $derived(isCustomRole());
   const permKind = $derived(role === 'admin' ? undefined : PERM_KIND[kind]);
@@ -525,8 +529,8 @@
           {:else if f.type === 'multi'}
             <!-- REQ: UI-901 (T24.34) — choose from the list with the searchable picker. Values chosen
                  earlier that aren't offered now (a node gone) stay visible as chips. -->
-            <div class="mfield">
-              <span class="mlabel">{f.label}</span>
+            <div class="mfield" data-setting={`${kind}.${f.key}`}>
+              <span class="mlabel">{f.label}{#if f.helpTopic} <HelpButton id={f.helpTopic} />{/if}</span>
               <Picker
                 label={f.label}
                 items={[...new Set([...(f.options ?? []), ...(((editing.values[f.key] as string[] | undefined) ?? []))])].map((o) => ({ value: o, label: f.optionLabels?.[o] ?? o }))}
@@ -535,6 +539,7 @@
                 onchange={(v) => (editing!.values[f.key] = v)}
                 maxChips={4}
               />
+              {#if f.help}<span class="help">{f.help}</span>{/if}
             </div>
           {:else if f.type === 'checks'}
             {@const chosen = (editing.values[f.key] as string[] | undefined) ?? []}
@@ -600,7 +605,7 @@
                 <datalist id={`sg-${f.key}`}>{#each f.suggest as o (o)}<option value={o}></option>{/each}</datalist>
               {/if}
             {/if}
-            {#if fileSet.includes(f.key)}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{:else if locked(f)}<span class="muted small" data-testid="admin-only">Only an admin can change this.</span> <HelpButton id="credentials-in-forms" />{/if}
+            {#if keyFileSet(f.key)}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{:else if locked(f)}<span class="muted small" data-testid="admin-only">Only an admin can change this.</span> <HelpButton id="credentials-in-forms" />{/if}
             {#if f.help}<span class="muted small">{f.help}</span>{/if}
             {#if f.helpTopic}<HelpButton id={f.helpTopic} />{/if}
           </label>

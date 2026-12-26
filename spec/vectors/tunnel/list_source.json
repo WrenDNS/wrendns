@@ -1,0 +1,273 @@
+{
+  "blob": {
+    "blob_hex": "28b52ffd20210901007c7c6164732e6578616d706c655e0a40407c7c676f6f642e6578616d706c655e0a",
+    "offer": {
+      "kind": "list_source",
+      "sha256": "903dcac29b906177081c546c805c68a6e88f905327c4394b6af3959a7dce2997",
+      "size": 42
+    },
+    "size": 33,
+    "source_sha256": "9da59d39cf22d9bc2c030b86e7217ee19c6b519e63405db420837d8152f6bef9",
+    "text": "||ads.example^\n@@||good.example^\n"
+  },
+  "description": "Tags 52 and 53 (spec/14 6.5), and one list_source blob: `blob_hex` is a zstd frame, `offer` is what BlobOffer says of the frame, and `source_sha256` and `size` are the view's, of the text.",
+  "format": 1,
+  "frame": "ListBlobRequest, ListBlobResult",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1174",
+      "description": "A well-formed ListBlobRequest: the broker sends it.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 41,
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobRequest",
+      "framed_hex": "00000041a2033e0a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "id": "list_source/list_blob_request_accepted",
+      "payload_hex": "a2033e0a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "ListBlobRequest with an unknown field number appended: skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 41,
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobRequest",
+      "framed_hex": "00000047a203440a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c9a0603010203",
+      "id": "list_source/list_blob_request_unknown_field_appended",
+      "payload_hex": "a203440a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c9a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "Epoch 0 is a value like another.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 41,
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobRequest",
+      "framed_hex": "0000003fa2033c0a100f0e0d0c0b0a090807060504030201001080a4a7da0620292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "id": "list_source/list_blob_request_epoch_zero",
+      "payload_hex": "a2033c0a100f0e0d0c0b0a090807060504030201001080a4a7da0620292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "source_sha256 is exactly 32 bytes.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 41,
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobRequest",
+      "framed_hex": "00000040a2033d0a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a1f5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "id": "list_source/list_blob_request_hash_31_bytes",
+      "payload_hex": "a2033d0a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a1f5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "A view has a seq of at least 1.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobRequest",
+      "framed_hex": "0000003fa2033c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618032a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "id": "list_source/list_blob_request_seq_zero",
+      "payload_hex": "a2033c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618032a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "request_id is 16 bytes and not all zero.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "request_id": "00000000000000000000000000000000",
+        "seq": 41,
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobRequest",
+      "framed_hex": "00000041a2033e0a10000000000000000000000000000000001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "id": "list_source/list_blob_request_request_id_zero",
+      "payload_hex": "a2033e0a10000000000000000000000000000000001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "ListBlobRequest in the wrong direction (§2.4 \"Framing faults\"): ListBlobRequest is a node-to-broker or broker-to-node frame only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 41,
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobRequest",
+      "framed_hex": "00000041a2033e0a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "id": "list_source/list_blob_request_wrong_direction",
+      "payload_hex": "a2033e0a100f0e0d0c0b0a090807060504030201001080a4a7da06180320292a205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "A well-formed ListBlobResult: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "list_offered",
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "00000045aa03420a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f666665726564",
+      "id": "list_source/list_blob_result_accepted",
+      "payload_hex": "aa03420a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f666665726564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "ListBlobResult with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "list_offered",
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "0000004baa03480a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f6666657265649a0603010203",
+      "id": "list_source/list_blob_result_unknown_field_appended",
+      "payload_hex": "aa03480a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f6666657265649a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "The stored text is newer than the view.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "list_changed",
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "00000045aa03420a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6368616e676564",
+      "id": "list_source/list_blob_result_changed",
+      "payload_hex": "aa03420a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6368616e676564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "Asked again too soon.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "list_limit",
+        "retry_after_s": 600,
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "00000046aa03430a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0a6c6973745f6c696d697420d804",
+      "id": "list_source/list_blob_result_limit",
+      "payload_hex": "aa03430a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0a6c6973745f6c696d697420d804",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "source_sha256 is required.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "list_offered"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "00000023aa03200a100f0e0d0c0b0a090807060504030201001a0c6c6973745f6f666665726564",
+      "id": "list_source/list_blob_result_hash_absent",
+      "payload_hex": "aa03200a100f0e0d0c0b0a090807060504030201001a0c6c6973745f6f666665726564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "result is a code.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "00000037aa03340a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "id": "list_source/list_blob_result_result_empty",
+      "payload_hex": "aa03340a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "request_id is 16 bytes and not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "00000000000000000000000000000000",
+        "result": "list_offered",
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "00000045aa03420a100000000000000000000000000000000012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f666665726564",
+      "id": "list_source/list_blob_result_request_id_zero",
+      "payload_hex": "aa03420a100000000000000000000000000000000012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f666665726564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1174",
+      "description": "ListBlobResult in the wrong direction (§2.4 \"Framing faults\"): ListBlobResult is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "list_offered",
+        "source_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+      },
+      "frame": "ListBlobResult",
+      "framed_hex": "00000045aa03420a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f666665726564",
+      "id": "list_source/list_blob_result_wrong_direction",
+      "payload_hex": "aa03420a100f0e0d0c0b0a0908070605040302010012205c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c1a0c6c6973745f6f666665726564",
+      "spec": "A"
+    }
+  ]
+}

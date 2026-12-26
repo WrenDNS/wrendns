@@ -6,6 +6,7 @@
   // button that opened it. Entries the person's role can't use are not listed.
   import type { S } from '../api';
   import { canPerm } from '../session.svelte';
+  import { assistantEntry } from '../assistant-entry.svelte';
   import { SPANS, deviceFor, hideDevice, hideName, isBroadName, namePattern, quickRule, type Action, type Device, type Done, type Scope, type Span } from '../log-actions';
 
   let {
@@ -15,6 +16,7 @@
     onmore,
     onaround,
     oncompare,
+    onask,
     ondone,
     onerror,
   }: {
@@ -25,6 +27,8 @@
     /** REQ: OBS-907 (T58.4) — the read-only entries: what else was blocked around this query, and comparing devices. */
     onaround: (r: S['QueryRow']) => void;
     oncompare: (r: S['QueryRow']) => void;
+    /** REQ: API-913, AGT-901 (T59.5) — start an assistant conversation seeded with this row. */
+    onask?: (r: S['QueryRow']) => void;
     ondone: (d: Done, viaKeyboard: boolean, opener: HTMLElement) => void;
     onerror: (e: unknown) => void;
   } = $props();
@@ -155,6 +159,9 @@
     {#if rules || exclusions}<hr />{/if}
     <button type="button" role="menuitem" tabindex="-1" data-testid="menu-around" onclick={() => { onaround(row); close(false); }}>Blocked around this…</button>
     <button type="button" role="menuitem" tabindex="-1" data-testid="menu-compare" onclick={() => { oncompare(row); close(false); }}>Compare with other devices…</button>
+    {#if assistantEntry.available && onask}
+      <button type="button" role="menuitem" tabindex="-1" data-testid="menu-ask-assistant" onclick={() => { onask(row); close(false); }}>Ask the assistant about this</button>
+    {/if}
     {#if rules || exclusions}
       <hr />
       <button type="button" role="menuitem" tabindex="-1" onclick={() => { onmore(row); close(false); }}>More options…</button>

@@ -1828,3 +1828,82 @@ fn dsc_925_ptr_expired_and_negative_set_no_name() {
     let after = cached_ptrs(&all, &cache, t0 + Duration::from_secs(31));
     assert!(after.is_empty(), "expired PTR must not be used: {after:?}");
 }
+
+/// REQ: DSC-919 (T46.1) — `Inventory::alerts_snapshot` filters muted findings, respects the 10-min
+/// rolling window for `new_devices_burst`, includes `conflict_ip`, hides device names at level 1,
+/// and returns empty/disabled at level 2 and above.
+#[test]
+fn dsc_919_t46_1_inventory_alerts_snapshot_privacy_and_window() {
+    let base = 1_700_000_000u64;
+    let mut inv = Inventory::new(base - 200_000);
+    // One old new_device (> 10 minutes ago).
+    inv.apply(
+        &[obs(
+            Source::Router,
+            Some(A),
+            Some("198.51.100.1"),
+            base - 601,
+        )],
+        base - 601,
+    );
+    // Two conflicting MACs on the same IP within 10 minutes, one named.
+    let mut o1 = obs(Source::Router, Some(B), Some("198.51.100.10"), base - 100);
+    o1.name = Some((NameKind::RouterAlias, "printer".to_owned()));
+    let c = [0x00, 0x11, 0x22, 0x33, 0x44, 0x77];
+    let o2 = obs(Source::Router, Some(c), Some("198.51.100.10"), base - 90);
+    inv.apply(&[o1, o2], base - 90);
+    // Muted new device should not count.
+    inv.mute(key_mac(c), FindingKind::NewDevice, None);
+
+    let l0 = crate::discovery::runtime::inventory_alerts_snapshot(&inv, 0, base);
+    assert!(l0.enabled);
+    assert_eq!(l0.privacy_level, 0);
+    assert_eq!(l0.ip_conflicts.len(), 2);
+    assert_eq!(
+        l0.ip_conflicts.first().and_then(|c| c.address.as_deref()),
+        Some("198.51.100.10")
+    );
+    assert!(
+        l0.ip_conflicts
+            .iter()
+            .any(|c| c.name.as_deref() == Some("printer"))
+    );
+    assert_eq!(l0.new_devices_10m, 1, "old and muted excluded");
+
+    let l1 = crate::discovery::runtime::inventory_alerts_snapshot(&inv, 1, base);
+    assert!(l1.enabled);
+    assert_eq!(l1.privacy_level, 1);
+    assert!(
+        l1.ip_conflicts.iter().all(|c| c.name.is_none()),
+        "level 1 must omit device names: {:?}",
+        l1.ip_conflicts
+    );
+
+    // Muting IpConflict removes that entry.
+    inv.mute(key_mac(B), FindingKind::IpConflict, None);
+    assert_eq!(
+        crate::discovery::runtime::inventory_alerts_snapshot(&inv, 0, base)
+            .ip_conflicts
+            .len(),
+        1
+    );
+
+    for level in [2u8, 3] {
+        let hi = crate::discovery::runtime::inventory_alerts_snapshot(&inv, level, base);
+        assert!(!hi.enabled);
+        assert_eq!(hi.ip_conflicts, []);
+        assert_eq!(hi.new_devices_10m, 0);
+    }
+
+    // Sweeping past CONFLICT_HOLD_SECS clears conflict_ip.
+    inv.sweep(base + CONFLICT_HOLD_SECS + 100, 86_400, 86_400);
+    assert_eq!(
+        crate::discovery::runtime::inventory_alerts_snapshot(
+            &inv,
+            0,
+            base + CONFLICT_HOLD_SECS + 100
+        )
+        .ip_conflicts,
+        []
+    );
+}

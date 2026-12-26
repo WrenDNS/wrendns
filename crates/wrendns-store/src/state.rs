@@ -298,6 +298,27 @@ const MIGRATIONS: &[&str] = &[
         updated INTEGER NOT NULL,
         origin TEXT NOT NULL DEFAULT 'local'
     );",
+    // 20: REQ: AGT-901 (T59.3, ADR-1149) — node-local assistant conversations (not replicated,
+    // stripped from backups; transcript stored once inside state_json under the 1 MiB cap).
+    "CREATE TABLE assistant_conversations (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        title TEXT NOT NULL,
+        model TEXT NOT NULL,
+        effort TEXT NOT NULL,
+        pseudonymize INTEGER NOT NULL,
+        privacy_level INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        spent_nanos INTEGER NOT NULL DEFAULT 0,
+        trace_calls INTEGER NOT NULL DEFAULT 0,
+        state_json TEXT NOT NULL
+    );
+    CREATE INDEX assistant_conversations_user_updated
+        ON assistant_conversations(user_id, updated_at DESC);
+    CREATE INDEX assistant_conversations_updated
+        ON assistant_conversations(updated_at DESC);",
 ];
 
 /// REQ: API-910 (T43.6, ADR-1124 point 18) — the `meta` key holding when this node first ran a
@@ -358,6 +379,7 @@ fn write_tx(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
 }
 
 pub mod acks;
+pub mod assistant_conversations;
 pub mod audit;
 pub mod hosted;
 pub mod identity;
@@ -365,6 +387,7 @@ pub mod managed;
 pub mod roles;
 pub mod secrets;
 pub use acks::AnomalyAck;
+pub use assistant_conversations::{AssistantConvRow, AssistantConvSummary};
 pub use audit::{AuditEntry, NewAudit, Verify};
 pub use hosted::{
     DEFAULT_SYNC_ALLOWLIST, HostedPasskey, HostedPending, HostedSettings, HostedSubject,

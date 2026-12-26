@@ -38,6 +38,8 @@ pub const KINDS: &[&str] = &[
     // REQ: CLU-014 — a failover drill started, and ended (with its report's summary).
     "drill.started",
     "drill.ended",
+    // REQ: CLD-929 — the certificate watch found one that this home did not ask for.
+    "cloud.certificate",
 ];
 
 /// The longest note, in characters.
@@ -62,6 +64,15 @@ pub(crate) fn routes(backend: Shared, auth: Arc<Auth>) -> Router {
                 .route_layer(from_fn(require_viewer))
                 .merge(post(add_note).route_layer(from_fn(require_operator))),
         )
+        .with_state((backend, auth))
+}
+
+/// Read-only annotations route (`GET /api/v1/annotations`) for in-process assistant reads.
+pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
+    use crate::auth::routes::require_viewer;
+    Router::new()
+        .route("/api/v1/annotations", get(list_annotations))
+        .route_layer(from_fn(require_viewer))
         .with_state((backend, auth))
 }
 

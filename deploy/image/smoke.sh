@@ -51,6 +51,8 @@ check() {  # check <desc> <expected> <cmd...>
 check "UDP answer"     192.0.2.53 dig +short +time=5 +tries=2 @127.0.0.1 -p "$port" smoke.home.arpa A
 check "TCP answer"     192.0.2.53 dig +short +tcp +time=5 @127.0.0.1 -p "$port" smoke.home.arpa A
 check "metrics"        wrendns_  curl -fsS "http://127.0.0.1:$metrics/metrics"
+check "secrets store ready"   "store: ready"                      docker exec "$name" /usr/local/bin/wrendns secrets status -c /etc/wrendns/wrendns.toml
+check "secrets key in volume" "key: /var/lib/wrendns/secrets.key" docker exec "$name" /usr/local/bin/wrendns secrets status -c /etc/wrendns/wrendns.toml
 check "runs as 65532"  65532:65532 docker inspect -f '{{.Config.User}}' "$name"
 check "version"        wrendns   docker run --rm ${platform:+--platform "$platform"} "$image" --version
 arch="$(docker image inspect -f '{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$image")"

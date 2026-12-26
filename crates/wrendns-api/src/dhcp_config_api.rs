@@ -73,6 +73,75 @@ pub struct DhcpPoolBody {
     /// Empty means direct LAN only; non-empty means relayed pool matched by `giaddr`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relay_agents: Vec<String>,
+    /// REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are
+    /// sent. A device that does not ask to boot gets the same reply with and without entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot: Vec<DhcpBootBody>,
+    /// REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.
+    /// No other device's reply changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vendor: Vec<DhcpVendorBody>,
+}
+
+/// What devices of one vendor class are told: `controller` or `sub_options` (option 43),
+/// `tftp_name` (66), `tftp_servers` (150); at least one of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DhcpVendorBody {
+    /// Matches a device whose option 60 starts with it (case matters; the longest match wins). At
+    /// most 64 characters, each class once in a pool.
+    pub class: String,
+    /// A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// The sub-options of option 43, at most 16 and 255 bytes in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_options: Vec<DhcpSubOptionBody>,
+    /// The TFTP server name (option 66).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tftp_name: Option<String>,
+    /// The TFTP server addresses (option 150), at most 4.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tftp_servers: Vec<String>,
+}
+
+/// One sub-option of option 43: a code (1 to 254) and exactly one typed value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DhcpSubOptionBody {
+    /// The code, each once in an entry.
+    pub code: u8,
+    /// IPv4 addresses, at most 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv4: Vec<String>,
+    /// Text, at most 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A number of one byte.
+    #[serde(default, rename = "u8", skip_serializing_if = "Option::is_none")]
+    pub u8_value: Option<u8>,
+    /// A number of two bytes.
+    #[serde(default, rename = "u16", skip_serializing_if = "Option::is_none")]
+    pub u16_value: Option<u16>,
+    /// A number of four bytes.
+    #[serde(default, rename = "u32", skip_serializing_if = "Option::is_none")]
+    pub u32_value: Option<u32>,
+}
+
+/// What one kind of network boot client is told: `server` and `file`, or `url`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DhcpBootBody {
+    /// `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most
+    /// once in a pool.
+    pub client: String,
+    /// The TFTP server's IPv4 address, with `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The file name on `server`, at most 127 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255
+    /// characters, with no user name or password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// One pool in effect.

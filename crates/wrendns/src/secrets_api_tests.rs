@@ -508,13 +508,12 @@ pub(crate) async fn pair_both_features(
     primary_features: Option<Vec<String>>,
     features: Option<Vec<String>>,
 ) -> Pair {
-    use wrendns_cluster::net::{dial, join, serve};
+    use wrendns_cluster::net::{dial, join, serve_on};
     use wrendns_cluster::node::{Identity, JoinRequest, TokenGrants};
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Kept until it is served: a port that is let go in between can be somebody else's.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let url = format!("https://{addr}");
     let pid = Identity::init(pdir.path(), "home", vec![url.clone()], "attic").unwrap();
     let token = pid
@@ -532,7 +531,7 @@ pub(crate) async fn pair_both_features(
         primary.set_features(f);
     }
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
+    tokio::spawn(serve_on(Arc::clone(&primary), listener, stop.clone()));
     let key = wrendns_cluster::pki::new_node_key().unwrap();
     let req = JoinRequest {
         witness: false,
@@ -543,6 +542,7 @@ pub(crate) async fn pair_both_features(
         site: "pi".into(),
         eligible: true,
         version: replica_version.into(),
+        assertion_key: String::new(),
     };
     // Poll until the listener is up, with a deadline, instead of a fixed sleep (flaky under load).
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1051,6 +1051,124 @@ async fn api_015_gitops_authority_allows_secret_writes() {
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
+/// REQ: API-016, CLU-003 (T23.12 AC4) — a secret referenced by `webhook_secret_ref` must be at
+/// least 16 characters (checked on dry-run and write without echoing the value), and once set it
+/// authenticates `POST /api/v1/hooks/git` while invalid signatures get a generic 401.
+#[tokio::test]
+async fn clu_003_webhook_secret_minimum_length() {
+    let h = harness(
+        "[cluster.git]\nrepo = \"https://git.example/net.git\"\npath = \"wrendns.toml\"\nwebhook_secret_ref = \"git-hook\"\n",
+    );
+    let short = "123456789012345";
+    assert_eq!(short.len(), 15);
+    for uri in [
+        "/api/v1/secrets/git-hook?dryRun=true",
+        "/api/v1/secrets/git-hook",
+    ] {
+        let (s, _, v) = h.call("PUT", uri, Some(&json!({"value": short}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{uri}: {v}");
+        let detail = v["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("16"), "{uri}: {v}");
+        assert!(!v.to_string().contains(short), "{uri}: {v}");
+    }
+
+    let ok_secret = "1234567890123456";
+    assert_eq!(ok_secret.len(), 16);
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/secrets/git-hook",
+            Some(&json!({"value": ok_secret})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!v.to_string().contains(ok_secret), "{v}");
+
+    let body = b"{}";
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, ok_secret.as_bytes());
+    let tag = ring::hmac::sign(&key, body);
+    let hex = tag
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .concat();
+
+    let bad_req = Request::post("/api/v1/hooks/git")
+        .header("x-hub-signature-256", "sha256=deadbeef")
+        .extension(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))))
+        .body(Body::from(&body[..]))
+        .unwrap();
+    let (s, _, bad_text) = h.send(bad_req).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{bad_text}");
+    assert!(!bad_text.contains(ok_secret), "{bad_text}");
+    assert!(bad_text.contains("webhook_secret_ref"), "{bad_text}");
+
+    let good_req = Request::post("/api/v1/hooks/git")
+        .header("x-hub-signature-256", format!("sha256={hex}"))
+        .extension(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))))
+        .body(Body::from(&body[..]))
+        .unwrap();
+    let (s, _, good_text) = h.send(good_req).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{good_text}");
+}
+
+/// REQ: API-016, CLU-003 (T23.12 AC5) — under `GitOps` authority, configuration entries are refused
+/// with 409 `gitops_managed`, while Git credential and webhook secrets can be written and show up
+/// as readable metadata on `GET /api/v1/cluster`.
+#[tokio::test]
+async fn clu_003_gitops_authority_allows_git_secrets_not_entries() {
+    let (c, _d) = lone_primary("gitops");
+    let h = harness_in(
+        "[cluster.git]\nrepo = \"https://git.example/net.git\"\npath = \"wrendns.toml\"\ncredentials_ref = \"git-token\"\nwebhook_secret_ref = \"git-hook\"\n",
+        Some(c),
+    );
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/upstreams/quad9",
+            Some(&json!({"url": "tls://9.9.9.9", "tls_server_name": "dns.quad9.net"})),
+        )
+        .await;
+    assert_eq!(
+        (s, v["code"].clone()),
+        (StatusCode::CONFLICT, json!("gitops_managed")),
+        "{v}"
+    );
+
+    let tok = "gitops-secret-token-value";
+    let hook = "gitops-webhook-secret-24";
+    for (name, val) in [("git-token", tok), ("git-hook", hook)] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                &format!("/api/v1/secrets/{name}"),
+                Some(&json!({"value": val})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{name}: {v}");
+        assert_eq!(v["secret"]["origin"], "cluster", "{name}: {v}");
+    }
+
+    let (s, _, v) = h.call("GET", "/api/v1/cluster", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["authority"], "gitops", "{v}");
+    assert_eq!(v["source"]["credentials"]["source"], "stored", "{v}");
+    assert_eq!(v["source"]["credentials"]["at"], "git-token", "{v}");
+    assert_eq!(v["source"]["credentials"]["readable"], true, "{v}");
+    assert_eq!(v["source"]["webhookSecret"]["source"], "stored", "{v}");
+    assert_eq!(v["source"]["webhookSecret"]["at"], "git-hook", "{v}");
+    assert_eq!(v["source"]["webhookSecret"]["readable"], true, "{v}");
+    let text = v.to_string();
+    assert!(!text.contains(tok) && !text.contains(hook), "{text}");
+}
+
 /// REQ: API-015, CLU-013 (AC10) — a pin holds back configuration, not secrets.
 #[tokio::test]
 async fn api_015_pinned_allows_secret_writes() {
@@ -1109,10 +1227,9 @@ async fn api_015_emergency_primary_refuses() {
     assert!(!h.src.secrets.exists("unifi"));
 }
 
-/// REQ: API-015, CLU-005 (AC11) — a primary whose lease doesn't hold (automatic failover, no
-/// majority) takes no secret write (409), dry runs included.
-#[tokio::test]
-async fn api_015_no_lease_refuses() {
+/// A primary in automatic failover (three voters) that has no lease: it waits for a majority. As one
+/// whose lease lapsed, it may publish nothing.
+pub(crate) fn primary_without_a_lease() -> (Arc<Cluster>, tempfile::TempDir) {
     use wrendns_cluster::node::{Identity, NodeRecord};
     let dir = tempfile::tempdir().unwrap();
     let mut id = Identity::init(
@@ -1131,11 +1248,20 @@ async fn api_015_no_lease_refuses() {
         joined: 0,
         witness: false,
         ephemeral: false,
+        assertion_key: String::new(),
     };
     id.save_registry(&[me, voter("b"), voter("c")]).unwrap();
     id.meta.failover = "auto".into();
     let c = Cluster::new(id, crate::build_info::VERSION);
     assert!(c.is_primary() && !c.may_publish(), "waiting for its lease");
+    (c, dir)
+}
+
+/// REQ: API-015, CLU-005 (AC11) — a primary whose lease doesn't hold (automatic failover, no
+/// majority) takes no secret write (409), dry runs included.
+#[tokio::test]
+async fn api_015_no_lease_refuses() {
+    let (c, _dir) = primary_without_a_lease();
     let h = harness_in("", Some(c));
     for uri in ["/api/v1/secrets/unifi", "/api/v1/secrets/unifi?dryRun=true"] {
         let (s, _, v) = h.call("PUT", uri, Some(&put_body(VALUE))).await;
@@ -1210,6 +1336,7 @@ async fn api_015_delete_in_use_refused() {
         joined: 0,
         witness: false,
         ephemeral: false,
+        assertion_key: String::new(),
     });
     p.primary.identity.save_registry(&reg).unwrap();
     let (s, _, v) = ph.call("DELETE", "/api/v1/secrets/oidc-gh", None).await;
@@ -1782,6 +1909,7 @@ async fn join_other(p: &Pair, witness: bool, ephemeral: bool) -> String {
         site: "extra".into(),
         eligible: !witness,
         version: crate::build_info::VERSION.into(),
+        assertion_key: String::new(),
     };
     join(&token, &req).await.unwrap().node_id
 }

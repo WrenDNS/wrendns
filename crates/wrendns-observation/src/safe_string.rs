@@ -144,6 +144,15 @@ pub const fn is_hidden_format(c: char) -> bool {
     )
 }
 
+/// REQ: API-907, DSC-015 (T42.3) - whether `c` changes the direction of the text around it (the
+/// bidirectional controls; all of them are [`is_hidden_format`] too).
+pub const fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// REQ: DSC-015, DSC-918 — cleans a device-supplied string: control characters and the hidden
 /// format characters of [`is_hidden_format`] removed, then cut to `max` bytes on a character
 /// boundary, then trimmed. The node's inventory (`discovery::inventory::sanitize`) removes only

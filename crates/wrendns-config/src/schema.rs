@@ -55,6 +55,14 @@ pub struct Config {
     /// know the table (the compatibility gate). A provider is written to only through the write
     /// engine: dry run until the first successful test, an ownership ledger, per-entry rate limits.
     pub dns_provider: Vec<crate::dns_provider::DnsProviderConfig>,
+    /// REQ: DSC-915 (T36.10e, ADR-1083, ADR-1230) - dynamic DNS: a location's public name that follows
+    /// the router's WAN address, written through a DNS provider. Shared by the cluster, admin only,
+    /// empty by default; the first entry waits for every member's build to know the table.
+    pub dynamic_dns: Vec<crate::dynamic_dns::DynamicDnsConfig>,
+    /// REQ: DSC-917 (T36.10f, ADR-1097, ADR-1231) - the local names an admin chose to publish in a public
+    /// zone, one entry each, written through a DNS provider. Shared by the cluster, admin only,
+    /// empty by default; the first entry waits for every member's build to know the table.
+    pub public_name: Vec<crate::public_name::PublicNameConfig>,
     /// REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS
     /// shell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for
     /// every member's build to announce the `companions` feature (CLU-010).
@@ -162,6 +170,10 @@ pub struct Config {
     /// REQ: OBS-019 (T11.4) — second opinions: a sample of forwarded questions asked again of
     /// another upstream, and the answers compared. Off by default.
     pub upstream_check: UpstreamCheckConfig,
+    /// REQ: DNS-908 — the EDNS options answers carry. Left out while at its defaults: an older
+    /// cluster member refuses a section it doesn't know (CLU-010).
+    #[serde(skip_serializing_if = "EdnsConfig::is_default")]
+    pub edns: EdnsConfig,
     /// The REST API (and, later, the web UI).
     pub api: ApiConfig,
     /// Sign-in: sessions, HTTP Basic, two-factor policy (API-003).
@@ -185,6 +197,11 @@ pub struct Config {
     /// the TOML.
     #[serde(skip)]
     pub client_id_from_map: Vec<String>,
+    /// REQ: CLD-923 (T36.8a, ADR-1177) - the device keys in force, filled in by the merge that reads
+    /// them from the node-managed entries. Not part of the TOML, so no copy of the configuration
+    /// (a file, an API answer, a support package) carries one.
+    #[serde(skip)]
+    pub device_key: Vec<crate::device_key::DeviceKey>,
 }
 
 impl Default for Config {
@@ -212,6 +229,8 @@ impl Default for Config {
             schedule: Vec::new(),
             location: Vec::new(),
             dns_provider: Vec::new(),
+            dynamic_dns: Vec::new(),
+            public_name: Vec::new(),
             companion: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),
@@ -241,6 +260,7 @@ impl Default for Config {
             file_set: Vec::new(),
             client_stored: Vec::new(),
             client_id_from_map: Vec::new(),
+            device_key: Vec::new(),
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),
@@ -250,6 +270,7 @@ impl Default for Config {
             slo: SloConfig::default(),
             probe: ProbeConfig::default(),
             upstream_check: UpstreamCheckConfig::default(),
+            edns: EdnsConfig::default(),
             api: ApiConfig::default(),
             auth: AuthConfig::default(),
         }
@@ -307,6 +328,11 @@ pub struct NodeConfig {
     /// its switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi
     /// overlap), raising `DHCPServingHeldBack` until clear.
     pub dhcp_serve: bool,
+    /// REQ: OPS-908, API-902 (T52.5, ADR-1210) - this node's own intent to answer DHCPv6 (DNS
+    /// settings only, no addresses). Node-local, never shared, and separate from `dhcp_serve`. Set in
+    /// the config file or via the guarded `dhcp-v6-serve` entry; the node still starts listen-only at
+    /// every start and answers only after its own checks pass.
+    pub dhcp_v6_serve: bool,
 }
 
 /// REQ: API-014 — `[node] secret_file_dirs` when not set: where Docker, Kubernetes and the
@@ -334,6 +360,7 @@ impl Default for NodeConfig {
                 .map(|d| SafeString::from(*d))
                 .collect(),
             dhcp_serve: false,
+            dhcp_v6_serve: false,
         }
     }
 }
@@ -544,7 +571,8 @@ pub struct Listener {
     /// URL path for DoH (default `/dns-query`; `/dns-query/{client-id}` also matches).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<SafeString>,
-    /// Certificate and key (required for dot/doh/doh3/doq; reloaded on change).
+    /// Certificate and key for dot/doh/doh3/doq, reloaded on change. Without them the listener uses the
+    /// certificate that the node gets from WrenDNS Cloud for its DNS site, and waits until it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsFiles>,
     /// Accept PROXY protocol v2 (TCP-based listeners only).
@@ -788,6 +816,18 @@ pub struct RecursiveConfig {
     /// inside the stub zone, so a public delegation can't aim the resolver at the home
     /// network.
     pub allow_private_servers: bool,
+    /// REQ: DNS-909 — keep a local copy of the root zone (RFC 8806) and answer the root's part
+    /// of each lookup from it, so the root servers see no question. The copy is fetched from
+    /// root servers that allow it, checked (ZONEMD and DNSSEC) before it is used, and refreshed.
+    /// Without a good copy the root servers are asked as usual. Off by default.
+    // Left out while off: an older cluster member refuses a field it doesn't know (CLU-010).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_root: bool,
+    /// REQ: DNS-908 — send DNS cookies (RFC 7873) to authoritative servers: a reply with another
+    /// cookie is dropped, and a server that insists on cookies can be asked. Off by default.
+    // Left out while off: an older cluster member refuses a field it doesn't know (CLU-010).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cookies: bool,
 }
 
 impl Default for RecursiveConfig {
@@ -800,6 +840,8 @@ impl Default for RecursiveConfig {
             stub_servers: Vec::new(),
             allow_local_servers: false,
             allow_private_servers: false,
+            local_root: false,
+            cookies: false,
         }
     }
 }
@@ -982,6 +1024,10 @@ pub struct GroupConfig {
     /// Color for this group in charts and chips (`#rrggbb`); one is picked when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<SafeString>,
+    /// REQ: API-908 (T42.5, ADR-1123) - what a linked computer in this group shows as its group (at most
+    /// 64 characters). Unset: it shows none. The group's own name never leaves the node this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<SafeString>,
     /// REQ: FLT-012 (T7.9) — services this group blocks (`tiktok`, `fortnite`, ...: see
     /// `wrendns services list`), on top of its lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1705,12 +1751,40 @@ pub struct AlertRule {
     /// `servfail_rate`: the percentage of queries (default 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<f64>,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — `device_quiet`: hours without seeing any
+    /// matcher or key of a configured device before alerting (default 24, 1 to 720).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_after_hours: Option<u32>,
     /// Destination names.
     pub to: Vec<SafeString>,
     /// Off: the rule is kept but not checked.
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
+
+/// REQ: DSC-919 (T31.10b) — default and valid bounds (hours) for `device_quiet`.
+pub const DEVICE_QUIET_DEFAULT_HOURS: u32 = 24;
+pub const DEVICE_QUIET_MIN_HOURS: u32 = 1;
+pub const DEVICE_QUIET_MAX_HOURS: u32 = 720;
+
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — defaults and valid bounds for M46 node alert rules.
+pub const INTERFACE_ERRORS_DEFAULT: f64 = 1.0;
+pub const INTERFACE_ERRORS_MIN: f64 = 1.0;
+pub const INTERFACE_ERRORS_MAX: f64 = 1_000_000.0;
+pub const LINK_FLAPPING_DEFAULT: f64 = 3.0;
+pub const LINK_FLAPPING_MIN: f64 = 2.0;
+pub const LINK_FLAPPING_MAX: f64 = 16.0;
+pub const INFRA_CPU_DEFAULT: f64 = 90.0;
+pub const INFRA_MEMORY_DEFAULT: f64 = 90.0;
+pub const INFRA_PCT_MIN: f64 = 1.0;
+pub const INFRA_PCT_MAX: f64 = 100.0;
+pub const INFRA_TEMPERATURE_DEFAULT: f64 = 80.0;
+pub const INFRA_TEMPERATURE_MIN: f64 = 20.0;
+pub const INFRA_TEMPERATURE_MAX: f64 = 150.0;
+pub const NEW_DEVICES_BURST_DEFAULT: f64 = 5.0;
+pub const NEW_DEVICES_BURST_MIN: f64 = 2.0;
+pub const NEW_DEVICES_BURST_MAX: f64 = 1000.0;
+pub const DHCP_POOL_FULL_DEFAULT: f64 = 85.0;
 
 const fn default_alert_for() -> u32 {
     60
@@ -1801,6 +1875,79 @@ pub enum AlertWhen {
     /// destination whatever the rules (a rule for it can only add destinations): it is how an admin
     /// learns of an update they did not make.
     UpdateAction,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server (router/DHCP gateway, DHCP DNS server,
+    /// or `[probe.network_dns] targets` entry) failed its external DNS check twice in a row (one
+    /// alert per node and server; `[probe.network_dns]`).
+    DnsDown,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server answered its external DNS check slower
+    /// than `slow_ms` (default 500 ms; or this rule's `threshold` in milliseconds, 50 to 10000)
+    /// twice in a row (one alert per node and server).
+    DnsSlow,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — a private network DNS server answered externally but failed
+    /// its local-name query twice in a row (one alert per node and server).
+    DnsLocal,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — a configured registry device none
+    /// of whose matchers or keys has been seen for `quiet_after_hours` (default 24, 1 to 720).
+    /// Off at privacy level 1 and above; runs on the primary with no companion required.
+    DeviceQuiet,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device in the health store was
+    /// missing for two consecutive poll rounds (off at privacy level 2 and above).
+    InfraOffline,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an active port in the health store is running at
+    /// half duplex (off at privacy level 2 and above).
+    HalfDuplex,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store recorded at least
+    /// `threshold` new receive+transmit errors in the latest poll round (default 1, 1 to 1000000;
+    /// off at privacy level 2 and above).
+    InterfaceErrors,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store changed operational
+    /// state at least `threshold` times in the last hour (default 3, 2 to 16; off at privacy
+    /// level 2 and above).
+    LinkFlapping,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's CPU usage is at or
+    /// above `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).
+    InfraCpu,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's memory usage is at or
+    /// above `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).
+    InfraMemory,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's temperature is at or
+    /// above `threshold` degrees Celsius (default 80, 20 to 150; off at privacy level 2 and above).
+    InfraTemperature,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — two MAC entries claimed the same IP address in
+    /// the inventory (unmuted finding; no device names at level 1; off at level 2 and above).
+    IpConflict,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — at least `threshold` unmuted new devices joined
+    /// the inventory within 10 minutes (default 5, 2 to 1000; off at privacy level 2 and above).
+    NewDevicesBurst,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — a DHCP address pool (WrenDNS DHCP server or
+    /// router range) is at or above `threshold` percent full (default 85, 1 to 100; CIDR only at
+    /// privacy level 1 and above).
+    DhcpPoolFull,
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB
+    /// companion (`companion:cmdb`) through `POST /api/v1/alerts/companion`. At privacy level 1,
+    /// `unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;
+    /// refused with 409 `privacy_level` at level 2 and above.
+    CmdbCompanion,
+}
+
+impl AlertWhen {
+    /// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — whether this condition is one of the 10
+    /// M46 node alert rules gated by `Feature::NetworkAlertRules`.
+    pub const fn is_network_alert_rule(self) -> bool {
+        matches!(
+            self,
+            Self::InfraOffline
+                | Self::HalfDuplex
+                | Self::InterfaceErrors
+                | Self::LinkFlapping
+                | Self::InfraCpu
+                | Self::InfraMemory
+                | Self::InfraTemperature
+                | Self::IpConflict
+                | Self::NewDevicesBurst
+                | Self::DhcpPoolFull
+        )
+    }
 }
 
 /// REQ: FLT-014 (T7.20) — one rewrite.
@@ -1889,6 +2036,12 @@ pub struct ClientConfig {
     /// show it hashed, as they show names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SafeString>,
+    /// REQ: API-908 (T42.5, ADR-1223) - the addresses in `match` that always belong to this one computer, for
+    /// example by a DHCP reservation: `["192.168.1.20"]`. A linked computer is shown its own data only
+    /// when the device is known by a MAC, a client ID or an address marked here; an address that may
+    /// pass to another computer would show that one's. A network cannot be marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<SafeString>,
 }
 
 /// REQ: DSC-919 (T31.10a) - the most bytes a device's `owner` may hold.
@@ -1993,6 +2146,11 @@ pub struct ClientsConfig {
     pub mdns: bool,
     /// The mDNS port (5353; shared with avahi or the OS responder).
     pub mdns_port: u16,
+    /// REQ: API-908 (T42.5, ADR-1123) - the addresses your devices should use for DNS, as a linked computer
+    /// is told them (at most 16, addresses only). Add a router that forwards to WrenDNS here if the
+    /// devices are given its address. Empty (the default): every member's plain DNS listeners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolvers: Vec<IpAddr>,
 }
 
 impl Default for ClientsConfig {
@@ -2004,6 +2162,7 @@ impl Default for ClientsConfig {
             infrastructure: Vec::new(),
             mdns: false,
             mdns_port: 5353,
+            resolvers: Vec::new(),
         }
     }
 }
@@ -2282,6 +2441,31 @@ impl Default for DnsConfig {
             edns_payload: 1232,
             nsid: false,
         }
+    }
+}
+
+/// `[edns]`: options answers carry for clients that ask for them (REQ: DNS-908, T40.7). All off
+/// by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct EdnsConfig {
+    /// DNS cookies (RFC 7873, RFC 9018) over UDP and TCP: a client that sends a cookie gets a
+    /// server cookie back, which makes a forged answer harder. No query is refused for a wrong
+    /// one. Each node has its own secret.
+    pub cookies: bool,
+    /// Padding (RFC 7830, RFC 8467), so the size of an encrypted message says less about it:
+    /// answers over DoT, DoH, DoH3 and DoQ to clients that pad, in blocks of 468 bytes, and
+    /// queries to `tls://`, `https://`, `h3://` and `quic://` upstreams, in blocks of 128.
+    pub padding: bool,
+    /// The idle timeout (RFC 7828), told over TCP and DoT to clients that ask, so they keep the
+    /// connection for their next question.
+    pub keepalive: bool,
+}
+
+impl EdnsConfig {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -2811,7 +2995,8 @@ pub struct SpecialConfig {
     /// `localhost` and `*.localhost` → `127.0.0.1` / `::1` (RFC 6761 §6.3).
     pub localhost: bool,
     /// Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,
-    /// unless a local record or route covers them (Pi-hole "bogus-priv").
+    /// unless a local record or route covers them (Pi-hole "bogus-priv"). Also for the addresses
+    /// no computer has: the documentation networks, `255.255.255.255` and `::` (RFC 6303).
     pub private_ptr_nxdomain: bool,
     /// CHAOS-class `version.bind`, `id.server`, ... → REFUSED.
     pub refuse_chaos: bool,
@@ -3259,6 +3444,11 @@ pub struct ProbeConfig {
     pub targets: Vec<SafeString>,
     /// A listener certificate expiring within this many days degrades the health level.
     pub cert_warn_days: u32,
+    /// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in active DNS checks of the network's DNS
+    /// servers (router/DHCP gateways, DHCP DNS servers, and configured targets). Omitted when at
+    /// defaults so older cluster members can still parse `[probe]`.
+    #[serde(default, skip_serializing_if = "NetworkDnsProbeConfig::is_default")]
+    pub network_dns: NetworkDnsProbeConfig,
 }
 
 impl Default for ProbeConfig {
@@ -3269,7 +3459,55 @@ impl Default for ProbeConfig {
             timeout_ms: 2000,
             targets: Vec::new(),
             cert_warn_days: 14,
+            network_dns: NetworkDnsProbeConfig::default(),
         }
+    }
+}
+
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in UDP checks of the network's DNS servers:
+/// each server gets an external `A` query (`external_name`), and private servers also get a
+/// local-name query (`local_name` or the first non-wildcard `[[record]]` `A`/`AAAA`). Off by
+/// default because queries go to DNS servers WrenDNS does not own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct NetworkDnsProbeConfig {
+    pub enabled: bool,
+    /// Seconds between rounds (5 to 3600).
+    pub interval_secs: u32,
+    /// How long one UDP query may take, in milliseconds (100 to 10000).
+    pub timeout_ms: u32,
+    /// External answer latency threshold in milliseconds (50 to 10000). Two consecutive slow
+    /// answers raise `dns_slow`.
+    pub slow_ms: u32,
+    /// External domain asked via UDP `A` on each server.
+    pub external_name: SafeString,
+    /// Optional local domain asked only on private/loopback/link-local/CGNAT/ULA servers. When
+    /// unset, derived from the alphabetically first non-wildcard `[[record]]` `A`/`AAAA` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_name: Option<SafeString>,
+    /// Extra DNS servers to check (`IP` or `IP:port`, UDP, default port 53; at most 32).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<SafeString>,
+}
+
+impl Default for NetworkDnsProbeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: 60,
+            timeout_ms: 2000,
+            slow_ms: 500,
+            external_name: SafeString::from("example.com"),
+            local_name: None,
+            targets: Vec::new(),
+        }
+    }
+}
+
+impl NetworkDnsProbeConfig {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -4016,7 +4254,7 @@ pub enum UserRole {
 pub const MAX_CLOUD_LAN_NETWORKS: usize = 64;
 
 /// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay
-/// configuration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's
+/// configuration (`[cloud]`): shared across the cluster. The cluster's
 /// cloud binding is cluster state replicated outside the configuration manifest, and the relay
 /// opt-ins stay node-local guarded settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -4026,6 +4264,52 @@ pub struct CloudConfig {
     /// built-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lan_networks: Vec<String>,
+    /// REQ: CLD-927 (ADR-1180 point 8) — the address that the names of the cluster's DNS site get at
+    /// home, one IPv4 and one IPv6 address at most: the shared address (VIP) of a cluster, or the
+    /// address of a load balancer or a container's host. Without it a node answers a client on one of
+    /// its own networks with its own address there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_addresses: Vec<String>,
+    /// REQ: CLD-922 (T36.16b, `spec/14` §6.4) — what the cloud is told about the filtering policy. Off
+    /// by default.
+    #[serde(default, skip_serializing_if = "CloudSync::is_default")]
+    pub sync: CloudSync,
+}
+
+/// Most entries `[cloud.sync] lists` may hold: as many as a view may (`spec/14` Appendix A).
+pub const MAX_CLOUD_SYNC_LISTS: usize = 1024;
+
+/// REQ: CLD-922 (T36.16b, `spec/14` §6.4, ADR-1176) — `[cloud.sync]`: whether the cluster tells WrenDNS
+/// Cloud its filtering policy, so that roaming devices get the same answers while home is
+/// unreachable. DNS at home never depends on it (CLU-004).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudSync {
+    /// Whether the policy is sent. An admin turns it on, on the LAN.
+    pub enabled: bool,
+    /// The lists that may be sent although they are not public (typed in, from a file, or from an
+    /// address with a token). Their text goes word for word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<CloudSyncTick>,
+}
+
+/// REQ: CLD-922 (ADR-1191 point 10) — one list that an admin allowed, and what it was allowed for: a name
+/// alone would let whoever may change lists put another text behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloudSyncTick {
+    /// The list's name.
+    pub name: SafeString,
+    /// The SHA-256 of the list's source, in hexadecimal: its address, its file, or its typed rules.
+    /// The policy sync page shows it. When the list has another source, it stays home again.
+    pub source: SafeString,
+}
+
+impl CloudSync {
+    /// True when the section is left at its defaults (it is then not serialized, CLU-010).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl CloudConfig {

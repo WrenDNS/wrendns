@@ -57,6 +57,95 @@ test.describe('ops_008 DHCP config UI', () => {
     }
   });
 
+  // REQ: OPS-906 (T52.2 AC8) — boot entries: set, warned about, shown, edited, removed.
+  test('ops_906 DHCP pool network boot', async ({ browser }) => {
+    const page = await signedIn(browser, 'dhcp');
+    try {
+      await page.getByTestId('dhcp-add-pool').click();
+      const form = page.getByTestId('dhcp-pool-form');
+      await form.getByLabel('Pool name').fill('e2e-boot');
+      await form.getByLabel('Network CIDR').fill('203.0.113.0/24');
+      await form.getByLabel('Range start').fill('203.0.113.100');
+      await form.getByLabel('Range end').fill('203.0.113.199');
+      const boot = page.getByTestId('dhcp-pool-boot');
+      await boot.locator('summary').click();
+      await boot.getByLabel('UEFI PXE, x64').fill('203.0.113.20 two words');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByText('boot[0].file')).toBeVisible();
+      await boot.getByLabel('UEFI PXE, x64').fill('203.0.113.20 ipxe.efi');
+      await boot.getByLabel('iPXE', { exact: true }).fill('http://203.0.113.20/menu.ipxe');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('Network boot');
+      await form.getByRole('button', { name: 'Apply' }).click();
+
+      const card = page.getByTestId('dhcp-pool-card').filter({ hasText: 'e2e-boot' });
+      await expect(card.getByTestId('dhcp-pool-boot-row')).toContainText('uefi-x64: 203.0.113.20 ipxe.efi');
+      await expect(card.getByTestId('dhcp-pool-boot-row')).toContainText('ipxe: http://203.0.113.20/menu.ipxe');
+
+      await card.getByRole('button', { name: 'Edit' }).click();
+      await expect(boot.getByLabel('UEFI PXE, x64')).toHaveValue('203.0.113.20 ipxe.efi');
+      await boot.getByLabel('UEFI PXE, x64').fill('');
+      await boot.getByLabel('iPXE', { exact: true }).fill('');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('Check passed.');
+      await form.getByRole('button', { name: 'Apply' }).click();
+      await expect(card.getByTestId('dhcp-pool-boot-row')).toHaveCount(0);
+
+      await card.getByRole('button', { name: 'Delete' }).click();
+      await card.getByRole('button', { name: 'Confirm delete' }).click();
+      await expect(card).toHaveCount(0);
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  // REQ: OPS-907 (T52.3) — vendor entries: the UniFi preset, typed sub-options, edit and removal.
+  test('ops_907 DHCP pool vendor options', async ({ browser }) => {
+    const page = await signedIn(browser, 'dhcp');
+    try {
+      await page.getByTestId('dhcp-add-pool').click();
+      const form = page.getByTestId('dhcp-pool-form');
+      await form.getByLabel('Pool name').fill('e2e-vendor');
+      await form.getByLabel('Network CIDR').fill('203.0.113.0/24');
+      await form.getByLabel('Range start').fill('203.0.113.100');
+      await form.getByLabel('Range end').fill('203.0.113.199');
+      const box = page.getByTestId('dhcp-pool-vendor');
+      await box.locator('summary').click();
+      await box.getByRole('button', { name: 'Add UniFi controller' }).click();
+      const rows = page.getByTestId('dhcp-vendor-entry');
+      await rows.nth(0).getByLabel('UniFi controller').fill('203.0.113.30');
+      await box.getByRole('button', { name: 'Add vendor entry' }).click();
+      await rows.nth(1).getByLabel('Vendor class').fill('exampleap');
+      const subs = rows.nth(1).getByLabel('Other sub-options');
+      await subs.fill('1 hex 0104');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByText('write a code, a type')).toBeVisible();
+      await subs.fill('1 ipv4 203.0.113.31\n2 text site a\n3 u16 7');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('ubnt, exampleap');
+      await form.getByRole('button', { name: 'Apply' }).click();
+
+      const card = page.getByTestId('dhcp-pool-card').filter({ hasText: 'e2e-vendor' });
+      await expect(card.getByTestId('dhcp-pool-vendor-row')).toContainText('ubnt, exampleap');
+      await card.getByRole('button', { name: 'Edit' }).click();
+      await expect(rows.nth(0).getByLabel('UniFi controller')).toHaveValue('203.0.113.30');
+      await expect(subs).toHaveValue('1 ipv4 203.0.113.31\n2 text site a\n3 u16 7');
+      await rows.nth(0).getByRole('button', { name: 'Remove entry' }).click();
+      await expect(rows).toHaveCount(1);
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('Check passed.');
+      await form.getByRole('button', { name: 'Apply' }).click();
+      await expect(card.getByTestId('dhcp-pool-vendor-row')).toHaveText(/exampleap/);
+      await expect(card.getByTestId('dhcp-pool-vendor-row')).not.toContainText('ubnt');
+
+      await card.getByRole('button', { name: 'Delete' }).click();
+      await card.getByRole('button', { name: 'Confirm delete' }).click();
+      await expect(card).toHaveCount(0);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   test('ops_008 DHCP reservations tab', async ({ browser }) => {
     const page = await signedIn(browser, 'dhcp');
     try {

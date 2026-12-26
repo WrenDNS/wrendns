@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Built-in assistant — WrenDNS</title>
+<meta name="description" content="Built-in troubleshooting assistant in WrenDNS: session-only investigations using your own Anthropic API key, placeholders by default, verified evidence, and human-approved proposals.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="assistant">
+<!-- @header -->
+<main id="main">
+<div class="wrap">
+
+<section class="hero">
+  <div>
+    <p class="eyebrow">Built-in troubleshooting</p>
+    <h1>Diagnose from the row.<br>Approve every change.</h1>
+    <p class="lede">The optional built-in Assistant investigates blocked lookups, devices, and health reasons right inside the web UI using your own Anthropic API key. It reads as you, replaces local names and addresses with placeholders by default, checks every citation, and puts allowlisted fixes behind an approval card.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/nbacheller/wrendns/blob/main/docs/assistant.md">Assistant documentation</a>
+      <a class="btn" href="agents.html">External AI agents (MCP)</a>
+    </div>
+  </div>
+  <figure class="figure" aria-label="How the built-in assistant investigates and proposes changes">
+    <svg viewBox="0 0 460 280" role="img" width="460"><title>A signed-in person starts from a query log row, device, or health reason; the node reads locally with placeholders and shows approval cards for allowlisted fixes</title>
+      <rect x="14" y="20" width="128" height="52" rx="10" class="svg-box"/><text x="78" y="42" text-anchor="middle" class="svg-text">you (session)</text><text x="78" y="58" text-anchor="middle" class="svg-sub">row · device · health</text>
+      <path d="M142 46 H184" class="svg-stroke-brand" stroke-width="2"/>
+      <rect x="184" y="14" width="136" height="64" rx="10" class="svg-brand"/><text x="252" y="40" text-anchor="middle" fill="#e8eef6" font-size="14" font-weight="700">Assistant</text><text x="252" y="58" text-anchor="middle" fill="#e8eef6" font-size="11.5">reads as you · caps</text>
+      <path d="M320 46 H356" class="svg-stroke-brand" stroke-width="2"/>
+      <rect x="356" y="20" width="90" height="52" rx="10" class="svg-box"/><text x="401" y="42" text-anchor="middle" class="svg-text">Anthropic</text><text x="401" y="58" text-anchor="middle" class="svg-sub">your API key</text>
+      <path d="M252 78 V116" class="svg-stroke-accent" stroke-width="2"/><text x="262" y="102" class="svg-sub">12 allowlisted routes</text>
+      <rect x="168" y="116" width="168" height="48" rx="10" class="svg-box"/><text x="252" y="137" text-anchor="middle" class="svg-text">approval card</text><text x="252" y="153" text-anchor="middle" class="svg-sub">dry run · 24h sim · hash</text>
+      <path d="M252 164 V200" class="svg-stroke-ok" stroke-width="2"/>
+      <rect x="132" y="200" width="240" height="34" rx="8" class="svg-ok" opacity=".85"/><text x="252" y="222" text-anchor="middle" fill="#fff" font-size="12.5" font-weight="700">you approve · 10 s Undo · audited</text>
+      <rect x="14" y="116" width="128" height="118" rx="10" fill="none" class="svg-ink" stroke-dasharray="3 3"/>
+      <text x="78" y="140" text-anchor="middle" class="svg-sub">off by default</text>
+      <text x="78" y="162" text-anchor="middle" class="svg-sub">placeholders on</text>
+      <text x="78" y="184" text-anchor="middle" class="svg-sub">no tokens or MCP</text>
+      <text x="78" y="206" text-anchor="middle" class="svg-sub">kill switch</text>
+    </svg>
+  </figure>
+</section>
+
+<section id="entry-points">
+  <p class="eyebrow">Start where the problem is</p>
+  <h2>One click from the UI</h2>
+  <p class="muted">When the assistant is turned on with a key and monthly cap, and your role is permitted to use it, <b>Ask the assistant about this</b> appears in three places. Clicking it creates the conversation with that item attached as the first local read before any model call is sent.</p>
+  <div class="grid">
+    <div class="card">
+      <h3>Query log row menu</h3>
+      <p>Open a blocked or slow row's <code>⋯</code> menu and select <b>Ask the assistant about this</b>. The exact stored log row opens as <code>initial_read_1</code>.</p>
+    </div>
+    <div class="card">
+      <h3>Device drawer</h3>
+      <p>From <b>Clients</b>, open a device's Rhythm, Timeline, or Policy drawer to launch a conversation preloaded with that device's profile, identity, policy, and recent queries.</p>
+    </div>
+    <div class="card">
+      <h3>Health reasons</h3>
+      <p>In the sidebar health panel, jump straight from a degraded or severe condition to a conversation seeded with the cluster's current health report.</p>
+    </div>
+  </div>
+</section>
+
+<section id="privacy">
+  <p class="eyebrow">Transparency and control</p>
+  <h2>What leaves your network</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>Placeholders by default</h3>
+      <p>Device, host, workload, and user names, LAN/client IPs, MAC addresses, local domains, reverse DNS, <code>.local</code>, and DNS-SD names become stable tokens such as <code>DEVICE_1</code> and <code>ADDR_1</code>. Serial numbers and SNMP descriptions are stripped. Queried public domain names stay visible so diagnosis works.</p>
+    </div>
+    <div class="card">
+      <h3>Inspect every call</h3>
+      <p>Select <b>What was sent</b> in the conversation footer to view the exact messages, prefix hash, response, tokens, and cost of every model request reconstructed from the node's single stored transcript.</p>
+    </div>
+    <div class="card">
+      <h3>Local storage and caps</h3>
+      <p>Conversations stay on the serving node only (excluded from replication, backups, and support packages) and respect query-log retention and privacy level. Worst-case reservations enforce cluster-wide monthly and per-person daily caps, with a persisted 10% local allowance if the primary is unreachable.</p>
+    </div>
+    <div class="card">
+      <h3>Verified evidence and safe output</h3>
+      <p>Findings are checked against stored reads on the node, dropping anything no read returned. Replies render limited Markdown with no raw HTML, no images, no remote fetches, and links restricted to internal UI routes.</p>
+    </div>
+  </div>
+</section>
+
+<section id="approvals">
+  <p class="eyebrow">Human in the loop</p>
+  <h2>Approval cards, not write access</h2>
+  <p class="muted">The assistant has no write tools and never exposes proposals through <code>/api/v1/plans</code> or MCP.</p>
+  <div class="grid">
+    <div class="card">
+      <h3>12-route allowlist</h3>
+      <p>Quick rules (put/delete), query log exclusions, cache flush, devices, local records (local domains and private/LAN targets), conditional forwards (local or private reverse zones with private/LAN targets), upstream group members (configured upstreams or presets), filter list toggles, and group filter toggles.</p>
+    </div>
+    <div class="card">
+      <h3>High impact by default</h3>
+      <p>Only named-device quick rules expiring within 24 hours and renaming or assigning an existing device are low impact (never with a host-name match). Everything else shows a red banner with a node-written confirmation phrase that is masked and rotated if model text mentions it.</p>
+    </div>
+    <div class="card">
+      <h3>Starter-only, safe names, Undo</h3>
+      <p>Only the person who started the conversation can approve in their signed-in session (tokens, companions, Basic auth, and other users get <code>403</code>). Bidi and non-ASCII names show in punycode, targets seen in tool output carry a warning, supported routes get a 10-second Undo toast, and every change is audited.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Next steps</h2>
+  <div class="cta">
+    <a class="btn primary" href="https://github.com/nbacheller/wrendns/blob/main/docs/assistant.md">Read the full guide</a>
+    <a class="btn" href="tour.html">Tour the web UI</a>
+    <a class="btn" href="agents.html">External AI agents (MCP)</a>
+    <a class="btn" href="start.html">Get started</a>
+  </div>
+</section>
+
+</div>
+</main>
+<!-- @footer -->
+</body>
+</html>

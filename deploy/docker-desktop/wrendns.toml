@@ -29,6 +29,12 @@ strategy = "fastest"
 name = "default"
 content = { ads = true }
 
+# Credentials have two options (docs/secrets.md):
+#   1. Files in ./secrets mounted read-only at /run/secrets (shown below; files win and appear
+#      read-only in the UI).
+#   2. Stored secrets entered in the UI (Devices -> Routers): remove the [[router]] blocks below
+#      and add them in the UI instead; values are encrypted with secrets.key in the wrendns-data
+#      volume (or WRENDNS_NODE_SECRETS_KEY_FILE).
 # Your UniFi console (UDM/UCG): connected clients, reservations, and networks (read-only).
 # API key: UniFi Network → Settings → Control Plane → Integrations → Create API key.
 [[router]]
@@ -66,6 +72,14 @@ schedules = ["quarantine-always"]
 name = "quarantine-always"
 action = "block_all"
 window = [{ days = ["daily"], start = "00:00", end = "24:00" }]
+
+# REQ: API-015 (ADR-903) — compose.yaml publishes port 8053 on 127.0.0.1 only; Docker Desktop
+# routes localhost:8053 through the container bridge address, so allow_secrets_over_http lets
+# you enter stored secrets at http://localhost:8053/ (and keeps http://wrendns:8053 working
+# for --profile test-ha). If you publish 8053 beyond 127.0.0.1, remove this and set
+# `tls = { self_signed = true }` instead.
+[api]
+allow_secrets_over_http = true
 
 [telemetry.qlog]
 retention_days = 7

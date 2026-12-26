@@ -393,6 +393,20 @@ pub fn tools() -> Vec<Tool> {
                 )])
             },
         },
+        // REQ: DSC-915 (T36.10e, ADR-1083 point 6) - the state of dynamic DNS; no tool writes or plans it.
+        Tool {
+            name: "get_dynamic_dns_status",
+            description: "Read-only. Dynamic DNS: for each location that has it, the public name, the DNS provider, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the router's WAN address may not be published (carrier-grade NAT, private or reserved). `not_owned` means that an administrator must adopt the record first. `blocked` says why nothing is published at all. The router's current WAN address is not in the answer unless it was published. There is no tool to add, change, update or remove dynamic DNS, and no plan tool: an admin does that on the Locations page. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("dynamicDns".into(), "/api/v1/dynamic-dns".into())]),
+        },
+        // REQ: DSC-917 (T36.10f, ADR-1231) - the state of the published names; no tool publishes or plans it.
+        Tool {
+            name: "get_public_name_status",
+            description: "Read-only. The local names an administrator chose to publish in a public DNS zone: for each, the public name, the DNS provider, the configured device, record or location (its router's internet address) it stands for, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `confirm`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the address may not be published (private, carrier-grade NAT, link-local or reserved, or a private location's). `confirm` means that the device or record changed since an administrator confirmed it, so nothing is written until one does so again. `blocked` says why nothing is published at all. An address that was not published is left out of the records. There is no tool to publish, change, update or remove a name, and no plan tool: an admin does that on the Locations page. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("publicNames".into(), "/api/v1/public-names".into())]),
+        },
         // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (read-only, no tokens; no
         // tool adds, edits, discovers or removes a companion).
         Tool {
@@ -519,6 +533,23 @@ pub fn tools() -> Vec<Tool> {
                 Ok(vec![(
                     "policy".into(),
                     format!("/api/v1/clients/{}/policy", enc(&c)),
+                )])
+            },
+        },
+        // REQ: CLD-923, AGT-001 (T36.8a, ADR-1177)
+        Tool {
+            name: "list_device_keys",
+            description: "Read-only. The keys with which one device is recognised away from home: each key's ID, whether it is a DoH key or a DoT label, when it was made, and when an old value ends after a rotation. Never a key's value or its hash: a value is shown once, to the admin who made it. Give the device's registry ID (dev_... or ci_..., from get_config with section devices). Needs config:read.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "The device's registry ID (dev_... or ci_...)."}
+            }, "required": ["id"], "additionalProperties": false})
+            },
+            calls: |a| {
+                let id = s(a, "id").ok_or("`id` is required")?;
+                Ok(vec![(
+                    "keys".into(),
+                    format!("/api/v1/clients/{}/keys", enc(&id)),
                 )])
             },
         },
@@ -787,6 +818,18 @@ pub fn tools() -> Vec<Tool> {
             description: "Read-only. Can clients actually reach DNS? Every node asks each of its own listeners a question through the listener's protocol (UDP, TCP, DoT, DoH, DoH3, DoQ), plus any extra targets such as a load balancer's address: per probe, whether the last one answered, how long it took, the error, failures in a row, and for TLS listeners the certificate's expiry (days left). Use it when devices say DNS is down but the server looks fine.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("probes".into(), "/api/v1/system/probes".into())]),
+        },
+        // REQ: OBS-020 (T47.1, ADR-1161)
+        Tool {
+            name: "network_dns_status",
+            description: "Read-only. Are the network's DNS servers answering? When [probe.network_dns] is on, each node checks the DNS servers routers and WrenDNS DHCP hand out, gateways, and configured targets with an external UDP A query and (for private addresses only) a local-name query: per server, external status, latency, consecutive failures and slow answers, and local-name check status. Use it when devices on the LAN fail to resolve external or local names through another DNS server.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| {
+                Ok(vec![(
+                    "networkDns".into(),
+                    "/api/v1/system/network-dns".into(),
+                )])
+            },
         },
         // REQ: OBS-033 (ADR-133)
         Tool {
@@ -1066,9 +1109,26 @@ pub fn tools() -> Vec<Tool> {
         // REQ: CLD-901, CLD-902, CLD-912, API-906 (T36.4, T36.5, T36.18; `spec/13` §3.1, §3.2; `spec/14` §13)
         Tool {
             name: "cloud_status",
-            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. `hostedDevices` lists the devices that used the DNS names of WrenDNS Cloud in the last 30 days, which have to be moved to another DNS setting before an unlink. `certificates` lists the certificates that this home asked for, by the SHA-256 of their public keys, those of removed nodes included, to compare with a Certificate Transparency search. `ctWatch` is that search, which runs only with an API key that an admin stored: each certificate found, its level and reason; acknowledging one has no MCP tool. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
-            calls: |_| Ok(vec![("cloud".into(), "/api/v1/cloud/status".into())]),
+            calls: |_| {
+                Ok(vec![
+                    ("cloud".into(), "/api/v1/cloud/status".into()),
+                    (
+                        "hostedDevices".into(),
+                        "/api/v1/cloud/hosted-devices".into(),
+                    ),
+                    ("certificates".into(), "/api/v1/cloud/certificates".into()),
+                    ("ctWatch".into(), "/api/v1/cloud/ct-watch".into()),
+                ])
+            },
+        },
+        // REQ: CLD-922, AGT-001 (T36.16b; `spec/14` §6.4)
+        Tool {
+            name: "cloud_sync_status",
+            description: "Read-only. What WrenDNS Cloud is told about the filtering policy: whether the policy sync is on, which of the policy's lists go to the cloud and which stay home, and what is left out, counted by kind and code with the groups it touches. Also where the newest copy is (state, reason, limit, the members it waits for) and which copy the cloud serves. Never returns a device's name, an address, a key or a list's text. Turning the sync on or off, ticking a list, sending a copy again, starting again and the full preview have no MCP tool and are refused for agents. Needs cloud:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("sync".into(), "/api/v1/cloud/sync".into())]),
         },
         // REQ: API-004 (T36.3; ADR-1049 points 5, 8)
         Tool {
@@ -2436,6 +2496,43 @@ pub fn write_tools() -> Vec<WriteTool> {
                     path: "/api/v1/checks/upstream".into(),
                     summary: format!("Check the upstream {url}"),
                     body: Some(u),
+                    merge: None,
+                })
+            },
+        },
+        // REQ: CLD-923 (T36.8a, ADR-1177) - all that an agent can do about a key: say what an admin
+        // would get. The call is the API's dry run, whatever the arguments.
+        WriteTool {
+            name: "preview_device_key",
+            description: "Changes nothing. Says what making a key for a device, or rotating one, would do, so that you can propose it to an admin: only an admin can make, rotate or revoke a key, because its value is shown once and would sit in your transcript. Fails as the real call would (no such device or key, 8 keys already, a cluster member that is too old). Give the device's registry ID, and transport (doh or dot) for a new key or key_id for a rotation. Needs the config:write:clients scope.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "The device's registry ID (dev_... or ci_...)."},
+                "transport": {"type": "string", "enum": ["doh", "dot"], "description": "For a new key: a DoH key, or a DoT label (Private DNS on a phone)."},
+                "key_id": {"type": "string", "description": "For a rotation: the ID of the key to replace (list_device_keys)."},
+                "reason": reason_schema()
+            }, "required": ["id", "reason"], "additionalProperties": false})
+            },
+            effect: Effect::Immediate,
+            destructive: false,
+            write: |a| {
+                let id = enc(&s(a, "id").ok_or("`id` is required")?);
+                let (path, body) = match (s(a, "transport"), s(a, "key_id")) {
+                    (Some(t), None) => (
+                        format!("/api/v1/clients/{id}/keys"),
+                        json!({"transport": t, "dryRun": true}),
+                    ),
+                    (None, Some(k)) => (
+                        format!("/api/v1/clients/{id}/keys/{}/rotate", enc(&k)),
+                        json!({"dryRun": true}),
+                    ),
+                    _ => return Err("give `transport` or `key_id`, and not both".into()),
+                };
+                Ok(Write {
+                    method: "POST",
+                    path,
+                    summary: "Preview a device key".into(),
+                    body: Some(body),
                     merge: None,
                 })
             },

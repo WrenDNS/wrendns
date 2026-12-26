@@ -15,7 +15,7 @@ use wrendns_policy::{ClientTable, IdSource, Neighbors, Pause, RewriteTarget, Spe
 use wrendns_proto::{NameBuf, Query, build_query, class, parse_query, rcode};
 use wrendns_upstream::Question;
 
-use crate::pipeline::{Dynamic, FilterState, Pipeline, ScheduleNow, unix_now};
+use crate::pipeline::{Dynamic, FilterState, ScheduleNow, unix_now};
 
 /// What to explain.
 #[derive(Debug, Clone)]
@@ -38,8 +38,8 @@ pub(crate) struct Explanation {
     pub(crate) outcome: Outcome,
     /// REQ: DNS-019 (T24.12, ADR-914) — for a `special` outcome, the name of the special-name
     /// rule that answered: `private_relay`, `single_label`, `resolver_arpa`, `ddr`,
-    /// `firefox_canary`, `private_ptr`, `chaos`, or `localhost`. It is a rule's name, not a field
-    /// of `[special]`: the UI maps it to the switch that controls it.
+    /// `firefox_canary`, `private_ptr`, `chaos`, `localhost`, or `onion` (REQ: DNS-910). It is a
+    /// rule's name, not a field of `[special]`: the UI maps it to the switch that controls it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) special: Option<&'static str>,
     /// One sentence for people.
@@ -195,6 +195,8 @@ pub(crate) struct State<'a> {
     pub(crate) schedules: &'a ScheduleNow,
     /// REQ: DNS-023 — the device names answered in DNS (`None`: off).
     pub(crate) devices: Option<&'a crate::device_dns::DeviceNames>,
+    /// REQ: CLD-927 — the names of this node's DNS site at home (`None`: none).
+    pub(crate) hosted: Option<&'a crate::cloud::hosted_names::Site>,
 }
 
 /// Explains `req` against `st`, reading list sources through `source(list name)`.
@@ -304,6 +306,7 @@ pub(crate) fn explain(
         req.client,
         clients.group_names(ident),
         st.devices,
+        st.hosted,
     ) {
         Ok(special) => special,
         Err((outcome, summary)) => {
@@ -419,13 +422,18 @@ pub(crate) fn explain(
     if special == Some(Special::PrivatePtr) && !selection.as_ref().is_some_and(|s| s.routed) {
         e.outcome = Outcome::Special;
         e.special = Some("private_ptr");
-        e.summary = "private reverse lookup with no [[route]] for it: NXDOMAIN without forwarding (RFC 6303)".into();
+        e.summary = "reverse lookup of a private or reserved address with no [[route]] for it: NXDOMAIN without forwarding (RFC 6303)".into();
     } else if special == Some(Special::SingleLabel) && !selection.as_ref().is_some_and(|s| s.routed)
     {
         // REQ: DNS-019 (ADR-904)
         e.outcome = Outcome::Special;
         e.special = Some("single_label");
         e.summary = "single-label name with no local answer and no [[route]] for it: NXDOMAIN without forwarding ([special] single_label_nxdomain)".into();
+    } else if special == Some(Special::Onion) && !selection.as_ref().is_some_and(|s| s.named) {
+        // REQ: DNS-910
+        e.outcome = Outcome::Special;
+        e.special = Some("onion");
+        e.summary = "a Tor name (onion) with no local answer and no [[route]] for it: NXDOMAIN without forwarding (RFC 7686)".into();
     } else if let Some(sel) = selection {
         e.route = Some(RouteInfo {
             group: sel.group.name.clone(),
@@ -634,7 +642,7 @@ fn list_rewrite_step(
 
 /// REQ: FLT-014 (T7.20), FLT-011 (T7.11), FLT-013 — the group's rewrite for the name, else
 /// its safe-search target: the pipeline's own functions (`Group::rewrite_for`,
-/// `Pipeline::safe_search_target`). True if the query is answered by one of them.
+/// `wrendns_verdict::safe_search_target`). True if the query is answered by one of them.
 fn rewrite_step(e: &mut Explanation, q: &Query<'_>, group: &wrendns_policy::Group) -> bool {
     match group.rewrite_for(&q.qname) {
         Some(RewriteTarget::Addr(ip)) => {
@@ -656,7 +664,9 @@ fn rewrite_step(e: &mut Explanation, q: &Query<'_>, group: &wrendns_policy::Grou
         }
         None => {}
     }
-    if let Some(target) = Pipeline::safe_search_target(q, group) {
+    if let Some(target) =
+        wrendns_verdict::safe_search_target(q, group, wrendns_verdict::SafeSearch::builtin())
+    {
         e.outcome = Outcome::Resolved;
         e.summary = format!(
             "safe search for group {}: answered as CNAME {}, which is resolved like any name (HTTPS and SVCB get no data)",
@@ -690,6 +700,7 @@ fn special_key(q: &wrendns_proto::Query<'_>, s: Special, no_ddr: bool) -> Option
         Special::PrivateRelay => "private_relay",
         Special::SingleLabel => "single_label",
         Special::PrivatePtr => "private_ptr",
+        Special::Onion => "onion",
         Special::Nxdomain => {
             if q.qname
                 .display()
@@ -726,6 +737,9 @@ fn device_words(hit: crate::device_dns::Hit<'_>) -> String {
         Hit::Flat(l) => format!(
             "answered from the flat device names kept for location {l} ([[location]] {l} flat_names)"
         ),
+        Hit::Published => {
+            "answered with the address last published for this name in the public zone ([[public_name]] or [[dynamic_dns]])".to_owned()
+        }
         Hit::NoSuchName(l) => format!(
             "no such name: location {l} owns this subtree and no device, node or record of it has the name ([[location]] {l})"
         ),
@@ -741,6 +755,7 @@ pub(crate) fn answered_early(
     client: IpAddr,
     groups: &[Box<str>],
     devices: Option<&crate::device_dns::DeviceNames>,
+    hosted: Option<&crate::cloud::hosted_names::Site>,
 ) -> Result<Option<Special>, (Outcome, String)> {
     if !wrendns_policy::is_allowed(&policy.allowed, client) {
         return Err((
@@ -779,6 +794,13 @@ pub(crate) fn answered_early(
             "resolver.arpa is answered here and never forwarded: no data (RFC 9462)"
         }
         _ => {
+            // REQ: CLD-927 — the DNS site at home, before anything else that is local.
+            if hosted.is_some_and(|h| h.covers(&q.qname, client)) {
+                return Err((
+                    Outcome::Local,
+                    "a name of this node's DNS site in WrenDNS Cloud: answered with the home address, never filtered".into(),
+                ));
+            }
             // Local records are authoritative.
             let mut out = [0u8; 4096];
             if policy.local.answer(q, &mut out, None).is_some() {

@@ -116,8 +116,27 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_dns_delegation(&v) {
         out.push(Feature::DnsProviderDelegation);
     }
+    if v.get("dynamic_dns")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
+    {
+        out.push(Feature::DynamicDns);
+    }
+    if v.get("public_name")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
+    {
+        out.push(Feature::PublicNames);
+    }
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
+    }
+    if shared_uses_home_addresses(&v) {
+        out.push(Feature::CloudHomeAddresses);
+    }
+    // REQ: CLD-922 — left out at its defaults, as `[cloud]` is.
+    if v.pointer("/cloud/sync").is_some_and(|s| !s.is_null()) {
+        out.push(Feature::CloudSync);
     }
     if shared_uses_companions(&v) {
         out.push(Feature::Companions);
@@ -132,10 +151,14 @@ fn shared_uses_companions(v: &serde_json::Value) -> bool {
         .is_some_and(|a| !a.is_empty())
 }
 
-/// Whether a shared configuration (as JSON) has a non-empty `[cloud] lan_networks` list.
+/// Whether a shared configuration (as JSON) has a `[cloud]` section: it is left out at its defaults.
 fn shared_uses_cloud(v: &serde_json::Value) -> bool {
-    v.get("cloud")
-        .and_then(|c| c.get("lan_networks"))
+    v.get("cloud").is_some_and(|c| !c.is_null())
+}
+
+/// REQ: CLD-927 — whether it names the home address of the DNS site.
+fn shared_uses_home_addresses(v: &serde_json::Value) -> bool {
+    v.pointer("/cloud/home_addresses")
         .and_then(|a| a.as_array())
         .is_some_and(|a| !a.is_empty())
 }
@@ -195,7 +218,18 @@ pub(crate) fn effective(file: &Config) -> Config {
         && let Some(pm) = rollout::pinned_manifest(&node::dir_of(data_dir(file)))
     {
         match merged(file, &pm) {
-            Ok(c) => return c,
+            Ok(mut c) => {
+                // REQ: CLD-923 (T36.8a) - keys are no part of a pinned version: the ones of now
+                // apply, so a pin to an older version brings no revoked key back.
+                // A promoted primary has them in the version it inherited until it seeds its rows.
+                if let Some(m) = last_applied(file) {
+                    seed_node_managed(file, &m);
+                }
+                if let Some(keys) = crate::device_keys::keys_at(file) {
+                    c.device_key = keys;
+                }
+                return c;
+            }
             Err(e) => {
                 error!("the pinned cluster version doesn't merge with this node's settings: {e}");
             }
@@ -211,18 +245,32 @@ pub(crate) fn effective(file: &Config) -> Config {
 /// REQ: DSC-919 (review of T42.1) - nor does a process that does not hold the data directory
 /// (`mints` false: a command-line load), which applies the stored IDs and writes nothing.
 pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
-    let cfg = unpinned(file);
+    let (cfg, whole) = unpinned_whole(file);
     if !(mints && takes_writes(file)) {
+        if mints {
+            // What this node noted when it took the writes is not to be acted on later.
+            crate::device_links::note_gone_at(&cfg, false);
+        }
         return cfg;
     }
-    let cfg = if crate::client_ids::mint(&cfg) {
-        unpinned(file)
+    // REQ: DSC-919 (ADR-1190) - a build that fell back shows a device without the ID it has: a new
+    // one would replace it for good, and cut the device off from its keys (CLD-923).
+    let (cfg, whole) = if whole && crate::client_ids::mint(&cfg) {
+        unpinned_whole(file)
     } else {
-        cfg
+        (cfg, whole)
     };
     // REQ: DSC-919 (T31.10a) - the CMDB hints of devices that are gone are dropped, so the hints
-    // never outgrow the registry (they are not configuration: nothing is built again).
-    crate::cmdb_hint::prune(&cfg);
+    // never outgrow the registry (they are not configuration: nothing is built again). Not after a
+    // fallback, in which devices are missing that nobody removed.
+    if whole {
+        crate::cmdb_hint::prune(&cfg);
+    }
+    // REQ: CLD-923 (T36.8a, ADR-1179) - and the keys whose grace is over end, and those of removed
+    // devices. A build that fell back has devices missing that nobody removed.
+    crate::device_keys::tidy_at(&cfg, whole);
+    // REQ: API-909 (T42.4) - the same rule for the links of removed devices.
+    crate::device_links::note_gone_at(&cfg, whole);
     cfg
 }
 
@@ -235,14 +283,12 @@ pub(crate) fn ids_at_start(file: &Config, cfg: Config, mints: bool) -> Config {
     if !mints || !takes_writes(file) {
         return cfg;
     }
-    let pinned = identity(file).is_some_and(|id| matches!(id.meta.role, Some(node::Role::Primary)))
-        && rollout::pinned_manifest(&node::dir_of(data_dir(file))).is_some();
-    let wrote = if pinned {
-        crate::client_ids::mint_with(&unpinned(file), true)
+    let (own, whole) = unpinned_whole(file);
+    if whole && crate::client_ids::mint_with(&own, true) {
+        effective(file)
     } else {
-        crate::client_ids::mint_with(&cfg, true)
-    };
-    if wrote { effective(file) } else { cfg }
+        cfg
+    }
 }
 
 /// REQ: DSC-919 (T42.1) - whether this node mints registry IDs: a standalone node or the primary,
@@ -258,8 +304,15 @@ pub(crate) fn takes_writes(file: &Config) -> bool {
 /// REQ: CLU-013 — [`effective`] as if the cluster weren't pinned: what the primary would
 /// publish once unpinned (the pin's diff compares the two).
 pub(crate) fn unpinned(file: &Config) -> Config {
+    unpinned_whole(file).0
+}
+
+/// [`unpinned`], and whether it is the whole configuration of this node's own source: `false` for
+/// every fallback, in which entries can be missing that nobody removed. What such a build lacks
+/// must never be deleted for good.
+fn unpinned_whole(file: &Config) -> (Config, bool) {
     let Some(id) = identity(file) else {
-        return crate::managed::effective(file);
+        return crate::managed::effective_whole(file, file);
     };
     let base = last_applied(file);
     // REQ: CLU-003 (ADR-049) — a primary with a Git source uses the commit in use, else
@@ -271,7 +324,7 @@ pub(crate) fn unpinned(file: &Config) -> Config {
                     // REQ: API-016 (T23.10) — the Git source carries the node-managed rows
                     // unchanged (writes of these kinds are refused there): this node applies them.
                     crate::node_managed::overlay_own(&mut c, &crate::managed::state_path(file));
-                    return c;
+                    return (c, true);
                 }
                 Err(e) => {
                     error!("the Git commit in use doesn't merge with this node's settings: {e:?}");
@@ -281,9 +334,9 @@ pub(crate) fn unpinned(file: &Config) -> Config {
         if let Some(m) = &base
             && let Ok(c) = merged(file, m)
         {
-            return c;
+            return (c, false);
         }
-        return file.clone();
+        return (file.clone(), false);
     }
     let gitops_source = id.meta.config_authority == "gitops" && gitops_capable(file);
     // REQ: CLU-015 (ADR-968 point 4) — a replica holds no node-managed rows of its own.
@@ -302,7 +355,7 @@ pub(crate) fn unpinned(file: &Config) -> Config {
         _ => base.map(|m| (m, false)),
     };
     let Some((m, with_managed)) = m else {
-        return crate::managed::effective(file);
+        return crate::managed::effective_whole(file, file);
     };
     if !with_managed {
         warn_ignored_once(wrendns_config::shared::ignored_on_replica(file));
@@ -317,15 +370,17 @@ pub(crate) fn unpinned(file: &Config) -> Config {
             // REQ: CLU-015 (T24.37, ADR-1016) — the entries the cluster last published are this
             // node's rows now, and the version it builds on no longer carries them.
             adopt_shared(file, &m, &mut c);
-            crate::managed::effective_on(&c, file)
+            let (c, whole) = crate::managed::effective_whole(&c, file);
+            // A primary that could not seed yet lacks the device IDs of the version it inherited.
+            (c, whole && !overlay)
         }
-        Ok(c) => c,
+        Ok(c) => (c, false),
         Err(e) => {
             error!(
                 "cluster configuration seq {} unusable ({e}); using this node's own configuration",
                 m.seq
             );
-            crate::managed::effective(file)
+            (crate::managed::effective(file), false)
         }
     }
 }
@@ -900,9 +955,9 @@ async fn export_identities(sources: &Arc<Sources>) -> Option<Vec<u8>> {
 /// The acknowledged anomalies as last exported: the set's change counter, the document, and its
 /// hash.
 type AcksCache = Option<(u64, Vec<u8>, String)>;
-/// The node-managed export as last read: `(config_version, client_names::version)`, the document,
-/// and its hash.
-type NodeManagedCache = Option<((u64, u64), Vec<u8>, String)>;
+/// The node-managed export as last read: `(config_version, client_names::version,
+/// assistant::store::version)`, the document, and its hash.
+type NodeManagedCache = Option<((u64, u64, u64), Vec<u8>, String)>;
 
 /// REQ: OBS-014 (ADR-103) — refreshes `cache` with the acknowledged anomalies to publish and
 /// returns their hash, or `None` before the API opened `state.db`. Read again only when the set
@@ -934,10 +989,11 @@ async fn export_acks(sources: &Arc<Sources>, cache: &mut AcksCache) -> Option<St
     cache.as_ref().map(|(_, _, h)| h.clone())
 }
 
-/// REQ: CLU-015 (T23.10), DSC-925 (T44.9) — refreshes `cache` with the node-managed entries to
-/// publish and returns their hash, or `None` before the API opened `state.db`. Read again only
-/// when the stored configuration or client-name metadata changed (the loop runs twice a second).
-/// An empty document is published too, so taking the last entry back reaches every node.
+/// REQ: CLU-015 (T23.10), DSC-925 (T44.9), AGT-904 (T59.2(b)) — refreshes `cache` with the
+/// node-managed entries to publish and returns their hash, or `None` before the API opened
+/// `state.db`. Read again only when the stored configuration, client-name metadata, or assistant
+/// ledger changed (the loop runs twice a second). An empty document is published too, so taking
+/// the last entry back reaches every node.
 async fn export_node_managed(
     sources: &Arc<Sources>,
     cache: &mut NodeManagedCache,
@@ -949,6 +1005,7 @@ async fn export_node_managed(
         let version = (
             state.config_version().ok()?,
             crate::client_names::version(state),
+            crate::assistant::store::version(state),
         );
         if known == Some(version) {
             return Some(None);
@@ -1220,6 +1277,21 @@ struct Published {
     node_managed: String,
 }
 
+/// REQ: CLD-922 (`spec/14` §6.4) — whether the published version `m` holds the configuration `cfg`. It does
+/// not while a canary bakes, during a pin, and between a change and its version. The device IDs and
+/// owners that wait for older members ([`crate::client_ids::strip_shared`]) make no difference.
+pub(crate) fn holds(m: &ClusterManifest, cfg: &Config) -> bool {
+    let is =
+        |v: &serde_json::Value| hash(&serde_json::to_vec(v).unwrap_or_default()) == m.config.hash;
+    let full = shared_part(cfg);
+    let (mut no_owners, mut no_ids) = (full.clone(), full.clone());
+    crate::client_ids::strip_owners(&mut no_owners);
+    crate::client_ids::strip_shared(&mut no_ids);
+    let mut neither = no_owners.clone();
+    crate::client_ids::strip_shared(&mut neither);
+    [&full, &no_owners, &no_ids, &neither].into_iter().any(is)
+}
+
 /// The newest filter snapshot as replicated blobs (its own manifest included).
 fn filter_ref(dir: &Path, manifest: &Manifest) -> Option<(FilterRef, Vec<(String, PathBuf)>)> {
     let manifest_bytes = std::fs::read(dir.join(MANIFEST)).ok()?;
@@ -1323,8 +1395,9 @@ struct Primary {
     key: String,
     store: Option<BlobStore>,
     acks_cache: AcksCache,
-    /// REQ: CLU-015 (T23.10), DSC-925 (T44.9) — the node-managed export as last read:
-    /// `(config_version, client_names::version)`, the document, and its hash.
+    /// REQ: CLU-015 (T23.10), DSC-925 (T44.9), AGT-904 (T59.2(b)) — the node-managed export as
+    /// last read: `(config_version, client_names::version, assistant::store::version)`, the
+    /// document, and its hash.
     nm_cache: NodeManagedCache,
     first: bool,
     /// Publish the content as new even if it's what was published last (a rollout that a
@@ -1444,6 +1517,20 @@ impl Primary {
     fn pinned_manifest(&self) -> Option<ClusterManifest> {
         self.ro.pinned.as_ref()?;
         rollout::pinned_manifest(&self.cdir)
+    }
+
+    /// REQ: CLD-923, CLU-013 (T36.8a, ADR-1179 point 5) - a pinned version's node-managed rows with the
+    /// device keys of now, so that a pin makes no revoked key valid again.
+    async fn with_keys_of_now(&mut self, pinned: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        if let Some(m) = &self.inherited {
+            // This node was promoted: its own rows start as those it inherited.
+            seed_node_managed(&self.sources.config.load_full(), m);
+        }
+        export_node_managed(&self.sources, &mut self.nm_cache).await;
+        match self.nm_cache.as_ref() {
+            Some((_, now, _)) => crate::device_keys::with_keys_of(pinned, now),
+            None => pinned,
+        }
     }
 
     /// A filter whose blobs are all in the store, as paths in the store.
@@ -1625,6 +1712,11 @@ impl Primary {
             let b: Option<Vec<u8>> = kept
                 .and_then(|m| m.node_managed)
                 .and_then(|b| self.store.as_ref().and_then(|s| s.read(&b).ok()));
+            let b = if self.emergency {
+                b
+            } else {
+                self.with_keys_of_now(b).await
+            };
             let h = b.as_deref().map(hash).unwrap_or_default();
             (b, h)
         } else {
@@ -2443,19 +2535,17 @@ impl Primary {
         g.filter_version = entry.filter.as_ref().map(|f| f.version);
         // REQ: CLU-013 (fork #200) — take the target version's node-managed rows, not the current
         // store's (or the previous pin's), so a promoted primary adopts the pinned version's rows.
-        if let Some(b) = &entry.node_managed {
-            let Ok(bytes) = store.read(b) else {
-                return Err((
+        let rows = match &entry.node_managed {
+            Some(b) => Some(store.read(b).map_err(|_| {
+                (
                     Code::VersionBlobsMissing,
-                    "the version's node-managed rows are missing".into(),
-                ));
-            };
-            g.node_managed_hash = hash(&bytes);
-            g.node_managed = Some(bytes);
-        } else {
-            g.node_managed = None;
-            g.node_managed_hash.clear();
-        }
+                    "the version's node-managed rows are missing".to_owned(),
+                )
+            })?),
+            None => None,
+        };
+        g.node_managed = self.with_keys_of_now(rows).await;
+        g.node_managed_hash = g.node_managed.as_deref().map(hash).unwrap_or_default();
         let pin = PinInfo {
             to,
             since_ms: now_ms(),
@@ -3309,6 +3399,7 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
     /// REQ: CLU-013 (fork #200) — pinning copies the target version's `node_managed` rows (or
     /// `None` when the target entry had none), never the current store's or the previous pin's.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one cluster, one pin after another
     async fn clu_013_pin_uses_target_versions_node_managed_rows() {
         let _turn = crate::secrets_api_tests::GATE.lock().await;
         let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
@@ -3369,6 +3460,45 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
             panic!("expected Gather::Ready while pinned");
         };
         assert_eq!(g.node_managed_hash, v1_nm_hash);
+
+        // REQ: CLD-923 (ADR-1179 point 5) - a key made while pinned goes out with v1's rows, and
+        // one revoked since is not made valid again by a pin to a version that names it.
+        let key = |body: &str, ts: u64| {
+            let id = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+            state
+                .put_managed(crate::device_keys::KIND, id, body, None, None, ts, "t")
+                .unwrap();
+        };
+        let keys_in = |m: &ClusterManifest| -> Vec<String> {
+            let bytes = store.read(m.node_managed.as_ref().unwrap()).unwrap();
+            crate::node_managed::parse(&bytes)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.kind == crate::device_keys::KIND)
+                .map(|e| e.body.to_string())
+                .collect()
+        };
+        key(
+            r#"{"device":"dev_1","transport":"dot","value":"live","created":1}"#,
+            3,
+        );
+        assert!(p.pass(epoch).await);
+        let with_key = p.last.seq;
+        assert_eq!(names_in(&published()), vec!["lab-a".to_owned()]);
+        assert!(keys_in(&published())[0].contains("live"));
+        key(
+            r#"{"device":"dev_1","transport":"dot","created":1,"revoked":4}"#,
+            4,
+        );
+        pin_to(&mut p, epoch, with_key).await;
+        assert!(!keys_in(&published())[0].contains("live"));
+        state
+            .delete_managed(
+                crate::device_keys::KIND,
+                "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                None,
+            )
+            .unwrap();
 
         // Re-pin while already pinned to v2: must switch to v2's rows, not keep the old pin's.
         pin_to(&mut p, epoch, v2).await;

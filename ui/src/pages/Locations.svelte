@@ -10,6 +10,8 @@
   import { poll } from '../lib/poll';
   import { num } from '../lib/format';
   import { labelOf, loadLocations } from '../lib/locations.svelte';
+  import DynamicDns from '../lib/components/DynamicDns.svelte';
+  import PublicNames from '../lib/components/PublicNames.svelte';
   import Drawer from '../lib/components/Drawer.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
@@ -210,6 +212,8 @@
     </section>
   {/if}
 
+  <PublicNames />
+
   {#if shown}
     {@const l = shown}
     <Drawer title={`${labelOf(l)} · ${l.slug}`} onclose={() => (open = deleting = deleteError = null)}>
@@ -249,6 +253,7 @@
       {:else}
         <p class="empty small">No two devices want the same name here.</p>
       {/if}
+      <DynamicDns location={l.slug} />
       {#if operator}
         {#if l.source === 'file'}
           <p class="muted small">Defined in the configuration file: change it there.</p>

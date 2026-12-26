@@ -23,9 +23,8 @@ use wrendns_api::cloud_api::{
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_cluster::gate::Feature;
-use wrendns_config::CloudConfig;
-use wrendns_config::cloud_lan_network_ok;
 use wrendns_config::schema::MAX_CLOUD_LAN_NETWORKS;
+use wrendns_config::{cloud_home_addresses_ok, cloud_lan_network_ok};
 use wrendns_tunnel::proto::MoveSlugDecision;
 use wrendns_tunnel::status::State as TunnelState;
 
@@ -33,6 +32,7 @@ use super::binding::{
     BUILTIN_PORTAL_BASE, RemovalAnswer, UnlinkMarker, UnlinkReason, portal_base_ok,
 };
 use super::cluster_ops::{CertRelayPurpose, CertRetryState};
+use super::hosted_cert::Kind;
 use super::identity::{Fingerprint, Identity, NodeKind, SystemClock, write_atomic};
 use super::link::{
     DeviceAuthResponse, ExchangeError, ExchangeObserver, LinkMember, LinkRequestInput,
@@ -248,6 +248,18 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         .map(|c| c.identity.meta.node_id.clone());
     let own_name = validate_node_name(&crate::http::node_name(&cfg)).unwrap_or_default();
 
+    // REQ: CLD-921 (spec/14 §4.6) — the public half is in the CA bundle that every member has.
+    let signer = match sources.cluster.clone() {
+        Some(c) => tokio::task::spawn_blocking(move || {
+            super::cluster_key::signing_spki(&c.identity.reload())
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    }
+    .map(|s| Fingerprint::of_spki(&s));
+
     let (disk_binding, fp, validity, req_disconnect, registry_names) = {
         let dir = data_dir.clone();
         let cluster = sources.cluster.clone();
@@ -304,6 +316,7 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         status.key_fingerprint = fp.map(Fingerprint::display_groups);
         status.lan_networks = lan_networks;
         status.effective_lan_networks = effective_lan_networks;
+        status.home_addresses.clone_from(&cfg.cloud.home_addresses);
         status.allow_remote_admin = policy.allow_remote_admin;
         status.allow_remote_guarded = policy.allow_remote_guarded;
         if let Some(s) = snap {
@@ -382,6 +395,29 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         members.sort_by(|a, b| a.node_id.cmp(&b.node_id));
     }
 
+    // REQ: CLD-921 (spec/14 §3 "The broker's features") — a cloud that does not list the group gets
+    // no key, and the panel says so.
+    let lacks = |group: &str| {
+        snap.as_ref().is_some_and(|s| {
+            s.state == TunnelState::Up && !s.broker_features.iter().any(|f| f == group)
+        })
+    };
+    let unsupported = lacks(wrendns_tunnel::cloud::CLOUD_VIEW_V1);
+    // REQ: CLD-923 (spec/14 §6.6).
+    let device_keys_state = if lacks(wrendns_tunnel::cloud::DEVICE_KEYS_V1) {
+        let label = |k: &wrendns_config::device_key::DeviceKey| {
+            matches!(k.secret, wrendns_config::device_key::KeySecret::Label(_))
+        };
+        let has_keys = state.device_keys.is_some() || cfg.device_key.iter().any(label);
+        has_keys.then(|| "unsupported".to_owned())
+    } else {
+        super::device_key_sync::state_word(&state).map(str::to_owned)
+    };
+    let signing_key_state = signer.map(|k| match super::cluster_key::state_word(&state, k) {
+        "unknown" if unsupported => "unsupported".to_owned(),
+        word => word.to_owned(),
+    });
+
     let pending_disconnect = req_disconnect
         || snap.as_ref().is_some_and(|s| s.disconnect_pending)
         || matches!(
@@ -453,6 +489,24 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
     }
     let platform = Some(sources.platform.status_summary(true, now));
 
+    // REQ: CLD-926, CLD-930 (spec/14 §4.7, §4.8) — the two certificates, read off the runtime's threads.
+    let hosted = {
+        let (src, dir) = (Arc::clone(&sources), data_dir.clone());
+        let (slug, suffix) = (state.binding.slug.clone(), state.binding.suffix.clone());
+        tokio::task::spawn_blocking(move || {
+            let [dns, ui] = super::hosted_loop::reports_from_disk(&dir, &slug, &suffix);
+            let now = |kind| src.cloud.hosted_report(kind);
+            let reports = [now(Kind::Dns).or(dns), now(Kind::Ui).or(ui)];
+            (reports, src.cloud.hosted_health(&dir))
+        })
+        .await
+        .map_err(|e| Problem::internal(format!("cloud status worker failed: {e}")))?
+    };
+    let ([hosted, hosted_ui], why) = hosted;
+    health_reasons.extend(why.into_iter().map(|r| r.code));
+    let view = super::view_sync::state_word(state.view.as_ref(), cfg.cloud.sync.enabled);
+    health_reasons.extend(super::view_sync::health_code(view).map(str::to_owned));
+
     Ok(CloudStatus {
         linked: true,
         tenant_id: Some(state.binding.tenant_id),
@@ -469,11 +523,16 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         renew_only,
         health_reasons,
         key_fingerprint: fp.map(Fingerprint::display_groups),
+        signing_key_fingerprint: signer.map(Fingerprint::display_groups),
+        signing_key_state,
+        device_keys_state,
         cert_not_before: validity.as_ref().map(|v| v.not_before),
         cert_not_after: validity.as_ref().map(|v| v.not_after),
         renew_at: validity
             .as_ref()
             .map(super::identity::Validity::renewal_due_at),
+        hosted_certificate: hosted,
+        hosted_ui_certificate: hosted_ui,
         lease_status,
         pending_disconnect,
         pending_move_slug,
@@ -482,6 +541,7 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         members,
         lan_networks,
         effective_lan_networks,
+        home_addresses: cfg.cloud.home_addresses.clone(),
         allow_remote_admin: policy.allow_remote_admin,
         allow_remote_guarded: policy.allow_remote_guarded,
         last_error,
@@ -588,7 +648,7 @@ pub(crate) async fn start_link(
 
     // 4. Ensure this node's Ed25519 key exists, build CSR + fingerprint, and collect cluster
     //    registry members.
-    let (own_spki, fingerprint, csr, full_members, mut other_members) = {
+    let (own_spki, fingerprint, csr, full_members, mut other_members, signing_spki) = {
         let dir = data_dir.clone();
         let c = Arc::clone(&cluster);
         tokio::task::spawn_blocking(move || -> Result<_, Problem> {
@@ -622,7 +682,8 @@ pub(crate) async fn start_link(
                     spki: None,
                 });
             }
-            Ok((spki, fp, csr, full, others))
+            let signing_spki = super::cluster_key::signing_spki(&c.identity.reload());
+            Ok((spki, fp, csr, full, others, signing_spki))
         })
         .await
         .map_err(|e| Problem::internal(format!("cloud link worker failed: {e}")))??
@@ -655,6 +716,7 @@ pub(crate) async fn start_link(
         node_version: crate::build_info::VERSION.to_owned(),
         cluster_id: cluster.identity.meta.cluster_id.clone(),
         cluster_name: cluster.identity.meta.cluster_name.clone(),
+        signing_spki,
         node_id: cluster.identity.meta.node_id.clone(),
         node_name: validate_node_name(&crate::http::node_name(&cfg)).unwrap_or_default(),
         csr,
@@ -677,6 +739,10 @@ pub(crate) async fn start_link(
         expires_in: dev_auth.expires_in,
         interval: dev_auth.interval,
         fingerprint: fingerprint.display_groups(),
+        signing_key_fingerprint: request_input
+            .signing_spki
+            .as_deref()
+            .map(|s| Fingerprint::of_spki(s).display_groups()),
         members: member_previews,
     };
 
@@ -1076,45 +1142,72 @@ pub(crate) async fn update_settings(
                 return Err(Problem::invalid(format!("`lanNetworks[{i}]`: {why}")));
             }
         }
-        // Files win when they explicitly set `[cloud] lan_networks` (ADR-040).
+    }
+    if let Some(ref list) = req.home_addresses
+        && let Err((i, why)) = cloud_home_addresses_ok(list)
+    {
+        return Err(Problem::invalid(format!("`homeAddresses[{i}]`: {why}")));
+    }
+    let trimmed = |l: &Option<Vec<String>>| {
+        let l = l.as_ref()?;
+        Some(l.iter().map(|s| s.trim().to_owned()).collect::<Vec<_>>())
+    };
+    let (lans, homes) = (trimmed(&req.lan_networks), trimmed(&req.home_addresses));
+    if lans.is_some() || homes.is_some() {
+        // Files win for a key of `[cloud]` that they set (ADR-040).
         let file_cfg = sources.file_config.load();
-        let file_wins = file_cfg.file_set.iter().any(|k| k == "cloud.lan_networks")
-            || !file_cfg.cloud.lan_networks.is_empty();
-        if file_wins {
-            return Err(Problem::new(
-                Code::Conflict,
-                "`[cloud] lan_networks` is set by the configuration files, which take precedence over stored settings",
-            ));
+        for (key, asked) in [
+            ("lan_networks", lans.is_some()),
+            ("home_addresses", homes.is_some()),
+        ] {
+            if asked && crate::managed::cloud_file_sets(&file_cfg, &format!("cloud.{key}")) {
+                return Err(Problem::new(
+                    Code::Conflict,
+                    format!(
+                        "`[cloud] {key}` is set by the configuration files, which take precedence over stored settings"
+                    ),
+                ));
+            }
         }
         if let Some(c) = sources.cluster.as_deref()
             && !c.is_primary()
         {
             return Err(Problem::new(
                 Code::NotPrimary,
-                "only the cluster primary can update replicated `[cloud] lan_networks`",
+                "only the cluster primary can update the replicated `[cloud]` settings",
             ));
-        }
-        let cleaned: Vec<String> = nets.iter().map(|s| s.trim().to_owned()).collect();
-        let mut after_cfg = (*cfg_before).clone();
-        after_cfg.cloud.lan_networks.clone_from(&cleaned);
-        if let Err(why) =
-            crate::upgrade_gate::enforce_cloud(sources.cluster.as_deref(), &cfg_before, &after_cfg)
-        {
-            return Err(Problem::new(Code::UpgradeRequired, why));
         }
         let state = sources
             .auth
             .get()
             .map(|a| Arc::clone(a.state()))
             .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
-        let val = serde_json::to_string(&CloudConfig {
-            lan_networks: cleaned,
-        })
-        .map_err(|e| Problem::internal(e.to_string()))?;
         let by = caller.actor.name.clone();
         let now = unix_now();
         let _lock = sources.config_writes.lock().await;
+        let cfg_before = sources.config.load_full();
+        let mut after_cfg = (*cfg_before).clone();
+        if let Some(l) = &lans {
+            after_cfg.cloud.lan_networks.clone_from(l);
+        }
+        if let Some(h) = &homes {
+            after_cfg.cloud.home_addresses.clone_from(h);
+        }
+        if let Err(why) =
+            crate::upgrade_gate::enforce_cloud(sources.cluster.as_deref(), &cfg_before, &after_cfg)
+        {
+            return Err(Problem::new(Code::UpgradeRequired, why));
+        }
         tokio::task::spawn_blocking(move || {
+            // What the request leaves out stays as it is stored.
+            let mut next = crate::managed::stored_cloud(&state);
+            if let Some(l) = lans {
+                next.lan_networks = l;
+            }
+            if let Some(h) = homes {
+                next.home_addresses = h;
+            }
+            let val = serde_json::to_string(&next).map_err(|e| Problem::internal(e.to_string()))?;
             state
                 .put_managed(
                     crate::managed::CLOUD_SETTINGS,
@@ -1162,6 +1255,7 @@ pub(crate) async fn update_settings(
     Ok(CloudSettingsResponse {
         lan_networks: final_cfg.cloud.lan_networks.clone(),
         effective_lan_networks: effective,
+        home_addresses: final_cfg.cloud.home_addresses.clone(),
         allow_remote_admin: policy.allow_remote_admin,
         allow_remote_guarded: policy.allow_remote_guarded,
     })

@@ -174,6 +174,7 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
     <div role="tablist" aria-label="Move in from">
       <button role="tab" type="button">From Pi-hole</button>
       <button role="tab" type="button">From Technitium</button>
+      <button role="tab" type="button">From Unbound</button>
     </div>
 
     <div class="panel" id="from-pihole"><h3>From Pi-hole</h3>
@@ -186,9 +187,18 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
         <li><b>Into an existing setup</b>, merge it by hand: both files define the <code>default</code> upstream group and group.</li>
         <li><b>An upstream on the Pi-hole machine itself</b> (<code>127.0.0.1#5335</code>, usually unbound) is flagged: keep that resolver running next to WrenDNS.</li>
       </ol>
-      <p><b>Or from the admin page:</b> <b>Settings → Pi-hole</b> (admins only) takes the same export. It shows what would be added, changed or skipped, and nothing changes until you type <code>IMPORT</code> and apply the preview. The apply is one configuration change, recorded in the audit log as <code>import.pihole</code>. Names your config files define are skipped, and the DNSSEC mode stays in the file.</p>
+      <p><b>Or from the admin page:</b> <b>Settings → Pi-hole and Unbound</b> (admins only) takes the same export. It shows what would be added, changed or skipped, and nothing changes until you type <code>IMPORT</code> and apply the preview. The apply is one configuration change, recorded in the audit log as <code>import.pihole</code>. Names your config files define are skipped, and the DNSSEC mode stays in the file.</p>
       <p><b>Check the answers match:</b> <code>wrendns import pihole PATH --compare 192.168.1.251</code> (or the same address in the page's "Compare" box) resolves a sample of your names through the Pi-hole and through the node's resolver, and lists each name whose answers differ. Run the imported configuration first, or the comparison shows what the node answers now.</p>
       <p class="muted">Every row of the mapping: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#moving-from-pi-hole">Moving from Pi-hole</a>.</p>
+    </div>
+
+    <div class="panel" id="from-unbound"><h3>From Unbound</h3> <span class="pill planned">Coming in 1.1</span>
+<pre><code>wrendns import unbound /etc/unbound/unbound.conf /etc/unbound/unbound.conf.d/*.conf -o unbound.toml</code></pre>
+      <p>Give the main file first, then the files it includes. Only the files you give are read.</p>
+      <p><b>What comes over:</b> forward zones (with DNS over TLS), stub zones, local zones and local data, DNSSEC settings and the domains you don't validate, cache times, serve-expired, private addresses, and who may ask. Without a forwarder for everything, WrenDNS resolves from the root servers itself, as Unbound does.</p>
+      <p><b>What doesn't:</b> listeners, <code>auth-zone</code>, <code>rpz</code>, <code>view</code> and rate limits. The header of <code>unbound.toml</code> lists every option without an equivalent, with its file and line.</p>
+      <p><b>Or from the admin page:</b> <b>Settings → Pi-hole and Unbound → Import from Unbound</b> (admins only). Choose the files together and read the preview; nothing changes until you type <code>IMPORT</code>. Allowed networks and cache settings are shown there, not applied.</p>
+      <p class="muted">Every row of the mapping: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#coming-from-unbound">Coming from Unbound</a>.</p>
     </div>
 
     <div class="panel" id="from-technitium"><h3>From Technitium</h3>

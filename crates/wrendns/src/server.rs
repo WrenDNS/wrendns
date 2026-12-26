@@ -424,6 +424,54 @@ async fn rollover_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Re
     }
 }
 
+/// REQ: DNS-909 (T40.8) — the servers the root zone is fetched from.
+fn root_copy_servers(ipv6: bool) -> Vec<SocketAddr> {
+    // The browser tests must not ask real root servers: an e2e build takes another address.
+    #[cfg(feature = "e2e")]
+    if let Some(a) = std::env::var("WRENDNS_E2E_ROOT_SERVER")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return vec![a];
+    }
+    wrendns_upstream::rootzone::servers(ipv6)
+}
+
+/// REQ: DNS-909 (T40.8) — keeps the local copy of the root zone while a `recursive://` upstream
+/// uses one: a due refresh asks the transfer servers, from that upstream's source address. It
+/// runs beside the queries and never holds one up.
+async fn root_copy_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    use wrendns_upstream::rfc5011::unix_now;
+    let zone = Arc::clone(wrendns_upstream::rootzone::shared());
+    loop {
+        let router = Arc::clone(&pipeline.current().router);
+        let user = router
+            .upstreams()
+            .iter()
+            .filter_map(|u| u.recursive_settings())
+            .find(|s| s.root_copy.is_some());
+        zone.enable(user.is_some());
+        if let Some(s) = user {
+            let anchors = pipeline.rollover.root_anchors();
+            zone.follow_anchors(&anchors, unix_now());
+            if zone.due(unix_now()) {
+                let servers = root_copy_servers(s.ipv6);
+                let done = tokio::select! {
+                    r = zone.refresh(&servers, s.source.as_deref(), &anchors) => r,
+                    _ = stop.changed() => return,
+                };
+                if let Err(e) = done {
+                    warn!(error = %e, "root zone copy: no server gave a good one; the root servers are asked as usual");
+                }
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(10)) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
 fn spawn_health_checks(router: &Router) -> JoinHandle<()> {
     tokio::spawn(wrendns_upstream::active_health_checks(
         router.upstreams().to_vec(),
@@ -501,7 +549,12 @@ async fn schedule_ticker(
     loop {
         let cfg = sources.config.load_full();
         if compiled_for.as_ref().is_none_or(|c| !Arc::ptr_eq(c, &cfg)) {
-            compiled = wrendns_config::schedule::compile(&cfg);
+            let (ok, bad) = wrendns_config::schedule::compile_all(&cfg);
+            // REQ: FLT-010 - validation refuses these, but by the time zones it found then.
+            for b in bad {
+                warn!(schedule = %b.name, "a schedule is never on: {}", b.why);
+            }
+            compiled = ok;
             compiled_for = Some(Arc::clone(&cfg));
         }
         let clients = Arc::clone(&sources.pipeline.current().policy.clients);
@@ -775,8 +828,16 @@ impl Listeners {
         alt_svc: Option<&str>,
         handler: Arc<H>,
     ) -> io::Result<Stream> {
+        // REQ: CLD-927 (ADR-1180 point 7) — the certificate of the node's DNS site for its names, and
+        // for every name where the listener has no files.
+        let hosted = crate::cloud::hosted_cert::shared();
         let store = match &l.tls {
-            Some(t) => Some(CertStore::load(t.cert.as_str(), t.key.as_str())?),
+            Some(t) => Some(CertStore::load_beside(
+                t.cert.as_str(),
+                t.key.as_str(),
+                hosted,
+            )?),
+            None if l.proto.needs_tls() => Some(CertStore::hosted_only(hosted)),
             None => None,
         };
         // REQ: DNS-901 (ADR-1090 points 1 and 2) — an upgrade can turn the gate on for a listener
@@ -1003,6 +1064,7 @@ fn restart_only_changes(old: &Config, new: &Config) -> Vec<&'static str> {
 /// it is logged and DNS carries on without a query log (`spec/02` §8.5).
 pub(crate) fn query_log(
     cfg: &Config,
+    marker: Option<wrendns_store::qlog::device::Marker>,
 ) -> (
     Option<Box<dyn wrendns_telemetry::ring::Sink>>,
     Option<Arc<wrendns_store::qlog::Stats>>,
@@ -1037,7 +1099,10 @@ pub(crate) fn query_log(
         ship,
     };
     match wrendns_store::qlog::Builder::spawn(settings) {
-        Ok(b) => {
+        Ok(mut b) => {
+            if let Some(m) = marker {
+                b.set_marker(m);
+            }
             let stats = b.stats();
             (Some(Box::new(b)), Some(stats))
         }
@@ -1071,6 +1136,7 @@ fn build_pipeline(
     p.set_dnssec(cfg);
     // REQ: OBS-019 (T11.4)
     p.set_upstream_check(cfg);
+    p.set_edns(cfg);
     p
 }
 
@@ -1228,10 +1294,27 @@ pub(crate) fn map_sampler(cfg: &Config) -> Option<wrendns_telemetry::map::Settin
     })
 }
 
-fn set_client_metrics(cfg: &Config, pipeline: &Pipeline) {
+/// REQ: OBS-903, DSC-919 — tells the readers of events the devices of `cfg` by their places. The next
+/// step is [`Pipeline::reload`] with `cfg`: from then on events carry its number.
+fn expect_devices(
+    cfg: &Config,
+    pipeline: &Pipeline,
+    last_seen: &crate::device_last_seen::DeviceLastSeen,
+) {
+    let number = pipeline.next_number();
+    set_client_metrics(cfg, pipeline, number);
+    last_seen.expect(number, cfg);
+}
+
+/// `number` is that of the configuration `cfg` ([`wrendns_telemetry::numbered`]).
+fn set_client_metrics(cfg: &Config, pipeline: &Pipeline, number: u16) {
     pipeline.telemetry.set_exclusions(exclusions(cfg));
     // REQ: OBS-903 — what stays out of the query log only.
-    pipeline.telemetry.set_log_exclusions(log_exclusions(cfg));
+    let devices = cfg.client.iter();
+    let devices = devices.map(|c| c.name.trim().to_ascii_lowercase().into());
+    pipeline
+        .telemetry
+        .set_log_exclusions(number, log_exclusions(cfg), devices.collect());
     // REQ: OBS-901 — the map's sampler follows `[map]`, at start and on every reload.
     pipeline.telemetry.set_map(map_sampler(cfg));
     let m = &cfg.telemetry.metrics;
@@ -1284,6 +1367,8 @@ fn register_auth_hooks(
             })
             .collect(),
     );
+    // REQ: CLU-901 (T42.2) - before the API answers: a member must not say that a token is unknown.
+    crate::device_links::attach(sources, auth);
     let _ = sources.auth.set(Arc::clone(auth));
     // REQ: OBS-906 (T55.1, ADR-1139 point 10) — bounded, non-blocking audit feed to event sinks.
     let mgr = Arc::clone(&sources.sinks);
@@ -1498,8 +1583,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         .then(|| load_cache(&cfg, &cache, &pipeline));
     // REQ: OBS-002 — one aggregator thread drains the event rings (`spec/06` §2). It never
     // touches the query path: a stalled aggregator only means dropped (counted) events.
-    let (qlog, qlog_stats) = query_log(&cfg);
-    set_client_metrics(&cfg, &pipeline);
+    // REQ: API-908 (T42.5) - what a linked computer's read needs; T42.6: whose a blocked row is.
+    let link_seen = Arc::new(crate::link_seen::LinkSeen::new(&cfg));
+    let marker = crate::device_blocks::marker(Arc::clone(&link_seen), Arc::clone(&pipeline));
+    let (qlog, qlog_stats) = query_log(&cfg, Some(marker));
+    set_client_metrics(&cfg, &pipeline, pipeline.current().number);
     // REQ: OBS-008 — the live tail is fed by the same aggregator pass as the query log.
     let tail = crate::tail::Tail::new(cfg.telemetry.qlog.privacy_level);
     // REQ: OBS-013 — the anomaly engine rides the same aggregator pass (off the query path).
@@ -1548,13 +1636,33 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     let traces = Arc::new(crate::traces::Traces::default());
     let trace_sink = Box::new(crate::traces::TraceSink::new(Arc::clone(&traces), &cfg))
         as Box<dyn wrendns_telemetry::ring::Sink>;
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last seen off the query path.
+    let device_last_seen = Arc::new(crate::device_last_seen::DeviceLastSeen::new(&cfg));
+    let last_seen_sink = Box::new(crate::device_last_seen::DeviceSeenSink::new(
+        Arc::clone(&device_last_seen),
+        Arc::clone(&pipeline),
+    )) as Box<dyn wrendns_telemetry::ring::Sink>;
+    let link_seen_sink = Box::new(crate::link_seen::LinkSeenSink {
+        store: Arc::clone(&link_seen),
+        pipeline: Arc::clone(&pipeline),
+    }) as Box<dyn wrendns_telemetry::ring::Sink>;
     let extra: Vec<Box<dyn wrendns_telemetry::ring::Sink>> = anomaly_sink
         .into_iter()
-        .chain([events, shadow_sink, trace_sink])
+        .chain([
+            events,
+            shadow_sink,
+            trace_sink,
+            last_seen_sink,
+            link_seen_sink,
+        ])
         .collect();
     let extra =
         Some(Box::new(crate::tail::Fanout(extra)) as Box<dyn wrendns_telemetry::ring::Sink>);
-    let sink = crate::tail::combine(qlog, tail.as_deref(), extra);
+    let sink = crate::tail::combine(
+        qlog,
+        tail.as_deref().map(|t| (t, &pipeline.telemetry)),
+        extra,
+    );
     // REQ: FLT-017 (ADR-150) — with Kubernetes on, the analytics wait briefly for pod addresses
     // from the first query, before the first table arrives, and the workloads' counts carry on.
     if crate::kubernetes::wanted(&cfg) {
@@ -1582,6 +1690,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         #[cfg(test)]
         after_close: None,
     };
+    // REQ: CLD-926 — before the listeners, so that none of them starts without it.
+    crate::cloud::hosted_cert::load_at_start(std::path::Path::new(cfg.node.data_dir.as_str()));
     listeners.apply(&cfg.listen).await?;
 
     // REQ: OBS-004, `spec/06` §3 — rollups on disk, fed once a minute off the query path.
@@ -1678,6 +1788,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         auth: std::sync::OnceLock::new(),
         identities_applied: std::sync::Mutex::default(),
         alerts: std::sync::Mutex::default(),
+        companion_alerts: Arc::default(),
         masking: crate::masking::Detector::default(),
         cluster,
         ship: Arc::default(),
@@ -1693,6 +1804,9 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         listeners: ListenerHandle::new(listener_tx),
         config_writes: tokio::sync::Mutex::new(()),
         probes: Arc::default(),
+        network_dns: Arc::default(),
+        device_last_seen,
+        link_seen,
         shadow,
         traces,
         secrets,
@@ -1706,6 +1820,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         cloud: Arc::default(),
         platform: Arc::default(),
         companions: Arc::default(),
+        assistant_books: std::sync::OnceLock::new(),
+        assistant_engine: std::sync::OnceLock::new(),
     });
     // REQ: OBS-902, OPS-014 (T26.11) - licensed GeoIP providers read keys from the secret store.
     sources.geoip.set_secrets(Arc::clone(&sources.secrets));
@@ -1782,9 +1898,12 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         // REQ: CLD-902 (T36.5, ADR-1120 point 5) — replicates `cloud_binding` from the primary to
         // full members outside the configuration manifest (push on connect/change, fetch on lag).
         crate::cloud::sync::spawn(Arc::clone(&sources), http_stopped.clone());
+        // REQ: CLU-901 (T42.2, ADR-1123 point 5) - the device links' own path between the nodes.
+        crate::device_links::spawn(Arc::clone(&sources), http_stopped.clone());
         // REQ: DSC-906 (T31.2, ADR-1021) — the CMDB's authored data on the standby nodes.
         crate::cmdb::replication::spawn(Arc::clone(&sources), http_stopped.clone());
     }
+    crate::cluster::spawn_rotation(&sources, http_stopped.clone());
     http::serve_peers(&sources);
     // REQ: OBS-025 — device identification, on a thread of its own.
     sources.identify.spawn(Arc::clone(&sources));
@@ -1792,6 +1911,10 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     crate::maintenance::spawn_expiry(Arc::clone(&sources), http_stopped.clone());
     // REQ: OBS-020 (T11.3) — synthetic probes of every listener, off the DNS path.
     crate::probes::spawn(Arc::clone(&sources), http_stopped.clone());
+    // REQ: OBS-020 (T47.1, ADR-1161) — opt-in active DNS checks of the network's DNS servers.
+    crate::network_dns::spawn(Arc::clone(&sources), http_stopped.clone());
+    // REQ: DSC-915 (T36.10e, ADR-1083) - dynamic DNS, off the DNS path; idle without an entry.
+    crate::dynamic_dns::spawn(Arc::clone(&sources), http_stopped.clone());
     // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database: fetched only after an admin's opt-in,
     // in the background, on nodes that serve the console (a resolver pod never fetches).
     if cfg.node.role != wrendns_config::Role::Resolver {
@@ -1853,10 +1976,41 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources.pipeline),
         http_stopped.clone(),
     ));
+    // REQ: DNS-909 (T40.8) — the local copy of the root zone.
+    tokio::spawn(root_copy_task(
+        Arc::clone(&sources.pipeline),
+        http_stopped.clone(),
+    ));
+    // REQ: DNS-908 (T40.7)
+    tokio::spawn(crate::cookie_secret::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: FLT-010 (T7.10) — schedules: which are on, every 15 s.
     tokio::spawn(schedule_ticker(Arc::clone(&sources), http_stopped.clone()));
     // REQ: OBS-010 (T7.12)
     tokio::spawn(crate::alerts::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — merge member last-seen snapshots on the primary.
+    tokio::spawn(crate::device_last_seen::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
+    // REQ: CLD-903 (T36.7) — the devices that use the names of the DNS site.
+    tokio::spawn(crate::cloud::hosted_use::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
+    // REQ: CLD-929 (T36.7) — the certificates that the members of this home asked for.
+    tokio::spawn(crate::cloud::own_certs::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
+    // REQ: CLD-929 (T36.7) — the watch over the certificates for this home's cloud names; it asks nobody
+    // before an admin entered an API key.
+    tokio::spawn(crate::cloud::ct_watch::run(
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
@@ -1889,6 +2043,13 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     tokio::spawn(crate::device_dns::run(
         Arc::clone(&pipeline),
         cfg.clients.mdns,
+        http_stopped.clone(),
+    ));
+    // REQ: CLD-927 (ADR-1180 point 8) — the names of the node's DNS site at home, off the query path.
+    let names_src = Arc::clone(&sources);
+    tokio::spawn(crate::cloud::hosted_names::run(
+        Arc::clone(&pipeline),
+        move || names_src.config.load_full(),
         http_stopped.clone(),
     ));
     // REQ: DSC-908 (ADR-1104 point 5) - the start-up hold ends without a restart once the gate passes.
@@ -1955,6 +2116,16 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
             .unwrap_or_else(|e| Err(e.to_string()))
         {
             warn!("platform: failed to load persisted state: {why}");
+        }
+        // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — load persisted device last-seen state.
+        if sources.cluster.as_ref().is_none_or(|c| c.is_primary()) {
+            let src = Arc::clone(&sources);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(a) = src.auth.get() {
+                    src.device_last_seen.load_from_state(a.state());
+                }
+            })
+            .await;
         }
     }
     Arc::clone(&sources.platform).spawn_hourly_refresh(Arc::clone(&sources), http_stopped.clone());
@@ -2056,6 +2227,16 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     readiness.set_stopping();
     // REQ: OBS-025 — keep the device identities across the restart.
     sources.identify.save();
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — flush pending device last-seen timestamps.
+    {
+        let src = Arc::clone(&sources);
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::device_last_seen::flush_on_shutdown(&src);
+            // REQ: CLD-903 — and the devices of the DNS site, on every node.
+            src.cloud.hosted_use.store(&src);
+        })
+        .await;
+    }
     // REQ: DSC-002 (T25.3) — the network inventory and its workers stop, and the inventory is saved.
     let discovery = Arc::clone(&sources.discovery);
     let _ = tokio::task::spawn_blocking(move || discovery.stop()).await;
@@ -2063,7 +2244,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     let cmdb = Arc::clone(&sources.cmdb);
     let _ = tokio::task::spawn_blocking(move || cmdb.stop()).await;
     // REQ: OPS-008 (T51.3 stage 2) — stop the DHCP thread cleanly before draining.
-    let _ = tokio::task::spawn_blocking(|| crate::dhcp::runtime::global().stop()).await;
+    let _ = tokio::task::spawn_blocking(|| {
+        crate::dhcp6::global().stop();
+        crate::dhcp::runtime::global().stop();
+    })
+    .await;
     // REQ: CLD-901 — drain and close the outbound cloud tunnel cleanly (no-op when unlinked).
     sources.cloud.stop().await;
     // REQ: CLU-009 — a resolver pod leaves the cluster now rather than showing as down until
@@ -2108,7 +2293,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         l.stop();
     }
     if current.cache.persist {
-        save_cache(&current, &cache);
+        save_cache(&current, &cache, &pipeline.current().router);
     }
     Ok(())
 }
@@ -2129,7 +2314,7 @@ fn cache_fingerprint(cfg: &Config) -> u64 {
 
 /// REQ: DNS-009 — loads the dump, then removes it (a crash later shouldn't reload old data).
 /// Returns what happened, for the Cache page (T6.15).
-fn load_cache(
+pub(crate) fn load_cache(
     cfg: &Config,
     cache: &Cache,
     pipeline: &Pipeline,
@@ -2175,12 +2360,17 @@ fn load_cache(
 }
 
 /// REQ: DNS-009 — dumps the cache on shutdown (owner-only: it reveals what was looked up).
-fn save_cache(cfg: &Config, cache: &Cache) {
+pub(crate) fn save_cache(cfg: &Config, cache: &Cache, router: &Router) {
     let path = cache_dump_path(cfg);
     let tmp = path.with_extension("tmp");
     let mut buf = Vec::new();
     let result = cache
-        .dump(std::time::Instant::now(), cache_fingerprint(cfg), &mut buf)
+        .dump(
+            std::time::Instant::now(),
+            cache_fingerprint(cfg),
+            |view| u16::try_from(router.place_of_view(view)?).ok(),
+            &mut buf,
+        )
         .and_then(|n| {
             std::fs::write(&tmp, &buf)?;
             #[cfg(unix)]
@@ -2222,11 +2412,25 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_locations(cluster, current, new),
         crate::upgrade_gate::enforce_dns_providers(cluster, current, new),
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
+        crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
+        crate::upgrade_gate::enforce_public_names(cluster, current, new),
+        crate::upgrade_gate::enforce_public_wan_names(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
+        crate::upgrade_gate::enforce_local_root(cluster, current, new),
+        crate::upgrade_gate::enforce_edns_options(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
+        crate::upgrade_gate::enforce_device_link_settings(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_v6(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
+        crate::upgrade_gate::enforce_network_dns_checks(cluster, current, new),
+        crate::upgrade_gate::enforce_snmp_health_tables(cluster, current, new),
+        crate::upgrade_gate::enforce_device_quiet(cluster, current, new),
+        crate::upgrade_gate::enforce_network_alert_rules(cluster, current, new),
+        crate::upgrade_gate::enforce_cmdb_companion(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -2312,7 +2516,9 @@ async fn reload(
             return false;
         }
     };
-    set_client_metrics(&new, pipeline);
+    // REQ: OBS-903, DSC-919 — before a query can be answered with it, the readers of events know the
+    // devices of the new configuration by their places.
+    expect_devices(&new, pipeline, &sources.device_last_seen);
     // REQ: API-902 (T27.14a) — a file that now sets `[[listen]]` has taken the listeners over: a
     // pending change is cancelled. Any other reload leaves the staged sockets alone.
     if file.file_set.iter().any(|k| k == "listen") {
@@ -2328,12 +2534,18 @@ async fn reload(
         health.abort();
         *health = spawn_health_checks(&router);
     }
-    pipeline.reload(router, policy);
+    // REQ: API-908 (T42.5) - with the devices as a linked computer's read knows them, in one step: an event of
+    // the ring numbers its device by this policy.
+    sources.link_seen.change(&new, || {
+        pipeline.reload(router, policy);
+        pipeline.telemetry.ts_us(std::time::Instant::now())
+    });
     crate::node_resolver::configure(&new, pipeline);
     pipeline.set_dnssec(&new);
     // REQ: API-016 (T23.7, ADR-922) — the router poll loop reads the new list at once.
     sources.routers_changed.notify_one();
     pipeline.set_upstream_check(&new);
+    pipeline.set_edns(&new);
     let stats = listeners.stats();
     sources.udp.store(Arc::new(stats.udp));
     sources.tcp.store(Arc::new(stats.tcp));
@@ -2381,6 +2593,17 @@ async fn reload(
     }
     if let Some(a) = &sources.anomalies {
         a.reconfigure(&new);
+    }
+    // REQ: DSC-919, ADR-102 (T31.10b) — update device slots and clear state if privacy rises >= 1.
+    {
+        let (src, cfg) = (Arc::clone(sources), new.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            src.device_last_seen
+                .reconfigure(&cfg, src.auth.get().map(|a| a.state().as_ref()));
+            // REQ: CLD-903, ADR-102 — so does the list of the DNS site's devices.
+            src.cloud.hosted_use.take(&src, &cfg);
+        })
+        .await;
     }
     // REQ: OPS-014 (ADR-903 §2–3) — new key settings are read at the next use; a reference to a
     // secret this node doesn't store is a warning (DNS never depends on the store).
@@ -2432,6 +2655,18 @@ async fn reload(
         .telemetry
         .set_privacy(new.telemetry.qlog.privacy_level);
     sources.sinks.set_privacy(new.telemetry.qlog.privacy_level);
+    // REQ: DSC-926 (T31.15, ADR-1004 §9, ADR-102) — raising privacy to 1+ closes open companion
+    // alerts and drops their text; disabling/removing `cmdb` closes them silently too.
+    if new.telemetry.qlog.privacy_level > current.telemetry.qlog.privacy_level {
+        sources
+            .companion_alerts
+            .on_privacy_raised(new.telemetry.qlog.privacy_level);
+    }
+    sources.companion_alerts.on_companion_sync(
+        new.companion
+            .iter()
+            .any(|c| c.id.as_str() == "cmdb" && c.enabled),
+    );
     // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
     // setting from the next row.
     if let Some(q) = &sources.qlog {
@@ -2444,6 +2679,13 @@ async fn reload(
             std::sync::atomic::Ordering::Relaxed,
         );
     }
+    // REQ: AGT-901 (T59.3; design §§6.3, 10.4) — kill switch and privacy/retention purge.
+    crate::assistant::engine::on_reload(
+        sources,
+        current,
+        &new,
+        i64::try_from(crate::pipeline::unix_now()).unwrap_or(i64::MAX),
+    );
     config_marker(sources, current, &new);
     sources.config.store(Arc::new(new.clone()));
     follow_allowed(sources, &new);
@@ -2451,6 +2693,8 @@ async fn reload(
     sources.cloud.refresh_config(&new);
     sources.file_config.store(Arc::new(file));
     *current = new;
+    // REQ: API-016, OBS-025 (T23.13) — `[identify]` changes apply without a restart.
+    sources.identify.reconfigure(current);
     // REQ: API-016 (T23.10, ADR-903 §7) — OIDC providers added, changed or removed (the files',
     // the UI's, or a replicated node-managed entry) apply now, without a restart; discovery and
     // keys are read off this task, and a failure keeps the previous settings.
@@ -2683,6 +2927,23 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let rt = crate::dhcp::runtime::global();
     let generation = rt.next_generation();
     drop(tokio::task::spawn_blocking(move || {
+        // REQ: OPS-908 (T52.4) - the DHCPv6 listener follows the same roles and reload order.
+        let role: Arc<dyn crate::dhcp6_answer::Role> = match &feeds.cluster {
+            Some(c) => Arc::new(crate::dhcp6_answer::Member::new(Arc::clone(c))),
+            None => Arc::new(crate::dhcp6_answer::Alone),
+        };
+        let eligible = feeds
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.identity.meta.eligible && !c.identity.meta.witness);
+        crate::dhcp6::global().reconcile(
+            generation,
+            &cfg_clone,
+            &own,
+            eligible,
+            role,
+            &crate::dhcp6::Wire::lan(),
+        );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
 }
@@ -2795,7 +3056,7 @@ pub(crate) fn changed_paths(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use wrendns_net::{QueryHandler, RequestMeta, Response, Transport};
     use wrendns_proto::{EdnsOut, NameBuf, build_query, records, rtype};
 
@@ -2940,11 +3201,110 @@ mod tests {
         }
     }
 
+    /// DoT, DoH and plain TCP listeners on free ports of this host, answering from `cfg`; the two
+    /// encrypted ones have no certificate files. They run as long as the first value is kept.
+    pub(crate) async fn listeners_without_files(
+        cfg: &Config,
+    ) -> (impl Sized, [Listener; 3], [u16; 3]) {
+        let mut all = test_listeners();
+        all.handler = Arc::new(Handler(crate::pipeline::tests_support::pipeline_from(cfg)));
+        let on = |proto| Listener {
+            proto,
+            addr: "127.0.0.1:0".parse().unwrap(),
+            path: None,
+            tls: None,
+            proxy_protocol: false,
+            max_connections: None,
+            max_connections_per_address: None,
+            require_client_id: Some(false),
+        };
+        let wanted = [ListenProto::Dot, ListenProto::Doh, ListenProto::Tcp].map(on);
+        all.apply(&wanted).await.unwrap();
+        let port = |proto: ListenProto| {
+            let (_, s) = all.streams.iter().find(|(l, _)| l.proto == proto).unwrap();
+            match s {
+                Stream::Tcp(s, _) => s.local_addr().port(),
+                Stream::Doh(s, _) => s.local_addr().port(),
+                Stream::Doq(..) | Stream::Doh3(..) => unreachable!("neither is asked for"),
+            }
+        };
+        let ports = wanted.each_ref().map(|l| port(l.proto));
+        (all, wanted, ports)
+    }
+
     fn dot_port(l: &Listeners) -> u16 {
         match &l.streams[0].1 {
             Stream::Tcp(s, _) => s.local_addr().port(),
             _ => unreachable!("a DoT listener is a TCP stream"),
         }
+    }
+
+    // REQ: CLD-927 (ADR-1180 point 7) — a DoT listener without `tls` starts, refuses every handshake
+    // while the node has no certificate for its DNS site, and answers once it comes, on the same
+    // socket. A listener with files uses it for the site's names only.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // the lock only keeps two tests off the one static
+    async fn cld_927_a_listener_without_files_waits_for_the_certificate_and_then_answers() {
+        let _one = crate::gate_host::isolate();
+        let hosted = crate::cloud::hosted_cert::shared();
+        hosted.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let names = vec![
+            "example-dns.test".to_owned(),
+            "*.example-dns.test".to_owned(),
+        ];
+        let cert = rcgen::CertificateParams::new(names)
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let file = dir.path().join("hosted.pem");
+        std::fs::write(&file, format!("{}{}", cert.pem(), key.serialize_pem())).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.der().clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let client = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let shake = async |port: u16, name: &str| {
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+            let name = rustls::pki_types::ServerName::try_from(name.to_owned()).unwrap();
+            client.connect(name, tcp).await.map(|_| ())
+        };
+
+        let (_dir, _cert, listen) = gate_fixture();
+        let own = listen(Some(false));
+        let bare = Listener {
+            tls: None,
+            ..own.clone()
+        };
+        assert!(crate::cloud::hosted_cert::waits(&bare));
+        assert!(!crate::cloud::hosted_cert::waits(&own));
+        let both = [bare.clone(), own];
+        let said = crate::health::hosted_certificate_waiting_reasons(&both);
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].code, "hosted_certificate_waiting");
+        let mut one = test_listeners();
+        one.apply(std::slice::from_ref(&bare)).await.unwrap();
+        let mut two = test_listeners();
+        two.apply(&both[1..]).await.unwrap();
+        let (waiting, with_files) = (dot_port(&one), dot_port(&two));
+        for name in ["example-dns.test", "phone.example-dns.test"] {
+            assert!(shake(waiting, name).await.is_err(), "{name}");
+            assert!(shake(with_files, name).await.is_err(), "{name}");
+        }
+
+        hosted.load(&file).unwrap();
+        for name in ["example-dns.test", "phone.example-dns.test"] {
+            shake(waiting, name).await.unwrap();
+            shake(with_files, name).await.unwrap();
+        }
+        assert!(!crate::cloud::hosted_cert::waits(&bare));
+        assert!(crate::health::hosted_certificate_waiting_reasons(&both).is_empty());
+        hosted.clear();
     }
 
     // REQ: DNS-901 (ADR-1090 point 3) — a change that turns the gate ON for a listener whose
@@ -3135,6 +3495,86 @@ mod tests {
         );
     }
 
+    /// The rules of a configuration that nothing came before.
+    fn rules(
+        x: Option<wrendns_telemetry::exclude::LogExclusions>,
+    ) -> wrendns_telemetry::exclude::LogRules {
+        wrendns_telemetry::exclude::LogRules::default().follow(0, x.unwrap(), Vec::new())
+    }
+
+    /// REQ: OBS-903, DSC-919 — a reload swaps the places of two devices while queries of before still
+    /// wait in the ring: the one left out of the log is in it neither before nor after, the other is
+    /// both times, and each is last seen by its own queries.
+    #[test]
+    fn obs_903_a_reload_that_moves_devices_confuses_none() {
+        use wrendns_telemetry::event::Record;
+        use wrendns_telemetry::ring::Sink;
+        struct Log(
+            Arc<std::sync::Mutex<Vec<u8>>>,
+            crate::device_last_seen::DeviceSeenSink,
+        );
+        impl Sink for Log {
+            fn record(&mut self, r: &Record) {
+                if let Record::Query(e, _, _) = r {
+                    self.0.lock().unwrap().push(e.client_ip[15]);
+                }
+                self.1.record(r);
+            }
+        }
+        let tablet = "[[client]]\nname = \"Tablet\"\nid = \"dev_00000000000000000000000000000001\"\nmatch = [\"192.168.1.40\"]\n";
+        let tv = "[[client]]\nname = \"tv\"\nid = \"dev_00000000000000000000000000000002\"\nmatch = [\"192.168.1.41\"]\n";
+        let out = "[exclusions.log]\nclients = [\"tablet\"]\n";
+        let parse = |t: &str| toml::from_str::<Config>(t).unwrap();
+        let orders = [
+            (format!("{tablet}{tv}{out}"), format!("{tv}{tablet}{out}")),
+            (format!("{tv}{tablet}{out}"), format!("{tablet}{tv}{out}")),
+        ];
+        // Who asks before the reload and after it, and what the log then has.
+        for (before, after, logged) in [
+            (&[40, 41][..], &[40, 41][..], &[41, 41][..]),
+            (&[40], &[], &[]),
+            (&[], &[40], &[]),
+            (&[41], &[], &[41]),
+            (&[], &[41], &[41]),
+        ] {
+            for (old, new) in &orders {
+                let (old, new) = (parse(old), parse(new));
+                let p = crate::pipeline::tests_support::pipeline_from(&old);
+                let last_seen = Arc::new(crate::device_last_seen::DeviceLastSeen::new(&old));
+                set_client_metrics(&old, &p, p.current().number);
+                let ask = |hosts: &[u8]| {
+                    for h in hosts {
+                        let ip = format!("192.168.1.{h}");
+                        let got = crate::pipeline::tests_support::answer(&p, "localhost", &ip);
+                        assert!(got, "answered here");
+                    }
+                };
+                ask(before);
+                expect_devices(&new, &p, &last_seen);
+                let (router, policy) = build_dynamic(&new, None).unwrap();
+                p.reload(router, policy);
+                ask(after);
+                let seen = Arc::default();
+                let store = Arc::clone(&last_seen);
+                let sink = crate::device_last_seen::DeviceSeenSink::new(store, Arc::clone(&p));
+                let agg = p
+                    .telemetry
+                    .spawn_aggregator(
+                        Duration::from_millis(1),
+                        Some(Box::new(Log(Arc::clone(&seen), sink))),
+                    )
+                    .unwrap();
+                drop(agg); // drains what is there
+                assert_eq!(*seen.lock().unwrap(), logged, "{before:?} {after:?}");
+                for (host, id) in [(40, 1), (41, 2)] {
+                    let of = last_seen.merged_last_seen(&format!("dev_{id:032}"));
+                    // What is kept out of the log is not seen by its sinks either.
+                    assert_eq!(of.is_some(), logged.contains(&host), "{host}: {before:?}");
+                }
+            }
+        }
+    }
+
     // REQ: OBS-903 (T24.35, ADR-1014) — `[exclusions.log]` becomes the aggregator's filter:
     // addresses, networks and device names (the configured client's reference, case-blind);
     // exact and wildcard domains; `own_lookups` adds loopback and the node's addresses; off, or
@@ -3144,8 +3584,7 @@ mod tests {
         use wrendns_telemetry::event::{Answer, Name, Record};
         let parse = |t: &str| toml::from_str::<Config>(t).unwrap();
         let q = |ip: &str, client_ref: u32, name: &str| {
-            let ip: std::net::IpAddr = ip.parse().unwrap();
-            let mapped = match ip {
+            let mapped = match ip.parse().unwrap() {
                 std::net::IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
                 std::net::IpAddr::V6(v6) => v6.octets(),
             };
@@ -3153,6 +3592,7 @@ mod tests {
                 ts_us: 0,
                 client_ip: mapped,
                 client_ref,
+                numbered: 0,
                 group: 0,
                 qtype: 1,
                 qclass: 1,
@@ -3168,8 +3608,8 @@ mod tests {
                 resp_size: 0,
                 answers: 0,
             };
-            let wire = NameBuf::from_presentation(name).unwrap();
-            Record::Query(ev, Name::from_wire(wire.as_wire()), Answer::NONE)
+            let name = NameBuf::from_presentation(name).map(|n| Name::from_wire(n.as_wire()));
+            Record::Query(ev, name.unwrap(), Answer::NONE)
         };
         assert!(log_exclusions_with(&Config::default(), &[]).is_none());
         let cfg = parse(
@@ -3186,8 +3626,8 @@ own_lookups = true
 ",
         );
         assert!(wrendns_config::validate_config(&cfg).is_ok());
-        let own: Vec<std::net::IpAddr> = vec!["192.168.1.2".parse().unwrap()];
-        let x = log_exclusions_with(&cfg, &own).unwrap();
+        let own = ["192.168.1.2".parse().unwrap()];
+        let x = rules(log_exclusions_with(&cfg, &own));
         assert!(
             x.excludes(&q("192.168.1.41", 2, "shop.example")),
             "device name"
@@ -3224,7 +3664,7 @@ own_lookups = true
 domains = [\"localhost\"]
 ",
         );
-        let x = log_exclusions_with(&no_own, &own).unwrap();
+        let x = rules(log_exclusions_with(&no_own, &own));
         assert!(!x.excludes(&q("127.0.0.1", 0, "shop.example")));
         // The switch turns the lot off without losing it.
         let off = parse(

@@ -175,6 +175,68 @@ def switch():
     w.dump(os.path.join(HERE, "managed-switch.walk"))
 
 
+def standalone_switch():
+    """Synthetic standalone switch with ENTITY-MIB (chassis/container/module/PSU) and lldpLocChassisId."""
+    w = Walk()
+    w.o("1.3.6.1.2.1.1.2.0", ".1.3.6.1.4.1.9.1.2800")
+    for p in range(1, 5):
+        w.s("1.3.6.1.2.1.2.2.1.2.%d" % p, "gi1/0/%d" % p)
+        w.s("1.3.6.1.2.1.31.1.1.1.1.%d" % p, "gi1/0/%d" % p)
+        w.h("1.3.6.1.2.1.2.2.1.6.%d" % p, mac([0x94, 0x60, 0xD5, 0xCC], p))
+        w.i("1.3.6.1.2.1.2.2.1.8.%d" % p, 1)
+    w.i("1.3.6.1.2.1.4.20.1.2.10.0.10.11", 1)
+    # entPhysicalTable: entPhysicalContainedIn (.4), entPhysicalClass (.5), entPhysicalSerialNum (.11)
+    entities = [
+        (1, 0, 3, "FOC2410X001"),   # chassis
+        (2, 1, 5, ""),              # container
+        (3, 2, 9, "MOD2410A001"),   # module inside container
+        (4, 1, 6, "PSU2410P001"),   # powerSupply
+    ]
+    for idx, parent, cls, serial in entities:
+        w.i("1.3.6.1.2.1.47.1.1.1.1.4.%d" % idx, parent)
+        w.i("1.3.6.1.2.1.47.1.1.1.1.5.%d" % idx, cls)
+        w.s("1.3.6.1.2.1.47.1.1.1.1.11.%d" % idx, serial)
+    # lldpLocChassisIdSubtype.0 = macAddress(4), lldpLocChassisId.0 = 94:60:d5:cc:00:01
+    w.i("1.0.8802.1.1.2.1.3.1.0", 4)
+    w.h("1.0.8802.1.1.2.1.3.2.0", bytes([0x94, 0x60, 0xD5, 0xCC, 0x00, 0x01]))
+    w.s("1.0.8802.1.1.2.1.3.7.1.3.1", "gi1/0/1")
+    w.s("1.0.8802.1.1.2.1.3.7.1.4.1", "Port 1")
+    w.s("1.3.6.1.2.1.31.1.1.1.18.1", "")
+    w.dump(os.path.join(HERE, "standalone-switch.walk"))
+
+
+def stacked_switch():
+    """Synthetic stacked switch with stack(11), two member chassis(3), container(5), modules(9), and lldpLocChassisId."""
+    w = Walk()
+    w.o("1.3.6.1.2.1.1.2.0", ".1.3.6.1.4.1.9.1.2801")
+    for p in range(1, 5):
+        w.s("1.3.6.1.2.1.2.2.1.2.%d" % p, "gi1/0/%d" % p)
+        w.s("1.3.6.1.2.1.31.1.1.1.1.%d" % p, "gi1/0/%d" % p)
+        w.h("1.3.6.1.2.1.2.2.1.6.%d" % p, mac([0x94, 0x60, 0xD5, 0xDD], p))
+        w.i("1.3.6.1.2.1.2.2.1.8.%d" % p, 1)
+    w.i("1.3.6.1.2.1.4.20.1.2.10.0.10.12", 1)
+    entities = [
+        (1, 0, 11, "STK2410S001"),     # stack
+        (1000, 1, 3, "FOC2410M001"),   # member chassis (direct child of stack)
+        (1001, 1000, 9, "MOD2410M101"),
+        (1900, 1, 5, ""),              # intermediate container
+        (2000, 1900, 3, "FOC2410M002"),  # member chassis (grandchild via container)
+        (2001, 2000, 9, "MOD2410M201"),
+    ]
+    for idx, parent, cls, serial in entities:
+        w.i("1.3.6.1.2.1.47.1.1.1.1.4.%d" % idx, parent)
+        w.i("1.3.6.1.2.1.47.1.1.1.1.5.%d" % idx, cls)
+        w.s("1.3.6.1.2.1.47.1.1.1.1.11.%d" % idx, serial)
+    w.i("1.0.8802.1.1.2.1.3.1.0", 4)
+    w.h("1.0.8802.1.1.2.1.3.2.0", bytes([0x94, 0x60, 0xD5, 0xDD, 0x00, 0x01]))
+    w.s("1.0.8802.1.1.2.1.3.7.1.3.1", "gi1/0/1")
+    w.s("1.0.8802.1.1.2.1.3.7.1.4.1", "Port 1")
+    w.s("1.3.6.1.2.1.31.1.1.1.18.1", "")
+    w.dump(os.path.join(HERE, "stacked-switch.walk"))
+
+
 if __name__ == "__main__":
     gateway()
     switch()
+    standalone_switch()
+    stacked_switch()

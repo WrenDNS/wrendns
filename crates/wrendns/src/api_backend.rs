@@ -460,6 +460,14 @@ impl ApiBackend {
         out.extend(crate::health::dns_delegation_reasons(
             &crate::dns_provider::delegation::failures_among(&cfg),
         ));
+        // REQ: DSC-915, CLU-004 (T36.10e) - a public address record that could not be written.
+        out.extend(crate::health::dynamic_dns_reasons(
+            &crate::dynamic_dns::worker().failures(&cfg, crate::dynamic_dns::Kind::Wan),
+        ));
+        // REQ: DSC-917, CLU-004 (T36.10f) - and a published name.
+        out.extend(crate::health::public_name_reasons(
+            &crate::dynamic_dns::worker().failures(&cfg, crate::dynamic_dns::Kind::Name),
+        ));
         out
     }
 
@@ -1537,8 +1545,12 @@ impl Backend for ApiBackend {
                 let mut v = crate::cluster::view(c, &self.src.host);
                 // REQ: CLU-013 — the rollout and the pin, in brief.
                 v.rollout = crate::rollout::surface::summary(&self.src);
-                // ADR-049 — where the configuration comes from, when it's Git.
-                v.source = crate::gitsource::view(&self.src.config.load(), c.is_primary());
+                // ADR-049, API-016 (T23.12) — where the configuration comes from, when it's Git.
+                v.source = crate::gitsource::view(
+                    &self.src.config.load(),
+                    c.is_primary(),
+                    Some(&self.src.secrets),
+                );
                 let cfg = self.src.config.load_full();
                 // REQ: CLU-006 — settings in this node's file that the primary's replace.
                 if crate::replication::follows_primary(&cfg) {
@@ -1994,7 +2006,7 @@ impl Backend for ApiBackend {
         limit: usize,
         group: &str,
     ) -> Result<Vec<TopItem>, Problem> {
-        let gi = self.group_index(group)?;
+        self.group_index(group)?; // a group that exists, or a 400
         let k = match kind {
             TopKind::Domains => wrendns_telemetry::agg::TopKind::Domains,
             TopKind::Blocked => wrendns_telemetry::agg::TopKind::Blocked,
@@ -2003,6 +2015,8 @@ impl Backend for ApiBackend {
             TopKind::Internal => wrendns_telemetry::agg::TopKind::Internal,
         };
         let agg = self.src.pipeline.telemetry.aggregates();
+        // REQ: OBS-004 (ADR-1206)
+        let gi = agg.groups().number(group).unwrap_or(u16::MAX);
         let tops = if kind == TopKind::Clients {
             agg.top_clients(hour(h), Some(gi), limit)
                 .into_iter()
@@ -2277,7 +2291,9 @@ impl Backend for ApiBackend {
                     ts_unix_micros: e.ts_us,
                     client: wrendns_telemetry::agg::client_text(e.client_ip),
                     client_name: device_name(&src, e.client_ip),
-                    group: groups.get(usize::from(e.group)).cloned(),
+                    // REQ: OBS-008 (ADR-1206) — named when the query was seen, so a stream that
+                    // outlives a reload names it right.
+                    group: t.group.as_deref().map(str::to_owned),
                     name: wrendns_telemetry::event::dotted(&t.name),
                     qtype: qtype_name(e.qtype),
                     status: e.status.label().to_owned(),
@@ -2779,32 +2795,14 @@ impl Backend for ApiBackend {
                 .into_iter()
                 .map(|i| (i.client.clone(), i))
                 .collect();
-        // Last 24 hours from the minute series, per group: (queries, blocked).
         let agg = self.src.pipeline.telemetry.aggregates();
-        let mut day = (Vec::<u64>::new(), Vec::<u64>::new());
-        for (_, c) in agg.series(
-            wrendns_telemetry::agg::Resolution::Minute,
-            now.saturating_sub(86_400),
-            now + 60,
-        ) {
-            for (i, n) in c.groups.iter().enumerate() {
-                if day.0.len() <= i {
-                    day.0.resize(i + 1, 0);
-                }
-                day.0[i] += u64::from(*n);
-            }
-            for (i, n) in c.group_blocked.iter().enumerate() {
-                if day.1.len() <= i {
-                    day.1.resize(i + 1, 0);
-                }
-                day.1[i] += u64::from(*n);
-            }
-        }
+        let day = GroupDay::of(&agg, now);
         let groups = policy.clients.groups();
         groups
             .iter()
             .enumerate()
-            .map(|(i, g)| GroupInfo {
+            .map(|(i, g)| (i, g, day.told(&agg, &g.name)))
+            .map(|(i, g, [queries, blocked, devices])| GroupInfo {
                 networks: g.networks.iter().map(ToString::to_string).collect(),
                 // The group's place among the configured groups, `default` not counted.
                 color: g.color.as_deref().map_or_else(
@@ -2816,13 +2814,9 @@ impl Backend for ApiBackend {
                     },
                     str::to_owned,
                 ),
-                queries_24h: day.0.get(i).copied().unwrap_or(0),
-                blocked_24h: day.1.get(i).copied().unwrap_or(0),
-                devices_this_hour: u64::try_from(agg.group_devices(
-                    wrendns_telemetry::agg::HourSel::Current,
-                    u16::try_from(i).unwrap_or(u16::MAX),
-                ))
-                .unwrap_or(0),
+                queries_24h: queries,
+                blocked_24h: blocked,
+                devices_this_hour: devices,
                 name: g.name.to_string(),
                 blocked_services: g.services.iter().map(ToString::to_string).collect(),
                 schedules: cfg
@@ -2926,6 +2920,16 @@ impl Backend for ApiBackend {
                         .as_str()
                         .to_owned(),
                 );
+                // REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — last seen on the
+                // primary/standalone node, omitted at privacy level 1 and above.
+                info.last_seen_at = if level == 0 {
+                    self.src
+                        .device_last_seen
+                        .merged_last_seen(&crate::device_last_seen::device_key(c))
+                        .and_then(|t| i64::try_from(t).ok())
+                } else {
+                    None
+                };
                 // ADR-050 — a device without its own groups takes its network's.
                 let (effective, from) = effective_groups(clients, c);
                 info.effective_groups = effective;
@@ -2942,6 +2946,54 @@ impl Backend for ApiBackend {
                 info
             })
             .collect()
+    }
+
+    // REQ: CLD-903 (T36.7, ADR-1186)
+    fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
+        self.src.cloud.hosted_use.read(&self.src)
+    }
+
+    // REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch, as this node has it.
+    fn ct_watch(&self) -> wrendns_api::cloud_api::CloudCtWatch {
+        crate::cloud::ct_watch::view(&self.src)
+    }
+    fn ct_watch_ack(
+        &self,
+        w: wrendns_api::cloud_api::CtWatchAck,
+    ) -> BoxFuture<Result<wrendns_api::cloud_api::CloudCtWatch, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::cloud::ct_watch::acknowledge(&src, &w))
+                .await
+                .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+        })
+    }
+
+    // REQ: CLD-929 (T36.7, ADR-1183) — as this node knows them.
+    fn own_certificates(&self) -> Vec<wrendns_api::cloud_api::CloudCertificate> {
+        use crate::cloud::own_certs;
+        let dir = self.src.config.load().node.data_dir.clone();
+        let (me, label, present) = self
+            .src
+            .cluster
+            .as_ref()
+            .map_or_else(Default::default, |c| {
+                let me = c.identity.meta.node_id.clone();
+                let label = crate::federated::own_label_of(c);
+                (me, Some(label), own_certs::present(c))
+            });
+        own_certs::list(
+            std::path::Path::new(dir.as_str()),
+            &me,
+            label.as_deref(),
+            &present,
+            crate::pipeline::unix_now(),
+        )
+    }
+
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — strictly this node's own observations.
+    fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
+        self.src.device_last_seen.local_snapshot()
     }
 
     // REQ: DSC-919, API-909 (T42.1) - the device a registry ID names, from the configuration in
@@ -3423,6 +3475,11 @@ impl Backend for ApiBackend {
         self.src.probes.results()
     }
 
+    // REQ: OBS-020 (T47.1, ADR-1161)
+    fn network_dns_checks(&self) -> Vec<wrendns_api::model::NetworkDnsCheck> {
+        self.src.network_dns.results()
+    }
+
     // REQ: OBS-018 (ADR-109)
     fn shadow_lists(&self) -> Vec<wrendns_api::model::ShadowListStats> {
         self.src
@@ -3819,8 +3876,11 @@ impl Backend for ApiBackend {
         ));
         // REQ: DSC-918 (ADR-1118 note (m)) — a feed whose latest batches left records out for
         // want of room: degraded, DNS unaffected.
-        reasons.extend(crate::health::feed_full_reasons(
-            self.src.cmdb.feed().left_out(),
+        let feed = self.src.cmdb.feed();
+        reasons.extend(crate::health::feed_full_reasons_with(
+            feed.left_out(),
+            feed.snapshot_floor_mib(),
+            feed.max_tracked(),
         ));
         // REQ: OPS-014 (ADR-903 §3) — a locked store, or secrets on a data directory that isn't
         // kept: degraded, DNS unaffected.
@@ -3848,6 +3908,10 @@ impl Backend for ApiBackend {
                 .rollover
                 .reasons(wrendns_upstream::rfc5011::unix_now()),
         ));
+        // REQ: DNS-909 (T40.8) — no usable local copy of the root zone, or an old one.
+        reasons.extend(crate::health::root_copy_reasons(
+            wrendns_upstream::rootzone::shared().reasons(wrendns_upstream::rfc5011::unix_now()),
+        ));
         // REQ: API-007 (T35.1) — names a configuration file defines with HTML codes in them.
         reasons.extend(crate::names_repair::health_reasons());
         // REQ: API-910, OPS-903 (T43.6, design 8.2) — a stopped update, a restore that failed or
@@ -3872,6 +3936,14 @@ impl Backend for ApiBackend {
         reasons.extend(crate::health::listener_not_applied_reasons(
             &crate::gate_host::mismatched(&self.src.config.load().listen),
         ));
+        // REQ: CLD-927 (ADR-1180 point 7) — a listener that has no certificate yet.
+        reasons.extend(crate::health::hosted_certificate_waiting_reasons(
+            &self.src.config.load().listen,
+        ));
+        // REQ: CLD-927 (ADR-1180 point 6) — the DNS site's certificate was not renewed in time.
+        reasons.extend(self.src.cloud.hosted_health(std::path::Path::new(
+            self.src.config.load().node.data_dir.as_str(),
+        )));
         // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
         // empty when unlinked.
         reasons.extend(self.src.cloud.health_reasons());
@@ -3881,6 +3953,10 @@ impl Backend for ApiBackend {
             self.src
                 .platform
                 .health_reasons(self.src.cloud.is_linked(), self.src.cloud.now_unix()),
+        ));
+        // REQ: CLD-922 (`spec/14` §6.4) — the cloud cannot take this cluster's policy as it is.
+        reasons.extend(crate::health::platform_reasons(
+            crate::cloud::sync_ops::health_reasons(&self.src),
         ));
         // REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1051 point 6) — unacknowledged CT alert raises
         // severe health and blocks relayed sign-in until acknowledged on the LAN (DNS unaffected).
@@ -3892,6 +3968,11 @@ impl Backend for ApiBackend {
                 hs.ct_alert_reason.as_deref(),
             ));
         }
+        // REQ: CLD-929 (T36.7, ADR-1183) — what the certificate watch found, and whether it runs.
+        reasons.extend(crate::cloud::ct_watch::health(
+            &crate::cloud::ct_watch::view(&self.src),
+            crate::pipeline::unix_now(),
+        ));
         // REQ: OPS-010 — a standalone node in maintenance leaves its own conditions out (in a
         // cluster, the federated health does it from every node's heartbeats).
         let mut maintenance = Vec::new();
@@ -4148,6 +4229,21 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::dns_provider_ops::run(&src, op).await })
     }
 
+    // REQ: DSC-915 (T36.10e) - dynamic DNS runs on the primary (a replica forwards).
+    fn dynamic_dns_op(
+        &self,
+        op: wrendns_api::DynamicDnsOp,
+    ) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::dynamic_dns::ops::run(&src, op).await })
+    }
+    fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
+        crate::dynamic_dns::settings::list(&self.src)
+    }
+    fn public_names(&self) -> wrendns_api::model::PublicNameList {
+        crate::dynamic_dns::settings::list_names(&self.src)
+    }
+
     // REQ: CLD-904 (T36.10b) - the DNS providers in effect, and whether the start-up hold keeps them
     // out of what this node serves.
     fn dns_providers(&self) -> wrendns_api::model::DnsProviderList {
@@ -4280,6 +4376,22 @@ impl Backend for ApiBackend {
                 servers: reply.servers.into_iter().map(|s| s.to_string()).collect(),
                 probe_mac: reply.probe_mac,
             })
+        })
+    }
+    // REQ: OPS-908, ADR-1210 (T52.5) — the DHCPv6 "Check now", with the same proof of a press.
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpV6CheckResponse, wrendns_api::problem::Problem>,
+    > {
+        use wrendns_api::problem::Problem;
+        let press = crate::dhcp::probe::AdminPress::from_admin_route();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::dhcp6::global().check(press))
+                .await
+                .map_err(|_| Problem::unavailable("the DHCPv6 check stopped"))?
+                .map(|servers| wrendns_api::dhcp_actions_api::DhcpV6CheckResponse { servers })
+                .map_err(Problem::unavailable)
         })
     }
     // REQ: OPS-008 (T51.3 stage 3) — admin lease release (RESET) by MAC address.
@@ -4573,6 +4685,9 @@ impl Backend for ApiBackend {
                 used_percent,
                 outside_pool,
                 dhcp_pool: dhcp_pool_for(net, prefix, r),
+                dns_servers: r
+                    .map(|r| r.dns_servers.iter().map(ToString::to_string).collect())
+                    .unwrap_or_default(),
             }
         };
         let nets = self.src.pipeline.router_networks.load();
@@ -4718,6 +4833,27 @@ impl Backend for ApiBackend {
         self.src.cmdb.feed().snapshot(req, self.src.cmdb.level())
     }
 
+    /// REQ: DSC-918, DSC-004 (T38.11) — live health snapshot from this node's health store under
+    /// the feed's privacy level and pull rules (422 at level >= 2, 503 unless producing).
+    fn observations_live(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationLive, Problem> {
+        let (producer, epoch, level) = self
+            .src
+            .cmdb
+            .feed()
+            .check_live(req, self.src.cmdb.level())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Ok(self
+            .src
+            .discovery
+            .health()
+            .snapshot_live(producer, epoch, level, now))
+    }
+
     /// REQ: DSC-918 (T31.9b) — the feed's status on this node, with its privacy level.
     fn observations_status(
         &self,
@@ -4731,6 +4867,35 @@ impl Backend for ApiBackend {
         self.src.discovery.status()
     }
 
+    /// REQ: DSC-004, API-901 (T38.11) — the network health store snapshot on this node.
+    fn discovery_health(&self) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        self.discovery_health_at(0)
+    }
+
+    /// REQ: DSC-004, API-901 (T38.11) — the network health store snapshot at `min_level`.
+    fn discovery_health_at(
+        &self,
+        min_level: u8,
+    ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        let node = crate::http::node_name(&self.src.config.load());
+        self.src.discovery.discovery_health(min_level, &node)
+    }
+
+    /// REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — inventory alert snapshot on this node.
+    fn inventory_alerts(&self, now: u64) -> wrendns_api::model::InventoryAlertsSnapshot {
+        self.inventory_alerts_at(0, now)
+    }
+
+    /// REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — inventory alert snapshot at `min_level`.
+    fn inventory_alerts_at(
+        &self,
+        min_level: u8,
+        now: u64,
+    ) -> wrendns_api::model::InventoryAlertsSnapshot {
+        let level = min_level.max(self.privacy_level());
+        self.src.discovery.inventory_alerts(level, now)
+    }
+
     // REQ: DSC-004 (T25.6, ADR-1002) - **Test** of one SNMP agent, run by this node's poller.
     fn snmp_test(
         &self,
@@ -4741,11 +4906,141 @@ impl Backend for ApiBackend {
     }
 
     fn alerts_status(&self) -> wrendns_api::model::AlertsStatus {
-        self.src
+        let mut status = self
+            .src
             .alerts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .clone();
+        // REQ: DSC-926 (T31.15) — reflect live open companion alerts immediately on the primary.
+        let primary = self.src.cluster.as_ref().is_none_or(|c| c.is_primary());
+        if primary {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let comp = self.src.companion_alerts.firing_alerts(now_ms);
+            status.companion_alerts_open = u32::try_from(comp.len()).unwrap_or(u32::MAX);
+            status.firing.extend(comp);
+            status
+                .firing
+                .sort_by(|a, b| (&a.rule, &a.subject).cmp(&(&b.rule, &b.subject)));
+        } else {
+            status.companion_alerts_open = 0;
+        }
+        status
+    }
+
+    // REQ: DSC-926 (T31.15, ADR-1118 note (d)) — preflight primary role (421) and privacy level (409).
+    fn companion_alert_preflight(&self) -> Result<(), Problem> {
+        if let Some(c) = &self.src.cluster
+            && !c.is_primary()
+        {
+            let who = c
+                .primary_urls()
+                .into_iter()
+                .next()
+                .or_else(|| c.reachable_primary());
+            let (detail, hint) = match who {
+                Some(primary) => (
+                    format!(
+                        "this node is a replica; companion alerts are accepted only on the primary ({primary})"
+                    ),
+                    format!("Send companion alerts to the primary at {primary}."),
+                ),
+                None => (
+                    "this node is a replica; companion alerts are accepted only on the primary"
+                        .to_owned(),
+                    "Send companion alerts to the cluster primary.".to_owned(),
+                ),
+            };
+            return Err(Problem::new(Code::NotPrimary, detail).hint(hint));
+        }
+        let privacy = self.src.config.load().telemetry.qlog.privacy_level;
+        if privacy >= 2 {
+            return Err(Problem::new(
+                Code::PrivacyLevel,
+                format!("companion alerts are refused at privacy level {privacy}"),
+            )
+            .with_status(409));
+        }
+        Ok(())
+    }
+
+    // REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — validate, enforce limits,
+    // audit (`cmdb.alert.raise`/`resolve`/`refused` with subject only at privacy level 0), and
+    // queue for the alert task.
+    fn submit_companion_alert(
+        &self,
+        caller: wrendns_api::companion_alerts_api::CompanionAlertCaller,
+        req: wrendns_api::model::CompanionAlertRequest,
+    ) -> Result<wrendns_api::model::CompanionAlertReply, Problem> {
+        let cfg = self.src.config.load();
+        let privacy = cfg.telemetry.qlog.privacy_level;
+        let companion_origin = cfg
+            .companion
+            .iter()
+            .find(|c| c.id.as_str() == caller.companion_id)
+            .map(|c| c.upstream.as_str().to_owned());
+        let (rule_name, destinations) = crate::companion_alerts::active_rule_destinations(&cfg);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let action = if req.state == "resolved" {
+            "cmdb.alert.resolve"
+        } else {
+            "cmdb.alert.raise"
+        };
+        let req_kind = req.kind.clone();
+        let req_subject = req.subject.clone();
+
+        match self.src.companion_alerts.submit(
+            &req,
+            now_ms,
+            privacy,
+            companion_origin.as_deref(),
+            rule_name.as_deref(),
+            destinations,
+        ) {
+            Ok(reply) => {
+                if let Some(auth) = self.src.auth.get() {
+                    let mut detail = serde_json::json!({
+                        "kind": req_kind,
+                        "tokenId": caller.token_id,
+                        "sent": reply.sent,
+                        "reason": reply.reason,
+                    });
+                    if privacy == 0 {
+                        detail["subject"] = serde_json::Value::String(req_subject);
+                    }
+                    let actor = wrendns_api::auth::Actor {
+                        name: "companion:cmdb".to_owned(),
+                        kind: "token",
+                        remote: caller.source_ip.clone(),
+                        reason: None,
+                        relay: None,
+                    };
+                    auth.record(&actor, action, "companion:cmdb", &detail);
+                }
+                Ok(reply)
+            }
+            Err(err) => {
+                let (problem, reason, kind) = *err;
+                if let Some(auth) = self.src.auth.get() {
+                    auth.record_companion_alert_refusal(
+                        reason,
+                        Some(&caller.token_id),
+                        caller.source_ip.as_deref(),
+                        kind,
+                    );
+                }
+                Err(problem)
+            }
+        }
+    }
+
+    // REQ: DSC-926 (T31.15) — closes all open companion alerts without sending notices.
+    fn close_all_companion_alerts(&self) -> u32 {
+        self.src.companion_alerts.close_all()
     }
 
     // REQ: OBS-010 (T9.6) — a test message to one destination, sent from this node.
@@ -5359,6 +5654,8 @@ impl Backend for ApiBackend {
             (ManagedKind::Cmdb, "cmdb", e.cmdb.is_some()),
             // REQ: DSC-918 (T31.9b) — `[cmdb_feed]`.
             (ManagedKind::CmdbFeed, "cmdb_feed", e.cmdb_feed.is_some()),
+            // REQ: API-016, OBS-025 (T23.13) — `[identify]`.
+            (ManagedKind::Identify, "identify", e.identify.is_some()),
             // REQ: DNS-011, FLT-004, CLU-014 (T27.11, ADR-1006) — `[dnssec]`, `[filter]`, `[drill]`.
             (ManagedKind::Dnssec, "dnssec", e.dnssec.is_some()),
             (ManagedKind::Filter, "filter", e.filter.is_some()),
@@ -5373,6 +5670,7 @@ impl Backend for ApiBackend {
                 "upstream_check",
                 e.upstream_check.is_some(),
             ),
+            (ManagedKind::Edns, "edns", e.edns.is_some()),
             // REQ: AGT-904 (T59.2) - `[assistant]` (the key is a secret, never here).
             (ManagedKind::Assistant, "assistant", e.assistant.is_some()),
             (
@@ -5412,6 +5710,15 @@ impl Backend for ApiBackend {
                     && file.file_set.iter().any(|f| f == "clients.mdns_port")
                 {
                     set_by_file.push("mdns_port".to_owned());
+                }
+                // REQ: API-016, OBS-025 (T23.13) — `signatures_file` is read-only here.
+                if mk == ManagedKind::Identify
+                    && file
+                        .file_set
+                        .iter()
+                        .any(|f| f == "identify.signatures_file")
+                {
+                    set_by_file.push("signatures_file".to_owned());
                 }
                 // `hosts_files` is the files' (read-only here until T27.17), shown beside the
                 // fields; `answering` counts the device names in DNS now.
@@ -5465,6 +5772,16 @@ impl Backend for ApiBackend {
                     d.insert(
                         "mdns_port".into(),
                         serde_json::to_value(cfg.clients.mdns_port).unwrap_or_default(),
+                    );
+                }
+                // REQ: API-016, OBS-025 (T23.13) — `signatures_file` likewise: read-only here.
+                if mk == ManagedKind::Identify
+                    && let Some(d) = definition.as_object_mut()
+                {
+                    d.insert(
+                        "signatures_file".into(),
+                        serde_json::to_value(cfg.identify.signatures_file.as_str())
+                            .unwrap_or_default(),
                     );
                 }
                 out.push(wrendns_api::model::ConfigEntry {
@@ -5610,12 +5927,15 @@ impl Backend for ApiBackend {
     }
 
     // REQ: API-015 (ADR-903 §4) — stored secrets: metadata only.
-    /// REQ: AGT-904 (T59.2) — the price table and this node's books.
-    fn assistant_status(&self) -> wrendns_api::assistant_api::AssistantStatus {
-        crate::assistant::status(
-            i64::try_from(self.now_unix_seconds()).unwrap_or(i64::MAX),
-            &self.src.config.load(),
-        )
+    /// REQ: AGT-904 (T59.2(b)) — the price table and persistent ledgers.
+    fn assistant_status(&self) -> BoxFuture<wrendns_api::assistant_api::AssistantStatus> {
+        let src = Arc::clone(&self.src);
+        let now = i64::try_from(self.now_unix_seconds()).unwrap_or(i64::MAX);
+        Box::pin(crate::assistant::cluster_ledger::local_status(src, now))
+    }
+    /// REQ: AGT-901, AGT-903, API-913 (T59.3) — the conversation engine on this node.
+    fn assistant_backend(&self) -> Option<&dyn wrendns_api::assistant_api::AssistantBackend> {
+        Some(self)
     }
     fn secrets_status(&self) -> Result<wrendns_api::secrets_api::SecretsStatus, Problem> {
         Ok(crate::secrets_api::status(&self.src))
@@ -6397,7 +6717,7 @@ impl Backend for ApiBackend {
             .map_err(|e| {
             tracing::warn!("Git webhook refused: {e}");
             Problem::new(Code::Unauthorized, "the webhook's signature wasn't accepted").hint(
-                "Set the webhook's secret to the contents of [cluster.git] webhook_secret_file; the server log says why it was refused.",
+                "Set the webhook's secret to [cluster.git] webhook_secret_file or webhook_secret_ref; the server log says why it was refused.",
             )
         })?;
         self.src.git_poke.notify_one();
@@ -6640,6 +6960,93 @@ impl Backend for ApiBackend {
     // standalone node or the primary) as node-managed state and carried to the members with the
     // next version. Refused where a device write is (a replica, a GitOps authority, a pinned
     // cluster), and 404 for an ID no configured device holds.
+    fn device_keys(&self, id: &str) -> Result<wrendns_api::device_keys_api::DeviceKeys, Problem> {
+        crate::device_key_ops::keys(&self.src, id)
+    }
+
+    // REQ: CLD-923 (T36.8a) - checked again where the key is made. A pinned cluster takes it: keys
+    // are no part of a pinned version, and a lost phone must not wait for the pin to end.
+    fn device_key_op(
+        &self,
+        op: wrendns_api::device_keys_api::DeviceKeyOp,
+    ) -> BoxFuture<Result<wrendns_api::device_keys_api::DeviceKeyChange, Problem>> {
+        if let Err(p) = wrendns_api::device_keys_api::check(&op) {
+            return Box::pin(async move { Err(p) });
+        }
+        if let Some(p) = self.replica_read_only() {
+            return Box::pin(async move { Err(p) });
+        }
+        let (src, dry_run) = (Arc::clone(&self.src), op.dry_run);
+        detach_write(
+            dry_run,
+            Box::pin(async move { crate::device_key_ops::run(&src, op).await }),
+        )
+    }
+
+    fn device_link_device(
+        &self,
+        segment: &str,
+    ) -> Option<wrendns_api::device_link::api::LinkDevice> {
+        crate::device_links::device(&self.src, segment)
+    }
+
+    fn device_link_source(
+        &self,
+        id: &str,
+        ip: std::net::IpAddr,
+    ) -> wrendns_api::device_link::api::SourceView {
+        crate::device_links::source(&self.src, id, ip)
+    }
+
+    fn device_link_addresses(&self) -> BoxFuture<wrendns_api::device_link::api::Addresses> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_links::addresses(&src).await })
+    }
+
+    fn api_key(&self) -> Result<wrendns_api::device_link::keys::ApiKey, Problem> {
+        let node = crate::device_links::this_node(&self.src);
+        crate::api_pins::status(&self.src.config.load(), node, wrendns_verdict::unix_now())
+    }
+
+    fn api_key_change(
+        &self,
+        op: wrendns_api::device_link::keys::ApiKeyOp,
+    ) -> Result<Vec<String>, Problem> {
+        crate::api_pins::change(&self.src.config.load(), op, wrendns_verdict::unix_now())
+    }
+
+    fn device_link_self(
+        &self,
+        device: String,
+        from: std::net::IpAddr,
+    ) -> BoxFuture<wrendns_api::device_link::api::SelfFacts> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_links::facts(&src, &device, from).await })
+    }
+
+    fn device_link_blocked(
+        &self,
+        device: String,
+        window: (u64, u64),
+        hours: bool,
+    ) -> BoxFuture<wrendns_api::device_link::blocked::BlockedNames> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_blocks::blocked(&src, device, window, hours).await })
+    }
+
+    // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
+    // refuses it.
+    fn device_link_write(
+        &self,
+        w: wrendns_api::device_link::ops::LinkWrite,
+    ) -> BoxFuture<Result<Option<wrendns_api::device_link::ops::LinkNow>, Problem>> {
+        let src = Arc::clone(&self.src);
+        detach_write(
+            false,
+            Box::pin(async move { crate::device_links::write(&src, w).await }),
+        )
+    }
+
     fn write_cmdb_hint(
         &self,
         w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
@@ -6743,9 +7150,28 @@ impl Backend for ApiBackend {
                     // REQ: UPS-013
                     source: u.source().map(|ip| ip.to_string()),
                     source_problem: u.source_problem(),
+                    // REQ: DNS-909
+                    root_copy: u
+                        .recursive_settings()
+                        .filter(|s| s.root_copy.is_some())
+                        .and_then(|_| wrendns_upstream::rootzone::shared().status())
+                        .map(root_copy_status),
                 }
             })
             .collect()
+    }
+}
+
+/// REQ: DNS-909 (T40.8) — the local copy of the root zone as the API shows it.
+fn root_copy_status(s: wrendns_upstream::rootzone::Status) -> wrendns_api::model::RootCopyStatus {
+    wrendns_api::model::RootCopyStatus {
+        state: s.state.to_owned(),
+        serial: s.serial,
+        confirmed_at_s: s.confirmed,
+        expires_at_s: s.expires,
+        last_error: s.error,
+        bytes: s.bytes as u64,
+        answers: s.answers,
     }
 }
 
@@ -6825,6 +7251,7 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String], level: u8) 
         name_origin: None,
         name: c.name.to_string(),
         matches: c.match_keys.iter().map(ToString::to_string).collect(),
+        fixed: c.fixed.iter().map(ToString::to_string).collect(),
         groups: c.groups.iter().map(ToString::to_string).collect(),
         source: if managed.iter().any(|m| m == c.name.as_str()) {
             "api".to_owned()
@@ -6850,6 +7277,7 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String], level: u8) 
         }),
         owner_hidden: level > 0 && c.owner.is_some(),
         cmdb_hint: None,
+        last_seen_at: None,
     }
 }
 
@@ -7034,8 +7462,24 @@ fn device_named(src: &Sources, name: &str) -> bool {
         .any(|c| c.name.as_str() == name)
 }
 
+/// REQ: API-907 (T42.3) - a new name (a new device or a rename) can't read as another one.
+fn new_device_name(name: &str) -> Result<(), Problem> {
+    if name
+        .chars()
+        .any(wrendns_observation::safe_string::is_bidi_control)
+    {
+        return Err(Problem::invalid(
+            "the name holds characters that change the direction of text",
+        )
+        .field("name")
+        .hint("Type the name again without them."));
+    }
+    Ok(())
+}
+
 /// Checks a device write against the running configuration (ADR-040): files win, names are
 /// unique, and the resulting configuration must validate.
+#[allow(clippy::too_many_lines)] // one write, checked from top to bottom
 fn plan_client(
     src: &Sources,
     state: &wrendns_store::state::State,
@@ -7078,6 +7522,9 @@ fn plan_client(
         }
         Some(input) => {
             let name = input.name.as_deref().unwrap_or(&w.name).trim().to_owned();
+            if before.is_none() || name != w.name {
+                new_device_name(&name)?;
+            }
             if name != w.name && (in_files(&name) || is_managed(&name)) {
                 return Err(Problem::new(
                     Code::Conflict,
@@ -7109,8 +7556,16 @@ fn plan_client(
                 current.and_then(|c| c.owner.as_deref()),
                 input.owner.as_deref(),
             )?;
+            // REQ: API-908 (T42.5) - a mark goes with its address: it is dropped with the matcher.
+            let fixed = input.fixed.clone().unwrap_or_else(|| {
+                current
+                    .iter()
+                    .flat_map(|c| c.fixed.iter().map(ToString::to_string))
+                    .filter(|f| input.matches.iter().any(|m| m.trim() == f))
+                    .collect()
+            });
             // REQ: OBS-025 — `kind` overrides identification (a class name, or `unknown`).
-            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
+            let json = serde_json::json!({ "fixed": fixed, "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
             let c: wrendns_config::ClientConfig = serde_json::from_value(json)
                 .map_err(|e| Problem::new(Code::InvalidConfig, format!("device: {e}")))?;
             Some(c)
@@ -7124,6 +7579,9 @@ fn plan_client(
     if let Some(c) = &after {
         candidate.client.push(c.clone());
     }
+    // REQ: API-908, CLU-010 (T42.5) - a mark waits for every member's build.
+    crate::upgrade_gate::enforce_device_link_settings(src.cluster.as_deref(), &cfg, &candidate)
+        .map_err(link_settings_wait)?;
     let warnings = wrendns_config::validate_config(&candidate).map_err(|errs| {
         Problem::new(
             Code::InvalidConfig,
@@ -7148,6 +7606,11 @@ fn plan_client(
         candidate: Arc::new(candidate),
         baseline: src.config.load_full(),
     })
+}
+
+fn link_settings_wait(why: String) -> Problem {
+    Problem::new(Code::UpgradeRequired, why)
+        .hint("Upgrade the member named, then set it again. DNS is unaffected.")
 }
 
 /// REQ: DSC-919 (T31.10a) - the owner a device write stores: absent (`sent` is `None`) keeps the
@@ -7191,6 +7654,11 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudStatus, Problem>> {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::cloud::api::build_status(src).await })
+    }
+
+    fn cloud_dns_site(&self) -> Option<(String, u64)> {
+        let cfg = self.src.config.load();
+        crate::cloud::hosted_use::site(std::path::Path::new(cfg.node.data_dir.as_str()))
     }
 
     fn cloud_remote_guarded_allowed(&self) -> bool {
@@ -7276,6 +7744,41 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::cloud::api::update_settings(src, caller, req).await })
     }
+
+    fn cloud_sync_status(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::status(src).await })
+    }
+
+    fn cloud_sync_preview(
+        &self,
+        req: wrendns_api::cloud_sync_api::CloudSyncPreviewRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncPreview, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::preview(src, req).await })
+    }
+
+    fn cloud_sync_update(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_sync_api::CloudSyncRequest,
+        recent: bool,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::update(src, caller, req, recent).await })
+    }
+
+    fn cloud_sync_send(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_sync_api::CloudSyncSendRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::send(src, caller, req).await })
+    }
 }
 
 /// The `state.db` kind for an API kind.
@@ -7286,6 +7789,8 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Zone => crate::managed::ZONE,
         ManagedKind::Location => crate::managed::LOCATION,
         ManagedKind::DnsProvider => crate::managed::DNS_PROVIDER,
+        ManagedKind::DynamicDns => crate::managed::DYNAMIC_DNS,
+        ManagedKind::PublicName => crate::managed::PUBLIC_NAME,
         ManagedKind::DhcpPool => crate::managed::DHCP_POOL,
         ManagedKind::DhcpReservation => crate::managed::DHCP_RESERVATION,
         ManagedKind::Rule => crate::managed::RULE,
@@ -7309,6 +7814,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Discovery => crate::managed::DISCOVERY,
         ManagedKind::Cmdb => crate::managed::CMDB,
         ManagedKind::CmdbFeed => crate::managed::CMDB_FEED,
+        ManagedKind::Identify => crate::managed::IDENTIFY,
         ManagedKind::Cache => crate::managed::CACHE,
         ManagedKind::Support => crate::managed::SUPPORT,
         ManagedKind::Updates => crate::managed::UPDATES,
@@ -7319,6 +7825,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Slo => crate::managed::SLO,
         ManagedKind::Probe => crate::managed::PROBE,
         ManagedKind::UpstreamCheck => crate::managed::UPSTREAM_CHECK,
+        ManagedKind::Edns => crate::managed::EDNS,
         ManagedKind::Assistant => crate::managed::ASSISTANT,
         ManagedKind::TelemetryAnomaly => crate::managed::ANOMALY_SETTINGS,
         ManagedKind::TelemetryQlog => crate::managed::QLOG_SETTINGS,
@@ -8065,7 +8572,7 @@ pub(crate) fn managed_impact(
             "Within 10 seconds on every node its devices go back to the names they had without it; the names under it stop being answered here.".into()
         }
         // The plans of the kinds added by T27.2 and T27.11 (ADR-1006) write their own impact.
-        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill, _) => String::new(), // rule_impact says it better
+        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill | ManagedKind::DynamicDns | ManagedKind::PublicName, _) => String::new(), // rule_impact says it better
         (ManagedKind::Sink, _) => {
             "Started, changed or stopped on every node within seconds, without a restart: a removed sink sends what it holds and ends, and the batches it kept on disk go.".into()
         }
@@ -8147,10 +8654,12 @@ pub(crate) fn managed_impact(
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::Access
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -8205,6 +8714,14 @@ fn plan_managed(
     // REQ: CLD-904 (T36.10b) - DNS providers: admin-only, shared, files win, secrets by reference.
     if w.kind == ManagedKind::DnsProvider {
         return crate::dns_provider_settings::plan(src, state, w);
+    }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS: admin-only, shared, files win.
+    if w.kind == ManagedKind::DynamicDns {
+        return crate::dynamic_dns::settings::plan(src, state, w);
+    }
+    // REQ: DSC-917 (T36.10f) - a published name: the same.
+    if w.kind == ManagedKind::PublicName {
+        return crate::dynamic_dns::settings::plan_name(src, state, w);
     }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations: admin-only, shared, files win.
     if w.kind == ManagedKind::DhcpPool {
@@ -8665,7 +9182,27 @@ fn plan_settings(
     let before = crate::settings_kinds::section_json(w.kind, &before_cfg);
     let file_section = crate::settings_kinds::section_json(w.kind, &file);
     let stored = if let Some(v) = &w.body {
-        let s = crate::settings_kinds::prepare(w.kind, v, &file_section, &file)?;
+        // REQ: API-908 (T42.5) - the two settings of `[clients]` have a page each: a caller that sends one
+        // does not take the other away.
+        let mut v = v.clone();
+        if w.kind == ManagedKind::Clients
+            && let Some(o) = v.as_object_mut()
+        {
+            let other = if o.contains_key("resolvers") {
+                "mdns"
+            } else {
+                "resolvers"
+            };
+            if !o.contains_key(other)
+                && !file
+                    .file_set
+                    .iter()
+                    .any(|f| *f == format!("clients.{other}"))
+            {
+                o.insert(other.to_owned(), before[other].clone());
+            }
+        }
+        let s = crate::settings_kinds::prepare(w.kind, &v, &file_section, &file)?;
         // REQ: DSC-004 (review of T25.6, ADR-903 §4) - an SNMP credential's files are held to the
         // path rules as every credential file is.
         if w.kind == ManagedKind::Discovery {
@@ -8688,6 +9225,9 @@ fn plan_settings(
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
     let after = crate::settings_kinds::section_json(w.kind, &merged);
     crate::settings_kinds::check_admin_fields(w.kind, &before, &after, w.role, w.agent.as_deref())?;
+    // REQ: API-908, CLU-010 (T42.5) - `resolvers` waits for every member's build.
+    crate::upgrade_gate::enforce_device_link_settings(src.cluster.as_deref(), &before_cfg, &merged)
+        .map_err(link_settings_wait)?;
     let mut warnings = wrendns_config::validate_config(&merged).unwrap_or_default();
     if w.kind == ManagedKind::Filter {
         warnings.extend(filter_budget_check(src, &before_cfg, &merged)?);
@@ -8699,7 +9239,7 @@ fn plan_settings(
     }
     // REQ: DNS-023 (H1) — the mDNS listener starts once, at start-up: a change to `[clients]`
     // says so here, as the dry run's answer does.
-    if w.kind == ManagedKind::Clients && before != after {
+    if w.kind == ManagedKind::Clients && before.get("mdns") != after.get("mdns") {
         warnings.push(
             "`[clients] mdns` takes effect after a restart on every node: the mDNS listener starts once, at start-up.".to_owned(),
         );
@@ -8721,6 +9261,33 @@ fn plan_settings(
     })
 }
 
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — whether a discovery settings body opts into any
+/// milestone B SNMP health table.
+fn discovery_body_uses_health_tables(body: &serde_json::Value) -> bool {
+    body.get("snmp_agent")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|agents| {
+            agents.iter().any(|agent| {
+                agent
+                    .get("tables")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|tables| {
+                        tables.iter().any(|t| {
+                            matches!(
+                                t.as_str(),
+                                Some(
+                                    "if_counters"
+                                        | "etherlike"
+                                        | "host_resources"
+                                        | "entity_sensor"
+                                )
+                            )
+                        })
+                    })
+            })
+        })
+}
+
 /// REQ: DNS-014 (T27.14h, DSC-908) - the first write of the allowed networks waits until every
 /// member's build announces the `access` kind (a feature, not a version number). A DELETE is
 /// never held. Dry runs too, so the answer is the same.
@@ -8740,6 +9307,8 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
             Some(wrendns_cluster::gate::Feature::MatchKinds)
         }
         ManagedKind::TelemetryDnstap => Some(wrendns_cluster::gate::Feature::Dnstap),
+        // REQ: DNS-908 (T40.7) - an older member does not know the kind or the section.
+        ManagedKind::Edns => Some(wrendns_cluster::gate::Feature::EdnsOptions),
         // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers = false` is the one
         // value stored (on is the default and is left out of the stored entry), and an older member
         // refuses an entry that names the field.
@@ -8803,6 +9372,31 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
                     .hint("Upgrade the member named, then make this change again."));
             }
             None
+        }
+        // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — non-default `[probe.network_dns]` is refused
+        // by older members; default is omitted from stored entries.
+        ManagedKind::Probe if w.body.is_some() => {
+            let body_non_default = w
+                .body
+                .as_ref()
+                .and_then(|b| b.get("network_dns"))
+                .is_some_and(|v| {
+                    !serde_json::from_value::<wrendns_config::NetworkDnsProbeConfig>(v.clone())
+                        .is_ok_and(|nd| nd.is_default())
+                });
+            let file_non_default = !src.file_config.load().probe.network_dns.is_default();
+            (body_non_default || file_non_default)
+                .then_some(wrendns_cluster::gate::Feature::NetworkDnsChecks)
+        }
+        // REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — opt-in SNMP health tables are refused by
+        // older members; default tables (`arp`, `ifmib`, `bridge`, `lldp`) stay ungated.
+        ManagedKind::Discovery if w.body.is_some() => {
+            let body_uses = w
+                .body
+                .as_ref()
+                .is_some_and(discovery_body_uses_health_tables);
+            let file_uses = crate::upgrade_gate::uses_snmp_health_tables(&src.file_config.load());
+            (body_uses || file_uses).then_some(wrendns_cluster::gate::Feature::SnmpHealthTables)
         }
         _ => None,
     };
@@ -9615,6 +10209,75 @@ pub(crate) fn plan_override(
                     .hint("Upgrade the member named, then save the list again. DNS is unaffected.")
             },
         )?;
+    }
+    // REQ: API-908, CLU-010 (T42.5) - a group's display name waits for every member's build.
+    if w.kind == ManagedKind::Group && body_in.is_some() {
+        crate::upgrade_gate::enforce_device_link_settings(
+            src.cluster.as_deref(),
+            &before_cfg,
+            &merged,
+        )
+        .map_err(link_settings_wait)?;
+    }
+    // REQ: DNS-909, CLU-010 (T40.8) - likewise an upstream that keeps a copy of the root zone.
+    if w.kind == ManagedKind::Upstream && body_in.is_some() {
+        crate::upgrade_gate::enforce_local_root(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the upstream again. DNS is unaffected.",
+                )
+            })?;
+    }
+    // REQ: DNS-908, CLU-010 (T40.7) - likewise an upstream that sends cookies.
+    if w.kind == ManagedKind::Upstream && body_in.is_some() {
+        crate::upgrade_gate::enforce_edns_options(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the upstream again. DNS is unaffected.",
+                )
+            })?;
+    }
+    // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — dns_down/dns_slow/dns_local alert rules wait
+    // until every cluster member announces `network_dns_checks`.
+    if w.kind == ManagedKind::AlertRule && body_in.is_some() {
+        crate::upgrade_gate::enforce_network_dns_checks(
+            src.cluster.as_deref(),
+            &before_cfg,
+            &merged,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+            )
+        })?;
+        // REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — device_quiet rules wait until
+        // every cluster member announces `device_quiet`.
+        crate::upgrade_gate::enforce_device_quiet(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+                )
+            })?;
+        // REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — M46 node alert rules wait until
+        // every cluster member announces `network_alert_rules`.
+        crate::upgrade_gate::enforce_network_alert_rules(
+            src.cluster.as_deref(),
+            &before_cfg,
+            &merged,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+            )
+        })?;
+        // REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — cmdb_companion rules wait until
+        // every cluster member announces `cmdb_companion`.
+        crate::upgrade_gate::enforce_cmdb_companion(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+            )
+        })?;
     }
     let after = match w.kind {
         ManagedKind::Upstream => named_json(&merged.upstream, &name),
@@ -10752,6 +11415,8 @@ fn keep_in_git(
         ManagedKind::Zone => "zone",
         ManagedKind::Location => "location",
         ManagedKind::DnsProvider => "dns_provider",
+        ManagedKind::DynamicDns => "dynamic_dns",
+        ManagedKind::PublicName => "public_name",
         ManagedKind::DhcpPool => "dhcp.pool",
         ManagedKind::DhcpReservation => "dhcp.reservation",
         ManagedKind::Rule => "rule",
@@ -10779,6 +11444,7 @@ fn keep_in_git(
         ManagedKind::Discovery => "discovery",
         ManagedKind::Cmdb => "cmdb",
         ManagedKind::CmdbFeed => "cmdb_feed",
+        ManagedKind::Identify => "identify",
         ManagedKind::Cache => "cache",
         ManagedKind::Support => "support",
         ManagedKind::Updates => "updates",
@@ -10789,6 +11455,7 @@ fn keep_in_git(
         ManagedKind::Slo => "slo",
         ManagedKind::Probe => "probe",
         ManagedKind::UpstreamCheck => "upstream_check",
+        ManagedKind::Edns => "edns",
         ManagedKind::Assistant => "assistant",
         ManagedKind::TelemetryAnomaly => "telemetry.anomaly",
         ManagedKind::TelemetryQlog => "telemetry.qlog",
@@ -10832,9 +11499,11 @@ fn keep_in_git(
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -10988,17 +11657,40 @@ fn cache_settings(c: &wrendns_config::CacheConfig) -> wrendns_api::model::CacheS
     }
 }
 
-/// Count buckets as API time buckets (groups by their current names).
+/// The queries and blocks of the last 24 hours, by the groups' numbers.
+struct GroupDay([Vec<u64>; 2]);
+
+impl GroupDay {
+    fn of(agg: &wrendns_telemetry::Aggregates, now: u64) -> Self {
+        let mut day = Self(Default::default());
+        for (_, c) in agg.series(Resolution::Minute, now.saturating_sub(86_400), now + 60) {
+            for (sum, counts) in day.0.iter_mut().zip([&c.groups, &c.group_blocked]) {
+                sum.resize(sum.len().max(counts.len()), 0);
+                for (x, n) in sum.iter_mut().zip(counts) {
+                    *x += u64::from(*n);
+                }
+            }
+        }
+        day
+    }
+
+    /// REQ: OBS-004 (ADR-1206) — a group's queries, blocks, and devices of this hour. Nothing for one
+    /// that shares the column of "other".
+    fn told(&self, agg: &wrendns_telemetry::Aggregates, group: &str) -> [u64; 3] {
+        let shared = wrendns_telemetry::groups::OTHER;
+        let Some(number) = agg.groups().number(group).filter(|n| *n < shared) else {
+            return [0; 3];
+        };
+        let sum = |v: &Vec<u64>| v.get(usize::from(number)).copied().unwrap_or(0);
+        let devices = agg.group_devices(HourSel::Current, number);
+        let devices = u64::try_from(devices).unwrap_or(0);
+        [sum(&self.0[0]), sum(&self.0[1]), devices]
+    }
+}
+
+/// Count buckets as API time buckets (groups by the names their numbers stand for, ADR-1206).
 fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
-    let groups: Vec<String> = src
-        .pipeline
-        .current()
-        .policy
-        .clients
-        .groups()
-        .iter()
-        .map(|g| g.name.to_string())
-        .collect();
+    let groups = src.pipeline.telemetry.groups().names();
     let ups = crate::rollups::upstream_names(&src.pipeline);
     series
         .into_iter()
@@ -11032,7 +11724,7 @@ fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
                     b.by_rcode.insert(key, *n);
                 }
             }
-            // ADR-050 — by group (index → name; indexes past the table are "other").
+            // ADR-050 — by group (number → name; numbers past the table are "other").
             for (i, n) in c.groups.iter().enumerate() {
                 if *n > 0 {
                     let key = groups.get(i).cloned().unwrap_or_else(|| "other".into());
@@ -11959,6 +12651,7 @@ mod top_range_tests {
                 ts_us: ts_s * 1_000_000,
                 client_ip: std::net::Ipv4Addr::from(ip).to_ipv6_mapped().octets(),
                 client_ref: 0,
+                numbered: 0,
                 group: 0,
                 qtype: 1,
                 qclass: 1,
@@ -12435,6 +13128,7 @@ mod picker_clients_tests {
             ts_us: ts_s * 1_000_000 + i,
             client_ip: ip.to_ipv6_mapped().octets(),
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype: wrendns_proto::rtype::A,
             qclass: 1,
@@ -12508,7 +13202,7 @@ mod picker_clients_tests {
         cfg.telemetry.qlog.enabled = true;
         let mut src = crate::http::tests::sources();
         src.config.store(Arc::new(cfg.clone()));
-        let (qlog, stats) = crate::server::query_log(&cfg);
+        let (qlog, stats) = crate::server::query_log(&cfg, None);
         src.qlog = stats;
         let src = Arc::new(src);
         let sink = crate::tail::combine(qlog, None, None);
@@ -12613,7 +13307,7 @@ mod picker_clients_tests {
         cfg.telemetry.qlog.enabled = true;
         let mut src = crate::http::tests::sources();
         src.config.store(Arc::new(cfg.clone()));
-        let (qlog, stats) = crate::server::query_log(&cfg);
+        let (qlog, stats) = crate::server::query_log(&cfg, None);
         src.qlog = stats;
         let src = Arc::new(src);
         let t0 = crate::pipeline::unix_now() - 600;
@@ -12716,7 +13410,7 @@ mod picker_clients_tests {
         // New rows arrive in a new segment: next poll returns only the new rows.
         // Each Hub owns a single ring Drainer, so a fresh Hub writes the new segment part.
         let src2 = crate::http::tests::sources();
-        let (qlog2, _stats2) = crate::server::query_log(&cfg);
+        let (qlog2, _stats2) = crate::server::query_log(&cfg, None);
         let sink2 = crate::tail::combine(qlog2, None, None);
         emit_batch(
             &src2.pipeline.telemetry,
@@ -13342,4 +14036,106 @@ async fn blocking_cmdb<T: Send + 'static>(
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| Problem::internal(format!("the CMDB read stopped: {e}")))?
+}
+
+impl wrendns_api::assistant_api::AssistantBackend for ApiBackend {
+    fn list_conversations(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        all: bool,
+        limit: usize,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantConversationList, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::list_conversations(
+            src, principal, relayed, all, limit,
+        ))
+    }
+
+    fn create_conversation(
+        &self,
+        ctx: wrendns_api::assistant_api::AssistantReadContext,
+        req: wrendns_api::assistant_api::CreateConversationRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantConversationSummary, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::create_conversation(src, ctx, req))
+    }
+
+    fn get_conversation(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantConversationDetail, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::get_conversation(
+            src, principal, relayed, id,
+        ))
+    }
+
+    fn delete_conversation(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        id: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::delete_conversation(
+            src, principal, relayed, id,
+        ))
+    }
+
+    fn get_sent(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantSentView, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::get_sent(src, principal, id))
+    }
+
+    fn send_message(
+        &self,
+        ctx: wrendns_api::assistant_api::AssistantReadContext,
+        id: String,
+        req: wrendns_api::assistant_api::SendMessageRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantTurnStream, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::send_message(src, ctx, id, req))
+    }
+
+    fn send_answer(
+        &self,
+        ctx: wrendns_api::assistant_api::AssistantReadContext,
+        id: String,
+        req: wrendns_api::assistant_api::SendAnswerRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantTurnStream, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::send_answer(src, ctx, id, req))
+    }
+
+    fn approve_proposal(
+        &self,
+        ctx: wrendns_api::assistant_api::AssistantWriteContext,
+        id: String,
+        req: wrendns_api::assistant_api::ApproveProposalRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantProposalDecision, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::approve_proposal(
+            src, ctx, id, req,
+        ))
+    }
+
+    fn reject_proposal(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        id: String,
+        req: wrendns_api::assistant_api::RejectProposalRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantProposalDecision, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::reject_proposal(
+            src, principal, relayed, id, req,
+        ))
+    }
 }

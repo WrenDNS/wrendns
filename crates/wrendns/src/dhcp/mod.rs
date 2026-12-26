@@ -241,8 +241,11 @@ mod tests {
                     exclusions: Vec::new(),
                     listen_only_min_secs: 600,
                     relay_agents: Vec::new(),
+                    boot: Vec::new(),
+                    vendor: Vec::new(),
                 }],
                 reservation: Vec::new(),
+                v6: wrendns_config::DhcpV6Config::default(),
             },
             ..Default::default()
         }
@@ -295,6 +298,10 @@ mod tests {
             hostname: None,
             param_list: Vec::new(),
             max_size: None,
+            vendor_class: Vec::new(),
+            user_class: Vec::new(),
+            arch: None,
+            machine_id: None,
         }
     }
 

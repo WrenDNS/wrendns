@@ -17,11 +17,11 @@ use std::net::IpAddr;
 use wrendns_config::Cidr;
 
 pub use clients::{
-    AnswerFilter, BlockPolicy, Client, ClientTable, Group, GroupFrom, IdSource, Identity,
-    MatchedKey, Neighbors, Pause, Rewrite, RewriteTarget,
+    AnswerFilter, BlockPolicy, CategoryList, Client, ClientTable, Group, GroupFrom, IdSource,
+    Identity, MatchedKey, Neighbors, Pause, Rewrite, RewriteTarget,
 };
 pub use local::{LoadReport, LocalData, device_label, reverse_name};
-pub use quick::{QuickMatch, QuickRule, QuickRules, RuleScope, quick_ref};
+pub use quick::{PassedOver, PassedWhy, QuickMatch, QuickRule, QuickRules, RuleScope, quick_ref};
 pub use ratelimit::RateLimiter;
 pub use special::{Special, classify, ddr_records, is_ddr_query};
 pub use workloads::{GroupOrigin, Interval, Pod, Workload, WorkloadTable, Workloads};

@@ -45,7 +45,8 @@ wrendns cluster join vgl_join_… --advertise https://wrendns-ctl.k8s.lan:8443 -
 - Replicas track `applied = (epoch, seq)`. On connect, a replica sends its version. The primary streams the missing changes if it still has them; otherwise it sends the latest full snapshot manifest. Blobs are fetched by hash, and the replica already has most of them (content addressing).
 - The replica verifies the signature, chain, and schema version, writes to disk, applies via `ArcSwap`, and acks. The primary tracks per-node lag (CLU-008).
 - **Node-local overrides (CLU-006):** `node.toml` (or the `wrendns.node.*` Helm values) is merged *after* the cluster config and is never replicated. Allowed keys are listen addrs, cache size, qlog retention, worker count, `site`, and local-only records. Attempts to override non-allowed keys are rejected at startup with a clear error.
-- **GitOps mode:** the primary loads the config from a file/ConfigMap and produces changes from the diff. API writes are rejected (`409 gitops_managed`) except for operational actions (pause blocking, flush cache).
+- **GitOps mode:** the primary loads the config from a file/ConfigMap and produces changes from the diff. API writes are rejected (`409 gitops_managed`) except for operational actions (pause blocking, flush cache) and stored-secret writes (`PUT`/`DELETE /api/v1/secrets/{name}`, ADR-903).
+- **Stored secrets (CLU-015, ADR-903 §6):** stored secrets replicate outside `ClusterManifest` versions via `secrets.fetch`/`secrets.adopt` over the mTLS channel to registry-verified full members (never ephemeral pods or witnesses), re-encrypted under each member's own key, stamped `(epoch, seq)` under the lease and fence, and ungated by pins or canary rollouts.
 
 ### 4.1 Staged rollouts and pins (CLU-013, ADR-116)
 - **Heads:** the primary keeps a `stable` head and, during a rollout, a `canary` head. Canary manifests are sent only to canary peers; a peer that asks for the latest version gets the head for its set. Older nodes (no `rollout` support) are non-canary and never see a canary version.
@@ -95,10 +96,16 @@ Only a Git-managed node publishes. An elected node that isn't Git-managed is an 
 - Every node serves the same UI and API. A request carries an optional `scope` (`node:<id>`, `site:<name>`, `cluster`; default `cluster`).
 - **Reads:**
   - Config reads are local, since every node has the replicated config.
+  - `GET /api/v1/secrets` queries full members for metadata/status (proxying to the primary with `stale` fallback; ADR-903 §4).
   - Analytics reads are **federated**: the receiving node fans out to the peers in scope over the cluster channel, then merges.
   - Merging rules: counters sum; top-K merges by summing Space-Saving counters (bounded error, shown as approximate); HDR histograms merge exactly; query-log searches are k-way merged by timestamp with per-node cursors.
   - Per-peer timeout is 2 s. Partial results are returned with `missing_nodes: [...]`, so a dead node never hangs the UI.
-- **Writes:** the receiving node forwards to the primary over the cluster channel with the user's identity (signed by the receiving node, so the audit log shows both the user and the entry node). Users/RBAC/OIDC config are part of the replicated config, so login works on every node even with the primary down (read-only).
+- **Writes:** the receiving node forwards to the primary over the cluster channel with the user's identity (signed by the receiving node, so the audit log shows both the user and the entry node). Forwarded writes carry `role` and `agent` so the primary re-checks credential rules (API-014); stored-secret writes use dedicated `secret.put`/`secret.delete` RPCs (never `api.write`, never logged with values; ADR-903 §4). Users/RBAC/OIDC config are part of the replicated config, so login works on every node even with the primary down (read-only).
+- **Device links (CLU-901; ADR-1123, ADR-1220):** the link rows are runtime state of the primary, not configuration, and travel on their own path (`crates/wrendns/src/device_links.rs`).
+  - The primary's heartbeat names the version of its rows and goes out at once when they change; a member that has another version reads the rows from the primary. The path takes no part in the rollout heads or the configuration-write lock, so a pinned and an emergency primary publish on it too.
+  - A member is *current* for 15 s after a heartbeat, from a live primary of the highest epoch it has seen, that names the version it has applied. A member that is not current answers an unknown link token with 503 `identities_stale`, never 401; 15 minutes after it stopped being current, and after a restart until it is current again, it answers every link token so. A primary without its lease is judged in the same way.
+  - Link writes are forwarded to the primary, also under a GitOps authority. The primary checks who may do it, and a link token's own state, against its own rows. With no primary the answer is 503 `unavailable`, `reason: "primary_unreachable"`.
+  - A new primary (or one restored from a backup) puts its version above every one it hears of and records the gap. A member that holds a link made or ended in that gap hands it to the primary, where it waits under Conflicts (§5 rule 3).
 - **Recommended access:** point a DNS name (`wrendns.lan`) at both nodes (or use the k8s Ingress + Pi IP) so the UI is reachable from either site.
 
 ## 7. Telemetry topology (CLU-007)
@@ -123,7 +130,7 @@ Shipping uses the same mTLS channel, in batches of columnar blocks (the same enc
 - Upgrade order: replicas first, then the primary. Helm upgrades handle this via hooks or separate releases.
 
 ## 10. Test matrix (must pass in CI, see `09`)
-Partition primary ↔ replica for 1 h → DNS keeps serving, and convergence after heal is ≤ 10 s. Kill the primary in witness mode → new primary ≤ 30 s and no dual-writer window (Jepsen-style checker over the change log). Old primary returns with orphaned writes → they appear under Conflicts, and nothing is applied silently. Rolling upgrade N-1 → N with live traffic → 0 failed queries at clients with two DNS servers configured.
+Partition primary ↔ replica for 1 h → DNS keeps serving, and convergence after heal is ≤ 10 s. Kill the primary in witness mode → new primary ≤ 30 s and no dual-writer window (Jepsen-style checker over the change log). Old primary returns with orphaned writes → they appear under Conflicts, and nothing is applied silently. Device links (CLU-901): a link row and its end reach both members within 30 s of the write, (1) with no configuration write, (2) with an API configuration write held in flight; (3) a revoke and an exchange followed by a failover before anyone saw them appear under Conflicts on every node, change nothing by themselves, and take effect when an administrator re-applies them. Rolling upgrade N-1 → N with live traffic → 0 failed queries at clients with two DNS servers configured.
 
 ## 11. Network inventory: the designated discovery node (M25, DSC-001, ADR-907)
 - Discovery (SNMP polling, the inventory merge, imports and the `public` pass) runs on one node: `[discovery] node` when it is set, else the primary, else the standalone node. Ephemeral pods and witnesses never run it.

@@ -1,0 +1,253 @@
+{
+  "description": "Tag 75 (spec/14 6.4): the primary's Accepted statement, as an object (`frame` is `(object)`) and as a frame.",
+  "format": 1,
+  "frame": "AcceptedStatement",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1176",
+      "description": "Well formed and signed by the cluster signing key.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "accept",
+      "frame": "(object)",
+      "id": "accepted/accepted",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "An unknown field number, inside the signed bytes: skipped.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "accept",
+      "frame": "(object)",
+      "id": "accepted/unknown_field_appended",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "00d17d3e24f59c8cc34088c4d89c206edd4d6aa174dce23ba166f9b5a0b215e548bcb7ef18f2b23a3c206f1cee55a6054fc552b1e68d40856f374fcc5a23f207",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da069a0603010203",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed by another key than the pin.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "bad_signature",
+      "frame": "(object)",
+      "id": "accepted/other_key",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "6a6bb58442f8a7e6eedddeca20d7919bcd8a72c53aeafded5bf077a1b9efed6f48a61bd60dae845223d373f779a55ed228d85ed5821d4e85d8a633a242d4e00a",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed under the domain of another object.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "bad_signature",
+      "frame": "(object)",
+      "id": "accepted/other_domain",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "6977f03fb70fb863fe973d232f991224ee18e05b64b7f58bfa48179ac879e653451b84f9ba972f53ffa81b09adbfa41a337e43d5d0b054672fd6a3850520510e",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed without a domain, as a cluster manifest is.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "bad_signature",
+      "frame": "(object)",
+      "id": "accepted/no_domain",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "c50d30ccffd9d09a8fa9fae58c597e75a799980e8d643467ea9b166c63ed6496bb181b5d4f0630677066b923abad92223208b2485469e95fc3356761bf1f3c08",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "A good signature over bytes that do not decode.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "malformed",
+      "frame": "(object)",
+      "id": "accepted/not_a_message",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "07c62b8248af4a710f3df7b27794a02465a634c28f5374b50cf836db581d8b575fdc32272c28f0b1dbdad8f6e00de97d28bd46f8c808ea385b888871346d630a",
+      "signed_hex": "ffff",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed, and naming another tenant or cluster.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "wrong_identity",
+      "frame": "(object)",
+      "id": "accepted/other_tenant",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "2935f8aa9f47f6f58b8e50e38f4a36ac14897f57a3ffb82a333cadfb4dfc6201f260b9a5412d205b370bda5d71184bab24a28a934f30cb9b014484ffa9b9dc03",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e2012080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed, and naming another tenant or cluster.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "wrong_identity",
+      "frame": "(object)",
+      "id": "accepted/other_cluster",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "62e33a5dcbaaa655902bea3e4f79f20ff9007b2d3c2d3eae845e46bb02bff0200666ef34399a363c4070b10a658675acf906726de74386284abc783dd182e805",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdee1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "generation is at least 1.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "malformed",
+      "frame": "(object)",
+      "id": "accepted/generation_zero",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "491790bc651d45aa098cb1bd264ff509e7e428b0fda9143dd6020024820a8ee473fdf09911c1b89417d399067d34fcae02a93046865162db50144c02dbdb9100",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "seq is at least 1.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "malformed",
+      "frame": "(object)",
+      "id": "accepted/seq_zero",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "5c1219d19d0bbd9d24815c4ebb110536b7025c55505dc8548e96cbb314b8577b45bd06d6cc14198cbf3adc085dbfdba0290986928d6f18c6451e3ff89a160c0c",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da0620033220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "view_sha256 is exactly 32 bytes.",
+      "direction": "up",
+      "domain": "wrendns-cloud-accepted-v1",
+      "expect": "malformed",
+      "frame": "(object)",
+      "id": "accepted/view_sha256_31_bytes",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "AcceptedSigned",
+      "sig_hex": "e5dd9c43d40fa7cdaf7f9f44d979ed5111c84d173de6d6e003d3442fc7bdf75df08ca4da10f2080ab48f0e2a9f174a625f023bce22431739e6c8c783aff16c0f",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da0620032829321f0101010101010101010101010101010101010101010101010101010101010138bca4a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "A well-formed AcceptedStatement: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "sig_hex": "fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06"
+      },
+      "frame": "AcceptedStatement",
+      "framed_hex": "00000096da0492010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da061240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "id": "accepted/accepted_statement_accepted",
+      "payload_hex": "da0492010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da061240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "AcceptedStatement with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "sig_hex": "fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06"
+      },
+      "frame": "AcceptedStatement",
+      "framed_hex": "0000009cda0498010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da061240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d069a0603010203",
+      "id": "accepted/accepted_statement_unknown_field_appended",
+      "payload_hex": "da0498010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da061240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d069a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "signed is required.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "sig_hex": "fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06"
+      },
+      "frame": "AcceptedStatement",
+      "framed_hex": "00000045da04421240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "id": "accepted/accepted_statement_signed_empty",
+      "payload_hex": "da04421240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "signed is at most 256 bytes.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "sig_hex": "fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+        "signed_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+      },
+      "frame": "AcceptedStatement",
+      "framed_hex": "0000014ada04c6020a81020a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a1240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "id": "accepted/accepted_statement_signed_257_bytes",
+      "payload_hex": "da04c6020a81020a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a1240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "A signature of another length is one that fails; the tunnel stays up.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "sig_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06"
+      },
+      "frame": "AcceptedStatement",
+      "framed_hex": "00000095da0491010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06123f5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "id": "accepted/accepted_statement_sig_63_bytes",
+      "payload_hex": "da0491010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06123f5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "AcceptedStatement in the wrong direction (§2.4 \"Framing faults\"): AcceptedStatement is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "sig_hex": "fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da06"
+      },
+      "frame": "AcceptedStatement",
+      "framed_hex": "00000096da0492010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da061240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "id": "accepted/accepted_statement_wrong_direction",
+      "payload_hex": "da0492010a4e0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da06200328293220777777777777777777777777777777777777777777777777777777777777777738bca4a7da061240fa9a6e461a44673e7d349fe7c8e8bce14c3413f619f55e0c8bd821696b09e618a6d56c1d4e55632286303582d7401b4f023a98277fc9117b81bed616915f5d06",
+      "spec": "A"
+    }
+  ]
+}

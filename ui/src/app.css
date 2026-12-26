@@ -891,6 +891,8 @@ td.name {
 .pg-cluster .dhcp-action .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .pg-cluster .dhcp-action input { min-width: 260px; }
 .pg-cluster pre { overflow-x: auto; padding: 8px; background: var(--surface-2); border-radius: var(--radius-sm); }
+.pg-cluster .git-credentials { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.pg-cluster .git-credentials p { margin: 0; }
 
 /* Lists page (.pg-lists) */
 .pg-lists .chips { display: flex; gap: 6px; margin: 0 0 8px; }

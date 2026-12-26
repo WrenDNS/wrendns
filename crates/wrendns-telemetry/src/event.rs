@@ -80,6 +80,12 @@ impl RuleKind {
 /// the upstream event), so the top bit is free and the row keeps its width.
 pub const ATTEMPTS_RELAYED: u8 = 0x80;
 
+/// REQ: API-908 (T42.5) - the bits of [`QueryEvent::attempts`] that say the client was identified by its client
+/// ID, and that this ID came in a DoH path. For the sinks of this process: the query log keeps neither.
+pub const ATTEMPTS_BY_ID: u8 = 0x40;
+pub const ATTEMPTS_ID_IN_PATH: u8 = 0x20;
+const ATTEMPTS_MARKS: u8 = ATTEMPTS_RELAYED | ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH;
+
 /// One client transaction (`spec/06` §1). The qname travels next to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryEvent {
@@ -87,8 +93,11 @@ pub struct QueryEvent {
     pub ts_us: u64,
     /// Client address, IPv4 mapped into IPv6.
     pub client_ip: [u8; 16],
-    /// Configured client index + 1; 0 = unknown device.
+    /// Configured client index + 1; 0 = unknown device. The index is one of the configuration
+    /// `numbered`: see [`crate::numbered`].
     pub client_ref: u32,
+    /// The number of the configuration that answered the query.
+    pub numbered: u16,
     /// Primary group index.
     pub group: u16,
     pub qtype: u16,
@@ -118,9 +127,24 @@ impl QueryEvent {
         self.attempts & ATTEMPTS_RELAYED != 0
     }
 
-    /// The upstream attempts made, without the relayed mark.
+    /// The upstream attempts made, without the marks.
     pub const fn attempts_made(&self) -> u8 {
-        self.attempts & !ATTEMPTS_RELAYED
+        self.attempts & !ATTEMPTS_MARKS
+    }
+
+    /// REQ: API-908 - the client was identified by its client ID.
+    pub const fn by_id(&self) -> bool {
+        self.attempts & ATTEMPTS_BY_ID != 0
+    }
+
+    /// REQ: API-908 - and the ID came in a DoH path.
+    pub const fn id_in_path(&self) -> bool {
+        self.attempts & ATTEMPTS_ID_IN_PATH != 0
+    }
+
+    /// What the query log keeps of `attempts`: how a device was identified is not part of it.
+    pub const fn attempts_logged(&self) -> u8 {
+        self.attempts & !(ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH)
     }
 }
 
@@ -454,6 +478,9 @@ pub fn question(msg: &[u8]) -> (&[u8], u16) {
     (&q[..n], if n == 0 { 0 } else { class })
 }
 
+/// The bits of a record's client field that hold `client_ref`; `numbered` has those above.
+const REF_BITS: u32 = 17;
+
 /// Encodes a query record into `buf`, lowercasing `name`, with the answer address (`answer`: 4 or
 /// 16 bytes, else none) after it. Returns the record length.
 pub fn encode_query(
@@ -473,7 +500,9 @@ pub fn encode_query(
     w.u8(KIND_QUERY);
     w.u64(ev.ts_us);
     w.bytes(&ev.client_ip);
-    w.u32(ev.client_ref);
+    // REQ: NFR-001 — a client index has 16 bits, so its place (from 1) leaves 15 free: the number
+    // of the configuration goes there and the record stays as long as it was.
+    w.u32(ev.client_ref | u32::from(ev.numbered) << REF_BITS);
     w.u16(ev.group);
     w.u16(ev.qtype);
     w.u16(ev.qclass);
@@ -540,7 +569,9 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
         KIND_QUERY => {
             let ts_us = r.u64()?;
             let client_ip: [u8; 16] = r.bytes(16)?.try_into().ok()?;
-            let client_ref = r.u32()?;
+            let place = r.u32()?;
+            let client_ref = place & ((1 << REF_BITS) - 1);
+            let numbered = (place >> REF_BITS) as u16;
             let group = r.u16()?;
             let qtype = r.u16()?;
             let qclass = r.u16()?;
@@ -582,6 +613,7 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
                     ts_us,
                     client_ip,
                     client_ref,
+                    numbered,
                     group,
                     qtype,
                     qclass,

@@ -82,6 +82,7 @@ async fn ops_008_t51_9_ac1_agent_cannot_reach_guarded_or_typed_dhcp_routes() {
     });
     let routes: Vec<(&str, &str, Option<&Value>)> = vec![
         ("POST", "/api/v1/dhcp/check", None),
+        ("POST", "/api/v1/dhcp/v6/check", None),
         (
             "POST",
             "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
@@ -95,6 +96,12 @@ async fn ops_008_t51_9_ac1_agent_cannot_reach_guarded_or_typed_dhcp_routes() {
             Some(&guarded_body),
         ),
         ("POST", "/api/v1/guarded/dhcp-serve", Some(&guarded_body)),
+        (
+            "POST",
+            "/api/v1/guarded/dhcp-v6-serve/preview",
+            Some(&guarded_body),
+        ),
+        ("POST", "/api/v1/guarded/dhcp-v6-serve", Some(&guarded_body)),
         (
             "POST",
             "/api/v1/guarded/dhcp-store-restored/preview",

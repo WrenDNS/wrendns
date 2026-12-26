@@ -195,16 +195,18 @@ impl Engine {
             for (subject, summary) in seen {
                 let key = (i, subject.clone());
                 let since = *self.since.entry(key.clone()).or_insert(now);
-                if now.saturating_sub(since) >= u64::from(rule.for_secs)
-                    && !self.firing.contains_key(&key)
-                {
-                    self.firing.insert(key, summary.clone());
-                    out.push(Notice {
-                        rule: i,
-                        subject: subject.clone(),
-                        summary: summary.clone(),
-                        firing: true,
-                    });
+                if now.saturating_sub(since) >= u64::from(rule.for_secs) {
+                    if let Some(existing) = self.firing.get_mut(&key) {
+                        existing.clone_from(summary);
+                    } else {
+                        self.firing.insert(key, summary.clone());
+                        out.push(Notice {
+                            rule: i,
+                            subject: subject.clone(),
+                            summary: summary.clone(),
+                            firing: true,
+                        });
+                    }
                 }
             }
             // Cleared: not seen any more.
@@ -731,7 +733,172 @@ fn observe(
                 .map(|d| (d.id.clone(), drill_text(&d)))
                 .collect()
         }
+        // REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers.
+        AlertWhen::DnsDown | AlertWhen::DnsSlow | AlertWhen::DnsLocal => {
+            observe_network_dns(&b.network_dns_checks(), rule, m)
+        }
+        // REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — quiet registry devices.
+        AlertWhen::DeviceQuiet => {
+            let privacy = b.privacy_level();
+            if privacy >= 1 {
+                Vec::new()
+            } else {
+                observe_device_quiet(&b.clients(), privacy, rule, now)
+            }
+        }
+        // REQ: DSC-919 (T46.1, ADR-1131 point 11) — M46 node rules over their single node store.
+        AlertWhen::InfraOffline => crate::network_alerts::observe_infra_offline(&b.discovery_health()),
+        AlertWhen::HalfDuplex => crate::network_alerts::observe_half_duplex(&b.discovery_health()),
+        AlertWhen::InterfaceErrors => {
+            crate::network_alerts::observe_interface_errors(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::LinkFlapping => {
+            crate::network_alerts::observe_link_flapping(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::InfraCpu => {
+            crate::network_alerts::observe_infra_cpu(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::InfraMemory => {
+            crate::network_alerts::observe_infra_memory(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::InfraTemperature => {
+            crate::network_alerts::observe_infra_temperature(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::IpConflict => {
+            crate::network_alerts::observe_ip_conflict(&b.inventory_alerts(now))
+        }
+        AlertWhen::NewDevicesBurst => {
+            crate::network_alerts::observe_new_devices_burst(&b.inventory_alerts(now), rule.threshold)
+        }
+        AlertWhen::DhcpPoolFull => crate::network_alerts::observe_dhcp_pool_full(
+            &b.networks(),
+            b.privacy_level(),
+            rule.threshold,
+        ),
+        // REQ: DSC-926 (T31.15) — pushed via POST /api/v1/alerts/companion, not polled.
+        AlertWhen::CmdbCompanion => Vec::new(),
     }
+}
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — pure evaluator for `device_quiet`. Off at
+/// privacy level 1 and above; devices never seen once (`last_seen_at` absent or `<= 0`) do not fire.
+pub(crate) fn observe_device_quiet(
+    clients: &[wrendns_api::model::ClientInfo],
+    privacy_level: u8,
+    rule: &AlertRule,
+    now: u64,
+) -> Observed {
+    if privacy_level >= 1 {
+        return Vec::new();
+    }
+    let hours = u64::from(
+        rule.quiet_after_hours
+            .unwrap_or(wrendns_config::DEVICE_QUIET_DEFAULT_HOURS)
+            .clamp(
+                wrendns_config::DEVICE_QUIET_MIN_HOURS,
+                wrendns_config::DEVICE_QUIET_MAX_HOURS,
+            ),
+    );
+    let limit_secs = hours.saturating_mul(3600);
+    clients
+        .iter()
+        .filter_map(|c| {
+            let last = c
+                .last_seen_at
+                .and_then(|t| u64::try_from(t).ok())
+                .filter(|&t| t > 0)?;
+            let quiet_secs = now.saturating_sub(last);
+            (quiet_secs >= limit_secs).then(|| {
+                (
+                    c.name.clone(),
+                    format!(
+                        "device {} hasn't been seen for {} h (threshold {hours} h)",
+                        c.name,
+                        quiet_secs / 3600
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — pure evaluator for `dns_down`, `dns_slow`, and `dns_local`
+/// over the federated network DNS checks. Never mixes `dns_down` with `dns_slow` or `dns_local`.
+pub(crate) fn observe_network_dns(
+    checks: &[wrendns_api::model::NetworkDnsCheck],
+    rule: &AlertRule,
+    m: &Paused,
+) -> Observed {
+    let mut out = Vec::new();
+    for c in checks {
+        let node = c.node.as_deref().unwrap_or("this node");
+        if m.label(node) {
+            continue;
+        }
+        let subject = format!("{node}|{}", c.server);
+        match rule.when {
+            AlertWhen::DnsDown => {
+                if c.consecutive_failures >= crate::network_dns::FAILING_AFTER {
+                    out.push((
+                        subject,
+                        format!(
+                            "network DNS server {} ({}) on {node} isn't answering {} ({} in a row: {})",
+                            c.server,
+                            c.role,
+                            c.external_name,
+                            c.consecutive_failures,
+                            c.error.as_deref().unwrap_or("no answer")
+                        ),
+                    ));
+                }
+            }
+            AlertWhen::DnsSlow => {
+                if !c.ok {
+                    continue;
+                }
+                let slow = if let Some(limit) = rule.threshold {
+                    c.latency_ms.is_some_and(|x| x > limit)
+                        && c.prev_latency_ms.is_some_and(|x| x > limit)
+                } else {
+                    c.consecutive_slow >= crate::network_dns::FAILING_AFTER
+                };
+                if slow {
+                    let ms = c.latency_ms.unwrap_or(0.0);
+                    let threshold_note = rule
+                        .threshold
+                        .map_or_else(String::new, |t| format!(" (threshold {t:.0} ms)"));
+                    out.push((
+                        subject,
+                        format!(
+                            "network DNS server {} ({}) on {node} answered {} slowly twice in a row ({ms:.0} ms){threshold_note}",
+                            c.server, c.role, c.external_name
+                        ),
+                    ));
+                }
+            }
+            AlertWhen::DnsLocal
+                if c.ok
+                    && c.local_skipped.is_none()
+                    && c.local_consecutive_failures >= crate::network_dns::FAILING_AFTER =>
+            {
+                let name = c.local_name.as_deref().unwrap_or("local name");
+                out.push((
+                    subject,
+                    format!(
+                        "network DNS server {} ({}) on {node} failed local lookup for {name} ({} in a row: {})",
+                        c.server,
+                        c.role,
+                        c.local_consecutive_failures,
+                        c.local_error
+                            .as_deref()
+                            .unwrap_or("wrong or missing answer")
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// REQ: CLU-014 — a drill report in one sentence (the `drill_report` alert).
@@ -1420,6 +1587,7 @@ pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<
             when,
             for_secs: 0,
             threshold: None,
+            quiet_after_hours: None,
             to: rest,
             enabled: true,
         });
@@ -1638,10 +1806,222 @@ pub(crate) async fn run(
             }
         }
         publish_status(&sources, &engine, &rules, &cfg, primary, &paused);
+        drain_companion_deliveries(&client, &sources, &cfg, primary);
         tokio::select! {
             _ = stop.changed() => return,
+            () = sources.companion_alerts.notify.notified() => {
+                let latest = sources.config.load_full();
+                let is_primary = sources.cluster.as_ref().is_none_or(|c| c.is_primary());
+                drain_companion_deliveries(&client, &sources, &latest, is_primary);
+            }
             () = tokio::time::sleep(interval) => {}
         }
+    }
+}
+
+/// REQ: DSC-926 (T31.15) — expires stale companion alerts and sends any queued inert deliveries
+/// (off the DNS path, with bounded timeouts per destination).
+fn drain_companion_deliveries(
+    client: &Arc<wrendns_filter::fetch::Client>,
+    sources: &Arc<crate::http::Sources>,
+    cfg: &Config,
+    primary: bool,
+) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    sources.companion_alerts.expire_stale(now_ms);
+    if !primary {
+        let _ = sources.companion_alerts.drain_deliveries();
+        return;
+    }
+    let (rule_name, destinations) = crate::companion_alerts::active_rule_destinations(cfg);
+    sources
+        .companion_alerts
+        .flush_rollup(now_ms, rule_name.as_deref(), destinations);
+    let items = sources.companion_alerts.drain_deliveries();
+    if items.is_empty() {
+        return;
+    }
+    let node = crate::http::node_name(cfg);
+    for item in items {
+        let dest_names = match &item {
+            crate::companion_alerts::CompanionDelivery::Alert { destinations, .. }
+            | crate::companion_alerts::CompanionDelivery::Rollup { destinations, .. } => {
+                destinations
+            }
+        };
+        for to in dest_names {
+            let Some(d) = cfg
+                .alerts
+                .destination
+                .iter()
+                .find(|d| d.name.as_str() == to.as_str())
+                .cloned()
+            else {
+                continue;
+            };
+            let (client, item, node, src) = (
+                Arc::clone(client),
+                item.clone(),
+                node.clone(),
+                Arc::clone(sources),
+            );
+            tokio::spawn(async move {
+                let r = deliver_companion(&client, &d, &item, &node, &src.secrets).await;
+                if let Err(e) = &r {
+                    warn!(destination = %d.name, error = %e, "companion alert not delivered");
+                }
+                record_delivery(&src, d.name.as_str(), &r);
+            });
+        }
+    }
+}
+
+/// REQ: DSC-926 (T31.15) — delivers one companion alert or rollup over SMTP with fixed subject.
+async fn deliver_companion_email(
+    d: &AlertDestination,
+    item: &crate::companion_alerts::CompanionDelivery,
+    node: &str,
+    now: u64,
+    store: &crate::secrets::SecretStore,
+) -> Result<(), String> {
+    let (host, port, security) = crate::smtp::parse_url(d.url.as_str())?;
+    let password =
+        crate::secrets::Credential::of(d.password_file.as_ref(), d.password_ref.as_ref())
+            .resolve(Some(store))?;
+    let login = match (&d.username, password) {
+        (Some(u), Some(p)) => Some((u.to_string(), p.value.expose().to_owned())),
+        _ => None,
+    };
+    let extra_roots = match &d.tls_ca {
+        Some(f) => {
+            use rustls::pki_types::pem::PemObject as _;
+            rustls::pki_types::CertificateDer::pem_file_iter(f.as_str())
+                .map_err(|e| format!("{}: {e}", f.as_str()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("{}: {e}", f.as_str()))?
+        }
+        None => Vec::new(),
+    };
+    let (subject, body) = crate::companion_alerts::render_email(item, node, now);
+    let server = crate::smtp::Server {
+        host,
+        port,
+        security,
+        login,
+        extra_roots,
+    };
+    let m = crate::smtp::Message {
+        from: d.from.as_ref().map(ToString::to_string).unwrap_or_default(),
+        to: d.to.iter().map(ToString::to_string).collect(),
+        subject,
+        body,
+    };
+    tokio::time::timeout(Duration::from_secs(60), crate::smtp::send(&server, &m))
+        .await
+        .map_err(|_| "timed out".to_owned())?
+}
+
+/// REQ: DSC-926 (T31.15) — delivers one companion alert or rollup to Pushover with clamped priority.
+async fn deliver_companion_pushover(
+    client: &wrendns_filter::fetch::Client,
+    d: &AlertDestination,
+    item: &crate::companion_alerts::CompanionDelivery,
+    node: &str,
+    now: u64,
+    store: &crate::secrets::SecretStore,
+) -> Result<(), String> {
+    let token = crate::secrets::Credential::of(d.token_file.as_ref(), d.token_ref.as_ref())
+        .resolve(Some(store))?
+        .ok_or("pushover needs the application token (token_file or token_ref)")?
+        .value;
+    let user = crate::secrets::Credential::of(d.user_key_file.as_ref(), d.user_key_ref.as_ref())
+        .resolve(Some(store))?
+        .ok_or("pushover needs the user or group key (user_key_file or user_key_ref)")?
+        .value;
+    let (token, user) = (token.expose(), user.expose());
+    let url = if d.url.trim().is_empty() {
+        PUSHOVER_URL
+    } else {
+        d.url.as_str()
+    };
+    let form = crate::companion_alerts::render_pushover_form(d, token, user, item, node, now);
+    let req = http::Request::post(url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("user-agent", "WrenDNS")
+        .body(form.into_bytes())
+        .map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(10), client.request(req, 64 * 1024))
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map_err(|e| {
+            let mut m = e.message;
+            for t in [token, user].iter().filter(|t| !t.is_empty()) {
+                m = m.replace(*t, wrendns_config::credentials::MARKER);
+                m = m.replace(
+                    &crate::kubernetes::encode(t),
+                    wrendns_config::credentials::MARKER,
+                );
+            }
+            m
+        })?;
+    pushover_outcome(resp.status().as_u16(), resp.body(), &[token, user])
+}
+
+/// REQ: DSC-926 (T31.15) — delivers one companion alert or rollup to a single destination using
+/// inert fixed-wording renderers for all 6 destination kinds.
+async fn deliver_companion(
+    client: &wrendns_filter::fetch::Client,
+    d: &AlertDestination,
+    item: &crate::companion_alerts::CompanionDelivery,
+    node: &str,
+    store: &crate::secrets::SecretStore,
+) -> Result<(), String> {
+    let now = crate::pipeline::unix_now();
+    if d.kind == AlertKind::Email {
+        return deliver_companion_email(d, item, node, now, store).await;
+    }
+    if d.kind == AlertKind::Pushover {
+        return deliver_companion_pushover(client, d, item, node, now, store).await;
+    }
+    let token = crate::secrets::Credential::of(d.token_file.as_ref(), d.token_ref.as_ref())
+        .resolve(Some(store))?
+        .map(|r| r.value);
+    let token = token.as_ref().map(crate::secrets::SecretValue::expose);
+    let (body, ct, headers) = crate::companion_alerts::render_http(d, token, item, node, now);
+    let mut url = d.url.to_string();
+    if d.kind == AlertKind::Gotify {
+        url = format!(
+            "{}/message?token={}",
+            url.trim_end_matches('/'),
+            crate::kubernetes::encode(token.unwrap_or_default())
+        );
+    }
+    let mut req = http::Request::post(url)
+        .header("content-type", ct)
+        .header("user-agent", "WrenDNS");
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    let req = req.body(body.into_bytes()).map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(10), client.request(req, 64 * 1024))
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map_err(|e| match token.filter(|t| !t.is_empty()) {
+            Some(t) => e
+                .message
+                .replace(t, wrendns_config::credentials::MARKER)
+                .replace(
+                    &crate::kubernetes::encode(t),
+                    wrendns_config::credentials::MARKER,
+                ),
+            None => e.message,
+        })?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", resp.status()))
     }
 }
 
@@ -1703,6 +2083,7 @@ mod tests {
             when,
             for_secs,
             threshold: None,
+            quiet_after_hours: None,
             to: Vec::new(),
             enabled: true,
         }
@@ -2635,5 +3016,117 @@ mod tests {
             again.iter().any(|n| n.rule == 0 && n.subject == "1.9"),
             "{again:?}"
         );
+    }
+
+    fn client_with_seen(name: &str, last_seen_at: Option<i64>) -> wrendns_api::model::ClientInfo {
+        wrendns_api::model::ClientInfo {
+            name: name.into(),
+            matches: vec!["10.0.0.10".into()],
+            fixed: Vec::new(),
+            groups: vec!["default".into()],
+            source: "api".into(),
+            effective_groups: vec!["default".into()],
+            groups_from: "device".into(),
+            kind: None,
+            location: None,
+            location_name: None,
+            location_pinned: false,
+            identity: None,
+            name_changed_at: None,
+            name_origin: None,
+            id: Some("dev_00000000000000000000000000000010".into()),
+            id_from_node_map: false,
+            owner: None,
+            owner_hidden: false,
+            cmdb_hint: None,
+            last_seen_at,
+        }
+    }
+
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — AC 1: `device_quiet` fires once when quiet and
+    // resolves when seen again, with no companion installed; never-seen devices do not fire.
+    #[test]
+    fn dsc_919_device_quiet_fires_once_and_resolves_without_companion() {
+        assert!(!one_off(AlertWhen::DeviceQuiet));
+        let r = rule(AlertWhen::DeviceQuiet, 0);
+        let rules = [r];
+        let mut engine = Engine::default();
+        let now = 200_000_u64;
+
+        // Never-seen device never fires.
+        let never = [client_with_seen("new-box", None)];
+        assert_eq!(observe_device_quiet(&never, 0, &rules[0], now), []);
+
+        // One second short of 24h: quiet does not fire.
+        let recent = [client_with_seen(
+            "cam",
+            Some(i64::try_from(now - 86_399).unwrap()),
+        )];
+        assert_eq!(observe_device_quiet(&recent, 0, &rules[0], now), []);
+
+        // At 24h: fires once, does not repeat on next tick.
+        let quiet = [client_with_seen(
+            "cam",
+            Some(i64::try_from(now - 86_400).unwrap()),
+        )];
+        let obs = observe_device_quiet(&quiet, 0, &rules[0], now);
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].0, "cam");
+        assert!(obs[0].1.contains("threshold 24 h"), "{}", obs[0].1);
+        let first = engine.step(now, &rules, std::slice::from_ref(&obs));
+        assert_eq!(first.len(), 1);
+        assert!(first[0].firing);
+        assert_eq!(
+            engine.step(now + 60, &rules, std::slice::from_ref(&obs)),
+            []
+        );
+
+        // Seen again: resolves cleanly.
+        let back = [client_with_seen(
+            "cam",
+            Some(i64::try_from(now + 100).unwrap()),
+        )];
+        let obs_back = observe_device_quiet(&back, 0, &rules[0], now + 120);
+        assert_eq!(obs_back, []);
+        let resolved = engine.step(now + 120, &rules, &[obs_back]);
+        assert_eq!(resolved.len(), 1);
+        assert!(!resolved[0].firing);
+        assert_eq!(resolved[0].subject, "cam");
+    }
+
+    // REQ: DSC-919, ADR-102 (T31.10b) — AC 2: off at privacy level 1 and above.
+    #[test]
+    fn dsc_919_device_quiet_off_at_privacy_level_1_and_above() {
+        let r = rule(AlertWhen::DeviceQuiet, 0);
+        let quiet = [client_with_seen("cam", Some(100))];
+        for level in [1_u8, 2, 3] {
+            assert!(
+                observe_device_quiet(&quiet, level, &r, 200_000).is_empty(),
+                "level {level}"
+            );
+        }
+        assert_eq!(observe_device_quiet(&quiet, 0, &r, 200_000).len(), 1);
+    }
+
+    // REQ: DSC-919 (T31.10b) — custom `quiet_after_hours` replaces the 24 h default.
+    #[test]
+    fn dsc_919_device_quiet_custom_quiet_after_hours() {
+        let r = AlertRule {
+            quiet_after_hours: Some(2),
+            ..rule(AlertWhen::DeviceQuiet, 0)
+        };
+        let now = 50_000_u64;
+        let almost = [client_with_seen(
+            "iot",
+            Some(i64::try_from(now - 7_199).unwrap()),
+        )];
+        let past = [client_with_seen(
+            "iot",
+            Some(i64::try_from(now - 7_200).unwrap()),
+        )];
+        assert_eq!(observe_device_quiet(&almost, 0, &r, now), []);
+        let obs = observe_device_quiet(&past, 0, &r, now);
+        assert_eq!(obs.len(), 1);
+        assert!(obs[0].1.contains("threshold 2 h"), "{}", obs[0].1);
     }
 }

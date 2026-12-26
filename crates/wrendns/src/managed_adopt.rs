@@ -265,6 +265,26 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
             }
             return;
         }
+        // REQ: DSC-917 (T36.10f) - a published name, as above.
+        managed::PUBLIC_NAME => {
+            cfg.public_name.retain(|d| d.name.as_str() != e.name);
+            if let Some(o) = own.public_name.iter().find(|d| d.name.as_str() == e.name) {
+                cfg.public_name.push(o.clone());
+            }
+            return;
+        }
+        // REQ: DSC-915 (T36.10e) - a dynamic DNS entry by its location, as above.
+        managed::DYNAMIC_DNS => {
+            cfg.dynamic_dns.retain(|d| d.location.as_str() != e.name);
+            if let Some(o) = own
+                .dynamic_dns
+                .iter()
+                .find(|d| d.location.as_str() == e.name)
+            {
+                cfg.dynamic_dns.push(o.clone());
+            }
+            return;
+        }
         // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name, and a reservation by MAC, go back to
         // the files' entry of that name (or go).
         managed::DHCP_POOL => {
@@ -288,6 +308,8 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
         managed::SLO => K::Slo,
         managed::PROBE => K::Probe,
         managed::UPSTREAM_CHECK => K::UpstreamCheck,
+        managed::EDNS => K::Edns,
+        managed::IDENTIFY => K::Identify,
         _ => return,
     };
     crate::settings_kinds::restore_api_fields(cfg, own, kind);
@@ -324,6 +346,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::CLIENTS,
     managed::DISCOVERY,
     managed::CMDB,
+    managed::IDENTIFY,
     managed::ROUTER,
     managed::DNSSEC,
     managed::FILTER,
@@ -332,11 +355,14 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::ZONE,
     managed::LOCATION,
     managed::DNS_PROVIDER,
+    managed::DYNAMIC_DNS,
+    managed::PUBLIC_NAME,
     managed::DHCP_POOL,
     managed::DHCP_RESERVATION,
     managed::SLO,
     managed::PROBE,
     managed::UPSTREAM_CHECK,
+    managed::EDNS,
     managed::COMPANION,
 ];
 
@@ -767,6 +793,24 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DNS_PROVIDER, p.name.as_str(), b);
         }
     }
+    // REQ: DSC-917 (T36.10f) - the published names; the files' win.
+    for d in &served.public_name {
+        if own.public_name.iter().any(|o| o.name == d.name) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(d) {
+            push(&mut out, managed::PUBLIC_NAME, d.name.as_str(), b);
+        }
+    }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS by location; the files' win.
+    for d in &served.dynamic_dns {
+        if own.dynamic_dns.iter().any(|o| o.location == d.location) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(d) {
+            push(&mut out, managed::DYNAMIC_DNS, d.location.as_str(), b);
+        }
+    }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools by name and reservations by MAC; the files' win.
     for p in &served.dhcp.pool {
         if own.dhcp.pool.iter().any(|o| o.name == p.name) {
@@ -819,6 +863,7 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
         (managed::DISCOVERY, wrendns_api::ManagedKind::Discovery),
         (managed::CMDB, wrendns_api::ManagedKind::Cmdb),
         (managed::CMDB_FEED, wrendns_api::ManagedKind::CmdbFeed),
+        (managed::IDENTIFY, wrendns_api::ManagedKind::Identify),
         // REQ: DNS-011, FLT-004, CLU-014, OBS-016, OBS-020, OBS-019 (T27.11, T27.5) — the shared
         // tuning sections, by the fields the API edits (a field only the files set stays served).
         (managed::DNSSEC, wrendns_api::ManagedKind::Dnssec),
@@ -831,6 +876,7 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             managed::UPSTREAM_CHECK,
             wrendns_api::ManagedKind::UpstreamCheck,
         ),
+        (managed::EDNS, wrendns_api::ManagedKind::Edns),
     ] {
         let a = crate::settings_kinds::section_json(k, served);
         if a != crate::settings_kinds::section_json(k, own) {
@@ -935,10 +981,15 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             managed::DISCOVERY => cfg.discovery = own.discovery.clone(),
             managed::CMDB => cfg.cmdb = own.cmdb.clone(),
             managed::CMDB_FEED => cfg.cmdb_feed = own.cmdb_feed.clone(),
-            managed::CLIENTS => cfg.clients.mdns = own.clients.mdns,
+            managed::CLIENTS => {
+                cfg.clients.mdns = own.clients.mdns;
+                cfg.clients.resolvers.clone_from(&own.clients.resolvers);
+            }
             managed::ZONE
             | managed::LOCATION
             | managed::DNS_PROVIDER
+            | managed::DYNAMIC_DNS
+            | managed::PUBLIC_NAME
             | managed::DHCP_POOL
             | managed::DHCP_RESERVATION
             | managed::DNSSEC
@@ -947,7 +998,9 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             | managed::ACCESS
             | managed::SLO
             | managed::PROBE
-            | managed::UPSTREAM_CHECK => strip_tuning(cfg, e, own),
+            | managed::UPSTREAM_CHECK
+            | managed::EDNS
+            | managed::IDENTIFY => strip_tuning(cfg, e, own),
             managed::LOCAL => {
                 let hosts_files = std::mem::take(&mut cfg.local.hosts_files);
                 cfg.local = own.local.clone();

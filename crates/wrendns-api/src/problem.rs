@@ -124,6 +124,12 @@ pub enum Code {
     /// REQ: API-015 (ADR-903 §4) — a secret's value (or a backup's passphrase) would cross the
     /// network in clear: use HTTPS, or the node itself (loopback).
     InsecureTransport,
+    /// REQ: API-908 (ADR-1123 point 10) - the device link is not active; `reason` says `pending` or
+    /// `removing`.
+    LinkNotActive,
+    /// REQ: API-909 (ADR-1123 point 3) - a managed link is ended by an administrator, not by the
+    /// computer.
+    ManagedLink,
     /// REQ: API-015, AGT-004 (ADR-903 §5) — agent tokens never do this, whatever their scopes
     /// (secret values, backups, router checks: a value would sit in an agent's plan and transcript).
     AgentNotAllowed,
@@ -344,6 +350,23 @@ pub enum Code {
     /// REQ: OBS-907 (T58.4) — a person already has a device comparison being read, or the node has as many as it
     /// allows. Not the query log being off.
     CompareBusy,
+    /// REQ: AGT-902 (T59.4; ADR-1149 decision 3) — only the person who started the conversation
+    /// can decide on its proposals.
+    NotYourProposal,
+    /// REQ: AGT-902 (T59.4; ADR-1149 decision 3) — the proposal hash sent with Approve does not
+    /// match the hash recomputed over the stored proposal and approving user.
+    ProposalChanged,
+    /// REQ: AGT-902 (T59.4; ADR-1149 decision 3) — the configuration changed since the proposal was
+    /// prepared, so it must be proposed again.
+    Stale,
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `cmdb:alert` cannot be granted through the token
+    /// API, OAuth, or MCP tools.
+    ScopeNotGrantable,
+    /// REQ: DSC-926 (T31.15, ADR-1131 point 11) — companion alert `kind` is not in the closed set.
+    UnknownKind,
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — companion alert `summary` contains a link or
+    /// email marker (`://`, `www.`, or `@`).
+    SummaryNotAccepted,
 }
 
 impl Code {
@@ -399,6 +422,8 @@ impl Code {
             Self::SecretMissing => "https://wrendns.com/problems/secret_missing",
             Self::SecretInUse => "https://wrendns.com/problems/secret_in_use",
             Self::InsecureTransport => "https://wrendns.com/problems/insecure_transport",
+            Self::LinkNotActive => "https://wrendns.com/problems/link_not_active",
+            Self::ManagedLink => "https://wrendns.com/problems/managed_link",
             Self::AgentNotAllowed => "https://wrendns.com/problems/agent_not_allowed",
             Self::MapDisabled => "https://wrendns.com/problems/map_disabled",
             Self::MapStreamsBusy => "https://wrendns.com/problems/map_streams_busy",
@@ -484,6 +509,12 @@ impl Code {
             Self::CompanionTimeout => "https://wrendns.com/problems/companion_timeout",
             Self::CompanionBusy => "https://wrendns.com/problems/companion_busy",
             Self::CompareBusy => "https://wrendns.com/problems/compare_busy",
+            Self::NotYourProposal => "https://wrendns.com/problems/not_your_proposal",
+            Self::ProposalChanged => "https://wrendns.com/problems/proposal_changed",
+            Self::Stale => "https://wrendns.com/problems/stale",
+            Self::ScopeNotGrantable => "https://wrendns.com/problems/scope_not_grantable",
+            Self::UnknownKind => "https://wrendns.com/problems/unknown_kind",
+            Self::SummaryNotAccepted => "https://wrendns.com/problems/summary_not_accepted",
         }
     }
 
@@ -537,6 +568,8 @@ impl Code {
             Self::SecretMissing => "No such stored secret",
             Self::SecretInUse => "Secret in use",
             Self::InsecureTransport => "HTTPS needed",
+            Self::LinkNotActive => "Device link not active",
+            Self::ManagedLink => "Managed device link",
             Self::AgentNotAllowed => "Not for agents",
             Self::MapDisabled => "The network map is off",
             Self::MapStreamsBusy => "Too many map streams",
@@ -617,6 +650,14 @@ impl Code {
             Self::CompanionTimeout => "Companion timed out",
             Self::CompanionBusy => "Companion proxy is busy",
             Self::CompareBusy => "A device comparison is already being read",
+            Self::NotYourProposal => {
+                "Only the person who started the conversation can decide on this proposal"
+            }
+            Self::ProposalChanged => "The proposal hash does not match",
+            Self::Stale => "The proposal is out of date",
+            Self::ScopeNotGrantable => "Scope cannot be granted",
+            Self::UnknownKind => "Unknown companion alert kind",
+            Self::SummaryNotAccepted => "Summary not accepted",
         }
     }
 
@@ -657,6 +698,8 @@ impl Code {
             Self::Forbidden
             | Self::CsrfRejected
             | Self::InsecureTransport
+            | Self::LinkNotActive
+            | Self::ManagedLink
             | Self::AgentNotAllowed
             | Self::RelayRefused
             | Self::ReauthFailed
@@ -681,6 +724,7 @@ impl Code {
             | Self::StepUpFailed
             | Self::NoSecondFactor
             | Self::CompanionTokenRefused
+            | Self::NotYourProposal
             | Self::ReauthRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged
@@ -724,6 +768,8 @@ impl Code {
             | Self::WeakeningNeedsGuarded
             | Self::NameTaken
             | Self::TokenAlreadyPulled
+            | Self::ProposalChanged
+            | Self::Stale
             | Self::SecretInUse => StatusCode::CONFLICT,
             Self::NotPrimary | Self::MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,
             Self::RateLimited
@@ -745,7 +791,10 @@ impl Code {
             | Self::BudgetRefused
             | Self::AddressRefused
             | Self::BadManifest
-            | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::SecretMissing
+            | Self::ScopeNotGrantable
+            | Self::UnknownKind
+            | Self::SummaryNotAccepted => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::SnapshotRequired | Self::CursorExpired => StatusCode::GONE,
         }

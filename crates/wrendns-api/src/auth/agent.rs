@@ -165,7 +165,7 @@ pub const DEFAULT_SCOPES: &[&str] = &["analytics:read", "config:read"];
 /// REQ: DSC-918 (design section 3.3, ADR-1118 note (m)) - scopes only a token this node issued can
 /// hold: OAuth for MCP neither offers them (`scopes_supported`) nor takes them from an access
 /// token's claims.
-pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe", "ops:cmdb_export"];
+pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe", "ops:cmdb_export", "cmdb:alert"];
 
 /// REQ: API-906 (T31.21, §7.13, §8.12, Q8) — parses a companion API-client scope of the form
 /// `companion:<id>:<role>` (`viewer`, `operator`, or `admin`). Such a scope must be the sole scope
@@ -195,6 +195,8 @@ fn scope_role(scope: &str) -> Role {
         || scope == "cmdb:observe"
         // REQ: DSC-919 (T31.10a) - an operator's write, as the design gives it.
         || scope == "cmdb:writeback"
+        // REQ: DSC-926 (T31.15, ADR-1118 note (d)) - companion alert scope is Operator.
+        || scope == "cmdb:alert"
     {
         Role::Operator
     } else {
@@ -210,7 +212,14 @@ pub fn parse_scopes(list: &[String]) -> Result<BTreeSet<String>, Problem> {
     let mut has_companion = false;
     for s in list {
         let s = s.trim();
-        if s == "config:write:*" {
+        if s == "cmdb:alert" {
+            // REQ: DSC-926 (T31.15, ADR-1118 note (d)) — held only by companion:cmdb's token.
+            return Err(Problem::new(
+                crate::problem::Code::ScopeNotGrantable,
+                "`cmdb:alert` cannot be granted to a user or agent token",
+            )
+            .hint("Enable `cmdb:alert` on the registered `cmdb` companion entry instead."));
+        } else if s == "config:write:*" {
             out.extend(
                 SCOPES
                     .iter()
@@ -432,6 +441,19 @@ pub fn required(method: &Method, path: &str) -> Need {
         p.strip_prefix(prefix)
             .is_some_and(|r| r.starts_with('/') && r.len() > 1)
     };
+    // REQ: DSC-926 (T31.15, ADR-1118 note (d)) — the CMDB companion alert route has its own
+    // arm before any `/api/v1/alerts` prefix so `config:write:alerts` and wildcards never reach
+    // it; subpaths (such as `close-all`) and other methods are forbidden to agent tokens.
+    if p == "/api/v1/alerts/companion" {
+        return if *method == Method::POST {
+            Need::Scope("cmdb:alert")
+        } else {
+            Need::Forbidden
+        };
+    }
+    if under("/api/v1/alerts/companion") {
+        return Need::Forbidden;
+    }
     if read {
         match p {
             "/api/v1/auth/me" | "/api/v1/auth/status" | "/mcp" | "/api/v1/plans" => {
@@ -440,6 +462,7 @@ pub fn required(method: &Method, path: &str) -> Need {
             "/api/v1/system/info"
             | "/api/v1/system/health"
             | "/api/v1/system/probes"
+            | "/api/v1/system/network-dns"
             | "/api/v1/cluster"
             | "/api/v1/explain"
             // REQ: DNS-904 — the recursor's lookup trace.
@@ -489,6 +512,10 @@ pub fn required(method: &Method, path: &str) -> Need {
             // REQ: CLD-904 (T36.10b) - the DNS providers' status and settings (the credential as a
             // name only). Every change is refused (`never_for_agents`).
             | "/api/v1/dns-providers"
+            // REQ: DSC-915 (T36.10e) - dynamic DNS status, without an address that was not published.
+            | "/api/v1/dynamic-dns"
+            // REQ: DSC-917 (T36.10f) - and the published names, the same way.
+            | "/api/v1/public-names"
             // REQ: API-906 (T31.20, ADR-1121) - registered companion pages (no tokens). Every
             // write and discovery route is refused (`never_for_agents`).
             | "/api/v1/companions"
@@ -522,13 +549,20 @@ pub fn required(method: &Method, path: &str) -> Need {
                 return Need::Scope("config:read");
             }
             // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1) — WrenDNS Cloud status read
-            // (MCP `cloud_status`). Every other `/api/v1/cloud/*` route is refused (`never_for_agents`).
-            "/api/v1/cloud/status" => {
+            // (MCP `cloud_status`), the devices that use the hosted names, the certificates, and the policy sync (MCP
+            // `cloud_sync_status`). Every other `/api/v1/cloud/*` route is refused
+            // (`never_for_agents`).
+            "/api/v1/cloud/status"
+            | "/api/v1/cloud/hosted-devices"
+            | "/api/v1/cloud/certificates"
+            | "/api/v1/cloud/ct-watch"
+            | "/api/v1/cloud/sync" => {
                 return Need::Scope("cloud:read");
             }
-            // REQ: DSC-918 (T31.9b, ADR-1118) - the observation feed (no default or wildcard grant).
+            // REQ: DSC-918 (T31.9b, T38.11, ADR-1118) - the observation feed (no default or wildcard grant).
             "/api/v1/observations"
             | "/api/v1/observations/snapshot"
+            | "/api/v1/observations/live"
             | "/api/v1/observations/status" => {
                 return Need::Scope("cmdb:observe");
             }
@@ -562,6 +596,10 @@ pub fn required(method: &Method, path: &str) -> Need {
             _ if policy_path(p) => return Need::Scope("config:read"),
             // REQ: DSC-919, API-909 (T42.1) - one configured device, by its registry ID or name.
             _ if client_path(p) => return Need::Scope("config:read"),
+            // REQ: CLD-923 (T36.8a) - its keys, without their values.
+            _ if device_keys_path(p) => return Need::Scope("config:read"),
+            // REQ: API-909 (T42.4) - its links, without what a computer claims or where it was.
+            _ if device_links_path(p) => return Need::Scope("config:read"),
             // REQ: FLT-902 (T24.29) - a group's content.
             _ if content_path(p) => return Need::Scope("config:read"),
             // REQ: DSC-913 (T36.10a) - one location.
@@ -643,7 +681,11 @@ pub fn required(method: &Method, path: &str) -> Need {
         }
         // REQ: CLD-904 (T36.10b, ADR-1084 point 4) - DNS providers are admin-only and have no agent
         // scope: no token writes one, and there is no plan tool for the table.
-        if under("/api/v1/dns-providers") {
+        // REQ: DSC-915 (T36.10e, ADR-1083 point 6) - nor a public address record.
+        if under("/api/v1/dns-providers")
+            || under("/api/v1/dynamic-dns")
+            || under("/api/v1/public-names")
+        {
             return Need::Forbidden;
         }
         // REQ: API-016 (T23.7, ADR-903 §5) — routers are admin-only and have no agent scope.
@@ -661,6 +703,10 @@ pub fn required(method: &Method, path: &str) -> Need {
         // REQ: DSC-001 (T25.2, ADR-907) — `[discovery]` and the inventory's status have no agent
         // scope yet: `discovery:read` (DSC-013) comes with T25.12, and no agent writes the kind.
         if under("/api/v1/discovery") {
+            return Need::Forbidden;
+        }
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]` has no agent scope: admin-only.
+        if under("/api/v1/identify-settings") {
             return Need::Forbidden;
         }
         // REQ: DNS-019 (T24.12) — `/clients-settings` has no scope: no agent writes `mdns`.
@@ -714,7 +760,14 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     let secret = p == "/api/v1/secrets" || secret_path(p);
     // REQ: CLD-904 (T36.10b, ADR-1084 point 4) - the DNS-provider table, and its later test and
     // record actions: no agent token writes any of them.
-    let providers = p == "/api/v1/dns-providers" || p.starts_with("/api/v1/dns-providers/");
+    let providers = p == "/api/v1/dns-providers"
+        || p.starts_with("/api/v1/dns-providers/")
+        // REQ: DSC-915 (T36.10e) - dynamic DNS entries and their actions.
+        || p == "/api/v1/dynamic-dns"
+        || p.starts_with("/api/v1/dynamic-dns/")
+        // REQ: DSC-917 (T36.10f) - publishing a local name is never an agent's.
+        || p == "/api/v1/public-names"
+        || p.starts_with("/api/v1/public-names/");
     let write = *method == Method::PUT || *method == Method::DELETE || *method == Method::POST;
     // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings and token.
     let pihole = p == "/api/v1/pihole-api" || p == "/api/v1/pihole-api/token";
@@ -739,6 +792,7 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: OPS-905, OPS-008 (T51.3 stage 3, T51.9) — active DHCP Check now probe, lease release,
     // and pool writes: admin only, never agent tokens whatever their scopes.
     let dhcp_actions = p == "/api/v1/dhcp/check"
+        || p == "/api/v1/dhcp/v6/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
         || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
     // REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — encrypted device configuration backups hold
@@ -747,11 +801,18 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: CLD-901, CLD-902 (T36.5; ADR-1048 point 5, `spec/13` §3.2) — WrenDNS Cloud Link,
     // Unlink, Make a new cloud key, MoveSlugConfirm, Retry, and `[cloud]` guarded settings are
     // admin-only, LAN-only, and never for agent tokens whatever their scopes; only
-    // `GET /api/v1/cloud/status` is readable with `cloud:read`.
+    // `GET /api/v1/cloud/status`, `/hosted-devices`, `/certificates`, `/ct-watch` and (CLD-922) `/sync`
+    // are readable with `cloud:read`.
     let cloud_non_status = p == "/api/v1/cloud"
         || (p.starts_with("/api/v1/cloud/")
-            && !(p == "/api/v1/cloud/status"
-                && (*method == Method::GET || *method == Method::HEAD)))
+            && !(matches!(
+                p,
+                "/api/v1/cloud/status"
+                    | "/api/v1/cloud/hosted-devices"
+                    | "/api/v1/cloud/certificates"
+                    | "/api/v1/cloud/ct-watch"
+                    | "/api/v1/cloud/sync"
+            ) && (*method == Method::GET || *method == Method::HEAD)))
         || p.starts_with("/api/v1/auth/hosted/");
     // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions
     // only, never agent tokens whatever their scopes (`GET /api/v1/companions` is read-only).
@@ -828,6 +889,20 @@ fn policy_path(p: &str) -> bool {
 fn client_path(p: &str) -> bool {
     p.strip_prefix("/api/v1/clients/")
         .is_some_and(|n| !n.is_empty() && !n.contains('/') && n != "identities" && n != "affinity")
+}
+
+/// REQ: CLD-923 (T36.8a) - `/api/v1/clients/{id}/keys`.
+fn device_keys_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .and_then(|r| r.strip_suffix("/keys"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// REQ: API-909 (T42.4) - `/api/v1/clients/{id}/links`.
+fn device_links_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .and_then(|r| r.strip_suffix("/links"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
 /// REQ: DSC-919 (T31.10a) - `/api/v1/clients/{id}/cmdb-hint`.
@@ -1596,6 +1671,12 @@ mod tests {
                 Forbidden,
                 "{m}"
             );
+            // REQ: API-016, OBS-025 (T23.13) — no agent scope reaches `[identify]`.
+            assert_eq!(
+                required(&m, "/api/v1/identify-settings/default"),
+                Forbidden,
+                "{m}"
+            );
         }
         assert_eq!(
             required(&Method::GET, "/api/v1/config/entries"),
@@ -1642,6 +1723,7 @@ mod tests {
         for p in [
             "/api/v1/observations",
             "/api/v1/observations/snapshot",
+            "/api/v1/observations/live",
             "/api/v1/observations/status",
         ] {
             assert_eq!(
@@ -1899,6 +1981,7 @@ mod tests {
         // even for a token holding every scope.
         let forbidden_for_agents: &[(Method, &str)] = &[
             (Method::POST, "/api/v1/dhcp/check"),
+            (Method::POST, "/api/v1/dhcp/v6/check"),
             (
                 Method::POST,
                 "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
@@ -1907,6 +1990,8 @@ mod tests {
             (Method::DELETE, "/api/v1/dhcp/pools/lan"),
             (Method::POST, "/api/v1/guarded/dhcp-serve/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-serve"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored"),
             (Method::POST, "/api/v1/guarded/dhcp-wait-end/preview"),
@@ -1931,5 +2016,79 @@ mod tests {
                 err.code
             );
         }
+    }
+
+    // REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `cmdb:alert` is in no default or wildcard grant,
+    // refused by `parse_scopes` with 422 `scope_not_grantable`, rated Operator in `scope_role`,
+    // and `POST /api/v1/alerts/companion` has its own arm before `/api/v1/alerts`.
+    #[test]
+    fn dsc_926_cmdb_alert_scope_rules() {
+        assert!(!SCOPES.iter().any(|(s, _)| *s == "cmdb:alert"));
+        assert!(!DEFAULT_SCOPES.contains(&"cmdb:alert"));
+        assert!(NODE_TOKEN_ONLY.contains(&"cmdb:alert"));
+        assert_eq!(scope_role("cmdb:alert"), Role::Operator);
+
+        let wildcard = parse_scopes(&["config:write:*".to_owned()]).expect("wildcard parses");
+        assert!(!wildcard.contains("cmdb:alert"));
+        assert!(wildcard.contains("config:write:alerts"));
+
+        let err = parse_scopes(&["cmdb:alert".to_owned()]).expect_err("must refuse cmdb:alert");
+        assert_eq!(err.code, Code::ScopeNotGrantable);
+        assert_eq!(
+            err.code_status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        assert_eq!(
+            required(&Method::POST, "/api/v1/alerts/companion"),
+            Need::Scope("cmdb:alert")
+        );
+        assert_eq!(
+            required(&Method::GET, "/api/v1/alerts/companion"),
+            Need::Forbidden
+        );
+        assert_eq!(
+            required(&Method::POST, "/api/v1/alerts/companion/close-all"),
+            Need::Forbidden
+        );
+        assert_eq!(
+            required(&Method::PUT, "/api/v1/alerts/rules/cmdb"),
+            Need::Scope("config:write:alerts")
+        );
+
+        let p = Policy::default();
+        let alerts_tok = grant(&["config:write:alerts"], None);
+        let r = check(
+            &p,
+            &alerts_tok,
+            "t1",
+            &Method::POST,
+            "/api/v1/alerts/companion",
+            Some("test"),
+            Some(0),
+        );
+        assert!(
+            r.is_err(),
+            "config:write:alerts must not reach companion alert route"
+        );
+        let r_wild = check(
+            &p,
+            &super::super::AgentGrant {
+                token_name: "wild".into(),
+                scopes: wildcard,
+                group: None,
+                rate_per_minute: None,
+                client: None,
+            },
+            "t2",
+            &Method::POST,
+            "/api/v1/alerts/companion",
+            Some("test"),
+            Some(0),
+        );
+        assert!(
+            r_wild.is_err(),
+            "config:write:* must not reach companion alert route"
+        );
     }
 }

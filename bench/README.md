@@ -88,6 +88,14 @@ Same-host tail latency isn't trustworthy (the client's scheduling shows up in it
 make bench-dhcp-flood
 ```
 
+## Traffic flows spike (M48 E0, T48.1, ADR-1169)
+`bench/flow_spike.py` generates synthetic NetFlow v9 and IPFIX captures, runs the standalone `wrendns-flows` worker pinned to CPU 0 (replayer on CPU 1 when `taskset` is available), and reports steady `VmRSS`, peak `VmHWM`, single-core CPU%, UDP loss, SQLite flush latency, and DB size at 1,000 and 10,000 flows/s, the 65,536-conversation cap, privacy levels 0–2, 1:100 sampling, and an unpaced ceiling burst.
+
+```sh
+cargo build --profile bench-fast -p wrendns-flows
+python3 bench/flow_spike.py --bin target/bench-fast/wrendns-flows
+```
+
 ## Where memory goes (T10.2)
 `bench/memprobe.py` starts the server like `gate.py` and prints RSS split by mapping (heap, the binary's own pages, mapped files, stacks) next to the server's counters (cache bytes and entries, lookup index bytes), idle and with `--names` blocked names and `--fill` cache entries. `--extra` appends config (`'[telemetry.qlog]\nenabled = false'`) to see what a feature costs; `--bin` measures another build, such as a release binary. `cargo test --release -p wrendns-cache --test footprint -- --nocapture` reports the cache's own heap per entry.
 

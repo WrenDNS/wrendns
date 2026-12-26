@@ -116,6 +116,10 @@ fn state() -> CloudState {
         names_seq: 0,
         names_result: None,
         unlink: None,
+        key_statements: Vec::new(),
+        cluster_key: None,
+        device_keys: None,
+        view: None,
     }
 }
 

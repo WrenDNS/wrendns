@@ -176,6 +176,283 @@ const MIGRATIONS: &[&str] = &[
         claimed TEXT PRIMARY KEY,
         key TEXT NOT NULL
     ) WITHOUT ROWID;",
+    // 3: matching, quarantine, review queue, source config, and idempotency (T31.12; DSC-920, DSC-921).
+    "ALTER TABLE ci ADD COLUMN location TEXT;
+    ALTER TABLE ci ADD COLUMN manufacturer TEXT;
+    ALTER TABLE ci ADD COLUMN model TEXT;
+    ALTER TABLE ci ADD COLUMN randomised INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ci ADD COLUMN confirmed_name TEXT;
+    ALTER TABLE ci ADD COLUMN confirmed_class TEXT;
+    ALTER TABLE ci ADD COLUMN last_window INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE source_record ADD COLUMN location TEXT;
+    ALTER TABLE source_record ADD COLUMN last_window INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE review (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        location TEXT,
+        candidates TEXT NOT NULL DEFAULT '[]',
+        detail TEXT,
+        state TEXT NOT NULL DEFAULT 'open',
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        last_body TEXT,
+        resolved_at INTEGER,
+        resolved_by TEXT,
+        resolution TEXT,
+        UNIQUE (kind, source_system, source_instance, source_record_id, reason)
+    );
+    CREATE INDEX review_by_state ON review (state, last_seen);
+    CREATE INDEX review_by_reason ON review (reason, state);
+    CREATE TABLE review_member (
+        review_id INTEGER NOT NULL,
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        name TEXT,
+        last_body TEXT,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'open',
+        PRIMARY KEY (review_id, source_system, source_instance, source_record_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX review_member_by_record ON review_member (source_system, source_instance, source_record_id);
+    CREATE TABLE quarantine (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        conflict_kind TEXT NOT NULL,
+        existing_value TEXT NOT NULL,
+        incoming_value TEXT NOT NULL,
+        detail TEXT,
+        state TEXT NOT NULL DEFAULT 'open',
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        resolved_at INTEGER,
+        resolved_by TEXT,
+        UNIQUE (uid, source_system, source_instance, source_record_id)
+    );
+    CREATE INDEX quarantine_by_state ON quarantine (state, uid);
+    CREATE TABLE ci_reject (
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        by_who TEXT NOT NULL,
+        PRIMARY KEY (source_system, source_instance, source_record_id, uid)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_member_serial (
+        uid TEXT NOT NULL,
+        serial TEXT NOT NULL,
+        last_window INTEGER NOT NULL,
+        PRIMARY KEY (uid, serial)
+    ) WITHOUT ROWID;
+    CREATE INDEX ci_member_serial_by_serial ON ci_member_serial (serial);
+    CREATE TABLE window_mac (
+        window INTEGER NOT NULL,
+        mac TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        location TEXT,
+        PRIMARY KEY (window, mac, uid)
+    ) WITHOUT ROWID;
+    CREATE INDEX window_mac_by_wm ON window_mac (window, mac);
+    CREATE TABLE shared_mac (
+        mac TEXT PRIMARY KEY,
+        first_window INTEGER NOT NULL,
+        last_window INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE source_config (
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        authoritative INTEGER,
+        identity_serials INTEGER,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (source_system, source_instance)
+    ) WITHOUT ROWID;
+    CREATE TABLE idempotency (
+        key TEXT PRIMARY KEY,
+        route TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        body_hash TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        response TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+    ) WITHOUT ROWID;",
+    // 4: definitive sources, precedence, per-CI pins/overrides/manual values, conflict mutes,
+    // and conflict-raised MACD requests (T31.14; DSC-904).
+    "ALTER TABLE ci ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE precedence (
+        id INTEGER PRIMARY KEY,
+        position INTEGER NOT NULL,
+        ci_type TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT '',
+        sources TEXT NOT NULL,
+        silent TEXT NOT NULL DEFAULT 'next',
+        hold_days INTEGER NOT NULL DEFAULT 7,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        UNIQUE (ci_type, attribute, scope)
+    );
+    CREATE INDEX precedence_by_type_attr ON precedence (ci_type, attribute, position);
+    CREATE TABLE ci_attr_pin (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        source TEXT NOT NULL,
+        accepted_values TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (uid, attribute)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_manual_attr (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        value TEXT NOT NULL,
+        protected INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (uid, attribute)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_override (
+        uid TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (uid, position)
+    ) WITHOUT ROWID;
+    CREATE TABLE conflict_mute (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        definitive_value TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        expires_at INTEGER,
+        UNIQUE (uid, attribute)
+    );
+    CREATE INDEX conflict_mute_by_created ON conflict_mute (created_at, id);
+    CREATE TABLE conflict_macd_request (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        from_value TEXT,
+        to_value TEXT,
+        source TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'requested',
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL
+    );
+    CREATE INDEX conflict_macd_by_uid ON conflict_macd_request (uid, attribute, state);",
+    // 5: MACD lifecycle, baselines, debounce queue, merged-value history, CI presence tracking,
+    // and companion alert state (T31.15; DSC-905, DSC-926).
+    "ALTER TABLE ci ADD COLUMN last_seen_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ci ADD COLUMN days_seen INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ci ADD COLUMN last_seen_day INTEGER NOT NULL DEFAULT -1;
+    ALTER TABLE ci ADD COLUMN has_presence_source INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE macd (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        attribute TEXT,
+        from_value TEXT,
+        to_value TEXT,
+        origin TEXT NOT NULL,
+        source_key TEXT,
+        observed INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'requested',
+        closure_reason TEXT,
+        reason TEXT NOT NULL DEFAULT '',
+        requested_by TEXT NOT NULL DEFAULT '',
+        agent_token_id TEXT,
+        approver TEXT,
+        comment TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        approved_at INTEGER,
+        closed_at INTEGER
+    );
+    CREATE INDEX macd_by_state ON macd (state, created_at);
+    CREATE INDEX macd_by_uid ON macd (uid, attribute, state);
+    CREATE INDEX macd_by_agent ON macd (agent_token_id, created_at);
+    CREATE TABLE macd_event (
+        id INTEGER PRIMARY KEY,
+        macd_id INTEGER NOT NULL,
+        from_state TEXT,
+        to_state TEXT NOT NULL,
+        closure_reason TEXT,
+        actor TEXT NOT NULL,
+        comment TEXT,
+        at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX macd_event_by_macd ON macd_event (macd_id, id);
+    CREATE TABLE macd_baseline (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        norm_value TEXT NOT NULL,
+        flagged INTEGER NOT NULL DEFAULT 0,
+        flagged_macd_id INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (uid, attribute, source_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE macd_pending (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        from_value TEXT,
+        to_value TEXT NOT NULL,
+        norm_value TEXT NOT NULL,
+        first_seen_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER NOT NULL,
+        batches INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (uid, attribute, source_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_attr_history (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT,
+        deciding_source TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX ci_attr_history_by_uid ON ci_attr_history (uid, at_ms DESC, id DESC);
+    CREATE TABLE companion_alert (
+        kind TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        summary TEXT,
+        count INTEGER,
+        link TEXT,
+        opened_ms INTEGER NOT NULL,
+        last_sent_ms INTEGER NOT NULL DEFAULT 0,
+        last_primary TEXT,
+        last_epoch TEXT,
+        needs_resend INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (kind, subject)
+    ) WITHOUT ROWID;
+    INSERT INTO macd (
+        kind, uid, attribute, from_value, to_value, origin, source_key,
+        observed, state, reason, requested_by, created_at, updated_at
+    )
+    SELECT
+        'change', uid, attribute, from_value, to_value, 'user:' || created_by, source,
+        0, state, reason, created_by, created_at, created_at
+    FROM conflict_macd_request;
+    INSERT INTO macd_event (macd_id, from_state, to_state, actor, comment, at_ms)
+    SELECT id, NULL, state, requested_by, 'migrated from conflict_macd_request', created_at
+    FROM macd;
+    DELETE FROM conflict_macd_request;",
 ];
 
 /// The primer of the stored bodies: the field names every record repeats (a raw-content
@@ -496,11 +773,29 @@ fn drop_orphan_bodies(tx: &Tx<'_>, used_before: i64) -> Result<u64> {
     Ok(n as u64)
 }
 
-/// The daily upkeep: compaction after 7 days, retention (runs 400 days, bodies 90 days) and the
-/// disk cap. A decision, an alias and a crosswalk row are never touched. `max_disk_mib` is the
-/// cap (`0` means none).
+/// The daily upkeep: compaction after 7 days, retention (runs 400 days, bodies 90 days), review
+/// queue 30-day expiry, old `window_mac` and `idempotency` pruning, and the disk cap. A decision,
+/// an alias and a crosswalk row are never touched. `max_disk_mib` is the cap (`0` means none).
 pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintained> {
     let secs = now_ms / 1000;
+    crate::review::expire(tx, now_ms)?;
+    crate::macd::tick(tx, now_ms)?;
+    tx.c.execute(
+        "DELETE FROM conflict_mute WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+        [now_ms],
+    )?;
+    tx.c.execute(
+        "DELETE FROM window_mac WHERE window < ?1",
+        [secs - COMPACT_AFTER_DAYS * DAY],
+    )?;
+    tx.c.execute(
+        "DELETE FROM idempotency WHERE at_ms < ?1",
+        [now_ms - DAY * 1000],
+    )?;
+    tx.c.execute(
+        "DELETE FROM idempotency WHERE key NOT IN (SELECT key FROM idempotency ORDER BY at_ms DESC LIMIT 2000)",
+        [],
+    )?;
     let mut out = Maintained {
         compacted: compact(tx, secs - COMPACT_AFTER_DAYS * DAY)?,
         ..Maintained::default()

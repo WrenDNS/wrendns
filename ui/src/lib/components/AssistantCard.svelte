@@ -11,6 +11,7 @@
   import { onMount } from 'svelte';
   import { api, ApiError, type S } from '../api';
   import { refreshGuarded } from '../guarded.svelte';
+  import { notifyAssistantChanged } from '../assistant-entry.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
@@ -61,6 +62,7 @@
       remoteChat = v.status.remoteChat;
       remoteApprove = v.status.remoteApprove;
       loadError = null;
+      notifyAssistantChanged();
     } catch (e) {
       loadError = e;
     }
@@ -152,7 +154,7 @@
     </p>
     <div data-setting="assistant.anthropic_key">
       <SecretField label="Anthropic API key" testid="assistant-key" reference="assistant.anthropic_key"
-        onreference={() => {}} canSet={editable} onsaved={load} />
+        onreference={() => {}} canSet={editable} onsaved={load} onremoved={load} />
     </div>
     <p class="small" data-testid="assistant-key-state">{view.keyStored ? 'A key is stored.' : 'No key is stored.'}</p>
 
@@ -255,13 +257,8 @@
     </div>
 
     <h4>Usage</h4>
-    <div class="notice warn small" role="note" data-testid="assistant-per-node">
-      For now the monthly cap and each person's daily budget are counted on each node separately, in memory: every node
-      may spend up to the cap, and a restart (an upgrade too) starts its count again. Until the cluster-wide count lands,
-      set a spend limit in the Anthropic Console as the cap that holds.
-    </div>
     <p class="small" data-testid="assistant-usage">
-      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent on this node since it started, of
+      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent this month, of
       {txt(draft.monthly_cap_usd) ? usd(Number(draft.monthly_cap_usd)) : 'no cap'}{#if view.status.usage.monthReservedUsd > 0},
         {usd(view.status.usage.monthReservedUsd)} reserved by running calls{/if}.
       {#if view.status.usage.allowanceInUse}

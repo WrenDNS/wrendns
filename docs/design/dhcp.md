@@ -1038,6 +1038,8 @@ Every task reports its image and memory deltas against ADR-916 and ADR-1031.
 8. **D7 MCP and docs.** Read tools (`list_dhcp_leases`, `get_dhcp_status`), plan-only reservations
    (`plan_set_dhcp_reservation`), no tool for the guarded or typed actions; user docs, site, help.
 9. **Later, each its own decision:** host interfaces per VLAN, PXE and vendor options, DHCPv6.
+   *Dated note, 2026-12-25:* PXE, vendor options and DHCPv6 are milestone M52 (ADR-1138 point 5); their
+   design is `docs/design/dhcp-options-and-v6.md`.
 
 ## 13. Decisions of the owner
 

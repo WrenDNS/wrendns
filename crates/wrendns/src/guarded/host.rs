@@ -142,8 +142,14 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn primary_name(&self) -> Option<String>;
     /// The primary's API address, for a 421 on a replica.
     fn primary_url(&self) -> Option<String>;
-    /// Signs `bytes` with the cluster key (the primary only; a replica's signature is refused).
+    /// Signs `bytes` with this node's guarded assertion key (primary only; a replica's signature is refused).
     fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>>;
+    /// REQ: API-902, CLU-010 (T27.19; ADR-1163) — signs `bytes` for `target_node`. Defaults to
+    /// [`Self::sign`]; production falls back to the CA key only for confirmed N-1 targets that do
+    /// not announce `Feature::PerNodeAssertionKeys`.
+    fn sign_for(&self, _target_node: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.sign(bytes)
+    }
     /// Whether `sig` over `bytes` is `node`'s signature.
     fn verify(&self, node: &str, bytes: &[u8], sig: &[u8]) -> bool;
     /// Sends a forwarded request to `node` over the cluster channel and returns its answer.
@@ -214,7 +220,7 @@ pub(crate) trait Host: Send + Sync + 'static {
     /// A signed assertion for a request the primary forwards: only the primary makes one.
     fn assertion(&self, a: &super::assertion::Assertion) -> Option<Signed> {
         let bytes = a.canonical();
-        let sig = self.sign(&bytes)?;
+        let sig = self.sign_for(&a.node, &bytes)?;
         Some(Signed {
             assertion: a.clone(),
             sig,
@@ -225,7 +231,7 @@ pub(crate) trait Host: Send + Sync + 'static {
         &self,
         a: &super::assertion::RelayAssertion,
     ) -> Option<super::assertion::SignedRelay> {
-        let sig = self.sign(&a.canonical())?;
+        let sig = self.sign_for(&a.node, &a.canonical())?;
         Some(super::assertion::SignedRelay {
             assertion: a.clone(),
             sig,
@@ -249,6 +255,11 @@ pub(crate) trait Host: Send + Sync + 'static {
     /// REQ: CLU-903 (T51.3 stage 3) — current boot-clock reading in ms for switch-on minimum check.
     fn dhcp_boot_now(&self) -> wrendns_dhcp::types::BootMs {
         crate::dhcp::boot_now()
+    }
+    /// REQ: OPS-908, API-902 (T52.5) — what the DHCPv6 switch-on judges, with `cfg` as it would be.
+    /// A host without a DHCPv6 listener listens to nothing, which is refused.
+    fn dhcp6_guard(&self, _cfg: &Config) -> crate::dhcp6_answer::GuardView {
+        crate::dhcp6_answer::GuardView::default()
     }
     /// REQ: CLU-903 (T51.3 stage 3) — sends a DHCP control command (`StoreRestored`, `EndWait`,
     /// `SetServing`) to the running DHCP thread.
@@ -360,6 +371,8 @@ pub(crate) struct StubHost {
     pub(crate) dhcp_cluster: std::sync::Mutex<Option<wrendns_api::dhcp_api::DhcpClusterResponse>>,
     pub(crate) dhcp_removed_by_statement: std::sync::Mutex<Vec<String>>,
     pub(crate) dhcp_new_record_calls: std::sync::atomic::AtomicUsize,
+    /// REQ: OPS-908 (T52.5) — what the DHCPv6 switch-on is shown.
+    pub(crate) dhcp6: std::sync::Mutex<crate::dhcp6_answer::GuardView>,
 }
 
 #[cfg(test)]
@@ -482,6 +495,9 @@ impl Host for StubHost {
             .ok()
             .and_then(|g| *g)
             .unwrap_or_else(crate::dhcp::boot_now)
+    }
+    fn dhcp6_guard(&self, _cfg: &Config) -> crate::dhcp6_answer::GuardView {
+        self.dhcp6.lock().map(|g| g.clone()).unwrap_or_default()
     }
     fn dhcp_command(&self, cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
         if let Ok(mut g) = self.dhcp_commands.lock() {

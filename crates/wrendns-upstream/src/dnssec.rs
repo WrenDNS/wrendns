@@ -107,6 +107,9 @@ struct GroupHandle {
     budget: Duration,
     /// The last upstream that answered (for telemetry).
     last: Arc<Mutex<(u16, u8)>>,
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — supplied only when the group holds a
+    /// `recursive://` upstream, so a proven minimised NXDOMAIN stops the walk.
+    prover: Option<wrendns_recursor::NxDomainProver>,
 }
 
 impl DnsHandle for GroupHandle {
@@ -114,7 +117,12 @@ impl DnsHandle for GroupHandle {
     type Runtime = TokioRuntimeProvider;
 
     fn send(&self, request: DnsRequest) -> Self::Response {
-        let (group, budget, last) = (Arc::clone(&self.group), self.budget, Arc::clone(&self.last));
+        let (group, budget, last, prover) = (
+            Arc::clone(&self.group),
+            self.budget,
+            Arc::clone(&self.last),
+            self.prover.clone(),
+        );
         Box::pin(stream::once(async move {
             let q = request
                 .queries
@@ -122,6 +130,68 @@ impl DnsHandle for GroupHandle {
                 .ok_or_else(|| NetError::from("no question".to_owned()))?;
             let name = name_buf(q.name())
                 .ok_or_else(|| NetError::from(format!("unusable name {}", q.name())))?;
+            let qt = q.query_type();
+            let question = Question {
+                name,
+                qtype: u16::from(qt),
+                qclass: u16::from(q.query_class()),
+                dnssec_ok: true,
+                checking_disabled: true,
+                client_subnet: 0,
+            };
+            let prover = prover.filter(|_| !matches!(qt, RecordType::DNSKEY | RecordType::DS));
+            let a = group
+                .resolve_with_prover(&question, budget, prover)
+                .await
+                .map_err(upstream_failure)?;
+            *last.lock() = (a.upstream_id, a.attempts);
+            DnsResponse::from_buffer(a.bytes).map_err(|e| NetError::from(e.to_string()))
+        }))
+    }
+}
+
+type SeededResponse = Arc<Mutex<Option<(NameBuf, Vec<u8>)>>>;
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — one-shot handle that serves a captured
+/// minimised NXDOMAIN wire response for `(qname, A)` and delegates supporting `DNSKEY`/`DS`
+/// lookups through `group.resolve` (with no prover, preventing recursion or deadlock).
+#[derive(Clone)]
+struct SeededHandle {
+    group: Arc<Group>,
+    budget: Duration,
+    seed: SeededResponse,
+}
+
+impl DnsHandle for SeededHandle {
+    type Response = Pin<Box<dyn Stream<Item = Result<DnsResponse, NetError>> + Send>>;
+    type Runtime = TokioRuntimeProvider;
+
+    fn send(&self, request: DnsRequest) -> Self::Response {
+        let (group, budget, seed) = (Arc::clone(&self.group), self.budget, Arc::clone(&self.seed));
+        Box::pin(stream::once(async move {
+            let q = request
+                .queries
+                .first()
+                .ok_or_else(|| NetError::from("no question".to_owned()))?;
+            let name = name_buf(q.name())
+                .ok_or_else(|| NetError::from(format!("unusable name {}", q.name())))?;
+            if q.query_type() == RecordType::A {
+                let seeded = {
+                    let mut guard = seed.lock();
+                    if guard.as_ref().is_some_and(|(s, _)| *s == name) {
+                        guard.take().map(|(_, bytes)| bytes)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut bytes) = seeded {
+                    if let Some(id_bytes) = bytes.get_mut(..2) {
+                        id_bytes.copy_from_slice(&request.metadata.id.to_be_bytes());
+                    }
+                    return DnsResponse::from_buffer(bytes)
+                        .map_err(|e| NetError::from(e.to_string()));
+                }
+            }
             let question = Question {
                 name,
                 qtype: u16::from(q.query_type()),
@@ -134,10 +204,97 @@ impl DnsHandle for GroupHandle {
                 .resolve(question, budget)
                 .await
                 .map_err(upstream_failure)?;
-            *last.lock() = (a.upstream_id, a.attempts);
             DnsResponse::from_buffer(a.bytes).map_err(|e| NetError::from(e.to_string()))
         }))
     }
+}
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — proves whether a minimised NXDOMAIN
+/// response cryptographically rules out every name below `qname` (RFC 8020).
+struct ValidatorNxDomainProver {
+    group: Arc<Group>,
+    anchors: Arc<TrustAnchors>,
+    nta: Vec<NameBuf>,
+    budget: Duration,
+}
+
+impl wrendns_recursor::ProveNxDomain for ValidatorNxDomainProver {
+    fn prove<'a>(
+        &'a self,
+        qname: NameBuf,
+        response_wire: Vec<u8>,
+    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            // Do not stop above, at, or below a negative trust anchor.
+            if self
+                .nta
+                .iter()
+                .any(|a| qname.is_subdomain_of(a) || a.is_subdomain_of(&qname))
+            {
+                return false;
+            }
+            let Some(hname) = hickory_name(&qname) else {
+                return false;
+            };
+            let seeded = SeededHandle {
+                group: Arc::clone(&self.group),
+                budget: self.budget,
+                seed: Arc::new(Mutex::new(Some((qname, response_wire)))),
+            };
+            let handle = DnssecDnsHandle::with_trust_anchor(seeded, Arc::clone(&self.anchors))
+                .nsec3_iteration_limits(Some(NSEC3_SOFT_LIMIT), Some(NSEC3_HARD_LIMIT));
+            let res = tokio::time::timeout(
+                self.budget,
+                handle.send(request(&hname, RecordType::A)).next(),
+            )
+            .await;
+            matches!(res, Ok(Some(Ok(resp))) if is_proven_below_nxdomain(&hname, &resp))
+        })
+    }
+}
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — fail-closed predicate deciding whether a
+/// validated response to a minimised `A` query proves nothing exists below `qname` (RFC 8020).
+fn is_proven_below_nxdomain(qname: &Name, resp: &DnsResponse) -> bool {
+    if resp.metadata.response_code != ResponseCode::NXDomain
+        || !resp.answers.is_empty()
+        || verdict(resp) != Verdict::Secure
+        || nsec3_max_iterations(resp) > NSEC3_SOFT_LIMIT
+    {
+        return false;
+    }
+    let mut has_secure_denial = false;
+    let soa_owner = resp
+        .authorities
+        .iter()
+        .find(|r| r.record_type() == RecordType::SOA)
+        .map(|r| &r.name);
+    for r in &resp.authorities {
+        match &r.data {
+            RData::DNSSEC(DNSSECRData::NSEC3(n)) => {
+                // RFC 5155 §6, RFC 8020 §5: an opt-out span cannot deny an unsigned delegation.
+                if n.opt_out() {
+                    return false;
+                }
+                if r.proof == Proof::Secure {
+                    has_secure_denial = true;
+                }
+            }
+            RData::DNSSEC(DNSSECRData::NSEC(n)) => {
+                // Defense-in-depth (RFC 8020 §3.1): next_domain_name strictly below qname means
+                // qname is an empty non-terminal, not a non-existent subtree.
+                let next = n.next_domain_name();
+                if Some(next) != soa_owner && qname.zone_of(next) && next != qname {
+                    return false;
+                }
+                if r.proof == Proof::Secure {
+                    has_secure_denial = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    has_secure_denial
 }
 
 /// REQ: DNS-902 (RFC 9276 §3.2) — an NSEC3 denial that hashes with more iterations than this
@@ -352,10 +509,19 @@ impl Validator {
         h.entry(key)
             .or_insert_with(|| {
                 let last = Arc::new(Mutex::new((0, 0)));
+                let prover = group.has_recursive().then(|| {
+                    Arc::new(ValidatorNxDomainProver {
+                        group: Arc::clone(group),
+                        anchors: Arc::clone(&anchors),
+                        nta: self.nta.clone(),
+                        budget,
+                    }) as wrendns_recursor::NxDomainProver
+                });
                 let inner = GroupHandle {
                     group: Arc::clone(group),
                     budget,
                     last: Arc::clone(&last),
+                    prover,
                 };
                 (
                     DnssecDnsHandle::with_trust_anchor(inner, Arc::clone(&anchors))
@@ -965,6 +1131,7 @@ impl Validator {
             group: Arc::clone(group),
             budget,
             last: Arc::new(Mutex::new((0, 0))),
+            prover: None,
         };
         for zone in zone_candidates(name).into_iter().take(MAX_ZONE_LEVELS) {
             // REQ: DNS-011 (fork #362) — label by label, never parsed from text.

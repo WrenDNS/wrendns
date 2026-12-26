@@ -23,6 +23,10 @@ use super::snmp_poll::Source;
 
 pub(crate) const GATEWAY: &str = include_str!("../../tests/fixtures/snmp/unifi-gateway.walk");
 pub(crate) const SWITCH: &str = include_str!("../../tests/fixtures/snmp/managed-switch.walk");
+pub(crate) const STANDALONE_SWITCH: &str =
+    include_str!("../../tests/fixtures/snmp/standalone-switch.walk");
+pub(crate) const STACKED_SWITCH: &str =
+    include_str!("../../tests/fixtures/snmp/stacked-switch.walk");
 
 /// Parses `snmpwalk -On` style lines (`.1.3.6... = TYPE: value`).
 pub(crate) fn parse_walk(text: &str) -> Vec<VarBind> {
@@ -43,6 +47,8 @@ pub(crate) fn parse_walk(text: &str) -> Vec<VarBind> {
             ),
             "OID" => Value::Oid(Oid::parse(value.trim().trim_start_matches('.')).expect("oid")),
             "Gauge32" => Value::Gauge32(value.trim().parse().expect("gauge")),
+            "Counter32" => Value::Counter32(value.trim().parse().expect("counter32")),
+            "Counter64" => Value::Counter64(value.trim().parse().expect("counter64")),
             other => panic!("walk type {other}"),
         };
         out.push(VarBind {

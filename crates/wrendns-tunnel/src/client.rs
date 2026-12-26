@@ -235,13 +235,26 @@ impl Tunnel {
     /// Enqueues an `identity-v1` up request (§4.5, §7.2: bounded at 64, rate-limited at 20/60 s,
     /// re-sent on new full tunnel and every 5 minutes with the same `request_id`).
     pub fn send_identity(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.enqueue(|q| q.push(f))
+    }
+
+    /// REQ: CLD-930 (§4.8) — as [`Self::send_identity`], for the `CertRequest` for the web UI's names. It
+    /// goes only to a broker that lists `hosted-ui-certs-v1`.
+    pub fn send_hosted_ui(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.enqueue(|q| q.push_hosted_ui(f))
+    }
+
+    fn enqueue(
+        &self,
+        push: impl FnOnce(&mut UpQueue) -> Result<[u8; 16], QueueError>,
+    ) -> Result<[u8; 16], QueueError> {
         let (id, qlen) = {
             let mut q = self
                 .shared
                 .up_queue
                 .lock()
                 .map_err(|_| QueueError::InvalidFrame)?;
-            let id = q.push(f)?;
+            let id = push(&mut q)?;
             (id, q.len())
         };
         self.shared.status.set_identity_queue_len(qlen);
@@ -1077,14 +1090,16 @@ impl Ctl {
                 Flow::Go
             }
             proto::Body::NodeHello(_) | proto::Body::Heartbeat(_) => Flow::Go,
-            // T36.5's frames (`identity-v1`, §4.5).
+            // T36.5's frames (`identity-v1`, §4.5), and those of `device-keys-v1` and `cloud-view-v1`.
             other => {
                 // The broker's first frame is its hello or a Close (§3.1).
                 if !self.got_hello {
                     conn.protocol_error("a frame before the hello").await;
                     return Flow::Stop;
                 }
-                if let Err(Fault::Protocol(w)) = proto::check_identity_frame(&other) {
+                let ok = proto::check_identity_frame(&other)
+                    .and_then(|()| crate::cloud::check_cloud_frame(&other));
+                if let Err(Fault::Protocol(w)) = ok {
                     conn.protocol_error(w).await;
                     return Flow::Stop;
                 }
@@ -1154,6 +1169,83 @@ impl Ctl {
                             let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
                             sh.status.set_identity_queue_len(qlen);
                             sh.emit_identity(IdentityEvent::NodeNamesResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    // REQ: CLD-921 (§4.6) — a second answer with the same `request_id` can follow
+                    // `key_pending` when a tenant admin confirms, so an answer that settles
+                    // nothing here still goes to the owner of the request, who knows its ID.
+                    proto::Body::ClusterKeyResult(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        if let Ok(mut q) = sh.up_queue.lock() {
+                            q.ack(&r.request_id);
+                            sh.status.set_identity_queue_len(q.len());
+                        }
+                        sh.emit_identity(IdentityEvent::ClusterKeyResult(r));
+                    }
+                    // REQ: CLD-922 (§6.4) — the cloud sends a view's status unasked too, so there is
+                    // nothing to match: its owner knows the views by their hash.
+                    proto::Body::CloudViewStatus(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        sh.emit_identity(IdentityEvent::CloudViewStatus(r));
+                    }
+                    proto::Body::CloudSyncOffResult(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::CloudSyncOffResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    // REQ: CLD-923 (§6.6) — the answer to a set of device keys or to a revocation.
+                    proto::Body::DeviceKeyResult(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::DEVICE_KEYS_V1) =>
+                    {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::DeviceKeyResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
+                    // REQ: CLD-926 (§4.7) — one answer for each request; any other is ignored.
+                    proto::Body::CertChain(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::hosted::HOSTED_CERTS_V1) =>
+                    {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::CertChain(r));
                         } else {
                             Metrics::bump(&conn.metrics().frames_ignored);
                         }
@@ -1258,7 +1350,12 @@ impl Ctl {
         sh.status.set_renew_only(false);
         sh.status.clear_all();
         sh.status.set_error("");
+        // Before the state: whoever sees it up sees its number.
+        Metrics::bump(&sh.status.metrics.tunnels);
+        sh.status.metrics.acks.store(0, Ordering::Relaxed);
         sh.status.set_state(State::Up);
+        sh.status
+            .set_broker(h.features.clone(), h.served_view_revision());
         sh.status.metrics.up.store(true, Ordering::Relaxed);
         let now = Instant::now();
         self.last_ack = now;
@@ -1268,7 +1365,7 @@ impl Ctl {
         self.next_hb = now + sh.cfg.timeouts.heartbeat;
         // Re-send every standing `identity-v1` up request on a newly established full tunnel (§4.5).
         if let Ok(mut q) = sh.up_queue.lock() {
-            q.on_new_full_tunnel();
+            q.on_new_full_tunnel(&h.features);
         }
         self.flush_up_queue().await;
         Flow::Go
@@ -1279,6 +1376,7 @@ impl Ctl {
         let now = Instant::now();
         self.last_ack = now;
         st.touch_ack();
+        Metrics::bump(&st.metrics.acks);
         st.clear(health::UNREACHABLE);
         let sent = self
             .sent

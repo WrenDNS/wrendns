@@ -69,7 +69,7 @@ WRENDNS_RELEASE_PUBKEY="$(sed -n 2p "$WORK/test.pub")"
 export WRENDNS_RELEASE_PUBKEY
 
 # DNS on an address and port this test owns (see e2e.sh: a runner may hold port 53); the API on
-# its default 127.0.0.1:8053-reachable port, which the companion pulls from.
+# its default 127.0.0.1:8053-reachable port (HTTPS self-signed from compose/wrendns.toml).
 install -d -m 0755 /etc/wrendns
 {
   cat "$HERE/../compose/wrendns.toml"
@@ -120,7 +120,9 @@ grep -q node_token_missing <<<"$h" && fail "health with no node URL: $h"
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/v1/status)" = 401 ] || fail "the API answers without a sign-in"
 
 echo "== unpaired use: a node URL without a token file (the pull off, said so)"
-echo "WRENDNS_CMDB_NODE_URL=http://127.0.0.1:8053" >> /etc/wrendns-cmdb/wrendns-cmdb.env
+install -m 0440 -o root -g wrendns-cmdb /var/lib/wrendns/api-tls/cert.pem /etc/wrendns-cmdb/node-ca.pem
+echo "WRENDNS_CMDB_NODE_URL=https://127.0.0.1:8053" >> /etc/wrendns-cmdb/wrendns-cmdb.env
+echo "WRENDNS_CMDB_NODE_CA=/etc/wrendns-cmdb/node-ca.pem" >> /etc/wrendns-cmdb/wrendns-cmdb.env
 systemctl restart wrendns-cmdb
 for _ in $(seq 1 30); do
   h="$(probe)"

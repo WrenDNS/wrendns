@@ -1169,7 +1169,8 @@ fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> io::Result<()> {
         .sync_all()
 }
 
-/// The regex engine settings shared with the matcher: case-insensitive, linear time.
+/// The regex engine settings shared with the matcher: case-insensitive, linear time, and without
+/// capture positions, for only *which* rules match is asked, never where.
 pub fn regex_builder() -> regex_automata::meta::Builder {
     let mut b = regex_automata::meta::Regex::builder();
     b.syntax(regex_automata::util::syntax::Config::new().case_insensitive(true))
@@ -1178,7 +1179,8 @@ pub fn regex_builder() -> regex_automata::meta::Builder {
                 // Report every matching pattern, not just the leftmost-first one.
                 .match_kind(regex_automata::MatchKind::All)
                 .nfa_size_limit(Some(64 << 20))
-                .hybrid_cache_capacity(2 << 20),
+                .hybrid_cache_capacity(2 << 20)
+                .which_captures(regex_automata::nfa::thompson::WhichCaptures::None),
         );
     b
 }

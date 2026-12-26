@@ -1116,7 +1116,10 @@ fn ordered_api_origins(
 /// Computes this node's local HTTPS launch origins, API list, and TLS pins without accessing
 /// `SecretStore` (wildcard SANs remain excluded by design, #310 / #395).
 #[allow(clippy::too_many_lines)]
-fn local_launch_origins(cfg: &Config, node: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+pub(crate) fn local_launch_origins(
+    cfg: &Config,
+    node: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut launch_set: BTreeSet<String> = BTreeSet::new();
     let mut tls_pins: Vec<String> = Vec::new();
     // REQ: API-906 (issue 310) - API-call origins; none of them reaches `launch_set`.

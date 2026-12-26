@@ -84,14 +84,18 @@ pub struct Group {
     wrr: Mutex<Vec<i64>>,
     /// REQ: DNS-015 (T9.9) — a member sends clients' subnets, so answers are cached per subnet.
     ecs_client: bool,
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — a member is `recursive://`.
+    has_recursive: bool,
 }
 
 impl Group {
     pub fn new(name: impl Into<String>, members: Vec<Arc<Upstream>>, strategy: Strategy) -> Self {
         let n = members.len();
         let ecs_client = members.iter().any(|u| u.ecs_client);
+        let has_recursive = members.iter().any(|u| u.is_recursive());
         Self {
             ecs_client,
+            has_recursive,
             name: name.into(),
             members,
             strategy,
@@ -103,6 +107,12 @@ impl Group {
     /// REQ: DNS-015 (T9.9) — true if answers depend on the client's subnet.
     pub fn ecs_client(&self) -> bool {
         self.ecs_client
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — true if any member is `recursive://`.
+    #[must_use]
+    pub(crate) fn has_recursive(&self) -> bool {
+        self.has_recursive
     }
 
     pub fn members(&self) -> &[Arc<Upstream>] {
@@ -211,6 +221,18 @@ impl Group {
     /// member, so they never add client latency. SERVFAIL/REFUSED answers are kept as a
     /// fallback while other members are tried.
     pub async fn resolve(&self, q: Question, budget: Duration) -> Result<Answer, ResolveError> {
+        self.resolve_with_prover(&q, budget, None).await
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — like [`Self::resolve`], passing an
+    /// optional DNSSEC NXDOMAIN prover to any `recursive://` member.
+    #[allow(clippy::too_many_lines)] // one hedging/failover loop
+    pub(crate) async fn resolve_with_prover(
+        &self,
+        q: &Question,
+        budget: Duration,
+        prover: Option<wrendns_recursor::NxDomainProver>,
+    ) -> Result<Answer, ResolveError> {
         let start = Instant::now();
         let order = self.attempt_order(start);
         if order.is_empty() {
@@ -239,7 +261,14 @@ impl Group {
                 } else {
                     up.hedge_delay()
                 };
-                set.spawn(async move { (up.id, up.exchange(&q, timeout).await) });
+                let q = *q;
+                let prover = prover.clone();
+                set.spawn(async move {
+                    (
+                        up.id,
+                        up.exchange_with_prover(&q, timeout, prover.as_ref()).await,
+                    )
+                });
                 Some((delay, hedge_now))
             };
 

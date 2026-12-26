@@ -13,7 +13,7 @@ use crate::schema::YoutubeRestrict;
 const TABLE: &str = include_str!("../../../presets/safesearch.toml");
 
 /// One search engine (or video site).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Engine {
     pub id: String,
@@ -42,25 +42,26 @@ pub fn engines() -> &'static [Engine] {
     })
 }
 
-fn engines_for(name: &str) -> Option<&'static Engine> {
-    engines()
-        .iter()
-        .find(|e| e.domains.iter().any(|p| matches(p, name)))
-}
-
 /// A country domain: one or two labels of up to three letters (`de`, `co.uk`, `com.au`).
 fn country_domain(s: &str) -> bool {
-    let labels: Vec<&str> = s.split('.').collect();
-    (1..=2).contains(&labels.len())
-        && labels
-            .iter()
+    // No allocation: a query runs this (REQ: FLT-011).
+    s.split('.').count() <= 2
+        && s.split('.')
             .all(|l| !l.is_empty() && l.len() <= 3 && l.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
-fn matches(pattern: &str, name: &str) -> bool {
-    match pattern.strip_suffix('*') {
-        Some(prefix) => name.strip_prefix(prefix).is_some_and(country_domain),
-        None => pattern == name,
+/// Whether an engine's domain `pattern` covers `name` (lowercase, no trailing dot).
+#[inline]
+pub fn matches(pattern: &str, name: &str) -> bool {
+    // By bytes, the length first: most names that a query brings match no engine at all.
+    let (p, n) = (pattern.as_bytes(), name.as_bytes());
+    match p.split_last() {
+        Some((b'*', prefix)) => {
+            n.len() > prefix.len()
+                && n.starts_with(prefix)
+                && name.get(prefix.len()..).is_some_and(country_domain)
+        }
+        _ => p.len() == n.len() && p == n,
     }
 }
 
@@ -79,18 +80,43 @@ pub fn target_in<S: AsRef<str>>(
     youtube: YoutubeRestrict,
     engines: &[S],
 ) -> Option<&'static str> {
-    let e = engines_for(name)?;
-    if !engines.is_empty() && !engines.iter().any(|x| x.as_ref() == e.id) {
-        return None;
+    let (i, level) = pick(self::engines(), name, youtube, engines)?;
+    let e = self::engines().get(i)?;
+    match level {
+        Level::Moderate => e.moderate.as_deref(),
+        Level::Strict => Some(e.target.as_str()),
     }
-    if e.id == "youtube" {
-        return match youtube {
-            YoutubeRestrict::Off => None,
-            YoutubeRestrict::Moderate => e.moderate.as_deref().or(Some(e.target.as_str())),
-            YoutubeRestrict::Strict => Some(e.target.as_str()),
-        };
+}
+
+/// Which of an engine's two names answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// `target`.
+    Strict,
+    /// `moderate` (YouTube's, for an engine that has one).
+    Moderate,
+}
+
+/// REQ: FLT-011, FLT-902 — the one matching function, for the built-in table and for one that a
+/// caller gives: the engine of `table` (by index) that answers `name` (lowercase, no trailing dot)
+/// for a group that covers `engines` (empty: all of them), and which of its names. An engine
+/// that the group does not cover is passed over. YouTube follows `youtube`. Allocation-free.
+pub fn pick<S: AsRef<str>>(
+    table: &[Engine],
+    name: &str,
+    youtube: YoutubeRestrict,
+    engines: &[S],
+) -> Option<(usize, Level)> {
+    let (i, e) = table.iter().enumerate().find(|(_, e)| {
+        (engines.is_empty() || engines.iter().any(|x| x.as_ref() == e.id))
+            && e.domains.iter().any(|p| matches(p, name))
+    })?;
+    match youtube {
+        _ if e.id != "youtube" => Some((i, Level::Strict)),
+        YoutubeRestrict::Off => None,
+        YoutubeRestrict::Moderate if e.moderate.is_some() => Some((i, Level::Moderate)),
+        YoutubeRestrict::Moderate | YoutubeRestrict::Strict => Some((i, Level::Strict)),
     }
-    Some(e.target.as_str())
 }
 
 #[cfg(test)]

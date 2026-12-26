@@ -85,6 +85,10 @@ pub(crate) struct Network {
     /// The router's own word for it (UniFi: `corporate`, `guest`, `vlan-only`...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) purpose: Option<String>,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers the router hands out on this network
+    /// (UniFi: `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled == true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) dns_servers: Vec<Ipv4Addr>,
 }
 
 /// The address is in the network `net/prefix`.
@@ -150,7 +154,7 @@ pub(crate) fn secret(
         .map(|r| r.map(|r| r.value))
 }
 
-fn base64(input: &[u8]) -> String {
+pub(crate) fn base64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in input.chunks(3) {
@@ -446,6 +450,36 @@ pub(crate) fn unifi_networks_checked(v: &Value, router: &str) -> (Vec<Network>, 
                     _ => unreadable = true,
                 }
             }
+            let dns_servers = if n
+                .get("dhcpd_dns_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let mut dns: Vec<Ipv4Addr> = Vec::new();
+                let mut push_ip = |s: &str| {
+                    if let Ok(ip) = s.trim().parse::<Ipv4Addr>()
+                        && !ip.is_unspecified()
+                        && !ip.is_multicast()
+                        && !ip.is_broadcast()
+                        && !dns.contains(&ip)
+                    {
+                        dns.push(ip);
+                    }
+                };
+                for k in ["dhcpd_dns_1", "dhcpd_dns_2", "dhcpd_dns_3", "dhcpd_dns_4"] {
+                    if let Some(s) = n.get(k).and_then(Value::as_str) {
+                        push_ip(s);
+                    }
+                }
+                if let Some(list) = n.get("dhcpd_dnss").and_then(Value::as_array) {
+                    for s in list.iter().filter_map(Value::as_str) {
+                        push_ip(s);
+                    }
+                }
+                dns
+            } else {
+                Vec::new()
+            };
             Some(Network {
                 router: router.to_owned(),
                 name: first_name(n, &["name"]).unwrap_or_else(|| format!("{subnet}/{prefix}")),
@@ -457,6 +491,7 @@ pub(crate) fn unifi_networks_checked(v: &Value, router: &str) -> (Vec<Network>, 
                 dhcp_stop,
                 domain: first_str(n, &["domain_name"]),
                 purpose,
+                dns_servers,
             })
         })
         .collect();
@@ -1234,6 +1269,7 @@ const DEBOUNCE: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(15);
 
 /// One router's read state, as the loop keeps it between rounds.
+#[allow(clippy::struct_excessive_bools)] // each a fact of its own about the router's reads
 struct Slot {
     config: RouterConfig,
     /// Bumped when the settings change: a read still running for the old settings is dropped.
@@ -1255,6 +1291,9 @@ struct Slot {
     ha_token: Option<Arc<zeroize::Zeroizing<String>>>,
     last_unix: Option<u64>,
     error: Option<String>,
+    /// REQ: DSC-915 (T36.10e) — dynamic DNS needs this router's session (it reads the WAN address on its
+    /// own thread, never here: ADR-912).
+    session_wanted: bool,
 }
 
 /// One finished read, back on the loop.
@@ -1362,6 +1401,7 @@ fn reconcile(
                         ha_token: None,
                         last_unix: None,
                         error: None,
+                        session_wanted: false,
                     },
                 );
             }
@@ -1411,6 +1451,10 @@ fn start_due(
         }
         s.in_flight = true;
         s.last = Some(now);
+        let keep = Keep {
+            share: keep.share || s.session_wanted,
+            ..keep
+        };
         let (r, generation, name) = (s.config.clone(), s.generation, name.clone());
         let (resolver, store, done) = (Arc::clone(resolver), Arc::clone(store), done.clone());
         tokio::spawn(async move {
@@ -1505,17 +1549,14 @@ fn parts_of(
 
 /// REQ: DSC-009 (ADR-912) — the sessions and raw answers the inventory thread reads: each UniFi
 /// router that was read here with a shared session, and each Home Assistant that was read. Empty
-/// when `want` is false.
+/// when `want` is false, but for the routers whose session dynamic DNS needs.
 fn shared_of(slots: &HashMap<String, Slot>, order: &[String], want: bool) -> Shared {
     let mut out = Shared::default();
-    if !want {
-        return out;
-    }
     for n in order {
         let Some(s) = slots.get(n) else {
             continue;
         };
-        if s.skipped.is_some() {
+        if s.skipped.is_some() || !(want || s.session_wanted) {
             continue;
         }
         let at = s.last_unix.unwrap_or(0);
@@ -1526,7 +1567,7 @@ fn shared_of(slots: &HashMap<String, Slot>, order: &[String], want: bool) -> Sha
                         name: n.clone(),
                         config: s.config.clone(),
                         session: session.clone(),
-                        raw: s.part.raw.clone(),
+                        raw: s.part.raw.clone().filter(|_| want),
                         at,
                     });
                 }
@@ -1638,6 +1679,15 @@ pub(crate) async fn run(
             for s in slots.values_mut() {
                 s.due = s.due.min(debounced(s.last, now));
             }
+        }
+        // REQ: DSC-915 (T36.10e) — a router newly needed by dynamic DNS is read soon, for its session.
+        let wan = crate::dynamic_dns::routers_needed(&src, &cfg);
+        for (name, s) in &mut slots {
+            let wanted = wan.contains(name);
+            if wanted && !s.session_wanted {
+                s.due = s.due.min(debounced(s.last, now));
+            }
+            s.session_wanted = wanted;
         }
         start_due(
             &mut slots, now, ephemeral, primary, &resolver, &store, &done_tx, keep,
@@ -2395,6 +2445,44 @@ mod tests {
             assert_eq!(l.router.as_deref(), Some("udm"));
             assert!(l.offline);
         }
+    }
+
+    // REQ: OBS-020 (T47.1, ADR-1161) — UniFi `rest/networkconf` extracts `dhcpd_dns_1..4` and
+    // `dhcpd_dnss` only when `dhcpd_dns_enabled` is true, deduplicated and filtering invalid IPs.
+    #[test]
+    fn obs_020_t47_1_unifi_networks_extracts_dhcpd_dns() {
+        let v = serde_json::json!({
+            "data": [
+                {
+                    "name": "LAN",
+                    "purpose": "corporate",
+                    "ip_subnet": "192.168.1.1/24",
+                    "dhcpd_dns_enabled": true,
+                    "dhcpd_dns_1": "192.168.1.10",
+                    "dhcpd_dns_2": "0.0.0.0",
+                    "dhcpd_dns_3": "224.0.0.1",
+                    "dhcpd_dns_4": "192.168.1.10",
+                    "dhcpd_dnss": ["192.168.1.11", "not-an-ip", "255.255.255.255", "192.168.1.11"]
+                },
+                {
+                    "name": "Guest",
+                    "purpose": "guest",
+                    "ip_subnet": "192.168.20.1/24",
+                    "dhcpd_dns_enabled": false,
+                    "dhcpd_dns_1": "192.168.20.10"
+                }
+            ]
+        });
+        let nets = unifi_networks(&v, "udm");
+        assert_eq!(nets.len(), 2);
+        assert_eq!(
+            nets[0].dns_servers,
+            vec![
+                Ipv4Addr::new(192, 168, 1, 10),
+                Ipv4Addr::new(192, 168, 1, 11)
+            ]
+        );
+        assert_eq!(nets[1].dns_servers, [] as [Ipv4Addr; 0]);
     }
 }
 

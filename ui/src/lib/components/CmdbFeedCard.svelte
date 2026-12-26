@@ -30,15 +30,16 @@
     if (can('operator')) load();
   });
 
-  const fields: Field[] = [
+  const defaultRing = $derived(status?.default_ring_mib || 2);
+  const fields = $derived<Field[]>([
     { key: 'enabled', label: 'Send observations to a CMDB companion', type: 'bool', initial: false, helpTopic: 'cmdb-companion',
       help: 'Off: nothing is produced and nothing is kept. On: the node the network inventory is designated to keeps what its sources read in memory for the companion to pull. Not possible at query-log privacy level 2 or 3. At level 1 names are hashed, the names you gave your routers, SNMP agents and imports too. Changing the level makes the companion read everything again (record ids differ between levels).' },
-    { key: 'ring_mib', label: 'Memory for unread observations (MiB)', type: 'number', placeholder: '2', min: 1, max: 16, helpTopic: 'cmdb-companion',
-      help: '1 to 16. When it is full the oldest go and the companion takes a snapshot. The snapshot keeps the same amount again (at least 4 MiB). Nothing is written to disk.' },
-  ];
+    { key: 'ring_mib', label: 'Memory for unread observations (MiB)', type: 'number', placeholder: String(defaultRing), min: 1, max: 16, helpTopic: 'cmdb-companion',
+      help: '1 to 16 (defaults to 4 with discovery on, else 2). When full the oldest go and the companion takes a snapshot (at least 8 MiB with discovery on, else 4 MiB). Nothing is written to disk.' },
+  ]);
 
   const summary = (d: Record<string, unknown>) =>
-    `${d.enabled === true ? 'on' : 'off'}; ${String(d.ring_mib ?? 2)} MiB of memory for unread observations`;
+    `${d.enabled === true ? 'on' : 'off'}; ${String(d.ring_mib ?? defaultRing)} MiB of memory for unread observations`;
 
   let exporting = $state(false);
   let exportFailed = $state('');
@@ -96,9 +97,10 @@
   {#if can('operator')}
     <p class="small" data-testid="cmdb-feed-status">
       {#if status?.running}
-        Producing on <strong>{status.producer}</strong>: {status.records} records, {bytes(status.ring_bytes)} of
+        Producing on <strong>{status.producer}</strong>: {status.records} records{#if status.topology} ({status.port_records ?? 0} ports){/if}, {bytes(status.ring_bytes)} of
         {bytes(status.ring_capacity_bytes)} in memory{#if status.dropped > 0}, {status.dropped} dropped before they were read{/if}.
-        <span data-testid="cmdb-feed-snapshot">Snapshot: {bytes(status.snapshot_bytes ?? 0)} of {bytes(status.snapshot_capacity_bytes ?? 0)}{#if status.untracked > 0}, {status.untracked} records not sent (no room){/if}.</span>
+        <span data-testid="cmdb-feed-snapshot">Snapshot: {bytes(status.snapshot_bytes ?? 0)} of {bytes(status.snapshot_capacity_bytes ?? 0)}{#if status.untracked > 0}, {status.untracked} records not sent (no room){/if}{#if (status.left_out_room ?? 0) > 0 || (status.left_out_tracked ?? 0) > 0} (room: {status.left_out_room ?? 0}, cap: {status.left_out_tracked ?? 0}){/if}.</span>
+        <span data-testid="cmdb-feed-topology">Topology {status.topology ? 'on' : 'off'} <HelpButton id="topology-feed" />.</span>
         {status.last_pull_unix_ms ? `Last pulled ${ago(status.last_pull_unix_ms / 1000)}.` : 'Not pulled yet.'}
         Privacy level {status.privacy_level}: {levelWords(status.privacy_level)}.
       {:else if status}
@@ -111,6 +113,16 @@
         <span class="muted">Status unavailable: {failed}</span>
       {/if}
     </p>
+    {#if status?.batches?.length}
+      <details class="small" data-testid="cmdb-feed-batches">
+        <summary>Last complete batches ({status.batches.length})</summary>
+        <ul>
+          {#each status.batches as b (b.source)}
+            <li><code>{b.source}</code> #{b.batch_seq} → <code>{b.end_cursor}</code></li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
   {/if}
   {#if can('admin')}
     <p class="small" data-testid="cmdb-export-row">

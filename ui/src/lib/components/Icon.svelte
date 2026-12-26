@@ -60,6 +60,8 @@
     inventory: 'M9 3h6v3H9zM15 4.5h3a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1h3M9 11h6M9 15h6',
     // REQ: OPS-010 — maintenance (a wrench).
     wrench: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z',
+    // REQ: AGT-901 (T59.3) — the troubleshooting assistant chat icon.
+    assistant: 'M21 12a8.5 8.5 0 0 1-8.5 8.5H5l-2 2V12a8.5 8.5 0 1 1 18 0zM8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01',
   };
 </script>
 

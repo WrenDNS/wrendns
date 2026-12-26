@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use tower::ServiceExt;
-use wrendns_cluster::net::{Cluster, dial, join, serve};
+use wrendns_cluster::net::{Cluster, dial, join, serve_on};
 use wrendns_cluster::node::{Identity, JoinRequest, TokenGrants};
 
 use crate::credential_tests::{Harness, harness_in};
@@ -98,10 +98,9 @@ async fn replica_inner(
     (tempfile::TempDir, tempfile::TempDir),
 ) {
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Kept until it is served: a port that is let go in between can be somebody else's.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let url = format!("https://{addr}");
     let pid = Identity::init(pdir.path(), "home", vec![url.clone()], "k8s").unwrap();
     let token = pid
@@ -121,7 +120,7 @@ async fn replica_inner(
     primary.set_api_url(api_url);
     primary.set_rpc_handler(handler);
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
+    tokio::spawn(serve_on(Arc::clone(&primary), listener, stop.clone()));
     // Wait until the listener accepts (a fixed sleep races the tests running in parallel).
     for _ in 0..200 {
         if std::net::TcpStream::connect(addr).is_ok() {
@@ -139,6 +138,7 @@ async fn replica_inner(
         site: "pi".into(),
         eligible: true,
         version: crate::build_info::VERSION.into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let rid = Identity::save_joined(rdir.path(), &key.key_pem, &resp, "pi", true, vec![]).unwrap();
@@ -1396,7 +1396,7 @@ fn clu_002_obs_003_forward_queries_ignores_peer_with_invalid_cursor() {
             cfg.telemetry.qlog.enabled = true;
             let mut src = crate::http::tests::sources();
             src.config.store(Arc::new(cfg.clone()));
-            let (qlog_sink, qlog_stats) = crate::server::query_log(&cfg);
+            let (qlog_sink, qlog_stats) = crate::server::query_log(&cfg, None);
             src.qlog = qlog_stats;
             src.cluster = Some(Arc::clone(&replica));
             let src = Arc::new(src);
@@ -1788,4 +1788,378 @@ fn clu_002_replica_rules_are_the_primarys() {
         replica_rule_domains(false).is_empty(),
         "a replica without its primary answers its own rules"
     );
+}
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — AC 3: a device seen only on a cluster member
+/// reaches the primary (and `GET /api/v1/clients` `lastSeenAt`) within a single merge round.
+#[test]
+fn dsc_919_device_seen_on_member_reaches_primary_in_one_merge() {
+    finish_within(|| {
+        let rt = multi_thread_runtime(2);
+        let cfg = "[[client]]\nname = \"tablet\"\nid = \"dev_00000000000000000000000000000042\"\nmatch = [\"10.0.0.42\"]\n";
+        let member_local = Arc::new(crate::device_last_seen::DeviceLastSeen::default());
+        let seen_ts = 1_764_460_800_u64;
+        member_local.note_local(
+            "dev_00000000000000000000000000000042",
+            Some("10.0.0.42"),
+            seen_ts,
+        );
+        let member_for_rpc = Arc::clone(&member_local);
+        let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+            let asked = String::from_utf8_lossy(&body).contains("\"device_last_seen\"");
+            let snap = member_for_rpc.local_snapshot();
+            Box::pin(async move {
+                if !asked {
+                    return Err("unknown read".to_owned());
+                }
+                serde_json::to_vec(&snap).map_err(|e| e.to_string())
+            })
+        });
+        let (replica_cluster, primary_cluster, stop, dirs) = rt.block_on(replica_of(rpc));
+        let h = rt.block_on(async { harness_in(cfg, Some(Arc::clone(&replica_cluster))) });
+        assert_eq!(
+            h.src
+                .device_last_seen
+                .merged_last_seen("dev_00000000000000000000000000000042"),
+            None
+        );
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let fed = crate::federated::Federated::new(
+            local,
+            Arc::clone(&replica_cluster),
+            Arc::clone(&h.src.cmdb),
+        );
+        // Run exactly one merge round off the runtime worker, matching device_last_seen::run.
+        rt.block_on(async {
+            let src = Arc::clone(&h.src);
+            tokio::task::spawn_blocking(move || {
+                crate::device_last_seen::merge_once(&src, &fed, seen_ts + 60);
+            })
+            .await
+            .unwrap();
+        });
+        let rec = h
+            .src
+            .device_last_seen
+            .merged_record("dev_00000000000000000000000000000042")
+            .expect("merged record present after one merge");
+        assert_eq!(rec.last_seen, seen_ts);
+        assert_eq!(rec.matchers.get("10.0.0.42"), Some(&seen_ts));
+        let api_clients = crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        }
+        .clients();
+        assert_eq!(
+            api_clients
+                .iter()
+                .find(|c| c.name == "tablet")
+                .and_then(|c| c.last_seen_at),
+            Some(i64::try_from(seen_ts).unwrap())
+        );
+        let _ = stop.send(true);
+        rt.shutdown_background();
+        drop((h, replica_cluster, primary_cluster, dirs));
+    });
+}
+
+/// REQ: CLD-903 (T36.7, ADR-1186) — the list before an unlink has the devices that another member saw,
+/// and names a member that does not know the question instead of leaving its devices out unsaid.
+#[test]
+fn cld_903_the_devices_of_another_member_are_listed_and_an_older_one_is_named() {
+    finish_within(|| {
+        use wrendns_api::cloud_api::{CloudHostedDevice, HostedUse};
+        for knows in [true, false] {
+            let rt = multi_thread_runtime(2);
+            let phone = CloudHostedDevice {
+                key: "name:phone".into(),
+                last_at_home: Some(1_764_460_800),
+                ..CloudHostedDevice::default()
+            };
+            let theirs = HostedUse {
+                known: true,
+                since: 1_764_000_000,
+                devices: vec![phone.clone()],
+            };
+            let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+                let asked = String::from_utf8_lossy(&body).contains("\"hosted_use\"");
+                let theirs = theirs.clone();
+                Box::pin(async move {
+                    if !(asked && knows) {
+                        return Err("unknown read".to_owned());
+                    }
+                    serde_json::to_vec(&theirs).map_err(|e| e.to_string())
+                })
+            });
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of(rpc));
+            let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&h.src),
+            });
+            let fed = crate::federated::Federated::new(
+                local,
+                Arc::clone(&replica),
+                Arc::clone(&h.src.cmdb),
+            );
+            let (all, missing) = rt.block_on(async {
+                tokio::task::spawn_blocking(move || (fed.hosted_use(), fed.missing_nodes()))
+                    .await
+                    .unwrap()
+            });
+            assert!(all.known);
+            assert_eq!(all.devices, if knows { vec![phone] } else { vec![] });
+            assert_eq!(missing.len(), usize::from(!knows), "{missing:?}");
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((h, replica, primary, dirs));
+        }
+    });
+}
+
+/// REQ: CLD-929 (T36.7, ADR-1183 point 8) — over the cluster channel: the primary's keys and those of a
+/// node that is gone are listed and kept, a key that it claims for this node is not, and a member with an
+/// older build is named.
+#[test]
+fn cld_929_the_keys_of_another_member_are_listed_and_kept() {
+    finish_within(|| {
+        use wrendns_api::cloud_api::CloudCertificate;
+        for knows in [true, false] {
+            let rt = multi_thread_runtime(2);
+            let rows: Arc<std::sync::OnceLock<Vec<CloudCertificate>>> = Arc::default();
+            let told = Arc::clone(&rows);
+            let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+                let asked = String::from_utf8_lossy(&body).contains("\"own_certificates\"");
+                let told = told.get().cloned();
+                Box::pin(async move {
+                    match told {
+                        Some(rows) if asked && knows => {
+                            serde_json::to_vec(&rows).map_err(|e| e.to_string())
+                        }
+                        _ => Err("unknown read".to_owned()),
+                    }
+                })
+            });
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of(rpc));
+            let row = |node: &str, key: &str| CloudCertificate {
+                node_id: node.into(),
+                site: "example-dns.wrendns.net".into(),
+                key_sha256: key.repeat(32),
+                heard_at: crate::pipeline::unix_now(),
+                ..CloudCertificate::default()
+            };
+            let theirs = primary.identity.meta.node_id.clone();
+            rows.set(vec![
+                row(&theirs, "a1"),
+                row("00000000000000cc", "a2"),
+                row(&replica.identity.meta.node_id, "a3"),
+            ])
+            .unwrap();
+            let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&h.src),
+            });
+            let fed = crate::federated::Federated::new(
+                Arc::clone(&local),
+                Arc::clone(&replica),
+                Arc::clone(&h.src.cmdb),
+            );
+            let keys = |all: &[CloudCertificate]| {
+                let mut v: Vec<_> = (all.iter())
+                    .map(|c| (c.key_sha256[..2].to_owned(), c.removed))
+                    .collect();
+                v.sort();
+                v
+            };
+            let want = if knows {
+                vec![("a1".to_owned(), false), ("a2".to_owned(), true)]
+            } else {
+                vec![]
+            };
+            let (all, missing) = rt.block_on(async {
+                tokio::task::spawn_blocking(move || (fed.own_certificates(), fed.missing_nodes()))
+                    .await
+                    .unwrap()
+            });
+            assert_eq!(keys(&all), want);
+            assert_eq!(missing.len(), usize::from(!knows), "{missing:?}");
+            // Nothing is kept by reading; the gathering keeps it, for when the primary is gone.
+            assert_eq!(local.own_certificates(), []);
+            rt.block_on(crate::cloud::own_certs::gather(&h.src, &replica));
+            assert_eq!(keys(&local.own_certificates()), want);
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((h, replica, primary, dirs));
+        }
+    });
+}
+
+/// REQ: DSC-919, API-901 (T46.1 AC 4) — over a real loopback mTLS cluster channel, the evaluating
+/// node fetches both `DiscoveryHealth` and `InventoryAlerts` from the node `[discovery]`
+/// designates, firing `infra_offline`, `infra_cpu`, `ip_conflict`, and `new_devices_burst`.
+#[test]
+#[allow(clippy::too_many_lines)] // builds peer health store + inventory + loopback mTLS cluster
+fn dsc_919_t46_1_primary_reads_designated_discovery_health_and_inventory() {
+    use crate::discovery::health_store::{HealthDeviceSample, HealthStore};
+    use crate::discovery::inventory::{Inventory, NameKind, Observation, Source};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let cfg = "[discovery]\nenabled = true\nnode = \"other-node\"\n";
+    let now = 1_700_005_000u64;
+
+    // Populate designated peer's HealthStore (one offline device, one high-CPU device).
+    let store = Arc::new(HealthStore::default());
+    let src_id = crate::cmdb::model::SourceId {
+        kind: "snmp".to_owned(),
+        instance: Some("sw1".to_owned()),
+        feed: None,
+    };
+    store.record_source_poll(
+        &src_id,
+        &[
+            HealthDeviceSample {
+                device_id: "d-off".to_owned(),
+                cpu_pct: None,
+                mem_pct: None,
+                storage_pct: None,
+                temp_c: None,
+            },
+            HealthDeviceSample {
+                device_id: "d-hot".to_owned(),
+                cpu_pct: Some(95.0),
+                mem_pct: None,
+                storage_pct: None,
+                temp_c: None,
+            },
+        ],
+        &[],
+        now - 600,
+    );
+    store.record_source_poll(
+        &src_id,
+        &[HealthDeviceSample {
+            device_id: "d-hot".to_owned(),
+            cpu_pct: Some(95.0),
+            mem_pct: None,
+            storage_pct: None,
+            temp_c: None,
+        }],
+        &[],
+        now - 300,
+    );
+    store.record_source_poll(
+        &src_id,
+        &[HealthDeviceSample {
+            device_id: "d-hot".to_owned(),
+            cpu_pct: Some(95.0),
+            mem_pct: None,
+            storage_pct: None,
+            temp_c: None,
+        }],
+        &[],
+        now,
+    );
+
+    // Populate designated peer's Inventory (IP conflict + 5 new devices within 10 minutes).
+    let mut inv = Inventory::new(now - 200_000);
+    let mut o1 = Observation::new(Source::Router, now - 100);
+    o1.mac = Some([0x00, 0x11, 0x22, 0x33, 0x44, 0x01]);
+    o1.ip = Some("198.51.100.42".parse().unwrap());
+    o1.name = Some((NameKind::RouterAlias, "printer".to_owned()));
+    let mut o2 = Observation::new(Source::Router, now - 90);
+    o2.mac = Some([0x00, 0x11, 0x22, 0x33, 0x44, 0x02]);
+    o2.ip = Some("198.51.100.42".parse().unwrap());
+    let mut batch = vec![o1, o2];
+    for i in 3..=5u8 {
+        let mut o = Observation::new(Source::Router, now - 60);
+        o.mac = Some([0x00, 0x11, 0x22, 0x33, 0x44, i]);
+        o.ip = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            198, 51, 100, i,
+        )));
+        batch.push(o);
+    }
+    inv.apply(&batch, now - 60);
+    let inv = Arc::new(inv);
+
+    let store_rpc = Arc::clone(&store);
+    let inv_rpc = Arc::clone(&inv);
+    let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&body);
+        let store_rpc = Arc::clone(&store_rpc);
+        let inv_rpc = Arc::clone(&inv_rpc);
+        Box::pin(async move {
+            let v = parsed.map_err(|e| e.to_string())?;
+            let min_level = u8::try_from(v["min_level"].as_u64().unwrap_or(0)).unwrap_or(0);
+            match v["read"].as_str() {
+                Some("discovery_health") => {
+                    let resp =
+                        store_rpc.snapshot_discovery(true, Some("peer".to_owned()), min_level, now);
+                    serde_json::to_vec(&resp).map_err(|e| e.to_string())
+                }
+                Some("inventory_alerts") => {
+                    let qnow = v["now"].as_u64().unwrap_or(now);
+                    let resp = crate::discovery::runtime::inventory_alerts_snapshot(
+                        &inv_rpc, min_level, qnow,
+                    );
+                    serde_json::to_vec(&resp).map_err(|e| e.to_string())
+                }
+                _ => Err("unknown read".to_owned()),
+            }
+        })
+    });
+
+    let (replica_cluster, primary_cluster, stop, dirs) = rt.block_on(replica_of(rpc));
+    let h = rt.block_on(async { harness_in(cfg, Some(Arc::clone(&replica_cluster))) });
+    // Ensure this node treats itself as non-designated while discovery is enabled (so it asks peer).
+    let loaded_cfg = h.src.config.load_full();
+    let own = crate::discovery::runtime::own_of(Some(&replica_cluster), &loaded_cfg);
+    let dg = h.src.discovery.next_generation();
+    h.src
+        .discovery
+        .reconcile(dg, &loaded_cfg, dirs.0.path(), &own, None, None, None);
+    let g = h.src.cmdb.next_generation();
+    h.src.cmdb.reconcile(
+        g,
+        &loaded_cfg,
+        dirs.0.path(),
+        &own,
+        crate::cmdb::thread::Feeds::default(),
+    );
+    let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+        src: Arc::clone(&h.src),
+    });
+    let fed = crate::federated::Federated::new(
+        local,
+        Arc::clone(&replica_cluster),
+        Arc::clone(&h.src.cmdb),
+    );
+    let (health_got, inv_got) =
+        rt.block_on(async { (fed.discovery_health(), fed.inventory_alerts(now)) });
+    assert!(health_got.enabled);
+    assert_eq!(
+        crate::network_alerts::observe_infra_offline(&health_got).len(),
+        1
+    );
+    assert_eq!(
+        crate::network_alerts::observe_infra_cpu(&health_got, None).len(),
+        1
+    );
+
+    assert!(inv_got.enabled);
+    assert_eq!(
+        crate::network_alerts::observe_ip_conflict(&inv_got).len(),
+        1
+    );
+    assert_eq!(
+        crate::network_alerts::observe_new_devices_burst(&inv_got, None).len(),
+        1
+    );
+
+    let _ = stop.send(true);
+    rt.shutdown_background();
+    drop((h, replica_cluster, primary_cluster, dirs));
 }

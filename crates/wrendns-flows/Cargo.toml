@@ -1,0 +1,24 @@
+[package]
+name = "wrendns-flows"
+description = "M48 E0 traffic-flows spike: synthetic NetFlow v9 and IPFIX capture generator, bounded decoder, privacy-aware aggregator, SQLite store, and standalone worker process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# REQ: DSC-001, NFR-001 (T48.1, ADR-1169) — reuses only crates already in Cargo.lock.
+# Not linked into `wrendns` or `wrendns-cmdb` during the E0 spike.
+[dependencies]
+blake3 = "1.8.7"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151" }
+wrendns-sqlite = { version = "1.1.0", path = "../wrendns-sqlite" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

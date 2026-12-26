@@ -79,6 +79,7 @@
   let actionMsg = $state('');
   let busy = $state(false);
   let checkResult = $state<S['DhcpCheckResponse'] | null>(null);
+  let v6Check = $state<string[] | null>(null);
 
   const admin = $derived(can('admin'));
   const priv = $derived(status?.privacyLevel ?? 0);
@@ -153,8 +154,90 @@
     if (p.dns?.length) out.push(['DNS', p.dns.join(', ')]);
     if (p.exclusions?.length) out.push(['Exclusions', p.exclusions.join(', ')]);
     if (p.relay_agents?.length) out.push(['Relay agents', p.relay_agents.join(', '), 'dhcp-pool-relay-agents-row']);
+    if (p.boot?.length) out.push(['Network boot', p.boot.map((b) => `${b.client}: ${bootText(b)}`).join('; '), 'dhcp-pool-boot-row']);
+    if (p.vendor?.length) out.push(['Vendor options', p.vendor.map((v) => v.class).join(', '), 'dhcp-pool-vendor-row']);
     return out;
   }
+
+  // OPS-906: one input per boot client type, "server file" or a URL.
+  const BOOT: [string, string, string][] = [
+    ['bios', 'BIOS PXE', '192.0.2.20 undionly.kpxe'],
+    ['uefi-x64', 'UEFI PXE, x64', '192.0.2.20 ipxe.efi'],
+    ['uefi-arm64', 'UEFI PXE, ARM64', '192.0.2.20 arm64.efi'],
+    ['uefi-x86', 'UEFI PXE, 32-bit', '192.0.2.20 ia32.efi'],
+    ['http-x64', 'UEFI HTTP boot, x64', 'http://192.0.2.20/ipxe.efi'],
+    ['http-arm64', 'UEFI HTTP boot, ARM64', 'http://192.0.2.20/arm64.efi'],
+    ['ipxe', 'iPXE', 'http://192.0.2.20/menu.ipxe'],
+  ];
+  type Boot = NonNullable<PoolEntry['pool']['boot']>[number];
+  const bootText = (b?: Boot) => (b ? (b.url ?? `${b.server ?? ''} ${b.file ?? ''}`.trim()) : '');
+  const bootEntries = (): Boot[] =>
+    BOOT.flatMap(([client]): Boot[] => {
+      const v = f[`boot-${client}`]?.trim();
+      if (!v) return [];
+      if (v.includes('://')) return [{ client, url: v }];
+      const [server, ...file] = v.split(/\s+/);
+      return [{ client, server, file: file.join(' ') || null }];
+    });
+
+  // OPS-907: vendor entries as numbered rows of the form; a row without any text is no entry.
+  type Vendor = NonNullable<PoolEntry['pool']['vendor']>[number];
+  type Sub = NonNullable<Vendor['sub_options']>[number];
+  const VENDOR: [string, string, string][] = [
+    ['class', 'Vendor class starts with (option 60)', 'ubnt'],
+    ['controller', 'UniFi controller (option 43)', '192.0.2.30'],
+    ['name', 'TFTP server name (option 66)', 'provision.example.com'],
+    ['servers', 'TFTP servers (option 150)', '192.0.2.31, 192.0.2.32'],
+  ];
+  const vendorRows = $derived(Array.from({ length: Number(f.vendors ?? 0) }, (_, i) => i).filter((i) => !f[`v${i}-gone`]));
+  function addVendor(cls = '') {
+    const i = Number(f.vendors ?? 0);
+    f[`v${i}-class`] = cls;
+    f.vendors = String(i + 1);
+  }
+  const subText = (o: Sub) =>
+    `${o.code} ${o.ipv4?.length ? `ipv4 ${o.ipv4.join(', ')}` : o.text != null ? `text ${o.text}` : o.u8 != null ? `u8 ${o.u8}` : o.u16 != null ? `u16 ${o.u16}` : `u32 ${o.u32}`}`;
+  const vendorForm = (list: Vendor[]): Form =>
+    Object.assign(
+      { vendors: String(list.length) },
+      ...list.map((v, i) => ({
+        [`v${i}-class`]: v.class,
+        [`v${i}-controller`]: v.controller ?? '',
+        [`v${i}-name`]: v.tftp_name ?? '',
+        [`v${i}-servers`]: (v.tftp_servers ?? []).join(', '),
+        [`v${i}-subs`]: (v.sub_options ?? []).map(subText).join('\n'),
+      })),
+    );
+  function subOption(line: string): Sub {
+    const m = /^(\d+) +(ipv4|text|u8|u16|u32) +(.+)$/.exec(line.trim());
+    if (!m) throw new Error(`Sub-option "${line.trim()}": write a code, a type (ipv4, text, u8, u16 or u32) and a value.`);
+    const code = Number(m[1]);
+    if (m[2] === 'ipv4') return { code, ipv4: splitList(m[3]) };
+    if (m[2] === 'text') return { code, text: m[3] };
+    return { code, [m[2]]: Number(m[3]) };
+  }
+  const vendorEntries = (): Vendor[] =>
+    vendorRows.flatMap((i): Vendor[] => {
+      const g = (k: string) => (f[`v${i}-${k}`] ?? '').trim();
+      if (![...VENDOR.map(([k]) => k), 'subs'].some(g)) return [];
+      return [
+        {
+          class: g('class'),
+          controller: g('controller') || null,
+          tftp_name: g('name') || null,
+          tftp_servers: splitList(g('servers')),
+          sub_options: g('subs').split('\n').filter((l) => l.trim()).map(subOption),
+        },
+      ];
+    });
+
+  // OPS-908
+  const V6_STATE: Record<string, string> = { off: 'off on this node', listen_only: 'listen-only', answering: 'answering', standby: 'standby', bind_failed: 'cannot listen' };
+  const V6_FLAG: Record<string, string> = {
+    set: 'the router tells devices to ask for DHCPv6 settings',
+    not_set: 'the router does not tell devices to ask for DHCPv6 settings',
+    unknown: 'what the router tells devices is not known',
+  };
 
   async function load() {
     try {
@@ -198,6 +281,8 @@
       listenOnlyMin: String(p?.listen_only_min_secs ?? 600),
       exclusions: (p?.exclusions ?? []).join('\n'),
       relayAgents: (p?.relay_agents ?? []).join(', '),
+      ...Object.fromEntries(BOOT.map(([c]) => [`boot-${c}`, bootText(p?.boot?.find((b) => b.client === c))])),
+      ...vendorForm(p?.vendor ?? []),
     };
     preview = previewedWith = formError = null;
     drawer = 'pool';
@@ -245,6 +330,8 @@
             exclusions: splitList(f.exclusions),
             listen_only_min_secs: optNum(f.listenOnlyMin),
             relay_agents: splitList(f.relayAgents),
+            boot: bootEntries(),
+            vendor: vendorEntries(),
           },
           dryRun,
         );
@@ -488,6 +575,36 @@
           <DhcpImpactPanel impact={status.serviceImpact} testId="dhcp-page-service-impact" />
         </section>
       {/if}
+      {#if status?.v6}
+        {@const v6 = status.v6}
+        <section class="card" data-testid="dhcp-v6-card">
+          <h3>DHCPv6<HelpButton id="dhcp-v6" /> <span class="badge {v6.state === 'bind_failed' || v6.heldBack ? 'warn' : v6.state === 'answering' ? 'ok' : 'info'}" data-testid="dhcp-v6-state">{V6_STATE[v6.state] ?? v6.state}</span></h3>
+          {#if v6.bindError}<p class="notice warn small">Port 547 could not be opened: {v6.bindError}. DNS and DHCPv4 are not affected.</p>{/if}
+          {#if v6.heldBack}<p class="notice warn small" data-testid="dhcp-v6-held-back">Switched on, but nothing is answered: {v6.heldBack}.</p>{/if}
+          {#if v6.state === 'answering'}<p class="muted small" data-testid="dhcp-v6-answered">{v6.answered} device question{v6.answered === 1 ? '' : 's'} answered with DNS settings. No device gets an address.</p>
+          {:else if v6.state === 'standby'}<p class="muted small">Ready. The active node of the cluster answers.</p>{/if}
+          {#if v6.serversSeenCount}
+            <p class="notice warn small" data-testid="dhcp-v6-servers">
+              {v6.serversSeenCount} other DHCPv6 server{v6.serversSeenCount === 1 ? '' : 's'} seen in the last 24 hours{v6.serversSeen.length ? ':' : '.'}
+              {#each v6.serversSeen as s (s.identifier)}<br /><span class="mono">{s.identifier}</span>, {ago(s.lastSeenSecsAgo)}{/each}
+            </p>
+          {:else if v6.state === 'listen_only'}<p class="muted small">Listening for {fmtDur(v6.listenOnlySecs ?? 0)}. No other DHCPv6 server seen. Nothing is answered.</p>{/if}
+          <ul class="small">
+            {#each v6.links as l (l.name)}
+              <li data-testid="dhcp-v6-link"><span class="mono">{l.name}</span>: {l.listening ? 'listening' : 'not listening'}; {V6_FLAG[l.routerFlag] ?? l.routerFlag}; {#if l.dns.length}devices get DNS <span class="mono">{l.dns.join(', ')}</span>{:else}no DNS server to give{/if}</li>
+            {/each}
+          </ul>
+          {#if admin}
+            <div class="card-head">
+              <button type="button" disabled={busy || v6.state === 'off' || v6.state === 'bind_failed'} data-testid="dhcp-v6-check" onclick={() => void runAction(async () => { v6Check = (await api.dhcpV6CheckNow()).servers; await load(); })}>{busy ? 'Checking…' : 'Check for another DHCPv6 server'}</button>
+            </div>
+            {#if v6Check}
+              <p class="notice {v6Check.length ? 'warn' : 'ok'} small" role="status" data-testid="dhcp-v6-check-result">{#if v6Check.length}DHCPv6 server(s) answered: <strong class="mono">{v6Check.join(', ')}</strong>.{:else}No other DHCPv6 server answered.{/if}</p>
+            {/if}
+            <GuardedChange id="dhcp-v6-serve" label={v6.serve ? 'Switch DHCPv6 answers off' : 'Switch DHCPv6 answers on'} value={{ serve: !v6.serve }} startLabel={v6.serve ? 'Switch DHCPv6 answers off' : 'Switch DHCPv6 answers on'} disabled={v6.state === 'off'} onDone={load} />
+          {/if}
+        </section>
+      {/if}
     </section>
   {:else if tab === 'leases'}
     <section class="page" data-testid="dhcp-leases-tab">
@@ -698,6 +815,31 @@
           <span>Relay agents (optional IPv4 or CIDR, comma-separated; blank = direct LAN only)<HelpButton id="dhcp-relayed-pools" /></span>
           <input type="text" data-testid="dhcp-pool-relay-agents" value={f.relayAgents} oninput={(e) => (f.relayAgents = e.currentTarget.value)} placeholder="10.20.0.1, 10.20.1.0/24" />
         </label>
+        <details data-testid="dhcp-pool-boot" open={!!editingPool?.pool.boot?.length}>
+          <summary>Network boot (optional)</summary>
+          <p class="muted small">A TFTP server and a file name, or a URL. Only devices that ask to boot from the network get it.<HelpButton id="dhcp-network-boot" /></p>
+          {#each BOOT as [client, label, ph] (client)}
+            {@render pfield([`boot-${client}`, label, ph])}
+          {/each}
+        </details>
+        <details data-testid="dhcp-pool-vendor" open={vendorRows.length > 0}>
+          <summary>Vendor options (optional)</summary>
+          <p class="muted small">For access points, phones and other devices that name their vendor class. No other device gets them.<HelpButton id="dhcp-vendor-options" /></p>
+          {#each vendorRows as i (i)}
+            <fieldset data-testid="dhcp-vendor-entry">
+              {#each VENDOR as [k, label, ph] (k)}{@render pfield([`v${i}-${k}`, label, ph])}{/each}
+              <label class="field">
+                <span>Other sub-options of option 43 (one per line: code, type, value)</span>
+                <textarea rows="2" value={f[`v${i}-subs`] ?? ''} oninput={(e) => (f[`v${i}-subs`] = e.currentTarget.value)} placeholder="1 ipv4 192.0.2.31"></textarea>
+              </label>
+              <button type="button" onclick={() => (f[`v${i}-gone`] = '1')}>Remove entry</button>
+            </fieldset>
+          {/each}
+          <div class="row">
+            <button type="button" onclick={() => addVendor()}>Add vendor entry</button>
+            <button type="button" onclick={() => addVendor('ubnt')}>Add UniFi controller</button>
+          </div>
+        </details>
       {:else}
         {#each RFIELDS as [k, label, ph, req] (k)}
           <label class="field">

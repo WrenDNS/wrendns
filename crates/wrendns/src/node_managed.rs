@@ -46,8 +46,12 @@ pub(crate) const KINDS: &[&str] = &[
     crate::client_ids::KIND,
     // REQ: DSC-919 (T31.10a) - the CMDB companion's display hints, one per registry device.
     crate::cmdb_hint::KIND,
+    // REQ: CLD-923 (T36.8a) - the keys of roaming devices: a DoH key only as its hash.
+    crate::device_keys::KIND,
     // REQ: DSC-925 (T44.9) - when each configured device's name changed and what changed it.
     crate::client_names::KIND,
+    // REQ: AGT-904, CLU-015 (T59.2(b)) - the primary's persistent assistant cost ledger.
+    crate::assistant::store::KIND,
 ];
 /// REQ: CLU-015 (T24.37, ADR-1016) — the kinds of the shared configuration that the API stores:
 /// the blob also carries their rows, whole, so a replica that is promoted adopts exactly what the
@@ -77,6 +81,8 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::CLIENTS,
     crate::managed::DISCOVERY,
     crate::managed::CMDB,
+    // REQ: API-016, OBS-025 (T23.13) — `[identify]` is shared configuration.
+    crate::managed::IDENTIFY,
     crate::managed::ROUTER,
     // REQ: DNS-011, FLT-004, CLU-014 (T27.11, ADR-1006) — the cluster-wide `[dnssec]`, `[filter]`
     // and `[drill]` sections are shared configuration the API stores.
@@ -91,12 +97,17 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::LOCATION,
     // REQ: CLD-904 (T36.10b) - and the DNS providers (a build that does not know the kind skips the row).
     crate::managed::DNS_PROVIDER,
+    // REQ: DSC-915 (T36.10e) - the dynamic DNS entries.
+    crate::managed::DYNAMIC_DNS,
+    // REQ: DSC-917 (T36.10f) - the published names.
+    crate::managed::PUBLIC_NAME,
     // REQ: OPS-008, DSC-919 (T51.3) - and the DHCP pools and reservations (the same skip rule).
     crate::managed::DHCP_POOL,
     crate::managed::DHCP_RESERVATION,
     crate::managed::SLO,
     crate::managed::PROBE,
     crate::managed::UPSTREAM_CHECK,
+    crate::managed::EDNS,
     // REQ: AGT-904 (T59.2) - `[assistant]` is shared configuration (the key is a secret, not here).
     crate::managed::ASSISTANT,
     // REQ: API-906, CLU-015 (#399) — `[[companion]]` entries are shared configuration adopted on promotion.
@@ -194,7 +205,7 @@ pub(crate) fn encode(rows: &[(String, String, String)]) -> Vec<u8> {
 fn rows_of(state: &State) -> Vec<(String, String, String)> {
     let mut rows = Vec::new();
     for kind in KINDS.iter().chain(SHARED_KINDS) {
-        if *kind == crate::client_names::KIND {
+        if *kind == crate::client_names::KIND || *kind == crate::assistant::store::KIND {
             continue;
         }
         match state.managed(kind) {
@@ -203,6 +214,7 @@ fn rows_of(state: &State) -> Vec<(String, String, String)> {
         }
     }
     rows.extend(crate::client_names::export_rows(state));
+    rows.extend(crate::assistant::store::export_rows(state));
     rows
 }
 
@@ -324,6 +336,22 @@ pub(crate) fn strip_ids(blob: &[u8], in_force: &[(String, String)]) -> Vec<u8> {
     doc.entries
         .retain(|e| e.kind != crate::client_ids::KIND || !moved.iter().any(|m| m.name == e.name));
     doc.entries.extend(moved);
+    doc.entries
+        .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
+    serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
+}
+
+/// `blob` with its entries of `kind` replaced by those of `from` (either one unreadable: `blob`
+/// without any of `kind`, or as it is when it cannot be read itself).
+pub(crate) fn with_kind_of(blob: &[u8], from: &[u8], kind: &str) -> Vec<u8> {
+    let Ok(mut doc) = serde_json::from_slice::<Doc>(blob) else {
+        return blob.to_vec();
+    };
+    doc.entries.retain(|e| e.kind != kind);
+    if let Ok(from) = serde_json::from_slice::<Doc>(from) {
+        doc.entries
+            .extend(from.entries.into_iter().filter(|e| e.kind == kind));
+    }
     doc.entries
         .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
@@ -629,6 +657,8 @@ pub(crate) fn overlay_blob(cfg: &mut Config, bytes: &[u8]) {
     // REQ: DSC-919 (T42.1) - a device the shared configuration carries without an ID (a file's
     // device, or any device while an older member holds the IDs out) takes the blob's.
     crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
+    // REQ: CLD-923 (T36.8a) - the device keys, which the registry IDs above bind to their devices.
+    cfg.device_key = crate::device_keys::keys_of_entries(&entries);
 }
 
 /// REQ: API-902 (T27.13) — the guarded entries of `entries` that name this node, as stored
@@ -734,6 +764,8 @@ pub(crate) fn overlay_own(cfg: &mut Config, state_path: &Path) {
     crate::node_settings::overlay_blob(cfg, &entries);
     // REQ: DSC-919 (T42.1) - the IDs this node keeps for the devices a file defines without one.
     crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
+    // REQ: CLD-923 (T36.8a) - the device keys, which the registry IDs above bind to their devices.
+    cfg.device_key = crate::device_keys::keys_of_entries(&entries);
 }
 
 /// A promoted primary's seeding (ADR-903 §6): the entries of the blob it inherited that it has no
@@ -759,7 +791,7 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
     };
     let have: Vec<(String, String)> = KINDS
         .iter()
-        .filter(|k| **k != crate::client_names::KIND)
+        .filter(|k| **k != crate::client_names::KIND && **k != crate::assistant::store::KIND)
         .flat_map(|k| state.managed(k).unwrap_or_default())
         .map(|m| (m.kind, m.name))
         .collect();
@@ -768,7 +800,7 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
     let (valid_otlp, ..) = otlp(&entries);
     let rows: Vec<(String, String, String)> = entries
         .iter()
-        .filter(|e| e.kind != crate::client_names::KIND)
+        .filter(|e| e.kind != crate::client_names::KIND && e.kind != crate::assistant::store::KIND)
         .filter(|e| !have.iter().any(|(k, n)| *k == e.kind && *n == e.name))
         .filter(|e| match e.kind.as_str() {
             OIDC_PROVIDER => valid.iter().any(|p| p.id.as_str() == e.name),
@@ -802,6 +834,11 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
         warn!("can't seed the inherited client name records: {e}");
         return false;
     }
+    let now_i64 = i64::try_from(now_secs()).unwrap_or(i64::MAX);
+    if let Err(e) = crate::assistant::store::seed_entries(&state, &entries, now_i64) {
+        warn!("can't seed the inherited assistant ledger: {e}");
+        return false;
+    }
     if let Err(e) = std::fs::write(&marker, hash) {
         warn!("can't record the node-managed seeding: {e}");
         return false;
@@ -818,7 +855,7 @@ pub(crate) fn clear_stale(state_path: &Path, cluster_dir: &Path) {
         && let Ok(state) = State::open(state_path)
     {
         for kind in KINDS {
-            if *kind == crate::client_names::KIND {
+            if *kind == crate::client_names::KIND || *kind == crate::assistant::store::KIND {
                 continue;
             }
             for m in state.managed(kind).unwrap_or_default() {
@@ -828,6 +865,7 @@ pub(crate) fn clear_stale(state_path: &Path, cluster_dir: &Path) {
             }
         }
         crate::client_names::clear_stale(&state);
+        crate::assistant::store::clear_stale(&state);
     }
     let _ = std::fs::remove_file(cluster_dir.join(SEEDED));
 }

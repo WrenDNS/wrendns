@@ -3422,6 +3422,7 @@ dependencies = [
  "wrendns-telemetry",
  "wrendns-tunnel",
  "wrendns-upstream",
+ "wrendns-verdict",
  "x509-parser",
  "zeroize",
  "zstd",
@@ -3438,11 +3439,13 @@ dependencies = [
  "blake3",
  "futures-util",
  "miniz_oxide",
+ "proc-macro2",
  "rand",
  "ring",
  "rust-embed",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tokio",
  "totp-rs",
  "tower",
@@ -3592,6 +3595,18 @@ dependencies = [
  "wrendns-proto",
  "xxhash-rust",
  "zstd",
+]
+
+[[package]]
+name = "wrendns-flows"
+version = "1.1.0"
+dependencies = [
+ "blake3",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wrendns-sqlite",
 ]
 
 [[package]]
@@ -3777,7 +3792,9 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "toml",
  "tracing",
+ "wrendns-config",
  "x509-parser",
 ]
 
@@ -3817,6 +3834,20 @@ dependencies = [
  "wrendns-recursor",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "wrendns-verdict"
+version = "1.1.0"
+dependencies = [
+ "allocation-counter",
+ "arc-swap",
+ "tempfile",
+ "wrendns-config",
+ "wrendns-filter",
+ "wrendns-net",
+ "wrendns-policy",
+ "wrendns-proto",
 ]
 
 [[package]]

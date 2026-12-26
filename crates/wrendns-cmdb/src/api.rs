@@ -42,11 +42,15 @@ pub struct App {
     pub db: Arc<Db>,
     /// The development token (debug builds only), as an admin's sign-in.
     pub dev_token: Option<Arc<str>>,
+    /// The development operator token (debug + `dev-signin` builds only), as an operator's sign-in.
+    pub dev_operator_token: Option<Arc<str>>,
     pub max_disk_mib: u64,
     /// The sign-in through the node, when the companion is paired.
     pub signin: Option<Arc<Signin>>,
     /// REQ: DSC-918 (T31.11c) - what the companion runs with (the status's `settings`).
     pub settings: Arc<crate::config::Settings>,
+    /// REQ: DSC-919 (T31.12) - node HTTP client for `PUT /api/v1/clients/{id}/cmdb-hint`.
+    pub feed: Option<crate::client::HttpFeed>,
 }
 
 impl std::fmt::Debug for App {
@@ -64,6 +68,7 @@ pub fn router(app: App) -> Router {
         .route("/api/v1/observations", post(post_observations))
         .route("/api/v1/import", post(post_import))
         .route("/api/v1/node-import/skip", post(post_node_import_skip))
+        .merge(crate::api_cmdb::router())
         .route(
             &format!("{}/embed", crate::signin::routes::PREFIX),
             get(crate::ui::embed),
@@ -106,6 +111,8 @@ pub const REASON_TLS_EXPIRING: &str = "tls_certificate_expires_soon";
 pub const REASON_SIGNIN_NO_HTTPS: &str = "signin_off_no_https";
 /// REQ: DSC-918 (#397) - the health reason when the companion needs a fresh pairing bundle.
 pub const REASON_PAIRING_NEEDED: &str = "pairing_needed";
+/// REQ: DSC-921 (T31.12; design section 5.8) - the health reason when the review queue is full.
+pub const REASON_REVIEW_FULL: &str = "review_queue_full";
 
 /// REQ: DSC-918 (T31.24) - how HTTPS stands, for the status (`https`) and the settings page.
 pub fn https_view(app: &App, now: i64) -> Value {
@@ -141,8 +148,8 @@ fn https_reasons(app: &App, now: i64) -> Vec<&'static str> {
 /// REQ: DSC-918 (T31.24 review, item 4) - the health reasons, most severe first: what stops
 /// people now (an ended certificate, then no sign-in), then what stops the pull (the node refuses
 /// the import, then no node token), then what waits (a failing import), then what warns (a
-/// certificate that ends soon).
-const SEVERITY: [&str; 8] = [
+/// certificate that ends soon, or a full review queue).
+const SEVERITY: [&str; 9] = [
     REASON_TLS_EXPIRED,
     REASON_SIGNIN_NO_HTTPS,
     REASON_PAIRING_NEEDED,
@@ -150,23 +157,39 @@ const SEVERITY: [&str; 8] = [
     REASON_PULL_NOT_PAIRED,
     REASON_NODE_TOKEN,
     REASON_IMPORT_WAITING,
+    REASON_REVIEW_FULL,
     REASON_TLS_EXPIRING,
 ];
 
 /// REQ: DSC-920 (T31.11b review, item 1; contract v1 section 8.8) - `GET
 /// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "reasons"?, "version",
 /// "time"}`, always `200`, no sign-in and nothing sensitive (reason codes only). `degraded` while
-/// the first start's import of the node's CMDB holds the pull back, the node token is missing, or
-/// the HTTPS listener has a problem. REQ: DSC-918 (T31.24 review, item 4) - `reasons` lists every
-/// reason, most severe first, so a certificate's end is never hidden behind another; `reason` is
-/// the first of them, as before.
+/// the first start's import of the node's CMDB holds the pull back, the node token is missing, the
+/// review queue is full, or the HTTPS listener has a problem. REQ: DSC-918 (T31.24 review, item 4)
+/// - `reasons` lists every reason, most severe first, so a certificate's end is never hidden
+///   behind another; `reason` is the first of them, as before.
 async fn health(State(app): State<App>) -> Response {
     let db = app.db.clone();
-    let wait = tokio::task::spawn_blocking(move || db.read(crate::node_import::wait_state))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
+    let (wait, review_full) = tokio::task::spawn_blocking(move || {
+        db.read(|tx| {
+            let wait = crate::node_import::wait_state(tx)?;
+            let open: i64 = tx.c.query_row(
+                "SELECT COUNT(*) FROM review WHERE state = 'open'",
+                [],
+                |r| r.get(0),
+            )?;
+            let cfg = crate::matching::MatchingSettings::load(tx)?;
+            let overflow: i64 = tx
+                .meta("review_overflow")?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            Ok::<_, crate::store::Error>((wait, open >= cfg.review_cap || overflow > 0))
+        })
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or((None, false));
     let now = crate::signin::now_secs();
     let mut v = json!({
         "status": "ok",
@@ -187,6 +210,9 @@ async fn health(State(app): State<App>) -> Response {
         } else {
             REASON_IMPORT_WAITING
         });
+    }
+    if review_full {
+        reasons.push(REASON_REVIEW_FULL);
     }
     // REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - only an unpaired companion needs the
     // token file; a paired one pulls with its own paired token.
@@ -244,6 +270,21 @@ async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, P
                 sub: None,
                 node: None,
                 sid: None,
+                owner: None,
+            });
+        }
+        if let Some(want) = &app.dev_operator_token
+            && ct_eq(want.as_bytes(), got.as_bytes())
+        {
+            return Ok(Principal {
+                role: Role::Operator,
+                name: "development-operator".into(),
+                source: "dev",
+                iss: None,
+                sub: None,
+                node: None,
+                sid: None,
+                owner: None,
             });
         }
         let Some(si) = &app.signin else {
@@ -293,6 +334,7 @@ async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, P
             sub: Some(s.sub),
             node: Some(s.node),
             sid: Some(s.sid),
+            owner: None,
         });
     }
     Err(Problem::unauthorized())
@@ -326,6 +368,28 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
     let r = blocking(move || {
         db.read(|tx| {
             let n = |sql: &str| -> rusqlite::Result<i64> { tx.c.query_row(sql, [], |r| r.get(0)) };
+            let now_ms = crate::now_ms();
+            let conf = crate::resolve::list_conflicts(
+                tx,
+                &crate::resolve::ConflictFilter::default(),
+                now_ms,
+            )?;
+            let conflicts_open = conf.get("total_open").and_then(Value::as_u64).unwrap_or(0);
+            let conflicts_muted = conf.get("total_muted").and_then(Value::as_u64).unwrap_or(0);
+            let silent_sources = conf
+                .get("silent_findings")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let macd_requested = n("SELECT COUNT(*) FROM macd WHERE state = 'requested'")?;
+            let macd_approved = n("SELECT COUNT(*) FROM macd WHERE state = 'approved'")?;
+            let macd_detected_overflow = tx
+                .meta("macd_detected_overflow")?
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            let macd_in_learning = crate::macd::in_learning(tx, now_ms)?;
+            let macd_learning_until_ms = crate::macd::learning_until_ms(tx, now_ms)?;
+            let macd_settings = crate::macd::MacdSettings::load(tx)?;
+            let alerts = crate::alerts::status_view(tx)?;
             Ok(json!({
                 "schemas_read": [wrendns_observation::SCHEMA],
                 "source_records": n("SELECT COUNT(*) FROM source_record")?,
@@ -336,6 +400,23 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                 "runs": n("SELECT COUNT(*) FROM obs_run")?,
                 "bodies": n("SELECT COUNT(*) FROM obs_body")?,
                 "unlinked_records": n("SELECT COUNT(*) FROM source_record r WHERE r.state = 'present' AND r.source_system <> 'wren_app' AND NOT EXISTS (SELECT 1 FROM xwalk x WHERE x.source_system = r.source_system AND x.source_instance = r.source_instance AND x.source_record_id = r.source_record_id)")?,
+                "review_open": n("SELECT COUNT(*) FROM review WHERE state = 'open'")?,
+                "review_overflow": tx.meta("review_overflow")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                "quarantine_open": n("SELECT COUNT(*) FROM quarantine WHERE state = 'open'")?,
+                "quarantine_overflow": tx.meta("quarantine_overflow")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                "conflicts_open": conflicts_open,
+                "conflicts_muted": conflicts_muted,
+                "silent_sources": silent_sources,
+                "macd_open": macd_requested + macd_approved,
+                "macd_requested": macd_requested,
+                "macd_approved": macd_approved,
+                "macd_detected_overflow": macd_detected_overflow,
+                "macd_in_learning": macd_in_learning,
+                "macd_learning_until_ms": macd_learning_until_ms,
+                "macd_settings": macd_settings,
+                "alerts": alerts,
+                "precedence_rules": n("SELECT COUNT(*) FROM precedence")?,
+                "matching": crate::matching::MatchingSettings::load(tx)?,
                 "outbound_capped": tx.meta("outbound_capped")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
                 "used_bytes": tx.used_bytes()?,
                 "max_disk_mib": app.max_disk_mib,

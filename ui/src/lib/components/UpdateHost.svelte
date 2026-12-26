@@ -3,6 +3,7 @@
   // REQ: API-910, NFR-008 (T43.7; design 8.4 "Bundle") — mounts the update chunk only once someone
   // opened it: the dialog, the progress and failure views and the OIDC return page are not part of the
   // main bundle and are not fetched before the first click on Update.
+  import LoadFailed from './LoadFailed.svelte';
   import { updateFlow, loadUpdateFlow } from '../updates.svelte';
 </script>
 
@@ -12,7 +13,7 @@
   {:then m}
     <m.default />
   {:catch error}
-    <div class="notice bad small loading" role="alert" data-testid="update-load-failed">The update view didn't load: {String(error)}</div>
+    <div class="notice bad small loading" role="alert" data-testid="update-load-failed"><LoadFailed what="The update view" {error} /></div>
   {/await}
 {/if}
 

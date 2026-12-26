@@ -42,7 +42,7 @@ pub enum ListSource {
 impl ListSource {
     /// Identifies the source in stored metadata; a change invalidates the stored copy's
     /// validators. Inline rules are identified by their hash, so editing them re-stores.
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         match self {
             Self::Url(u) => u.clone(),
             Self::UrlMeta { meta_url, .. } => format!("meta:{meta_url}"),

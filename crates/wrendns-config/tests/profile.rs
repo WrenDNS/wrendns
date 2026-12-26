@@ -26,6 +26,7 @@ const HOT: &[&str] = &[
     "wrendns-cache",
     "wrendns-filter",
     "wrendns-policy",
+    "wrendns-verdict",
     "wrendns-telemetry",
     "wrendns-upstream",
     "wrendns-config",

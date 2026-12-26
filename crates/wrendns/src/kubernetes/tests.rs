@@ -719,6 +719,7 @@ fn event(ip: &str, ts_s: u64, i: u64) -> wrendns_telemetry::QueryEvent {
         ts_us: ts_s * 1_000_000 + i,
         client_ip: ip.to_ipv6_mapped().octets(),
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: wrendns_proto::rtype::A,
         qclass: 1,
@@ -769,7 +770,7 @@ async fn flt_017_a_deployment_is_one_device() {
     cfg.kubernetes.enabled = true;
     let mut src = crate::http::tests::sources();
     src.config.store(Arc::new(cfg.clone()));
-    let (qlog, stats) = crate::server::query_log(&cfg);
+    let (qlog, stats) = crate::server::query_log(&cfg, None);
     src.qlog = stats;
     let anomalies = crate::anomaly::Anomalies::start(&cfg).unwrap();
     src.anomalies = Some(Arc::clone(&anomalies));

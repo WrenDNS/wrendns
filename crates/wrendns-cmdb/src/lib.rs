@@ -9,8 +9,11 @@
 //! The companion links `wrendns-observation` and `wrendns-sqlite` and nothing of the node's DNS
 //! path or runtime (`tests/deps.rs`).
 
+pub mod alerts;
 pub mod api;
+pub mod api_cmdb;
 pub mod backup;
+pub mod catalog;
 pub mod client;
 pub mod config;
 pub mod health;
@@ -19,9 +22,14 @@ pub mod https;
 pub mod identity;
 pub mod import;
 pub mod ingest;
+pub mod macd;
+pub mod matching;
 pub mod node_import;
 pub mod pull;
+pub mod queries;
 pub mod rebuild;
+pub mod resolve;
+pub mod review;
 pub mod signin;
 pub mod store;
 pub mod tls;
@@ -43,6 +51,12 @@ mod tests_11b;
 mod tests_11b_signin;
 #[cfg(test)]
 mod tests_11c;
+#[cfg(test)]
+mod tests_12;
+#[cfg(test)]
+mod tests_14;
+#[cfg(test)]
+mod tests_15;
 #[cfg(test)]
 mod tests_9c;
 #[cfg(test)]

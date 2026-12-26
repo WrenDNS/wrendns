@@ -20,19 +20,24 @@ pub mod blocking_api;
 pub mod cache_api;
 pub mod categories_api;
 pub mod cloud_api;
+pub mod cloud_sync_api;
 pub mod cluster_nodes_api;
 pub mod cmdb_api;
 pub mod cmdb_hint_api;
+pub mod companion_alerts_api;
 pub mod companions_api;
 pub mod compare;
 pub mod config_api;
 pub mod device_backups_api;
+pub mod device_keys_api;
+pub mod device_link;
 pub mod dhcp_actions_api;
 pub mod dhcp_api;
 pub mod dhcp_config_api;
 pub mod discovery_api;
 pub mod dns_providers_api;
 pub mod drill_api;
+pub mod dynamic_dns_api;
 pub mod federation;
 pub mod flow;
 pub mod guarded;
@@ -90,15 +95,15 @@ use utoipa::OpenApi;
 
 use crate::model::{
     AnomalyFinding, AnomalyParams, ClientChange, ClientInfo, ClientInput, ClusterCheck,
-    ClusterConflict, ClusterEvent, ClusterFailover, ClusterInfo, ClusterNode, ClusterPeer,
-    ClusterSource, ClusterView, ConfigChange, ConfigEntry, DhcpLease, EntriesQuery, ExplainBlock,
-    ExplainClient, ExplainFilter, ExplainLine, ExplainParams, ExplainRoute, ExplainRule,
-    Explanation, ForwardInfo, ForwardInput, GroupInfo, HostInfo, HostPoint, HostReport, Hour,
-    Items, LatencyBy, LatencyParams, LatencyRow, ListInfo, ListShare, LocalName, MaskedClients,
-    NameMatch, NewDomain, NewDomainParams, PromoteRequest, QueryPage, QueryParams, QueryRow,
-    RecordInput, RecordsInput, ScanStats, Step, Summary, SummaryParams, SystemInfo, TailDropped,
-    TailItem, TailParams, TimeBucket, TimeseriesParams, TopItem, TopKind, TopParams, UpstreamInfo,
-    VqlogCost, VqlogParams, VqlogResult, ZoneInfo, ZoneInput, ZoneRecordInput,
+    ClusterConflict, ClusterEvent, ClusterFailover, ClusterGitCredential, ClusterInfo, ClusterNode,
+    ClusterPeer, ClusterSource, ClusterView, ConfigChange, ConfigEntry, DhcpLease, EntriesQuery,
+    ExplainBlock, ExplainClient, ExplainFilter, ExplainLine, ExplainParams, ExplainRoute,
+    ExplainRule, Explanation, ForwardInfo, ForwardInput, GroupInfo, HostInfo, HostPoint,
+    HostReport, Hour, Items, LatencyBy, LatencyParams, LatencyRow, ListInfo, ListShare, LocalName,
+    MaskedClients, NameMatch, NewDomain, NewDomainParams, PromoteRequest, QueryPage, QueryParams,
+    QueryRow, RecordInput, RecordsInput, ScanStats, Step, Summary, SummaryParams, SystemInfo,
+    TailDropped, TailItem, TailParams, TimeBucket, TimeseriesParams, TopItem, TopKind, TopParams,
+    UpstreamInfo, VqlogCost, VqlogParams, VqlogResult, ZoneInfo, ZoneInput, ZoneRecordInput,
 };
 use crate::problem::Problem;
 
@@ -305,6 +310,29 @@ pub trait Backend: Send + Sync + 'static {
     fn discovery_status(&self) -> model::DiscoveryStatus {
         model::DiscoveryStatus::default()
     }
+    /// REQ: DSC-004, API-901 (T38.11) — the node's in-memory network health store snapshot.
+    fn discovery_health(&self) -> observations_api::DiscoveryHealthResponse {
+        observations_api::DiscoveryHealthResponse::default()
+    }
+    /// REQ: DSC-004, API-901 (T38.11) — the node's health store snapshot capped at `min_level`
+    /// (empty at level >= 2), used for federated reads.
+    fn discovery_health_at(&self, min_level: u8) -> observations_api::DiscoveryHealthResponse {
+        let mut h = self.discovery_health();
+        if min_level >= 2 || h.privacy_level >= 2 {
+            h.privacy_level = h.privacy_level.max(min_level);
+            h.device_count = 0;
+            h.offline_devices = 0;
+            h.port_count = 0;
+            h.flapping_ports = 0;
+            h.wifi_count = 0;
+            h.weak_signal_count = 0;
+            h.roaming_wifi_count = 0;
+            h.devices.clear();
+            h.ports.clear();
+            h.wifi.clear();
+        }
+        h
+    }
     /// REQ: DSC-906 (T31.2) — the CMDB's status (off unless the node runs it).
     fn cmdb_status(&self) -> cmdb_api::CmdbStatus {
         cmdb_api::CmdbStatus::default()
@@ -359,6 +387,14 @@ pub trait Backend: Send + Sync + 'static {
         let _ = req;
         Err(observations_api::not_producer())
     }
+    /// REQ: DSC-918 (T38.11) — latest health store snapshot from the observation producer.
+    fn observations_live(
+        &self,
+        req: &observations_api::FeedRequest,
+    ) -> Result<observations_api::ObservationLive, Problem> {
+        let _ = req;
+        Err(observations_api::not_producer())
+    }
     /// REQ: DSC-918 (T31.9b) — the feed's status, with the node's privacy level.
     fn observations_status(&self) -> Result<observations_api::ObservationStatus, Problem> {
         Err(observations_api::not_producer())
@@ -370,6 +406,29 @@ pub trait Backend: Send + Sync + 'static {
     fn alert_test(&self, name: &str) -> BoxFuture<Result<model::AlertTest, Problem>> {
         let _ = name;
         Box::pin(async { Err(Problem::unavailable("alerts aren't available on this node")) })
+    }
+    /// REQ: DSC-926 (T31.15) — checks primary role (421) and privacy level (409) before reading a
+    /// companion alert body.
+    fn companion_alert_preflight(&self) -> Result<(), Problem> {
+        Err(Problem::unavailable(
+            "companion alerts aren't available on this node",
+        ))
+    }
+    /// REQ: DSC-926 (T31.15) — validates, limits, audits, and queues a companion alert on the
+    /// primary.
+    fn submit_companion_alert(
+        &self,
+        caller: companion_alerts_api::CompanionAlertCaller,
+        req: model::CompanionAlertRequest,
+    ) -> Result<model::CompanionAlertReply, Problem> {
+        let _ = (caller, req);
+        Err(Problem::unavailable(
+            "companion alerts aren't available on this node",
+        ))
+    }
+    /// REQ: DSC-926 (T31.15) — closes all open CMDB companion alerts without sending notices.
+    fn close_all_companion_alerts(&self) -> u32 {
+        0
     }
     /// REQ: API-002 (T9.12) — a draft upstream (the `PUT /upstreams/{name}` body) asked a
     /// probe from this node, before it's saved.
@@ -543,6 +602,93 @@ pub trait Backend: Send + Sync + 'static {
             ))
         })
     }
+    /// REQ: CLD-923 (T36.8a) - the keys of the registry device `id`; 404 when no device holds it.
+    fn device_keys(&self, id: &str) -> Result<device_keys_api::DeviceKeys, Problem> {
+        let _ = id;
+        Err(Problem::unavailable(
+            "device keys aren't available on this node",
+        ))
+    }
+    /// REQ: CLD-923 (T36.8a, ADR-1177) - makes, rotates or revokes a device key: on this node when it
+    /// takes the writes, else on the primary (a replica forwards).
+    fn device_key_op(
+        &self,
+        op: device_keys_api::DeviceKeyOp,
+    ) -> BoxFuture<Result<device_keys_api::DeviceKeyChange, Problem>> {
+        let _ = op;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "device keys aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: CLU-901, API-907 (T42.2, ADR-1123 point 4) - a write on device links: on this node when it
+    /// takes the writes, else on the primary (a replica forwards), also under a `GitOps` authority.
+    fn device_link_write(
+        &self,
+        w: device_link::ops::LinkWrite,
+    ) -> BoxFuture<Result<Option<device_link::ops::LinkNow>, Problem>> {
+        let _ = w;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "device links aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: API-909 (T42.4) - the configured device of `segment`, its registry ID or its name; `None`: no
+    /// device, or one without a registry ID.
+    fn device_link_device(&self, segment: &str) -> Option<device_link::api::LinkDevice> {
+        let _ = segment;
+        None
+    }
+    /// REQ: API-909 (ADR-1123 point 13) - what this node itself sees of `ip`, for the device `id`.
+    fn device_link_source(&self, id: &str, ip: std::net::IpAddr) -> device_link::api::SourceView {
+        let _ = (id, ip);
+        device_link::api::SourceView::default()
+    }
+    /// REQ: API-909 (ADR-1123 point 14) - where a linked computer reaches the API, and what it checks
+    /// there: every member's.
+    fn device_link_addresses(&self) -> BoxFuture<device_link::api::Addresses> {
+        Box::pin(async { device_link::api::Addresses::default() })
+    }
+
+    /// REQ: API-908 (T42.5) - the keys of this node's API certificate. Blocking.
+    fn api_key(&self) -> Result<device_link::keys::ApiKey, Problem> {
+        Err(Problem::not_found("this node has no API certificate"))
+    }
+
+    /// REQ: API-908 (T42.5) - changes them; the pins it was about. Blocking.
+    fn api_key_change(&self, op: device_link::keys::ApiKeyOp) -> Result<Vec<String>, Problem> {
+        let _ = op;
+        Err(Problem::not_found("this node has no API certificate"))
+    }
+
+    /// REQ: API-908 (T42.5) - what the cluster knows of the device with the registry ID `device`, whose linked
+    /// computer calls from `from`.
+    fn device_link_self(
+        &self,
+        device: String,
+        from: std::net::IpAddr,
+    ) -> BoxFuture<device_link::api::SelfFacts> {
+        let _ = (device, from);
+        Box::pin(async { device_link::api::SelfFacts::default() })
+    }
+    /// REQ: API-908 (T42.6) - what every member logged as blocked for the device with the registry ID `device`
+    /// in `from..to` (microseconds), in whole hours or not.
+    fn device_link_blocked(
+        &self,
+        device: String,
+        window: (u64, u64),
+        hours: bool,
+    ) -> BoxFuture<device_link::blocked::BlockedNames> {
+        let _ = (device, window, hours);
+        Box::pin(async {
+            device_link::blocked::BlockedNames {
+                not: Some("querylog_off".to_owned()),
+                ..Default::default()
+            }
+        })
+    }
     /// REQ: OBS-014 (ADR-103) — acknowledges findings, or takes acknowledgements back. In a
     /// cluster the primary records them (a replica forwards) and every node takes the set with
     /// the next configuration version.
@@ -578,6 +724,51 @@ pub trait Backend: Send + Sync + 'static {
     /// cluster).
     fn probes(&self) -> Vec<model::ProbeResult> {
         Vec::new()
+    }
+    /// REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers (every node, in
+    /// a cluster).
+    fn network_dns_checks(&self) -> Vec<model::NetworkDnsCheck> {
+        Vec::new()
+    }
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — per-device and per-matcher last-seen
+    /// timestamps (local node's observations on `ApiBackend`; cluster-merged on `Federated`).
+    /// Empty at privacy level 1 and above.
+    fn device_last_seen(&self) -> Vec<model::DeviceLastSeenRecord> {
+        Vec::new()
+    }
+    /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the names of the DNS site (this node's on
+    /// `ApiBackend`; the cluster's on `Federated`).
+    fn hosted_use(&self) -> cloud_api::HostedUse {
+        cloud_api::HostedUse::default()
+    }
+    /// REQ: CLD-929 (T36.7, ADR-1183) — the certificates that this home's nodes asked for (as this node
+    /// knows them on `ApiBackend`; with every member's answer on `Federated`).
+    fn own_certificates(&self) -> Vec<cloud_api::CloudCertificate> {
+        Vec::new()
+    }
+    /// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch, as this node has it.
+    fn ct_watch(&self) -> cloud_api::CloudCtWatch {
+        cloud_api::CloudCtWatch::default()
+    }
+    /// REQ: CLD-929 (T36.7, ADR-1183) — acknowledges certificates, on the primary.
+    fn ct_watch_ack(
+        &self,
+        _w: cloud_api::CtWatchAck,
+    ) -> BoxFuture<Result<cloud_api::CloudCtWatch, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the certificate watch isn't available on this node",
+        ))))
+    }
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot
+    /// (`ip_conflict`, `new_devices_burst`) from the node `[discovery]` designates.
+    fn inventory_alerts(&self, now: u64) -> model::InventoryAlertsSnapshot {
+        self.inventory_alerts_at(0, now)
+    }
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — local inventory alert snapshot filtered at
+    /// `min_level` (or higher if this node's privacy level is higher).
+    fn inventory_alerts_at(&self, min_level: u8, now: u64) -> model::InventoryAlertsSnapshot {
+        let _ = (min_level, now);
+        model::InventoryAlertsSnapshot::default()
     }
     /// REQ: OBS-033 (ADR-133) — change markers in `f`'s window, newest first, at most
     /// `f.limit` (every node's, each with its `node`, in a cluster).
@@ -839,6 +1030,15 @@ pub trait Backend: Send + Sync + 'static {
             "DHCP check is not available on this node",
         ))))
     }
+    /// REQ: OPS-908, ADR-1210 (T52.5) - "Check now" for DHCPv6: one Information-request (called ONLY
+    /// from `POST /api/v1/dhcp/v6/check`, admin session only).
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> BoxFuture<Result<dhcp_actions_api::DhcpV6CheckResponse, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "DHCPv6 check is not available on this node",
+        ))))
+    }
     /// REQ: OPS-008 (T51.3 stage 3) - admin lease release (RESET) for a MAC address.
     fn dhcp_release_lease(
         &self,
@@ -861,6 +1061,25 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async {
             Err(Problem::unavailable(
                 "DNS providers aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: DSC-915 (T36.10e) - the dynamic DNS entries as this node configures them; the state of each
+    /// record comes from the primary, through [`Backend::dynamic_dns_op`].
+    fn dynamic_dns(&self) -> model::DynamicDnsList {
+        model::DynamicDnsList::default()
+    }
+    /// REQ: DSC-917 (T36.10f) - the published names, the same way.
+    fn public_names(&self) -> model::PublicNameList {
+        model::PublicNameList::default()
+    }
+    /// REQ: DSC-915 (T36.10e) - the state of dynamic DNS, an update now or a withdrawal, run on the
+    /// primary (a replica forwards it).
+    fn dynamic_dns_op(&self, op: DynamicDnsOp) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        let _ = op;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "dynamic DNS isn't available on this node",
             ))
         })
     }
@@ -1331,9 +1550,14 @@ pub trait Backend: Send + Sync + 'static {
     /// credential fields; on a replica, the primary's list when it answers. Called on a blocking
     /// thread.
     /// REQ: AGT-904 (T59.2, design section 9) — the assistant's price table and ledgers, for the
-    /// settings card and the usage view. Called on a blocking thread.
-    fn assistant_status(&self) -> assistant_api::AssistantStatus {
-        assistant_api::AssistantStatus::default()
+    /// settings card and the usage view. On a replica, queries the primary live and falls back
+    /// to the last replicated snapshot when unreachable.
+    fn assistant_status(&self) -> BoxFuture<assistant_api::AssistantStatus> {
+        Box::pin(async { assistant_api::AssistantStatus::default() })
+    }
+    /// REQ: AGT-901, AGT-903, API-913 (T59.3) — the built-in assistant conversation engine.
+    fn assistant_backend(&self) -> Option<&dyn assistant_api::AssistantBackend> {
+        None
     }
     fn secrets_status(&self) -> Result<secrets_api::SecretsStatus, Problem> {
         Err(Problem::unavailable(
@@ -1884,6 +2108,9 @@ pub enum ManagedKind {
     /// REQ: OBS-019 (T27.5, ADR-1007) — `[upstream_check]` (`/upstream-check-settings/default`):
     /// one entry; operators.
     UpstreamCheck,
+    /// REQ: DNS-908 (T40.7, ADR-1202) — `[edns]` (`/edns-settings/default`): cookies, padding and
+    /// keepalive; one entry; operators. The first change waits for every member's build.
+    Edns,
     /// REQ: AGT-904 (T59.2, ADR-1149, design section 11.1) — `[assistant]`: one entry, admins
     /// only, written only through `PUT /api/v1/assistant/settings` (the write refuses this kind
     /// from any other path) and the configuration file.
@@ -1913,6 +2140,11 @@ pub enum ManagedKind {
     /// refused), shared by the cluster, the credential only a stored secret's name; a provider the
     /// files define is read-only here. The first one waits for every member's build to know the table.
     DnsProvider,
+    /// REQ: DSC-915 (T36.10e, ADR-1083, ADR-1230) - a location's dynamic DNS (`/dynamic-dns/{location}`):
+    /// admin-only, never an agent, shared by the cluster; an entry the files define is read-only here.
+    DynamicDns,
+    /// REQ: DSC-917 (T36.10f, ADR-1231) - a published local name (`/public-names/{name}`), as above.
+    PublicName,
     /// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - a DHCP pool (`/dhcp/pools/{name}`): a `[[dhcp.pool]]`
     /// made through the API, shared by the cluster. Admin-only, no agent; a pool the files define is
     /// read-only here. The first one waits for every member to run a build that knows the section.
@@ -1994,6 +2226,10 @@ pub enum ManagedKind {
     /// observation feed's switch and ring size; admin-only, no agent scope; one entry, the files'
     /// fields win.
     CmdbFeed,
+    /// REQ: API-016, OBS-025 (T23.13) — `[identify]` (`/identify-settings/default`): `enabled` and
+    /// `max_clients`, admin-only, no agent scope; `signatures_file` stays file-only; the files'
+    /// fields win.
+    Identify,
     /// REQ: DNS-006 (T27.2, ADR-914, ADR-1006) — `[cache]` for one node (`/cache-settings/{node}`):
     /// a node-managed kind named by the node it applies to; admins only.
     Cache,
@@ -2073,6 +2309,26 @@ pub struct PiholeImportRequest {
     pub samples: Vec<String>,
     /// Who asked (the audit actor's name).
     pub by: String,
+    /// REQ: API-903 (T40.10) — `data` is a set of `unbound.conf` files (an [`UnboundFiles`] as
+    /// JSON), not a Pi-hole export.
+    pub unbound: bool,
+}
+
+/// REQ: API-903 (T40.10) — the files of an `unbound.conf` import.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnboundFiles {
+    /// `unbound.conf` first, then the files it includes. Nothing else is read.
+    pub files: Vec<UnboundFile>,
+}
+
+/// One file of an `unbound.conf` import.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnboundFile {
+    /// Its base name (`unbound.conf`), which an `include:` is matched with.
+    pub name: String,
+    pub text: String,
 }
 
 /// REQ: OBS-024 (T13.1) — a dry run's `simulate` and `simulateUntil` parameters.
@@ -2152,6 +2408,70 @@ pub enum DnsProviderAction {
     /// Check the CNAME of a `delegated` entry at the zone's authoritative servers (T36.10b step
     /// b5). A read that touches no ledger and writes nothing, so it runs on the node asked.
     Verify,
+}
+
+/// REQ: DSC-915 (T36.10e, ADR-1230) - an action on dynamic DNS that runs on the primary, which owns the
+/// ownership ledger. As the API checked it, and as it crosses the cluster channel.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DynamicDnsOp {
+    pub action: DynamicDnsAction,
+    /// REQ: DSC-917 (ADR-1231 point 12) - whether a signed-in session asked (not a token or Basic), set by the
+    /// entry node. `false` from an older node.
+    #[serde(default)]
+    pub session: bool,
+    /// Who asked: the actor's name.
+    pub by: String,
+    /// Where from, for the audit entry.
+    #[serde(default)]
+    pub remote: Option<String>,
+    /// Why, as the user gave it (`X-Wrendns-Reason`), for the audit entry (AGT-005).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What a [`DynamicDnsOp`] does.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DynamicDnsAction {
+    /// Every entry with the state of its records.
+    Status,
+    /// Write the current address now, without waiting for the debounce; `dry_run` only computes it.
+    Update {
+        location: String,
+        dry_run: bool,
+    },
+    /// Delete the published records of an entry that is off.
+    Withdraw {
+        location: String,
+        dry_run: bool,
+    },
+    /// REQ: DSC-917 (T36.10f) - the same three for the published names. Sent to a primary only when every
+    /// member's build knows them.
+    NameStatus,
+    NameUpdate {
+        name: String,
+        dry_run: bool,
+    },
+    NameWithdraw {
+        name: String,
+        dry_run: bool,
+    },
+}
+
+impl DynamicDnsAction {
+    /// Whether it only reads.
+    #[must_use]
+    pub const fn is_read(&self) -> bool {
+        matches!(self, Self::Status | Self::NameStatus)
+    }
+    /// Whether it is about a published name (else a location's dynamic DNS).
+    #[must_use]
+    pub const fn is_public_name(&self) -> bool {
+        matches!(
+            self,
+            Self::NameStatus | Self::NameUpdate { .. } | Self::NameWithdraw { .. }
+        )
+    }
 }
 
 /// REQ: OBS-014 — an acknowledge (`ack`) or unacknowledge of findings by ID.
@@ -2271,6 +2591,7 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         )
         .route("/api/v1/system/health", get(system_health))
         .route("/api/v1/system/probes", get(system_probes))
+        .route("/api/v1/system/network-dns", get(system_network_dns))
         .route("/api/v1/cluster", get(cluster))
         .route("/api/v1/cluster/compare", get(compare::cluster_compare))
         .route("/api/v1/stats/summary", get(stats_summary))
@@ -2323,6 +2644,7 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .route("/api/v1/zones", get(zones))
         .route("/api/v1/alerts", get(alerts_status))
         .route("/api/v1/discovery/status", get(discovery_status))
+        .route("/api/v1/discovery/health", get(discovery_health))
         .route("/api/v1/forwards", get(forwards))
         .route("/api/v1/rules", get(rules))
         .route("/api/v1/config/entries", get(config_entries))
@@ -2331,6 +2653,16 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(cache_api::read_routes(Arc::clone(&backend)))
         .merge(blocking_api::read_routes(Arc::clone(&backend)))
         .merge(plans::read_routes(Arc::clone(&auth)))
+        // REQ: CLD-923 (T36.8a) - a device's keys, without their values.
+        .merge(device_keys_api::read_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
+        // REQ: API-909 (T42.4) - a device's links (claimed values for operators, no secret for anyone).
+        .merge(device_link::api::read_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         // REQ: OBS-024 — a simulation changes nothing: viewers may run one.
         .merge(simulate_api::routes(Arc::clone(&backend)))
         // REQ: API-016 (T23.8) — the admin-only checks of a router draft.
@@ -2360,6 +2692,10 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         // REQ: OPS-008, OPS-905 (T51.3 stage 2) - DHCP runtime status and listen-only observations.
         .merge(dhcp_api::read_routes(Arc::clone(&backend)))
         // REQ: CLD-904 (T36.10b) - the DNS providers (the credential as a name, never a value).
+        .merge(dynamic_dns_api::routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         .merge(dns_providers_api::read_routes(
             Arc::clone(&backend),
             Arc::clone(&auth),
@@ -2387,9 +2723,72 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(updates_api::read_routes(Arc::clone(&backend)))
         // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status read (MCP `cloud_status`).
         .merge(cloud_api::read_routes(Arc::clone(&backend)))
+        .merge(cloud_sync_api::read_routes(Arc::clone(&backend)))
         // REQ: API-004 (T36.3) — built-in and custom RBAC roles read-only listing (`config:read`).
         .merge(auth::roles_api::read_routes(Arc::clone(&auth)))
         .route_layer(from_fn(auth::routes::require_viewer));
+    // REQ: AGT-901 (T59.3; design §8.1, §10.1) — read-only in-process router for assistant
+    // read tools: carries only viewer read routes + GET /annotations + GET /observations/snapshot,
+    // never any write, plan, secret, guarded, or assistant route.
+    let assistant_reads = data
+        .clone()
+        .merge(annotations_api::read_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
+        .merge(
+            observations_api::routes(Arc::clone(&backend))
+                .route_layer(from_fn(auth::routes::require_operator)),
+        )
+        .layer(from_fn_with_state(
+            Arc::clone(&auth),
+            auth::routes::authenticate,
+        ));
+    // REQ: AGT-902 (T59.4; ADR-1149 decision 3; design §8.4-8.5) — dedicated in-process router
+    // carrying ONLY the 12 allowlisted proposal routes for dry runs and approved replays.
+    let assistant_proposals = Router::new()
+        .route(
+            "/api/v1/rules/{id}",
+            axum::routing::put(config_api::put_rule).delete(config_api::delete_rule),
+        )
+        .route(
+            "/api/v1/exclusions/default",
+            axum::routing::put(config_api::put_exclusions),
+        )
+        .route(
+            "/api/v1/clients/{id}",
+            axum::routing::put(config_api::put_client),
+        )
+        .route(
+            "/api/v1/records/{name}",
+            axum::routing::put(config_api::put_records).delete(config_api::delete_records),
+        )
+        .route(
+            "/api/v1/forwards/{domain}",
+            axum::routing::put(config_api::put_forward).delete(config_api::delete_forward),
+        )
+        .route(
+            "/api/v1/upstream-groups/{name}",
+            axum::routing::put(config_api::put_upstream_group),
+        )
+        .route(
+            "/api/v1/lists/{name}",
+            axum::routing::put(config_api::put_list),
+        )
+        .route(
+            "/api/v1/groups/{name}",
+            axum::routing::put(config_api::put_group),
+        )
+        .with_state((Arc::clone(&backend), Arc::clone(&auth)))
+        .merge(cache_api::flush_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
+        .route_layer(from_fn(auth::routes::require_operator))
+        .layer(from_fn_with_state(
+            Arc::clone(&auth),
+            auth::routes::authenticate,
+        ));
     let protected =
         data.merge(auth::routes::self_service(Arc::clone(&auth)))
             .merge(hosted_api::self_service_routes(Arc::clone(&auth)))
@@ -2419,6 +2818,34 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             .merge(
                 cmdb_hint_api::routes(Arc::clone(&backend), Arc::clone(&auth))
                     .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-926 (T31.15, ADR-1118 note (d)) — companion alert intake checks
+            // `companion:cmdb` + `cmdb:alert` directly inside the handler (no require_operator).
+            .merge(companion_alerts_api::routes(
+                Arc::clone(&backend),
+                Arc::clone(&auth),
+            ))
+            // REQ: DSC-926 (T31.15) — admin-only button to close all open companion alerts.
+            .merge(
+                companion_alerts_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            // REQ: CLD-923 (T36.8a) - the keys of roaming devices: an admin (agents: a plan).
+            .merge(device_keys_api::write_routes(
+                Arc::clone(&backend),
+                Arc::clone(&auth),
+            ))
+            // REQ: API-909 (T42.4) - making, confirming and ending device links: admin sessions only (never
+            // agents, never another token); the handlers refuse those again.
+            .merge(
+                device_link::api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
             )
             // REQ: DSC-903 (T31.2) — link, unlink, merge and split: operators (no agent scope, T31.5).
             .merge(
@@ -2474,6 +2901,14 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 Arc::clone(&backend),
                 Arc::clone(&auth),
             ))
+            // REQ: API-908 (T42.5) - the keys of the API certificate: admin only, changes with a session.
+            .merge(
+                device_link::keys::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
             // REQ: FLT-009 (T7.1) — pausing blocking needs operator (agents: ops:pause).
             .merge(
                 blocking_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
@@ -2633,12 +3068,15 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             // actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings);
             // LAN interactive admin session only, never for agents (`403 agent_not_allowed`).
             .merge(
-                cloud_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
-                    from_fn_with_state(
+                cloud_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .merge(cloud_sync_api::admin_routes(
+                        Arc::clone(&backend),
+                        Arc::clone(&auth),
+                    ))
+                    .route_layer(from_fn_with_state(
                         (Arc::clone(&backend), Arc::clone(&auth)),
                         auth::routes::require_admin_guarded,
-                    ),
-                ),
+                    )),
             )
             // REQ: API-004, API-016, CLD-902 (T36.6) — hosted OIDC subject approvals, node factors,
             // `max_role` cap, and CT-alert acknowledgement (LAN admin session only; never for agents).
@@ -2668,6 +3106,8 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             .merge(assistant_api::routes(
                 Arc::clone(&backend),
                 Arc::clone(&auth),
+                assistant_reads,
+                assistant_proposals,
             ))
             // REQ: API-906 (T31.20, ADR-1121) — companion discovery, non-weakening edits, and
             // removal (admin sessions only, never agent tokens).
@@ -2708,6 +3148,11 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             ),
         )
         .merge(hosted_api::public_routes(Arc::clone(&auth)))
+        // REQ: API-907, API-909 (T42.4) - a linked computer's own routes, behind their own gate.
+        .merge(device_link::api::own_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         .merge(auth::routes::public(auth, Arc::clone(&backend)))
         .merge(protected)
         .fallback_service(axum::handler::Handler::with_state(fallback, backend_for_ui))
@@ -2756,7 +3201,7 @@ async fn fallback(
         license(name = "AGPL-3.0-or-later", identifier = "AGPL-3.0-or-later")
     ),
     paths(
-        system_info, system_notice_dismiss, system_health, system_probes, cloud_api::cloud_status, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, hosted_api::hosted_verify, hosted_api::self_totp_setup, hosted_api::self_totp_enable, hosted_api::self_passkey_begin, hosted_api::self_passkey_finish, hosted_api::get_hosted_state, hosted_api::approve_pending, hosted_api::reject_pending, hosted_api::upsert_subject, hosted_api::delete_subject, hosted_api::admin_subject_totp_setup, hosted_api::admin_subject_totp_enable, hosted_api::admin_subject_totp_disable, hosted_api::admin_subject_passkey_begin, hosted_api::admin_subject_passkey_finish, hosted_api::admin_subject_passkey_delete, hosted_api::update_hosted_settings, hosted_api::ack_ct_alert, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::upload_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, assistant_api::get_settings, assistant_api::put_settings, assistant_api::get_usage, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries, match_preview::match_preview, queries_compare::queries_compare,
+        system_info, system_notice_dismiss, system_health, system_probes, system_network_dns, cloud_api::cloud_status, cloud_api::cloud_hosted_devices, cloud_api::cloud_certificates, cloud_api::cloud_ct_watch, cloud_api::cloud_ct_watch_ack, cloud_sync_api::cloud_sync_status, cloud_sync_api::cloud_sync_preview, cloud_sync_api::cloud_sync_update, cloud_sync_api::cloud_sync_send, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, hosted_api::hosted_verify, hosted_api::self_totp_setup, hosted_api::self_totp_enable, hosted_api::self_passkey_begin, hosted_api::self_passkey_finish, hosted_api::get_hosted_state, hosted_api::approve_pending, hosted_api::reject_pending, hosted_api::upsert_subject, hosted_api::delete_subject, hosted_api::admin_subject_totp_setup, hosted_api::admin_subject_totp_enable, hosted_api::admin_subject_totp_disable, hosted_api::admin_subject_passkey_begin, hosted_api::admin_subject_passkey_finish, hosted_api::admin_subject_passkey_delete, hosted_api::update_hosted_settings, hosted_api::ack_ct_alert, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::upload_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, assistant_api::get_settings, assistant_api::put_settings, assistant_api::get_usage, assistant_api::list_conversations, assistant_api::create_conversation, assistant_api::get_conversation, assistant_api::delete_conversation, assistant_api::send_message, assistant_api::send_answer, assistant_api::get_sent, assistant_api::approve_proposal, assistant_api::reject_proposal, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries, match_preview::match_preview, queries_compare::queries_compare,
         queries_stream,
         explain, lists, groups, services, clients, upstreams,
         auth::routes::status, auth::routes::setup, auth::routes::login, auth::routes::logout,
@@ -2768,11 +3213,19 @@ async fn fallback(
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
         auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         cmdb_hint_api::put_cmdb_hint,
-        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
+        companion_alerts_api::post_companion_alert,
+        companion_alerts_api::close_all_companion_alerts,
+        device_keys_api::list_device_keys, device_keys_api::create_device_key,
+        device_keys_api::rotate_device_key, device_keys_api::revoke_device_key,
+        device_link::api::list_device_links, device_link::api::create_device_link, device_link::api::patch_device_answers,
+        device_link::api::patch_device_link, device_link::api::confirm_device_link, device_link::api::remove_device_link,
+        device_link::api::revoke_device_link, device_link::api::clear_device_link_installs, device_link::api::settle_device_link_conflict,
+        device_link::api::exchange_link_code, device_link::api::read_self, device_link::blocked::read_self_blocked, device_link::api::unlink_self, device_link::keys::get_api_key, device_link::keys::make_next_api_key, device_link::keys::cancel_next_api_key, device_link::keys::announce_api_keys, device_link::keys::dismiss_api_key_warning,
+        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, dynamic_dns_api::list_public_names, dynamic_dns_api::update_public_name, dynamic_dns_api::withdraw_public_name, config_api::put_public_name, config_api::delete_public_name, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_v6_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
-        config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
+        config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_edns_settings, config_api::delete_edns_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,
-        config_api::delete_alert_destination, config_api::put_alert_rule, config_api::delete_alert_rule, config_api::test_alert_destination, config_api::check_upstream, config_api::check_list, config_api::put_schedule, config_api::delete_schedule, config_api::put_anomaly_mute, config_api::delete_anomaly_mute, config_api::put_ratelimit, config_api::delete_ratelimit, config_api::put_exclusions, config_api::delete_exclusions, config_api::put_simulate_settings, config_api::delete_simulate_settings, config_api::put_map_settings, config_api::delete_map_settings, config_api::put_special, config_api::delete_special, config_api::put_local, config_api::delete_local, config_api::put_clients_settings, config_api::delete_clients_settings, config_api::put_discovery_settings, config_api::delete_discovery_settings, config_api::put_cmdb_settings, config_api::delete_cmdb_settings, config_api::put_cmdb_feed_settings, config_api::delete_cmdb_feed_settings, cmdb_api::cmdb_status, cmdb_api::cmdb_cis, cmdb_api::cmdb_ci, cmdb_api::cmdb_proposals, cmdb_api::cmdb_link, cmdb_api::cmdb_unlink, cmdb_api::cmdb_merge, cmdb_api::cmdb_split, cmdb_api::cmdb_export, observations_api::observations, observations_api::observations_snapshot, observations_api::observations_status, discovery_status, discovery_api::snmp_test, config_api::put_rollout_settings, config_api::delete_rollout_settings, rollout_api::rollout_status, rollout_api::cluster_versions, rollout_api::rollout_promote, rollout_api::rollout_abort, rollout_api::pin_version, rollout_api::unpin_cluster, cluster_nodes_api::remove_node, simulate_api::simulate, identify_api::identities, identify_api::identity, kubernetes_api::workloads, kubernetes_api::status, config_api::put_kubernetes_map, config_api::delete_kubernetes_map, forwards, rules, anomalies, annotations_api::list_annotations, annotations_api::add_note, anomaly_api::acknowledge, anomaly_api::unacknowledge, new_domains, vqlog_query, dhcp_leases, networks, cache_api::stats, recursor_api::trace, recursor_api::anchors, cache_api::lookup, cache_api::entries, cache_api::flush, lists_api::refresh_lists, blocking_api::state, blocking_api::pause, blocking_api::resume, config_entries, upstream_presets, pihole_import_api::preview, pihole_import_api::apply, pihole_import_api::discard, config_api::put_upstream, config_api::delete_upstream, config_api::put_upstream_group, config_api::delete_upstream_group, config_api::put_list, config_api::delete_list, config_api::put_group, config_api::delete_group, config_api::put_records, config_api::delete_records, config_api::put_rule, config_api::delete_rule, config_api::put_router, config_api::delete_router, routers_api::list_routers, routers_api::check_router, routers_api::check_router_certificate, oidc_providers_api::list_oidc_providers, config_api::put_oidc_provider, config_api::delete_oidc_provider, guarded_api::guarded_status, guarded_api::guarded_node_api, guarded_api::guarded_preview, guarded_api::guarded_apply, guarded_api::guarded_confirm, guarded_api::guarded_pending, guarded_api::guarded_cancel, guarded_api::guarded_confirm_relay, sinks_api::list_sinks, sinks_api::get_otlp, node_settings_api::get_node_settings, node_settings_api::get_this_node_settings, config_api::put_cache_settings, config_api::delete_cache_settings, config_api::put_support_settings, config_api::delete_support_settings, config_api::put_updates_settings, config_api::delete_updates_settings, config_api::put_dnssec_settings, config_api::delete_dnssec_settings, config_api::put_filter_settings, config_api::delete_filter_settings, config_api::put_drill_settings, config_api::delete_drill_settings, config_api::put_access_settings, config_api::delete_access_settings, config_api::put_sink, config_api::delete_sink, config_api::put_otlp, config_api::delete_otlp, lists_overlap::overlap, lists_overlap::prune_plan, lists_overlap::prune,
+        config_api::delete_alert_destination, config_api::put_alert_rule, config_api::delete_alert_rule, config_api::test_alert_destination, config_api::check_upstream, config_api::check_list, config_api::put_schedule, config_api::delete_schedule, config_api::put_anomaly_mute, config_api::delete_anomaly_mute, config_api::put_ratelimit, config_api::delete_ratelimit, config_api::put_exclusions, config_api::delete_exclusions, config_api::put_simulate_settings, config_api::delete_simulate_settings, config_api::put_map_settings, config_api::delete_map_settings, config_api::put_special, config_api::delete_special, config_api::put_local, config_api::delete_local, config_api::put_clients_settings, config_api::delete_clients_settings, config_api::put_discovery_settings, config_api::delete_discovery_settings, config_api::put_cmdb_settings, config_api::delete_cmdb_settings, config_api::put_cmdb_feed_settings, config_api::delete_cmdb_feed_settings, config_api::put_identify_settings, config_api::delete_identify_settings, cmdb_api::cmdb_status, cmdb_api::cmdb_cis, cmdb_api::cmdb_ci, cmdb_api::cmdb_proposals, cmdb_api::cmdb_link, cmdb_api::cmdb_unlink, cmdb_api::cmdb_merge, cmdb_api::cmdb_split, cmdb_api::cmdb_export, observations_api::observations, observations_api::observations_snapshot, observations_api::observations_live, observations_api::observations_status, discovery_status, discovery_health, discovery_api::snmp_test, config_api::put_rollout_settings, config_api::delete_rollout_settings, rollout_api::rollout_status, rollout_api::cluster_versions, rollout_api::rollout_promote, rollout_api::rollout_abort, rollout_api::pin_version, rollout_api::unpin_cluster, cluster_nodes_api::remove_node, simulate_api::simulate, identify_api::identities, identify_api::identity, kubernetes_api::workloads, kubernetes_api::status, config_api::put_kubernetes_map, config_api::delete_kubernetes_map, forwards, rules, anomalies, annotations_api::list_annotations, annotations_api::add_note, anomaly_api::acknowledge, anomaly_api::unacknowledge, new_domains, vqlog_query, dhcp_leases, networks, cache_api::stats, recursor_api::trace, recursor_api::anchors, cache_api::lookup, cache_api::entries, cache_api::flush, lists_api::refresh_lists, blocking_api::state, blocking_api::pause, blocking_api::resume, config_entries, upstream_presets, pihole_import_api::preview, pihole_import_api::apply, pihole_import_api::discard, pihole_import_api::preview_unbound, pihole_import_api::apply_unbound, pihole_import_api::discard_unbound, config_api::put_upstream, config_api::delete_upstream, config_api::put_upstream_group, config_api::delete_upstream_group, config_api::put_list, config_api::delete_list, config_api::put_group, config_api::delete_group, config_api::put_records, config_api::delete_records, config_api::put_rule, config_api::delete_rule, config_api::put_router, config_api::delete_router, routers_api::list_routers, routers_api::check_router, routers_api::check_router_certificate, oidc_providers_api::list_oidc_providers, config_api::put_oidc_provider, config_api::delete_oidc_provider, guarded_api::guarded_status, guarded_api::guarded_node_api, guarded_api::guarded_preview, guarded_api::guarded_apply, guarded_api::guarded_confirm, guarded_api::guarded_pending, guarded_api::guarded_cancel, guarded_api::guarded_confirm_relay, sinks_api::list_sinks, sinks_api::get_otlp, node_settings_api::get_node_settings, node_settings_api::get_this_node_settings, config_api::put_cache_settings, config_api::delete_cache_settings, config_api::put_support_settings, config_api::delete_support_settings, config_api::put_updates_settings, config_api::delete_updates_settings, config_api::put_dnssec_settings, config_api::delete_dnssec_settings, config_api::put_filter_settings, config_api::delete_filter_settings, config_api::put_drill_settings, config_api::delete_drill_settings, config_api::put_access_settings, config_api::delete_access_settings, config_api::put_sink, config_api::delete_sink, config_api::put_otlp, config_api::delete_otlp, lists_overlap::overlap, lists_overlap::prune_plan, lists_overlap::prune,
         config_api::put_forward, config_api::delete_forward,
         companions_api::list_companions, companions_api::companion_origins_status,
         companions_api::discover_companion,
@@ -2796,14 +3249,22 @@ async fn fallback(
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
-        cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
+        cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudHostedCertificate, cloud_api::CloudHostedDevices, cloud_api::CloudCertificates, cloud_api::CloudCtWatch, cloud_sync_api::CloudSyncStatus, cloud_sync_api::CloudSyncList, cloud_sync_api::CloudSyncOmitted, cloud_sync_api::CloudSyncPreviewRequest, cloud_sync_api::CloudSyncPreview, cloud_sync_api::CloudSyncEntry, cloud_sync_api::CloudSyncPreviewList, cloud_sync_api::CloudSyncDevice, cloud_sync_api::CloudSyncRequest, cloud_sync_api::CloudSyncSendRequest, cloud_sync_api::CloudSyncProgress, cloud_sync_api::CloudSyncVersion, cloud_api::CloudCtCertificate, cloud_api::CloudCtWatchAckRequest, cloud_api::CloudCertificate, cloud_api::CloudHostedDevice, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
         map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
-        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
-        Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, match_preview::MatchPreview, match_preview::MatchedName, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation, model::QueryOrder,
+        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpV6Status, dhcp_api::DhcpV6Link, dhcp_api::DhcpV6Server, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpV6CheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
+        Problem, problem::Code, UnboundFiles, UnboundFile, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, ClusterGitCredential, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, match_preview::MatchPreview, match_preview::MatchedName, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation, model::QueryOrder,
         TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob, updates_api::Secret, updates_api::UpdateStartRequest, updates_api::UpdateProofRequest, updates_api::UpdateTargetInfo, updates_api::UpdateNodeInfo, updates_api::UpdateStepInfo, updates_api::UpdateRolloutInfo, updates_api::UpdateOverview, updates_api::UpdatePlanStep, updates_api::UpdatePlanSkip, updates_api::UpdatePlan, updates_api::UpdateOidcBeginRequest, updates_api::UpdateOidcBegun, updates_api::UpdateCodeRequest,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,
-        ExplainLine, ExplainRoute, ListInfo, GroupInfo, ClientInfo, ClientInput, ClientChange, LocalName, RecordInput, RecordsInput, ForwardInfo, ForwardInput, ZoneInput, ZoneRecordInput, ConfigChange, AnomalyFinding, model::AnomalyAckInfo, model::AnomalyAckRequest, model::AnomalyAckResult, model::Annotation, model::AnnotationPage, model::NoteRequest, model::Health, model::HealthReason, model::NodeMaintenance, model::MaintenanceRequest, model::MaintenanceResult, model::DrillAll, model::DrillTargets, model::DrillRequest, model::DrillMode, model::DrillCheck, model::DrillTargetDevice, model::DrillStart, model::ActiveDrill, model::DrillDevice, model::DrillNodeCount, model::DrillSummary, model::DrillReport, model::DrillPage, model::AffinityNode, model::AffinityRow, model::AffinityPage, model::GuardReadings, model::ClusterPin, model::ClusterRollout, model::RolloutFailure, model::RolloutNode, model::RolloutStatus, model::ClusterVersion, model::ClusterVersions, model::PinRequest, model::RolloutAction, model::NodeRemoval, model::SupportPackageRequest, secrets_api::SecretPut, assistant_api::AssistantSettingsView, assistant_api::AssistantStatus, assistant_api::AssistantUsage, assistant_api::AssistantPersonDay, assistant_api::AssistantPrice, pihole_api::PiholeApiStatus, pihole_api::PiholeApiSettings, pihole_api::PiholeApiToken, pihole_api::LoginBody, pihole_api::BlockingBody, secrets_api::SecretStamp, secrets_api::SecretsHead, secrets_api::SecretUse, secrets_api::SecretNode, secrets_api::SecretMeta, secrets_api::CredentialField, secrets_api::SecretsStore, secrets_api::SecretsStatus, secrets_api::SecretChange, model::DeviceIdentity, model::IdentityEvidence, model::WorkloadEvidence, model::ExplainWorkload, model::WorkloadInfo, model::WorkloadPod, model::WorkloadPage, model::KubernetesStatus, model::MatchedDomain, model::IdentityRunnerUp, model::Simulation, model::SimulatedClass, model::SimulatedName, model::SimulatedDevice, model::SimulatedGroup, model::SimulateRequest, model::SloStatus, attribution::SloAttribution, attribution::AttributionBudget, attribution::AttributionPoint, attribution::AttributionRow, attribution::AttributionCoverage, heatmap::Heatmap, flow::QueryFlow, flow::FlowNode, flow::FlowLink, compare::NodeCompare, queries_compare::DeviceCompare, queries_compare::CompareDevice, queries_compare::CompareName, queries_compare::CompareBlock, compare::NodeNumbers, compare::NodeSeries, compare::NodeFinding, rhythm_api::ClientRhythm, rhythm_api::RhythmDomain, categories_api::CategoryEnv, categories_api::GroupContentInfo, categories_api::ContentInput, categories_api::TierView, categories_api::CategoryView, categories_api::CategoryGroupView, categories_api::SourceState, categories_api::SourceView, categories_api::PresetView, categories_api::NotOfferedView, categories_api::GroupSelection, categories_api::CategoriesView, categories_api::BudgetView, categories_api::GroupContentView, categories_api::ProfileSource, categories_api::ProfileKey, categories_api::ProfileDevices, model::ListOwner, policy_api::ClientPolicy, policy_api::PolicySection, policy_api::PolicyItem, policy_api::PolicyLink, policy_api::PolicyRung, timeline::DeviceTimeline, timeline::TimelineLane, timeline::TimelineEvent, latency_heatmap::LatencyHeatmap, latency_heatmap::LatencyExemplar, latency_heatmap::LatencyExemplars, model::SloObjective, model::SloBurn, model::ProbeResult, model::UpstreamChecks, model::UpstreamQuality, model::EdeCount, model::UpstreamDisagreement, model::ShadowListStats, model::NameCount, model::OverblockSuspect, NewDomain, VqlogResult, VqlogCost, ZoneInfo, model::RewriteInfo, model::AlertsStatus, cmdb_api::CmdbStatus, cmdb_api::CmdbCount, cmdb_api::CmdbSourceStatus, cmdb_api::CmdbDropped, cmdb_api::CmdbCaps, cmdb_api::CmdbCi, cmdb_api::CmdbCiPage, cmdb_api::CmdbRecord, cmdb_api::CmdbProposal, cmdb_api::CmdbPin, cmdb_api::CmdbAlias, cmdb_api::CmdbCiDetail, cmdb_api::CmdbRecordRef, cmdb_api::CmdbLinkRequest, cmdb_api::CmdbUnlinkRequest, cmdb_api::CmdbMergeRequest, cmdb_api::CmdbSplitRequest, cmdb_api::CmdbMove, cmdb_api::CmdbChange, observations_api::ObservationPage, observations_api::ObservationSnapshot, observations_api::ObservationStatus, observations_api::Puller, model::DiscoveryStatus, model::DiscoveryWorker, model::DiscoveryRead, model::DiscoveryAgent, model::DiscoveryAgentTable, model::AgentCapability, model::AgentCapabilityPart, model::DiscoveryAgentCounts, model::SnmpTestRequest, model::SnmpTestOid, model::SnmpTestResult, model::FiringAlert, model::AlertDelivery, model::AlertTest, model::CheckResult, ListShare, DhcpLease, model::StaleRouterName, model::NetworkInfo, model::UpstreamPresets, model::UpstreamPreset, model::UpstreamPresetEndpoint, UpstreamInfo, Step, TopKind,
+        ExplainLine, ExplainRoute, ListInfo, GroupInfo, ClientInfo, ClientInput, ClientChange, LocalName, RecordInput, RecordsInput, ForwardInfo, ForwardInput, ZoneInput, ZoneRecordInput, ConfigChange, AnomalyFinding, model::AnomalyAckInfo, model::AnomalyAckRequest, model::AnomalyAckResult, model::Annotation, model::AnnotationPage, model::NoteRequest, model::Health, model::HealthReason, model::NodeMaintenance, model::MaintenanceRequest, model::MaintenanceResult, model::DrillAll, model::DrillTargets, model::DrillRequest, model::DrillMode, model::DrillCheck, model::DrillTargetDevice, model::DrillStart, model::ActiveDrill, model::DrillDevice, model::DrillNodeCount, model::DrillSummary, model::DrillReport, model::DrillPage, model::AffinityNode, model::AffinityRow, model::AffinityPage, model::GuardReadings, model::ClusterPin, model::ClusterRollout, model::RolloutFailure, model::RolloutNode, model::RolloutStatus, model::ClusterVersion, model::ClusterVersions, model::PinRequest, model::RolloutAction, model::NodeRemoval, model::SupportPackageRequest, secrets_api::SecretPut, assistant_api::AssistantSettingsView, assistant_api::AssistantStatus, assistant_api::AssistantUsage, assistant_api::AssistantPersonDay, assistant_api::AssistantPrice, assistant_api::InitialReadRequest, assistant_api::CreateConversationRequest, assistant_api::AssistantConversationSummary, assistant_api::AssistantConversationList, assistant_api::AssistantReadEntry, assistant_api::AssistantQuestionOption, assistant_api::AssistantQuestionView, assistant_api::AssistantEvidenceView, assistant_api::AssistantFindingView, assistant_api::AssistantChatItem, assistant_api::AssistantConversationDetail, assistant_api::SendMessageRequest, assistant_api::SendAnswerRequest, assistant_api::AssistantSentCall, assistant_api::AssistantSentView, assistant_api::AssistantDeviceMatch, assistant_api::AssistantUndoInfo, assistant_api::AssistantProposalView, assistant_api::AssistantLinkView, assistant_api::ApproveProposalRequest, assistant_api::RejectProposalRequest, assistant_api::AssistantProposalDecision, pihole_api::PiholeApiStatus, pihole_api::PiholeApiSettings, pihole_api::PiholeApiToken, pihole_api::LoginBody, pihole_api::BlockingBody, secrets_api::SecretStamp, secrets_api::SecretsHead, secrets_api::SecretUse, secrets_api::SecretNode, secrets_api::SecretMeta, secrets_api::CredentialField, secrets_api::SecretsStore, secrets_api::SecretsStatus, secrets_api::SecretChange, model::DeviceIdentity, model::IdentityEvidence, model::WorkloadEvidence, model::ExplainWorkload, model::WorkloadInfo, model::WorkloadPod, model::WorkloadPage, model::KubernetesStatus, model::MatchedDomain, model::IdentityRunnerUp, model::Simulation, model::SimulatedClass, model::SimulatedName, model::SimulatedDevice, model::SimulatedGroup, model::SimulateRequest, model::SloStatus, attribution::SloAttribution, attribution::AttributionBudget, attribution::AttributionPoint, attribution::AttributionRow, attribution::AttributionCoverage, heatmap::Heatmap, flow::QueryFlow, flow::FlowNode, flow::FlowLink, compare::NodeCompare, queries_compare::DeviceCompare, queries_compare::CompareDevice, queries_compare::CompareName, queries_compare::CompareBlock, compare::NodeNumbers, compare::NodeSeries, compare::NodeFinding, rhythm_api::ClientRhythm, rhythm_api::RhythmDomain, categories_api::CategoryEnv, categories_api::GroupContentInfo, categories_api::ContentInput, categories_api::TierView, categories_api::CategoryView, categories_api::CategoryGroupView, categories_api::SourceState, categories_api::SourceView, categories_api::PresetView, categories_api::NotOfferedView, categories_api::GroupSelection, categories_api::CategoriesView, categories_api::BudgetView, categories_api::GroupContentView, categories_api::ProfileSource, categories_api::ProfileKey, categories_api::ProfileDevices, model::ListOwner, policy_api::ClientPolicy, policy_api::PolicySection, policy_api::PolicyItem, policy_api::PolicyLink, policy_api::PolicyRung, timeline::DeviceTimeline, timeline::TimelineLane, timeline::TimelineEvent, latency_heatmap::LatencyHeatmap, latency_heatmap::LatencyExemplar, latency_heatmap::LatencyExemplars, model::SloObjective, model::SloBurn, model::ProbeResult, model::NetworkDnsCheck, model::UpstreamChecks, model::UpstreamQuality, model::EdeCount, model::UpstreamDisagreement, model::ShadowListStats, model::NameCount, model::OverblockSuspect, NewDomain, VqlogResult, VqlogCost, ZoneInfo, model::RewriteInfo, model::AlertsStatus, cmdb_api::CmdbStatus, cmdb_api::CmdbCount, cmdb_api::CmdbSourceStatus, cmdb_api::CmdbDropped, cmdb_api::CmdbCaps, cmdb_api::CmdbCi, cmdb_api::CmdbCiPage, cmdb_api::CmdbRecord, cmdb_api::CmdbProposal, cmdb_api::CmdbPin, cmdb_api::CmdbAlias, cmdb_api::CmdbCiDetail, cmdb_api::CmdbRecordRef, cmdb_api::CmdbLinkRequest, cmdb_api::CmdbUnlinkRequest, cmdb_api::CmdbMergeRequest, cmdb_api::CmdbSplitRequest, cmdb_api::CmdbMove, cmdb_api::CmdbChange, observations_api::ObservationPage, observations_api::ObservationSnapshot, observations_api::ObservationStatus, observations_api::Puller, observations_api::SourceBatchStatus, observations_api::LiveDeviceHealth, observations_api::LivePortHealth, observations_api::LiveWifiHealth, observations_api::ObservationLive, observations_api::DiscoveryHealthResponse, model::DiscoveryStatus, model::DiscoveryWorker, model::DiscoveryRead, model::DiscoveryAgent, model::DiscoveryAgentTable, model::AgentCapability, model::AgentCapabilityPart, model::DiscoveryAgentCounts, model::SnmpTestRequest, model::SnmpTestOid, model::SnmpTestResult, model::FiringAlert, model::AlertDelivery, model::AlertTest, model::CheckResult, ListShare, DhcpLease, model::StaleRouterName, model::NetworkInfo, model::UpstreamPresets, model::UpstreamPreset, model::UpstreamPresetEndpoint, UpstreamInfo, Step, TopKind,
+        device_keys_api::DeviceKeyInput, device_keys_api::DeviceKeyRotateInput, device_keys_api::DeviceKeyInfo,
+        device_keys_api::DeviceKeys, device_keys_api::DeviceKeyChange, device_keys_api::DeviceKeyTransport,
+        device_link::api::DeviceLinks, device_link::api::DeviceLinkInfo, device_link::api::DeviceLinkState, device_link::api::DeviceLinkFinding,
+        device_link::api::DeviceLinkSource, device_link::api::DeviceLinkClaims, device_link::api::DeviceLinkMatcher, device_link::api::DeviceLinkConflict,
+        device_link::api::DeviceLinkInput, device_link::api::NewDeviceLink, device_link::api::DeviceAnswersInput, device_link::api::DeviceLinkPatch,
+        device_link::api::DeviceLinkConfirm, device_link::api::DeviceLinkConflictInput, device_link::api::LinkExchange, device_link::api::LinkExchangeOs,
+        device_link::api::LinkToken, device_link::api::SelfLink, device_link::api::SelfDeviceName, device_link::api::SelfState, device_link::api::SelfDevice, device_link::api::SelfAttribution, device_link::api::SelfUsage, device_link::api::SelfRead, device_link::keys::ApiKey, device_link::keys::ApiKeyNext, device_link::keys::ApiKeyAnnounced, device_link::keys::ApiKeyUnannounced, device_link::keys::ApiKeyAnnounce,
         cmdb_hint_api::CmdbHintInput, cmdb_hint_api::CmdbHintInfo, cmdb_hint_api::CmdbHintChange,
+        model::CompanionAlertRequest, model::CompanionAlertReply, model::CompanionAlertsClosed,
         Hour, model::TopHour, LatencyBy, NameMatch, auth::Role, auth::Scope, auth::routes::Me,
         auth::routes::AuthStatus, auth::routes::SetupRequest, auth::routes::LoginRequest,
         auth::routes::LoginResponse, auth::routes::PasswordChange, auth::routes::TotpSetup,
@@ -2844,7 +3305,7 @@ async fn fallback(
         companions_api::CompanionBlockEntry, companions_api::CompanionBlocksList,
         companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry
     )),
-    modifiers(&Security),
+    modifiers(&Security, &AssistantProposable),
     security(("session" = []), ("bearer" = []), ("basic" = [])),
     tags(
         (name = "system", description = "Node information."),
@@ -2854,6 +3315,7 @@ async fn fallback(
         (name = "queries", description = "The query log and explanations of decisions."),
         (name = "map", description = "REQ: OBS-901 - the live network map: the gateway, networks, devices, WrenDNS nodes and upstreams, coloured by health, from a sample of the lookups (never from the query path)."),
         (name = "config", description = "Lists, groups, clients, and upstreams as running."),
+        (name = "alerts", description = "REQ: OBS-010, DSC-926 — alerts and the CMDB companion alert intake route."),
         (name = "dhcp", description = "REQ: OPS-008 (T51.3, ADR-1132) - the DHCPv4 server's configuration: pools and reservations. This build stores and validates them; it serves no address."),
         (name = "cloud", description = "REQ: CLD-901, CLD-902 (T36.4, T36.5; ADR-1047, ADR-1048, ADR-1120) — WrenDNS Cloud status (`cloud:read` for MCP) and guarded LAN-only admin actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings); never for agent tokens."),
         (name = "agents", description = "Changes AI agents planned through MCP, and their approval."),
@@ -2865,6 +3327,15 @@ async fn fallback(
     )
 )]
 pub struct ApiDoc;
+
+/// Marks the version 1 assistant-proposable route templates in OpenAPI (design §8.4).
+struct AssistantProposable;
+
+impl utoipa::Modify for AssistantProposable {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        assistant_api::AssistantProposable.modify(api);
+    }
+}
 
 /// Declares the three ways to authenticate.
 struct Security;
@@ -3125,6 +3596,29 @@ async fn system_probes(
     }))
 }
 
+/// Active DNS checks of the network's DNS servers (OBS-020, T47.1, ADR-1161).
+///
+/// When `[probe.network_dns] enabled = true`, each node checks every DNS server routers and
+/// WrenDNS DHCP hand out, each gateway, and any configured `[probe.network_dns] targets` entry
+/// with an external UDP `A` query (`external_name`, default `example.com`) and, for private,
+/// loopback, link-local, CGNAT, or ULA addresses only, a local-name query (`local_name` or the
+/// first non-wildcard `[[record]]` `A`/`AAAA`). Two consecutive external failures raise
+/// `dns_down`; two slow external answers raise `dns_slow`; two local failures while external
+/// succeeds raise `dns_local`. Failures never degrade WrenDNS's own health or `/readyz`.
+#[utoipa::path(get, path = "/api/v1/system/network-dns", tag = "system",
+    responses((status = 200, body = Items<model::NetworkDnsCheck>, description = "Every network DNS server check, by node.")))]
+async fn system_network_dns(
+    State(b): State<Shared>,
+) -> Result<Json<Items<model::NetworkDnsCheck>>, Problem> {
+    let b = request_backend(&b);
+    let bk = Arc::clone(&b);
+    let items = blocking(move || Ok(bk.network_dns_checks())).await?;
+    Ok(Json(Items {
+        missing_nodes: b.missing_nodes(),
+        items,
+    }))
+}
+
 /// What the shadow lists would have blocked.
 ///
 /// A list with `mode = "shadow"` is compiled and checked but never blocks. For each query
@@ -3213,7 +3707,7 @@ async fn update_check(
 /// Git push webhook.
 ///
 /// Point the repository's push webhook here (content type JSON, with the secret from
-/// `[cluster.git] webhook_secret_file`): the primary checks the ref at once instead of at
+/// `[cluster.git] webhook_secret_file` or `webhook_secret_ref`): the primary checks the ref at once instead of at
 /// the next poll. Authenticated by the `X-Hub-Signature-256` HMAC, not a session.
 #[utoipa::path(post, path = "/api/v1/hooks/git", tag = "system",
     responses((status = 202, description = "The ref will be checked now."),
@@ -4047,6 +4541,22 @@ async fn alerts_status(State(b): State<Shared>) -> Json<model::AlertsStatus> {
     responses((status = 200, body = model::DiscoveryStatus, description = "The result.")))]
 async fn discovery_status(State(b): State<Shared>) -> Json<model::DiscoveryStatus> {
     Json(b.discovery_status())
+}
+
+/// Network health store snapshot (DSC-004, API-901).
+///
+/// REQ: DSC-004, DSC-918, API-901 (T38.11; ADR-1131 point 2). Returns latest in-memory
+/// infrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi
+/// signal, channel, and 24-hour roam counts (no place) from the node `[discovery]` designates.
+/// Populated whenever discovery is enabled, even with `[cmdb_feed]` off; empty at privacy level
+/// 2 or 3.
+#[utoipa::path(get, path = "/api/v1/discovery/health", tag = "stats",
+    responses((status = 200, body = observations_api::DiscoveryHealthResponse, description = "The health store snapshot.")))]
+async fn discovery_health(State(b): State<Shared>) -> axum::response::Response {
+    match tokio::task::spawn_blocking(move || b.discovery_health()).await {
+        Ok(h) => Json(h).into_response(),
+        Err(_) => Problem::internal("the discovery health read failed").into_response(),
+    }
 }
 
 /// Authoritative zones (DNS-018).

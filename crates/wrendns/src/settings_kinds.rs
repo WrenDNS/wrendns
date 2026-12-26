@@ -32,6 +32,7 @@ pub(crate) fn section(kind: ManagedKind) -> &'static str {
         ManagedKind::Discovery => "discovery",
         ManagedKind::Cmdb => "cmdb",
         ManagedKind::CmdbFeed => "cmdb_feed",
+        ManagedKind::Identify => "identify",
         ManagedKind::Cache => "cache",
         ManagedKind::Support => "support",
         ManagedKind::Updates => "updates",
@@ -42,6 +43,7 @@ pub(crate) fn section(kind: ManagedKind) -> &'static str {
         ManagedKind::Slo => "slo",
         ManagedKind::Probe => "probe",
         ManagedKind::UpstreamCheck => "upstream_check",
+        ManagedKind::Edns => "edns",
         ManagedKind::Assistant => "assistant",
         ManagedKind::TelemetryAnomaly => "telemetry.anomaly",
         ManagedKind::TelemetryQlog => "telemetry.qlog",
@@ -89,6 +91,7 @@ pub(crate) fn is_settings(kind: ManagedKind) -> bool {
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Dnssec
             | ManagedKind::Filter
             | ManagedKind::Drill
@@ -96,6 +99,7 @@ pub(crate) fn is_settings(kind: ManagedKind) -> bool {
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -169,6 +173,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
         ManagedKind::Discovery => DISCOVERY_KEYS,
         ManagedKind::Cmdb => CMDB_KEYS,
         ManagedKind::CmdbFeed => CMDB_FEED_KEYS,
+        ManagedKind::Identify => &["enabled", "max_clients"],
         ManagedKind::Cache => CACHE_KEYS,
         ManagedKind::Support => &["persist_logs"],
         // REQ: API-910 (T43.4) - `from_ui`: the node's own switch for updates from the web UI.
@@ -200,8 +205,10 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "timeout_ms",
             "targets",
             "cert_warn_days",
+            "network_dns",
         ],
         ManagedKind::UpstreamCheck => &["sample_every", "reference", "keep"],
+        ManagedKind::Edns => &["cookies", "padding", "keepalive"],
         // REQ: AGT-904 (T59.2) - `[assistant]`; `api_base` is a test build's and the files' only.
         ManagedKind::Assistant => &[
             "enabled",
@@ -242,7 +249,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "forwarder",
             "resolver",
         ],
-        _ => &["mdns"],
+        _ => &["mdns", "resolvers"],
     }
 }
 
@@ -251,7 +258,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
 pub(crate) fn admin_keys(kind: ManagedKind) -> &'static [&'static str] {
     match kind {
         ManagedKind::Special => &["ddr_name"],
-        ManagedKind::Clients => &["mdns"],
+        ManagedKind::Clients => &["mdns", "resolvers"],
         // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database is fetched from the internet by every
         // node that serves the console: an admin's call.
         ManagedKind::Map => &["geoip"],
@@ -261,6 +268,8 @@ pub(crate) fn admin_keys(kind: ManagedKind) -> &'static [&'static str] {
         ManagedKind::Cmdb => CMDB_KEYS,
         // REQ: DSC-918 (T31.9b) — every field of the observation feed is admin-only.
         ManagedKind::CmdbFeed => CMDB_FEED_KEYS,
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]` is admin-only.
+        ManagedKind::Identify => &["enabled", "max_clients"],
         // REQ: CLU-014 (T27.11, ADR-1006) - the drill schedule starts drills on the cluster's nodes.
         ManagedKind::Drill => &["schedule", "nodes"],
         ManagedKind::Access => &["allowed_networks"],
@@ -282,11 +291,18 @@ pub(crate) fn section_json(kind: ManagedKind, cfg: &Config) -> Value {
         // REQ: DSC-004 - the two lists are left out of a serialization while empty (a node that never
         // set them sends nothing new, CLU-010); the entry shows them as empty lists. REQ: OBS-020
         // (T27.5) - `[probe] targets` likewise: an empty list, not null, is what the field holds.
-        let missing = if matches!(*k, "snmp_agent" | "snmp_credential" | "targets") {
+        let missing = if matches!(
+            *k,
+            "snmp_agent" | "snmp_credential" | "targets" | "resolvers"
+        ) {
             Value::Array(Vec::new())
         } else if *k == "own_fetches_bypass_lists" {
             // REQ: UPS-009 (T26.8) - left out of a serialization while on (the default).
             Value::Bool(true)
+        } else if *k == "network_dns" {
+            // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) - omitted when at defaults; show defaults.
+            serde_json::to_value(wrendns_config::NetworkDnsProbeConfig::default())
+                .unwrap_or(Value::Null)
         } else {
             Value::Null
         };
@@ -303,6 +319,7 @@ fn section_full(kind: ManagedKind, cfg: &Config) -> Value {
         ManagedKind::Discovery => serde_json::to_value(&cfg.discovery),
         ManagedKind::Cmdb => serde_json::to_value(&cfg.cmdb),
         ManagedKind::CmdbFeed => serde_json::to_value(&cfg.cmdb_feed),
+        ManagedKind::Identify => serde_json::to_value(&cfg.identify),
         ManagedKind::Cache => serde_json::to_value(&cfg.cache),
         ManagedKind::Support => serde_json::to_value(&cfg.support),
         ManagedKind::Updates => serde_json::to_value(&cfg.updates),
@@ -313,6 +330,7 @@ fn section_full(kind: ManagedKind, cfg: &Config) -> Value {
         ManagedKind::Slo => serde_json::to_value(&cfg.slo),
         ManagedKind::Probe => serde_json::to_value(&cfg.probe),
         ManagedKind::UpstreamCheck => serde_json::to_value(&cfg.upstream_check),
+        ManagedKind::Edns => serde_json::to_value(cfg.edns),
         ManagedKind::Assistant => serde_json::to_value(&cfg.assistant),
         ManagedKind::TelemetryAnomaly => serde_json::to_value(&cfg.telemetry.anomaly),
         ManagedKind::TelemetryQlog => serde_json::to_value(&cfg.telemetry.qlog),
@@ -328,6 +346,7 @@ fn section_full(kind: ManagedKind, cfg: &Config) -> Value {
 fn set_section(cfg: &mut Config, kind: ManagedKind, v: Value) -> Result<(), String> {
     let bad = |e: serde_json::Error| e.to_string();
     match kind {
+        ManagedKind::Identify => cfg.identify = serde_json::from_value(v).map_err(bad)?,
         ManagedKind::Cache => cfg.cache = serde_json::from_value(v).map_err(bad)?,
         ManagedKind::Support => cfg.support = serde_json::from_value(v).map_err(bad)?,
         ManagedKind::Updates => cfg.updates = serde_json::from_value(v).map_err(bad)?,
@@ -370,10 +389,14 @@ pub(crate) fn restore_api_fields(cfg: &mut Config, own: &Config, kind: ManagedKi
             ManagedKind::UpstreamCheck => {
                 cfg.upstream_check = serde_json::from_value(full.clone()).map_err(bad)?;
             }
+            ManagedKind::Edns => {
+                cfg.edns = serde_json::from_value(full.clone()).map_err(bad)?;
+            }
             ManagedKind::Assistant => {
                 cfg.assistant = serde_json::from_value(full.clone()).map_err(bad)?;
             }
-            ManagedKind::Dnssec
+            ManagedKind::Identify
+            | ManagedKind::Dnssec
             | ManagedKind::Filter
             | ManagedKind::Drill
             | ManagedKind::Access
@@ -390,7 +413,9 @@ pub(crate) fn restore_api_fields(cfg: &mut Config, own: &Config, kind: ManagedKi
             ManagedKind::Slo => cfg.slo = own.slo.clone(),
             ManagedKind::Probe => cfg.probe = own.probe.clone(),
             ManagedKind::UpstreamCheck => cfg.upstream_check = own.upstream_check.clone(),
+            ManagedKind::Edns => cfg.edns = own.edns,
             ManagedKind::Assistant => cfg.assistant = own.assistant.clone(),
+            ManagedKind::Identify => cfg.identify = own.identify.clone(),
             ManagedKind::Dnssec => cfg.dnssec = own.dnssec.clone(),
             ManagedKind::Filter => cfg.filter = own.filter.clone(),
             ManagedKind::Drill => cfg.drill = own.drill.clone(),
@@ -440,6 +465,10 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
                 serde_json::from_value::<wrendns_config::UpstreamCheckConfig>(body.clone())
                     .map_err(bad)?;
         }
+        ManagedKind::Edns => {
+            cfg.edns =
+                serde_json::from_value::<wrendns_config::EdnsConfig>(body.clone()).map_err(bad)?;
+        }
         ManagedKind::Assistant => {
             if body.get("api_base").is_some() {
                 return Err(Problem::invalid(
@@ -484,7 +513,8 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
             }
             cfg.local = serde_json::from_value::<LocalConfig>(body).map_err(bad)?;
         }
-        ManagedKind::Cache
+        ManagedKind::Identify
+        | ManagedKind::Cache
         | ManagedKind::Support
         | ManagedKind::Updates
         | ManagedKind::Dnssec
@@ -492,6 +522,13 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
         | ManagedKind::Drill
         | ManagedKind::Access
         | ManagedKind::TelemetryDnstap => {
+            if kind == ManagedKind::Identify && body.get("signatures_file").is_some() {
+                return Err(Problem::new(
+                    Code::InvalidConfig,
+                    "`signatures_file`: the signatures file is set in the configuration file, not here",
+                )
+                .hint("Edit `[identify] signatures_file` in the configuration file. The Clients page shows it read-only."));
+            }
             if let Value::Object(o) = body
                 && let Some(k) = o.keys().find(|k| !keys(kind).contains(&k.as_str()))
             {
@@ -507,19 +544,22 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
         _ => {
             #[derive(Deserialize, Default)]
             #[serde(deny_unknown_fields, default)]
-            struct MdnsOnly {
+            struct Here {
                 mdns: bool,
+                #[serde(default)]
+                resolvers: Vec<std::net::IpAddr>,
             }
-            let m = serde_json::from_value::<MdnsOnly>(body.clone()).map_err(|e| {
+            let m = serde_json::from_value::<Here>(body.clone()).map_err(|e| {
                 let text = e.to_string();
                 if text.contains("mdns_port") {
                     Problem::invalid("`mdns_port` is set in the configuration file, not here")
-                        .hint("Only `mdns` can be changed here.")
+                        .hint("Only `mdns` and `resolvers` can be changed here.")
                 } else {
                     bad(e)
                 }
             })?;
             cfg.clients.mdns = m.mdns;
+            cfg.clients.resolvers = m.resolvers;
         }
     }
     Ok(section_json(kind, &cfg))
@@ -531,6 +571,7 @@ pub(crate) const DNSTAP_BUFFER_MAX: u64 = 1_000_000;
 /// A PUT body as stored: a field the files set and the body leaves out keeps the file's value
 /// (as credentials do, OPS-014); a body that sets one to another value is refused (409
 /// `set_by_file`). `file` is the section as the files give it.
+#[allow(clippy::too_many_lines)] // one check per kind
 pub(crate) fn prepare(
     kind: ManagedKind,
     body: &Value,
@@ -617,6 +658,28 @@ pub(crate) fn prepare(
     {
         obj.remove("mdns_port");
     }
+    // REQ: API-016, OBS-025 (T23.13) — `signatures_file` comes back in the entry as read (shown
+    // read-only): sending back the same value (or null while unset) is fine.
+    if kind == ManagedKind::Identify
+        && (obj.get("signatures_file")
+            == serde_json::to_value(&own.identify.signatures_file)
+                .ok()
+                .as_ref()
+            || (obj.get("signatures_file") == Some(&Value::Null)
+                && own.identify.signatures_file.as_str().is_empty()))
+    {
+        obj.remove("signatures_file");
+    }
+    // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — treat blank `network_dns.local_name` as unset.
+    if kind == ManagedKind::Probe
+        && let Some(Value::Object(nd)) = obj.get_mut("network_dns")
+        && nd
+            .get("local_name")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().is_empty())
+    {
+        nd.remove("local_name");
+    }
     for k in keys(kind) {
         if file_set(kind, own, k) && !obj.contains_key(*k) {
             obj.insert(
@@ -626,6 +689,19 @@ pub(crate) fn prepare(
         }
     }
     let mut stored = normalize(kind, &Value::Object(obj))?;
+    // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — omit default `network_dns` from stored `[probe]`
+    // entries so older cluster members still parse routine `[probe]` saves.
+    if kind == ManagedKind::Probe
+        && !file_set(kind, own, "network_dns")
+        && own.probe.network_dns.is_default()
+        && stored.get("network_dns").is_some_and(|v| {
+            serde_json::from_value::<wrendns_config::NetworkDnsProbeConfig>(v.clone())
+                .is_ok_and(|nd| nd.is_default())
+        })
+        && let Value::Object(o) = &mut stored
+    {
+        o.remove("network_dns");
+    }
     // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers` is stored only when it is
     // off (it is on by default): a member from before the field refuses a stored entry that names
     // it (`deny_unknown_fields`), so every other save of these settings stays readable by it, and
@@ -665,6 +741,7 @@ pub(crate) fn apply_stored(cfg: &mut Config, own: &Config, e: &Entries) -> Vec<S
         (ManagedKind::Discovery, &e.discovery),
         (ManagedKind::Cmdb, &e.cmdb),
         (ManagedKind::CmdbFeed, &e.cmdb_feed),
+        (ManagedKind::Identify, &e.identify),
         (ManagedKind::Dnssec, &e.dnssec),
         (ManagedKind::Filter, &e.filter),
         (ManagedKind::Drill, &e.drill),
@@ -672,6 +749,7 @@ pub(crate) fn apply_stored(cfg: &mut Config, own: &Config, e: &Entries) -> Vec<S
         (ManagedKind::Slo, &e.slo),
         (ManagedKind::Probe, &e.probe),
         (ManagedKind::UpstreamCheck, &e.upstream_check),
+        (ManagedKind::Edns, &e.edns),
         (ManagedKind::Assistant, &e.assistant),
         (ManagedKind::TelemetryAnomaly, &e.telemetry_anomaly),
         (ManagedKind::TelemetryQlog, &e.telemetry_qlog),
@@ -726,6 +804,9 @@ pub(crate) fn overlay(
         ManagedKind::UpstreamCheck => {
             cfg.upstream_check = serde_json::from_value(cur).map_err(|e| e.to_string())?;
         }
+        ManagedKind::Edns => {
+            cfg.edns = serde_json::from_value(cur).map_err(|e| e.to_string())?;
+        }
         ManagedKind::Assistant => {
             cfg.assistant = serde_json::from_value(cur).map_err(|e| e.to_string())?;
         }
@@ -756,7 +837,8 @@ pub(crate) fn overlay(
             }
             cfg.local = serde_json::from_value(lj).map_err(|e| e.to_string())?;
         }
-        ManagedKind::Cache
+        ManagedKind::Identify
+        | ManagedKind::Cache
         | ManagedKind::Support
         | ManagedKind::Updates
         | ManagedKind::Dnssec
@@ -774,6 +856,11 @@ pub(crate) fn overlay(
         }
         _ => {
             cfg.clients.mdns = cur.get("mdns").and_then(Value::as_bool).unwrap_or(false);
+            // REQ: API-908 (T42.5) - an entry from before the field leaves it as it is.
+            if let Some(r) = cur.get("resolvers") {
+                cfg.clients.resolvers = serde_json::from_value(r.clone())
+                    .map_err(|e| format!("clients.resolvers: {e}"))?;
+            }
         }
     }
     Ok(())
@@ -795,6 +882,8 @@ fn admin_only_kind(kind: ManagedKind, role: Option<Role>) -> Problem {
                 noun(kind),
                 if kind == ManagedKind::Access {
                     "who may use this resolver, its web UI and its API is at stake"
+                } else if kind == ManagedKind::Identify {
+                    "device identification inspects per-device query domains and runs on every node"
                 } else {
                     "privacy and retention are at stake"
                 }
@@ -807,6 +896,7 @@ fn admin_only_kind(kind: ManagedKind, role: Option<Role>) -> Problem {
 /// The admin-only fields a change moves (ADR-914): `before` and `after` are the sections in
 /// effect before and after. An agent never changes them; an operator's change is 403 naming
 /// the field; a request from a node too old to say who asked is refused (409).
+#[allow(clippy::too_many_lines)] // one check per kind
 pub(crate) fn check_admin_fields(
     kind: ManagedKind,
     before: &Value,
@@ -819,7 +909,8 @@ pub(crate) fn check_admin_fields(
     if agent.is_some()
         && matches!(
             kind,
-            ManagedKind::Cache
+            ManagedKind::Identify
+                | ManagedKind::Cache
                 | ManagedKind::Support
                 | ManagedKind::Updates
                 | ManagedKind::Dnssec
@@ -839,7 +930,8 @@ pub(crate) fn check_admin_fields(
     // admin-only as a whole, so an operator's write is refused even when it changes no field.
     // REQ: DNS-014 (T27.14h) - the allowed networks are an admin's as a whole, likewise: the list also
     // limits the web UI and the API.
-    if (is_node_telemetry(kind) || kind == ManagedKind::Access)
+    // REQ: API-016, OBS-025 (T23.13) - `[identify]` is admin-only as a whole.
+    if (is_node_telemetry(kind) || matches!(kind, ManagedKind::Access | ManagedKind::Identify))
         && agent.is_none()
         && role != Some(Role::Admin)
     {
@@ -884,6 +976,9 @@ pub(crate) fn check_admin_fields(
         return Ok(());
     };
     let why = match kind {
+        ManagedKind::Clients if *field == "resolvers" => {
+            "it tells every linked computer which DNS servers to use"
+        }
         ManagedKind::Clients => "it turns on mDNS listening on every node of the cluster",
         ManagedKind::Discovery => {
             "the network inventory reads the devices on the LAN, from one node"
@@ -891,6 +986,9 @@ pub(crate) fn check_admin_fields(
         ManagedKind::Cmdb => "the CMDB keeps the network's devices and their changes, on one node",
         ManagedKind::CmdbFeed => {
             "the observation feed sends the network's devices to the CMDB companion"
+        }
+        ManagedKind::Identify => {
+            "device identification inspects per-device query domains and runs on every node"
         }
         ManagedKind::Map => {
             "it makes every node that serves the console download a database from the internet"
@@ -962,6 +1060,7 @@ pub(crate) fn none_stored(entries: &Entries, kind: ManagedKind) -> bool {
         ManagedKind::Discovery => entries.discovery.is_none(),
         ManagedKind::Cmdb => entries.cmdb.is_none(),
         ManagedKind::CmdbFeed => entries.cmdb_feed.is_none(),
+        ManagedKind::Identify => entries.identify.is_none(),
         ManagedKind::Dnssec => entries.dnssec.is_none(),
         ManagedKind::Filter => entries.filter.is_none(),
         ManagedKind::Drill => entries.drill.is_none(),
@@ -969,6 +1068,7 @@ pub(crate) fn none_stored(entries: &Entries, kind: ManagedKind) -> bool {
         ManagedKind::Slo => entries.slo.is_none(),
         ManagedKind::Probe => entries.probe.is_none(),
         ManagedKind::UpstreamCheck => entries.upstream_check.is_none(),
+        ManagedKind::Edns => entries.edns.is_none(),
         ManagedKind::Assistant => entries.assistant.is_none(),
         ManagedKind::TelemetryAnomaly => entries.telemetry_anomaly.is_none(),
         ManagedKind::TelemetryQlog => entries.telemetry_qlog.is_none(),
@@ -985,6 +1085,7 @@ pub(crate) fn set_stored(entries: &mut Entries, kind: ManagedKind, v: Option<Val
         ManagedKind::Discovery => entries.discovery = v,
         ManagedKind::Cmdb => entries.cmdb = v,
         ManagedKind::CmdbFeed => entries.cmdb_feed = v,
+        ManagedKind::Identify => entries.identify = v,
         ManagedKind::Dnssec => entries.dnssec = v,
         ManagedKind::Filter => entries.filter = v,
         ManagedKind::Drill => entries.drill = v,
@@ -992,6 +1093,7 @@ pub(crate) fn set_stored(entries: &mut Entries, kind: ManagedKind, v: Option<Val
         ManagedKind::Slo => entries.slo = v,
         ManagedKind::Probe => entries.probe = v,
         ManagedKind::UpstreamCheck => entries.upstream_check = v,
+        ManagedKind::Edns => entries.edns = v,
         ManagedKind::Assistant => entries.assistant = v,
         ManagedKind::TelemetryAnomaly => entries.telemetry_anomaly = v,
         ManagedKind::TelemetryQlog => entries.telemetry_qlog = v,
@@ -1008,6 +1110,7 @@ pub(crate) fn noun(kind: ManagedKind) -> &'static str {
         ManagedKind::Discovery => "network inventory settings",
         ManagedKind::Cmdb => "CMDB settings",
         ManagedKind::CmdbFeed => "observation feed settings",
+        ManagedKind::Identify => "device identification settings",
         ManagedKind::Dnssec => "DNSSEC settings",
         ManagedKind::Filter => "list settings",
         ManagedKind::Drill => "drill schedule",
@@ -1015,6 +1118,7 @@ pub(crate) fn noun(kind: ManagedKind) -> &'static str {
         ManagedKind::Slo => "objectives",
         ManagedKind::Probe => "listener checks",
         ManagedKind::UpstreamCheck => "second opinions",
+        ManagedKind::Edns => "EDNS options",
         ManagedKind::Assistant => "assistant settings",
         ManagedKind::TelemetryAnomaly => "anomaly settings",
         ManagedKind::TelemetryQlog => "query log settings",
@@ -1034,13 +1138,16 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::Slo, false) => "The config file's objectives (or the defaults) apply again on every node within a few seconds.".into(),
         (ManagedKind::Probe, true) => "Applies on every node from the next round of listener checks, with no restart.".into(),
         (ManagedKind::Probe, false) => "The config file's listener checks (or the defaults) apply again from the next round.".into(),
+        // REQ: DNS-908 (T40.7)
+        (ManagedKind::Edns, true) => "Applies on every node within a few seconds, with no restart. Clients that do not ask for an option get the same answers as before.".into(),
+        (ManagedKind::Edns, false) => "The config file's EDNS options (or the defaults: off) apply again within a few seconds.".into(),
         (ManagedKind::UpstreamCheck, true) => "Applies on every node within a few seconds: second opinions start, stop or change their sampling. Disagreements already kept stay until the history is full.".into(),
         (ManagedKind::UpstreamCheck, false) => "The config file's second-opinion settings (or none: off) apply again within a few seconds.".into(),
         // REQ: AGT-904 (T59.2) - nothing runs until a conversation starts (T59.3).
         (ManagedKind::Assistant, true) => "Applies on every node within a few seconds. The assistant is used only from the Assistant page; turning it off ends running conversations at their next step.".into(),
         (ManagedKind::Assistant, false) => "The config file's assistant settings (or the defaults: off) apply again within a few seconds.".into(),
         (ManagedKind::TelemetryAnomaly, true) => "Applies on every node within a few seconds, with no restart. Findings already recorded stay as they are.".into(),
-        (ManagedKind::TelemetryAnomaly, false) => "The config file's anomaly settings (or the defaults) apply again on every node within a few seconds.".into(),
+        (ManagedKind::TelemetryAnomaly, false) => "The config file's anomaly settings (or the defaults) apply again within a few seconds.".into(),
         (ManagedKind::TelemetryQlog, true) => "The privacy level and the answer address switch apply on every node within a few seconds. Turning the log on or off, its retention and its flush and fsync settings take effect after a restart of the node.".into(),
         (ManagedKind::TelemetryQlog, false) => "The config file's query log settings (or the defaults) apply again: the privacy level and the answer address switch within a few seconds, the rest after a restart.".into(),
         (ManagedKind::TelemetryMetrics, true) => "Applies on every node within a few seconds, with no restart: per-client series appear or go, up to the cap.".into(),
@@ -1063,6 +1170,9 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::CmdbFeed, true) => "Applies on the designated node within a few seconds, with no restart: the observation producer starts or stops there and its ring is resized (a new ring starts a new epoch, and the companion takes a snapshot). Other nodes change nothing, and no DNS answer changes.".into(),
         (ManagedKind::CmdbFeed, false) => "The config file's observation feed settings (or the defaults: off) apply again on the designated node within a few seconds. Nothing was written to disk.".into(),
         (ManagedKind::Cmdb, false) => "The config file's CMDB settings (or the defaults: off) apply again on the designated node within a few seconds. What the CMDB stored stays on disk.".into(),
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]` applies on reload on every node.
+        (ManagedKind::Identify, true) => "Applies on every node within a few seconds, with no restart: turning identification off clears guesses at once, and changing max_clients trims tracked devices to that limit.".into(),
+        (ManagedKind::Identify, false) => "The config file's device identification settings (or the defaults: on, up to 1,024 devices) apply again on every node within a few seconds.".into(),
         (ManagedKind::Local, true) => "Device names in DNS change within about 10 seconds on every node, with no restart. A location without a domain of its own composes its names under this domain, so changing it renames those too, and their flat names move to the new domain (the names under the old domain stop answering); clearing it is refused while such a location exists.".into(),
         (ManagedKind::Local, false) => "The config file's device-name settings (or the defaults) apply again within about 10 seconds.".into(),
         // REQ: DNS-011 (T27.11) - the validator's mode and trust anchors are read on a reload.

@@ -37,6 +37,7 @@ fn events(data: &[u8]) -> (Vec<Row>, &[u8]) {
             ts_us: 1_790_000_000_000_000 + u64::from(u32::from_le_bytes([chunk[3], chunk[4], chunk[5], 0])),
             client_ip: ip,
             client_ref: u32::from(chunk[2]),
+            numbered: 0,
             group: u16::from(chunk[6] % 4),
             qtype: u16::from(chunk[7]),
             qclass: 1,

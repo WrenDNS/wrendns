@@ -79,6 +79,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         auth: std::sync::OnceLock::new(),
         identities_applied: std::sync::Mutex::default(),
         alerts: std::sync::Mutex::default(),
+        companion_alerts: Arc::default(),
         masking: crate::masking::Detector::default(),
         cluster: None,
         ship: Arc::default(),
@@ -96,6 +97,9 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         allowed: ArcSwap::from_pointee(Vec::new()),
         dnstap_started: ArcSwapOption::empty(),
         probes: Arc::default(),
+        network_dns: Arc::default(),
+        device_last_seen: Arc::default(),
+        link_seen: Arc::default(),
         shadow: Arc::new(crate::shadow::Shadow::new(0, 0)),
         traces: Arc::default(),
         discovery: Arc::default(),
@@ -105,6 +109,8 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         cloud: Arc::default(),
         platform: Arc::default(),
         companions: Arc::default(),
+        assistant_books: std::sync::OnceLock::new(),
+        assistant_engine: std::sync::OnceLock::new(),
         secrets: Arc::new(crate::secrets::SecretStore::with_env(
             &cfg,
             Arc::new(|_: &str| None),
@@ -350,6 +356,7 @@ fn ops_003_masked_client_ips_reach_metrics_and_api() {
             .to_ipv6_mapped()
             .octets(),
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,
@@ -396,6 +403,7 @@ fn obs_005_ring_series_are_unique_per_thread_name() {
         ts_us: 1,
         client_ip: [0; 16],
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,
@@ -712,3 +720,28 @@ async fn obs_005_metrics_endpoint_exports_both_names() {
     assert!(text.contains("\ntelltale_node_maintenance 0\n"));
 }
 // rebrand:keep-end
+
+/// REQ: DNS-909, OBS-005 — the root zone copy's two series, without labels.
+#[test]
+fn dns_909_root_copy_metrics() {
+    let mut w = PromWriter::new();
+    super::render_root_copy(
+        &mut w,
+        &wrendns_upstream::rootzone::Status {
+            state: "active",
+            serial: Some(1),
+            confirmed: None,
+            expires: None,
+            error: None,
+            bytes: 0,
+            answers: 12,
+        },
+    );
+    let text = w.finish();
+    for line in [
+        "wrendns_root_copy_usable 1\n",
+        "wrendns_root_copy_answers_total 12\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}

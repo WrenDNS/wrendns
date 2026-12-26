@@ -152,7 +152,7 @@ A certificate for `nas.home.example.net` would put `nas` in the public certifica
 
 ### 3.5 Failure behaviour
 
-- A failed order or renewal is a health reason only: warning 30 days before expiry, severe 7 days before (CLD-903). It never affects query answering (CLU-004); the ACME task runs on its own thread off the DNS runtime, as the secret sync does.
+- A failed order or renewal is a health reason only: warning when a renewal is overdue by 24 hours, severe 7 days before expiry (CLD-903, ADR-1180 point 6). It never affects query answering (CLU-004); the ACME task runs on its own thread off the DNS runtime, as the secret sync does.
 - The previous certificate stays in force until a new one is installed; a failed reload keeps it (`tls.rs`).
 - If the issuer node is down, the shared certificates stay valid until they expire; when the primary changes, the new primary becomes the issuer and resumes from the stored account key.
 - A provider credential that stopped working, a delegation CNAME that no longer resolves, or an authoritative server that never shows the TXT are each named in the reason.
@@ -236,6 +236,8 @@ For a provider that cannot scope a token, or has no API:
 
 ### 4.6 Dynamic DNS for a location's WAN address
 
+> **Built 2026-12-25 as ADR-1230 (Proposed) says,** which differs from this section in three points: the setting is a `[[dynamic_dns]]` table (not `public_name` in §2.1), the route is `/api/v1/dynamic-dns`, and the public name is answered locally since T36.10f (ADR-1231).
+
 ADR-1083 and DSC-915 decide the rules; this section adds what the code needs.
 - **New read.** T36.10e adds the WAN address read: UniFi's gateway entry in `stat/device` (its WAN interfaces' addresses), and the equivalent for the other router kinds where they expose it. The address is stored with the router's other reads; the CMDB shows it on the router's CI.
 - One writer, the CMDB's designated node (ADR-1083 point 4); a debounce of 2 minutes; at most one update a minute per record, TTL 60 s by default.
@@ -255,6 +257,8 @@ Nothing leaves the node to a public DNS host unless an operator configured that 
 - the public listener answers only known device keys (DNS-901, ADR-1090), and the hosted relay never carries local records, CMDB or location names (`docs/design/hosted.md`).
 
 **Publishing a chosen local name publicly** (#110's third use) is a separate opt-in per name, off by default, admin only, audited, with dry run, built after dynamic DNS (DSC-917, T36.10f). A publicly published local name may not point at a private, CGNAT, link-local or reserved address (decision 8): the same ranges dynamic DNS refuses (§4.6), checked when the name is saved and again before every write, with the reason shown.
+
+> **Built 2026-12-25 as ADR-1231 says:** the `[[public_name]]` table, for configured devices and records only, with what an admin confirmed kept in the entry.
 
 ## 6. API, MCP and UI
 

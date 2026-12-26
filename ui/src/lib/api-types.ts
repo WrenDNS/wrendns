@@ -254,6 +254,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/alerts/companion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post a CMDB companion alert (DSC-926).
+         * @description Only the `companion:cmdb` companion token holding the `cmdb:alert` scope may call this route;
+         *     relayed (tunnel) calls are refused with `403`. Check order: credential and scope, tunnel,
+         *     primary role (`421 not_primary`), privacy level (`409 privacy_level`), body size (`400`),
+         *     strict JSON parse (`400`), validation (`422`), and per-companion limits (`429`).
+         */
+        post: operations["post_companion_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/alerts/companion/close-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close all open CMDB companion alerts (DSC-926, admin only).
+         * @description Clears every open alert raised by `companion:cmdb` on the primary without sending resolved
+         *     notifications, drops any queued companion deliveries, and writes a `cmdb.alert.close_all`
+         *     audit record with the count closed.
+         */
+        post: operations["close_all_companion_alerts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/alerts/destinations/{name}": {
         parameters: {
             query?: never;
@@ -642,6 +687,253 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/api-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The keys of this node's API certificate (admin).
+         * @description API-908. Linked computers accept the keys they were told of. Here is the one in use, the one this node
+         *     serves next, those an administrator announced, and a warning when a key came without being announced.
+         */
+        get: operations["get_api_key"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/announced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Announce the key of your own certificate (admin).
+         * @description API-908. Do this 30 days before you install the certificate, and use the same key for its renewals: linked
+         *     computers then follow. Needs a signed-in admin session. Audited as `api_key.announce`.
+         */
+        put: operations["announce_api_keys"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make this node's next key (admin).
+         * @description API-908. The node makes a new key and tells linked computers its pin at once. It goes on using the key it has
+         *     for 30 days after they could read the new one, and then changes by itself. Needs a signed-in admin
+         *     session. Audited as `api_key.next.create`.
+         */
+        post: operations["make_next_api_key"];
+        /**
+         * Take the next key back (admin).
+         * @description API-908. The key in use stays. Needs a signed-in admin session. Audited as `api_key.next.cancel`.
+         */
+        delete: operations["cancel_next_api_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/unannounced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Clear the warning about a key that was not announced (admin).
+         * @description API-908. Nothing else changes: a computer that knew the earlier key only needs a new link. Needs a signed-in
+         *     admin session. Audited as `api_key.warning.dismiss`.
+         */
+        delete: operations["dismiss_api_key_warning"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List assistant conversations and current availability for the signed-in person.
+         * @description REQ: AGT-901, API-913 (T59.3; design §11.1). Signed-in sessions only (`403 session_required`
+         *     otherwise). Admins may pass `all=true` to view every user's conversations read-only.
+         */
+        get: operations["list_assistant_conversations"];
+        put?: never;
+        /**
+         * Start a new troubleshooting assistant conversation on this node.
+         * @description REQ: AGT-901, AGT-903, API-913 (T59.3; design §§6, 7.4, 11.1). Signed-in sessions only.
+         *     Placeholder replacement can only be turned off when the conversation starts.
+         */
+        post: operations["create_assistant_conversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one assistant conversation's timeline, pending question, and placeholder map.
+         * @description REQ: AGT-901, API-913 (T59.3; design §§6.4, 11.1). Signed-in sessions only; starter or admin
+         *     (read-only for admins viewing another person's conversation).
+         */
+        get: operations["get_assistant_conversation"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an assistant conversation from this node's local database.
+         * @description REQ: AGT-901, API-913 (T59.3; design §11.1). Signed-in sessions only; starter or admin.
+         */
+        delete: operations["delete_assistant_conversation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}/answers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer an open `ask_user` question card and stream the resumed assistant turn as SSE.
+         * @description REQ: AGT-901, AGT-903, API-913 (T59.3; design §§8.2, 11.1). Signed-in sessions only,
+         *     starter only; streams `text/event-stream` and cancels the model call if disconnected.
+         */
+        post: operations["send_assistant_answer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a message (or continue a cut-off turn) and stream assistant events as SSE.
+         * @description REQ: AGT-901, AGT-903, API-913 (T59.3; design §§7, 8, 10.4, 11.1). Signed-in sessions only,
+         *     starter only; streams `text/event-stream` and cancels the model call if disconnected.
+         */
+        post: operations["send_assistant_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}/sent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect "What was sent": each model call's exact messages, response, tokens, and cost.
+         * @description REQ: AGT-903, API-913 (T59.3; design §§6.3, 7.5, 11.1). Signed-in sessions only; starter or
+         *     admin. Rebuilt from per-call offsets into the single stored transcript.
+         */
+        get: operations["get_assistant_sent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/proposals/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a stored assistant proposal and replay its exact validated write.
+         * @description REQ: AGT-902, API-913 (T59.4; ADR-1149 decision 3; design §§10.2, 10.3, 11.1). Signed-in
+         *     sessions only (`403 session_required` for tokens, companions, and Basic). Only the person who
+         *     started the conversation may approve (`403 not_your_proposal` otherwise). Hash mismatches
+         *     return `409 proposal_changed`; configuration changes return `409 stale`. High-impact
+         *     proposals require the exact typed confirmation phrase and are refused over the relay.
+         */
+        post: operations["approve_assistant_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/proposals/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject an open assistant proposal without applying any change.
+         * @description REQ: AGT-902, API-913 (T59.4; design §§10.2, 11.1). Signed-in sessions only; starter only.
+         */
+        post: operations["reject_assistant_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assistant/settings": {
         parameters: {
             query?: never;
@@ -866,6 +1158,30 @@ export interface paths {
          *     an unacknowledged CT alert is active. Sets the relayed session cookie on success.
          */
         post: operations["hosted_verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exchange a one-time code for a link token (the app on the computer).
+         * @description API-909, API-907. HTTPS only. The link then waits for an administrator, who types the fingerprint of
+         *     the install into the device's page. While it waits and the code lives, the same code and `installId`
+         *     give a fresh token and end the earlier one, so a lost answer costs nothing. Every other code gets the
+         *     same 401. After more than 10 failures from one address in 15 minutes a wrong code gets 429; a right
+         *     one still works. Audited as `device.link.open`.
+         */
+        post: operations["exchange_link_code"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1530,10 +1846,11 @@ export interface paths {
         get?: never;
         /**
          * Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).
-         * @description Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which
-         *     names devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`
-         *     stays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent
-         *     can change it.
+         * @description `mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that
+         *     announce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a
+         *     linked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).
+         *     `mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and
+         *     no agent can change it.
          */
         put: operations["put_clients_settings"];
         post?: never;
@@ -1692,6 +2009,233 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clients/{id}/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The keys of a device.
+         * @description CLD-923. Each key's ID, which value it is, when it was made and, after a rotation, when the old
+         *     value ends. Neither a value nor its hash is in the answer. A revoked key is not listed.
+         */
+        get: operations["list_device_keys"];
+        put?: never;
+        /**
+         * Make a DoH key or a DoT label for a device.
+         * @description CLD-923, FLT-006. The answer holds the value, 26 random characters, **once**: the node keeps the
+         *     SHA-256 of a DoH key, and no later call returns either value. The key identifies the device on a
+         *     listener that asks for a key and through the home relay, from any network. A device has at most 8
+         *     keys and a cluster 1,024. The first key waits until every cluster member's build knows device
+         *     keys. Admin only; an agent may send `dryRun: true` for a plan. Audited as `device_key.create`.
+         */
+        post: operations["create_device_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a device key.
+         * @description CLD-923. The key is refused from the next query on, on every node that has the new configuration
+         *     version. It cannot be taken back: make a new key instead. It works while the cluster is pinned to
+         *     a version, too. Admin only, never for agents. Audited as `device_key.revoke`.
+         */
+        delete: operations["revoke_device_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/keys/{key_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate a device key: make a new value, and let the old one end after a grace.
+         * @description CLD-923 (ADR-1177 point 4). Both values work until `graceSecs` is over (24 hours when absent), so
+         *     that the device can be changed in between; 0 ends the old value at once. The answer holds the new
+         *     value once. A key that is in its grace already cannot be rotated again. Admin only; an agent may
+         *     send `dryRun: true` for a plan. Audited as `device_key.rotate`.
+         */
+        post: operations["rotate_device_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Device links.
+         * @description API-909. The links of a configured device, and what an administrator should look at. A link that
+         *     waits for its confirmation never shows its fingerprint: it is typed from the computer's screen.
+         *     Viewers and agents (`config:read`) get no claimed account, host name or address.
+         */
+        get: operations["list_device_links"];
+        put?: never;
+        /**
+         * Link a computer's profile to a device (admin).
+         * @description API-909. Makes a link and its one-time code. Give `linkString` to the person at the computer, who
+         *     pastes it into the Wren app; then confirm the link here with the fingerprint that the app shows. A
+         *     device's first link needs the answers `sharedUse` and `childUse`. The code works once and for 15
+         *     minutes unless `expiresInMinutes` says otherwise. A device has at most 8 links, unused codes included, and 5 unused codes.
+         *     Needs a signed-in admin session. Audited as `device.link.create`.
+         */
+        post: operations["create_device_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the answers about a computer (admin).
+         * @description API-909. `sharedUse` hides the names in the read of every profile; `childUse` makes every link of the
+         *     computer managed. `sharedUse: false` is refused while the device has two or more links. Needs a
+         *     signed-in admin session. Audited as `device.link.answers`.
+         */
+        patch: operations["patch_device_answers"];
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a link at once (admin).
+         * @description API-909. For a lost or stolen computer, a link you don't recognise, or to complete a removal. Its token
+         *     ends within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.
+         *     It can't be taken back. Needs a signed-in admin session. Audited as `device.link.revoke`.
+         */
+        delete: operations["revoke_device_link"];
+        options?: never;
+        head?: never;
+        /**
+         * Change what a link allows (admin).
+         * @description API-909, API-908. One switch in a call, both off by default. `userMayStopDns` (managed links only): the person
+         *     may stop the app's DNS part. Nothing on the node changes, and the finding about 24 hours of silence
+         *     stays. `showNames` (links that are not managed only): on a computer that several people use, this
+         *     profile sees the names that were blocked, whoever asked for them. The app learns either at its next
+         *     read. Needs a signed-in admin session. Audited as `device.link.update` with the old and the new value.
+         */
+        patch: operations["patch_device_link"];
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/clear-installs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear the finding of two installs (admin).
+         * @description API-909. Two installs of the app used this link's token. If you know why, clear it, and the computer's
+         *     reports are taken again; if not, revoke the link. Needs a signed-in admin session. Audited as
+         *     `device.link.installs.clear`.
+         */
+        post: operations["clear_device_link_installs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a link that waits (admin).
+         * @description API-909. Type the fingerprint that the app shows on the computer you made the link for. If the app
+         *     there shows none, someone else used the code: revoke the link. A link that nobody confirms ends 24
+         *     hours after the code was used. Needs a signed-in admin session. Audited as `device.link.confirm`.
+         */
+        post: operations["confirm_device_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/conflict": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Settle a change under Conflicts (admin).
+         * @description CLU-901. An earlier primary made or ended a link, and the current one never saw it. `apply: true` does
+         *     it now; `apply: false` drops it. Needs a signed-in admin session. Audited.
+         */
+        post: operations["settle_device_link_conflict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/links/{link_id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a link: the normal way to end one (admin).
+         * @description API-909. The app deletes what it holds, ends the link and says so on its screen. The node completes
+         *     the removal after 14 days, or at once with `DELETE`. Needs a signed-in admin session. Audited as
+         *     `device.link.remove`.
+         */
+        post: operations["remove_device_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clients/{id}/policy": {
         parameters: {
             query?: never;
@@ -1779,6 +2323,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloud/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the certificates that this home's nodes asked WrenDNS Cloud for.
+         * @description The home's own record, kept by the nodes themselves: which node made which key, the certificate that
+         *     came for it and its dates. A node that was removed stays in the list with `removed`, until its
+         *     certificate has ended. Compare it with what a public search of the Certificate Transparency logs
+         *     shows for the site: a certificate there whose key is not in this list was not asked for by this home
+         *     (the cloud resolver of WrenDNS Cloud has certificates of its own). Readable by viewers and by agents
+         *     with the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_certificates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/ct-watch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the certificate watch: what exists for this home's cloud names, and who asked for it.
+         * @description While an admin's own API key for the search is stored (the secret `cloud.ct_search_key`), the primary
+         *     asks a public search of the Certificate Transparency logs once an hour for this home's names, and
+         *     compares each certificate with the home's own record (`GET /api/v1/cloud/certificates`). Without a key
+         *     `state` is `off` and nobody is asked. An `alarm` blocks remote sign-in on every member; DNS is never
+         *     affected. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_ct_watch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/ct-watch/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge certificates that the watch found.
+         * @description Exactly the certificates named are acknowledged; one that shows up later is not. An acknowledged alarm
+         *     stops blocking remote sign-in on every member within a minute or two. Only an admin signed in on the
+         *     local network may do it, whatever the relay settings: never through the cloud, never an agent. A member
+         *     sends it to the primary.
+         */
+        post: operations["cloud_ct_watch_ack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloud/hosted": {
         parameters: {
             query?: never;
@@ -1791,6 +2407,30 @@ export interface paths {
          * @description Refused for agent tokens (`403 agent_not_allowed`).
          */
         get: operations["get_hosted_state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the devices that used this home's WrenDNS Cloud DNS names in the last 30 days.
+         * @description For moving them to another DNS setting before the cluster is unlinked. Each device is listed once
+         *     for the whole cluster, with when it last connected at home and through WrenDNS Cloud. Also answers
+         *     after an unlink, while the names go on working at home until the certificate ends. At privacy
+         *     level 1 and above `known` is `false` and the list is empty. Readable by viewers and by agents with
+         *     the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_hosted_devices"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2161,9 +2801,9 @@ export interface paths {
         };
         get?: never;
         /**
-         * Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).
-         * @description Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the
-         *     `Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or
+         * Update guarded WrenDNS Cloud settings (`[cloud]` and node-local relay opt-ins).
+         * @description Updates the replicated `[cloud] lan_networks` and `home_addresses` lists (stored as
+         *     `cloud_settings` behind an upgrade gate each; config files win for a key that they set) and/or
          *     this node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin
          *     interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the
          *     cloud relay (`403 remote_not_allowed`) unless opted in.
@@ -2194,6 +2834,84 @@ export interface paths {
         get: operations["cloud_status"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what WrenDNS Cloud is told about the filtering policy.
+         * @description Whether the policy sync is on, which of the policy's lists go to the cloud and which stay home,
+         *     and what is left out, counted and with the groups it touches. Never returns a device's name, an
+         *     address or a key. Readable by viewers and by agents with the `cloud:read` scope (MCP
+         *     `cloud_sync_status`).
+         */
+        get: operations["cloud_sync_status"];
+        /**
+         * Turn the policy sync on or off, and tick the lists that may go.
+         * @description Stored for the cluster as `[cloud.sync]`, behind an upgrade gate; a key that a configuration
+         *     file sets is refused. A change that lets more leave the house needs a sign-in within the last
+         *     minutes and the `fingerprint` of a preview that is still what would be sent. Turning it off, or
+         *     taking a list back, needs neither. Admin interactive LAN session only; refused for agent tokens
+         *     (`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`).
+         */
+        put: operations["cloud_sync_update"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Show exactly what the policy sync would send.
+         * @description Makes the view from the policy in force, with the lists of the request ticked, and returns it
+         *     whole. It changes nothing and sends nothing. The `fingerprint` in the answer is what
+         *     `PUT /api/v1/cloud/sync` asks for. Admin session only; refused for agent tokens.
+         */
+        post: operations["cloud_sync_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send the policy copy again, or start again from this cluster's policy.
+         * @description Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this
+         *     cluster's policy and device keys replace whatever the cloud holds, also something later: for a
+         *     cluster that was restored from a backup. That is never automatic, needs a sign-in within the last
+         *     minutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.
+         *     Admin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over
+         *     the cloud relay (`403 remote_not_allowed`).
+         */
+        post: operations["cloud_sync_send"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3504,6 +4222,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dhcp/v6/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Active DHCPv6 server check ("Check now").
+         * @description Sends one Information-request on each interface that the node listens on and lists the DHCPv6
+         *     servers outside this cluster that answer: also those that give settings only, which devices never
+         *     name (OPS-908, ADR-1210). Admin interactive session only, at most once in 10 seconds, audited as
+         *     `dhcp.v6.check_now`; never reachable by agent tokens, and never run on a schedule.
+         */
+        post: operations["dhcp_v6_check_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery-settings/default": {
         parameters: {
             query?: never;
@@ -3526,6 +4267,30 @@ export interface paths {
          * @description Removes what the API stored, so the file's settings apply again. Admin only; no agent.
          */
         delete: operations["delete_discovery_settings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/discovery/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Network health store snapshot (DSC-004, API-901).
+         * @description REQ: DSC-004, DSC-918, API-901 (T38.11; ADR-1131 point 2). Returns latest in-memory
+         *     infrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi
+         *     signal, channel, and 24-hour roam counts (no place) from the node `[discovery]` designates.
+         *     Populated whenever discovery is enabled, even with `[cmdb_feed]` off; empty at privacy level
+         *     2 or 3.
+         */
+        get: operations["discovery_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3969,6 +4734,132 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dynamic-dns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dynamic DNS: each location's public name and where its records stand.
+         * @description DSC-915. The state comes from the primary, which does the writing; when it can't be reached the
+         *     entries are listed without it and `blocked` says so. `currentAddress` (the WAN address the router
+         *     reports, which may be one that is not published) is shown to admins only.
+         */
+        get: operations["list_dynamic_dns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dynamic-dns/{location}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or change a location's dynamic DNS.
+         * @description DSC-915 (T36.10e, ADR-1083, ADR-1230). The body has the fields of `[[dynamic_dns]]` (the location's
+         *     slug comes from the path): `name` (the public name, inside the provider's zone and outside every
+         *     location's own names), `provider`, `router`, `wan`, `enabled`, `ipv4`, `ipv6`, `ttl`,
+         *     `debounce_secs` and `min_interval_secs`. The address is the WAN address the router reports; no
+         *     outside service is asked. Saving it writes nothing by itself: the record follows once the address
+         *     has stood for the debounce, through the provider's write engine (dry run, ownership ledger, rate
+         *     limits, audit). Admins only, never agents (403). An entry the config files define is read-only
+         *     here (409 `set_by_file`). The first entry waits until every cluster member's build knows the
+         *     table (409 `upgrade_required`; dry runs too).
+         */
+        put: operations["put_dynamic_dns"];
+        post?: never;
+        /**
+         * Remove a location's dynamic DNS that the API added.
+         * @description DSC-915 (T36.10e). The node stops following the address. The record already published stays at the
+         *     DNS host: to take it away, turn the entry off and use `POST .../withdraw` first. Admins only.
+         */
+        delete: operations["delete_dynamic_dns"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dynamic-dns/{location}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish a location's WAN address now.
+         * @description DSC-915. Writes the address the router reported last without waiting for the debounce. The
+         *     checks stand: an address that may not be published is refused, the provider's rate limits and dry
+         *     run apply, and a record this node did not make is left alone until an admin adopts it. With
+         *     `dryRun` nothing is sent and the answer says what would change (audited as a dry run). Admin
+         *     only, never for agents.
+         */
+        post: operations["update_dynamic_dns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dynamic-dns/{location}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take a location's public records away.
+         * @description DSC-915. Deletes the A and AAAA records of the entry's name at the DNS host, only while the entry is
+         *     off (otherwise it would publish them again), and only record sets this node made or an admin
+         *     adopted, unchanged since. With `dryRun` nothing is sent. Admin only, never for agents.
+         */
+        post: operations["withdraw_dynamic_dns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/edns-settings/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the EDNS options of answers (`[edns]`): `cookies` (DNS cookies over UDP and TCP), `padding` (encrypted answers to clients that pad, and queries to encrypted upstreams) and `keepalive` (the idle timeout over TCP and DoT). All are off by default. Operators change them.
+         * @description REQ: DNS-908 (T40.7, ADR-1202). Operators; agents never. 409 `upgrade_required` while a cluster member runs a build that does not know the section.
+         *     The configuration files win field by field (`set_by_file`), and a field left out takes its default.
+         */
+        put: operations["put_edns_settings"];
+        post?: never;
+        /**
+         * Go back to the configuration file's `[edns]` settings (ADR-1007).
+         * @description Removes what the API stored, so the file's settings apply again on every node (ADR-1007).
+         */
+        delete: operations["delete_edns_settings"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4440,11 +5331,39 @@ export interface paths {
         /**
          * Git push webhook.
          * @description Point the repository's push webhook here (content type JSON, with the secret from
-         *     `[cluster.git] webhook_secret_file`): the primary checks the ref at once instead of at
+         *     `[cluster.git] webhook_secret_file` or `webhook_secret_ref`): the primary checks the ref at once instead of at
          *     the next poll. Authenticated by the `X-Hub-Signature-256` HMAC, not a session.
          */
         post: operations["git_hook"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/identify-settings/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set device identification's settings (API-016, OBS-025, T23.13): whether identification runs
+         *     (`enabled`) and how many devices each node tracks (`max_clients`, 1 to 65,536).
+         * @description Admin only: an operator's change is 403, and no agent can change it. `signatures_file` stays
+         *     file-only and is shown read-only on the Clients page. The configuration files win field by
+         *     field (`set_by_file`). Changes apply on every node on reload with no restart.
+         */
+        put: operations["put_identify_settings"];
+        post?: never;
+        /**
+         * Go back to the config file's `[identify]` section (API-016, OBS-025, T23.13).
+         * @description Removes what the API stored, so the file's settings (or the defaults: on, up to 1,024 devices)
+         *     apply again on every node on reload. Admin only; no agent.
+         */
+        delete: operations["delete_identify_settings"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4508,6 +5427,71 @@ export interface paths {
          *     runs again. The plan belongs to the admin who previewed it.
          */
         post: operations["apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview an Unbound import.
+         * @description The body holds the text of `unbound.conf` and of the files it includes. Nothing changes. The
+         *     answer is a plan (what would be added, changed or skipped, and in `notes` every option without
+         *     an equivalent, with its file and line) that an admin applies with its `planId`. An `include:`
+         *     of a file that is not in the body is reported, never read from the node.
+         */
+        post: operations["preview_unbound"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound/plans/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard a previewed Unbound import.
+         * @description The plan is forgotten and nothing is written. Plans also expire after ten minutes.
+         */
+        delete: operations["discard_unbound"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound/plans/{id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a previewed Unbound import.
+         * @description The plan's entries are written as one configuration change, audited as `import.unbound`. The
+         *     configuration must be the one the preview saw; otherwise the answer is 409 and the preview
+         *     runs again. The plan belongs to the admin who previewed it.
+         */
+        post: operations["apply_unbound"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5299,6 +6283,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/observations/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live network health snapshot from the producer's in-memory health store.
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 point 2; design section 2.5). Returns latest
+         *     infrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi
+         *     signal, channel, and 24-hour roam counts (no place). Follows the feed's scope (`cmdb:observe`,
+         *     agent or paired companion token only; session and user tokens are 403) and privacy level rule
+         *     (refused with 422 `privacy_level` at levels 2 and 3). Any node answers by asking the producer.
+         */
+        get: operations["observations_live"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/observations/snapshot": {
         parameters: {
             query?: never;
@@ -5625,6 +6633,117 @@ export interface paths {
         get: operations["profile_devices"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public-names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The local names published in a public zone, and where their records stand.
+         * @description DSC-917. Everything here is an admin's choice, one name at a time, and the names and addresses that
+         *     were published are visible to everyone on the internet. The state comes from the primary, as for
+         *     dynamic DNS; `currentAddress` is shown to admins only.
+         */
+        get: operations["list_public_names"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public-names/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Publish a local name in a public zone, or change how it is published.
+         * @description DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
+         *     up. The body has the fields of `[[public_name]]` (the public name comes from the path):
+         *     `provider`, one of `device` (a configured device, whose address the routers report), `record`
+         *     (a configured A or AAAA record) and `location` (that location's router's WAN address, for port
+         *     forwarding, with `router` and `wan` as in `[[dynamic_dns]]`; only from a signed-in session, API
+         *     tokens and Basic credentials get 403), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+         *     `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
+         *     `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
+         *     are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
+         *     `mac`, `address4` and `address6` of its `after` back with the write: when the device or record
+         *     changed in between, the write is refused (422). Leave out a field that `after` does not have: a
+         *     device without a picked address is followed. When someone changes them later, nothing more is
+         *     written until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a
+         *     private location, is refused (422). Saving it writes nothing by itself: the record follows after the
+         *     debounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,
+         *     never agents (403). An entry the config files define is read-only here (409 `set_by_file`). The
+         *     first entry waits until every cluster member's build knows the table (409 `upgrade_required`;
+         *     dry runs too).
+         */
+        put: operations["put_public_name"];
+        post?: never;
+        /**
+         * Stop publishing a local name that the API added.
+         * @description DSC-917 (T36.10f). The record already published stays at the DNS host: to take it away, turn the
+         *     entry off and use `POST .../withdraw` first. Admins only.
+         */
+        delete: operations["delete_public_name"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public-names/{name}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish a local name's address now.
+         * @description DSC-917. Writes the address without waiting for the debounce. Every check stands: a private,
+         *     carrier-grade NAT, link-local or reserved address and anything of a private location is refused, so
+         *     is a device or record that changed since an admin confirmed it, and a record this node did not
+         *     make is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says
+         *     what would change (audited as a dry run). Admin only, never for agents; for a name that
+         *     stands for a location's WAN address, only from a signed-in session.
+         */
+        post: operations["update_public_name"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public-names/{name}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take a published name's records away.
+         * @description DSC-917. Deletes the A and AAAA records of the name at the DNS host, only while the entry is off, and
+         *     only record sets this node made or an admin adopted, unchanged since. With `dryRun` nothing is
+         *     sent. Admin only, never for agents.
+         */
+        post: operations["withdraw_public_name"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6220,6 +7339,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/self": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * This computer's own state (the app on the computer).
+         * @description API-908. With the link token, over HTTPS. The state of the link, the device as the node knows it, whether
+         *     the node knows this call's address as the computer's, whether the computer used WrenDNS in the last
+         *     15 to 20 minutes, and where the node is reached. It names no other device, address or list. While the
+         *     link waits or is being removed the answer is short. At most 12 calls a minute for each token.
+         */
+        get: operations["read_self"];
+        put?: never;
+        post?: never;
+        /**
+         * End this computer's own link (the app on the computer).
+         * @description API-909, API-907. With the link token, over HTTPS. A managed link is ended by an administrator: here it
+         *     is accepted only once they started the removal. A repeat after success gets the common 401. Audited as
+         *     `device.link.revoke` by `device:<deviceId>/<linkId>`.
+         */
+        delete: operations["unlink_self"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/self/blocked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The names blocked for this computer lately (the app on the computer).
+         * @description API-908. With the link token, over HTTPS. One row for each name, the latest first. Only what this node and
+         *     the other members logged for this computer by a matcher that is its alone: a device that shares its
+         *     matcher, or has none, gets `available: false`. Where more than one person uses the computer, names are
+         *     left out and times are whole hours, unless an administrator shows them on this link. Counts as one of
+         *     the 12 reads a minute.
+         */
+        get: operations["read_self_blocked"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services": {
         parameters: {
             query?: never;
@@ -6742,6 +7914,32 @@ export interface paths {
          *     snapshot. Cheap; suitable for health dashboards.
          */
         get: operations["system_info"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/network-dns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Active DNS checks of the network's DNS servers (OBS-020, T47.1, ADR-1161).
+         * @description When `[probe.network_dns] enabled = true`, each node checks every DNS server routers and
+         *     WrenDNS DHCP hand out, each gateway, and any configured `[probe.network_dns] targets` entry
+         *     with an external UDP `A` query (`external_name`, default `example.com`) and, for private,
+         *     loopback, link-local, CGNAT, or ULA addresses only, a local-name query (`local_name` or the
+         *     first non-wildcard `[[record]]` `A`/`AAAA`). Two consecutive external failures raise
+         *     `dns_down`; two slow external answers raise `dns_slow`; two local failures while external
+         *     succeeds raise `dns_local`. Failures never degrade WrenDNS's own health or `/readyz`.
+         */
+        get: operations["system_network_dns"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7543,6 +8741,11 @@ export interface components {
         };
         /** @description REQ: OBS-010 (T9.6) — alerts now: what fires, and how deliveries went. */
         AlertsStatus: {
+            /**
+             * Format: int32
+             * @description REQ: DSC-926 (T31.15) — open alerts raised by the CMDB companion on the primary.
+             */
+            companionAlertsOpen?: number;
             deliveries: components["schemas"]["AlertDelivery"][];
             /**
              * @description Rules are checked on the cluster's primary (or a standalone node); elsewhere this is
@@ -7576,7 +8779,8 @@ export interface components {
             /**
              * @description `config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,
              *     `maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,
-             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or
+             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),
+             *     `cloud.certificate` (CLD-929), or
              *     `note`.
              * @example config.applied
              */
@@ -7773,10 +8977,219 @@ export interface components {
             /** @description `[api] trusted_proxies`, as in force now: each address or network. */
             trustedProxies: string[];
         };
+        /** @description The keys of this node's API certificate. */
+        ApiKey: {
+            announced: components["schemas"]["ApiKeyAnnounced"][];
+            next?: components["schemas"]["ApiKeyNext"] | null;
+            /** @description This node. Each node has its own keys. */
+            node: string;
+            /** @description `sha256/` and the base64 of the SHA-256 of the public key in use. */
+            pin?: string | null;
+            /**
+             * @description Who made the key in use: `node`, `own` (an administrator's certificate) or `none` (the API is not
+             *     served over TLS by the node itself).
+             * @example node
+             */
+            source: string;
+            /**
+             * @description Linked computers are told this key. False for an administrator's certificate whose key was not
+             *     announced: they check it by its chain.
+             */
+            told: boolean;
+            unannounced?: components["schemas"]["ApiKeyUnannounced"] | null;
+        };
+        /** @description `PUT /api/v1/api-key/announced`. */
+        ApiKeyAnnounce: {
+            /** @description At most 2, each a pin (`sha256/…`) or a certificate as PEM. They replace those announced before. */
+            keys: string[];
+        };
+        /** @description A key that an administrator will bring. */
+        ApiKeyAnnounced: {
+            announcedAt: string;
+            pin: string;
+            /** @description 30 days later by this node's clock: a certificate with this key can be installed. */
+            readyAt: string;
+        };
+        /** @description The key that this node serves next. */
+        ApiKeyNext: {
+            madeAt: string;
+            pin: string;
+            /**
+             * @description When the node serves it, as an estimate: when linked computers could read it for 30 days in which this
+             *     node was running. Null while they can't.
+             */
+            servedFrom?: string | null;
+        };
+        /** @description A key in use that linked computers were never told of. */
+        ApiKeyUnannounced: {
+            pin: string;
+            since: string;
+        };
         /** @description Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`. */
         ApprovePendingRequest: {
             /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
             role: string;
+        };
+        /** @description Request body for `POST /api/v1/assistant/proposals/{id}/approve`. */
+        ApproveProposalRequest: {
+            /** @description Required for high-impact proposals: the exact node-written confirmation phrase. */
+            confirmation?: string | null;
+            /** @description The SHA-256 hash shown on the approval card. */
+            hash: string;
+        };
+        /** @description One rendered item in a conversation timeline. */
+        AssistantChatItem: {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "user";
+            text: string;
+        } | {
+            /** Format: int64 */
+            at: number;
+            cut_off?: string | null;
+            fallback_from?: string | null;
+            /** @enum {string} */
+            kind: "assistantText";
+            model: string;
+            refusal?: unknown;
+            text: string;
+            thinking?: string | null;
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "read";
+            read: components["schemas"]["AssistantReadEntry"];
+        } | {
+            answer_summary?: string | null;
+            answered: boolean;
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "question";
+            question: components["schemas"]["AssistantQuestionView"];
+        } | {
+            /** Format: int64 */
+            at: number;
+            finding: components["schemas"]["AssistantFindingView"];
+            /** @enum {string} */
+            kind: "finding";
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "proposal";
+            proposal: components["schemas"]["AssistantProposalView"];
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "link";
+            link: components["schemas"]["AssistantLinkView"];
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "notice";
+            level: string;
+            link_label?: string | null;
+            link_page?: string | null;
+            text: string;
+        };
+        /** @description `GET /api/v1/assistant/conversations/{id}`. */
+        AssistantConversationDetail: {
+            allowanceInUse?: boolean;
+            canContinue: boolean;
+            /** Format: double */
+            dailyBudgetUsd?: number | null;
+            items: components["schemas"]["AssistantChatItem"][];
+            pendingQuestion?: components["schemas"]["AssistantQuestionView"] | null;
+            placeholders: {
+                [key: string]: string;
+            };
+            remoteApprove: boolean;
+            standingNoPasswordLine: string;
+            summary: components["schemas"]["AssistantConversationSummary"];
+            /** Format: double */
+            todaySpentUsd: number;
+        };
+        /** @description `GET /api/v1/assistant/conversations`. */
+        AssistantConversationList: {
+            allowanceInUse?: boolean;
+            canUse: boolean;
+            canViewAll: boolean;
+            /** Format: double */
+            conversationBudgetUsd: number;
+            /** Format: double */
+            dailyBudgetUsd?: number | null;
+            defaultEffort: string;
+            defaultModel: string;
+            defaultPseudonymize: boolean;
+            enabled: boolean;
+            isAdmin: boolean;
+            items: components["schemas"]["AssistantConversationSummary"][];
+            keyStored: boolean;
+            relayed: boolean;
+            remoteApprove: boolean;
+            remoteChat: boolean;
+            standingNoPasswordLine: string;
+            /** Format: double */
+            todaySpentUsd: number;
+            unavailableReason?: string | null;
+        };
+        /** @description Summary metadata for one conversation. */
+        AssistantConversationSummary: {
+            /** Format: double */
+            budgetUsd: number;
+            /** Format: int64 */
+            createdAt: number;
+            effort: string;
+            hasPendingQuestion: boolean;
+            id: string;
+            model: string;
+            /** Format: int32 */
+            privacyLevel: number;
+            pseudonymize: boolean;
+            readOnly: boolean;
+            /** Format: double */
+            spentUsd: number;
+            title: string;
+            /** Format: int32 */
+            traceCalls: number;
+            /** Format: int64 */
+            updatedAt: number;
+            userId: string;
+            username: string;
+        };
+        /** @description How a proposal matches a device, with a warning for host-name matches (design §10.2.4). */
+        AssistantDeviceMatch: {
+            detail: string;
+            device: string;
+            hostnameWarning?: string | null;
+            matchKind: string;
+        };
+        /** @description One verified evidence item drawn from a stored tool result. */
+        AssistantEvidenceView: {
+            data: unknown;
+            item: string;
+            tool: string;
+            toolUseId: string;
+        };
+        /** @description A `report_finding` card with evidence checked against stored reads. */
+        AssistantFindingView: {
+            confidence: string;
+            droppedEvidence: number;
+            evidence: components["schemas"]["AssistantEvidenceView"][];
+            proposals: string[];
+            rootCause: string;
+            summary: string;
+        };
+        /** @description A link-only card pointing the person to a UI page with no Approve button or prefill (design §8.4). */
+        AssistantLinkView: {
+            label: string;
+            page: string;
+            reason: string;
         };
         /** @description One person's spending today. */
         AssistantPersonDay: {
@@ -7796,6 +9209,101 @@ export interface components {
             model: string;
             /** Format: double */
             output: number;
+        };
+        /** @description Response body for approve and reject proposal routes. */
+        AssistantProposalDecision: {
+            proposal: components["schemas"]["AssistantProposalView"];
+            result?: unknown;
+        };
+        /** @description A stored proposal approval card rendered strictly from node-computed fields (design §10.2). */
+        AssistantProposalView: {
+            after?: unknown;
+            approveDisabledReason?: string | null;
+            before?: unknown;
+            breadth: string;
+            canApprove: boolean;
+            /** Format: int64 */
+            configVersion: number;
+            confirmationPhrase?: string | null;
+            conversationId: string;
+            deviceMatches?: components["schemas"]["AssistantDeviceMatch"][];
+            dryRunSummary: string;
+            duration?: string | null;
+            /** Format: int64 */
+            expiresAt: number;
+            flagReason?: string | null;
+            flaggedFromToolOutput: boolean;
+            hash: string;
+            id: string;
+            impact: string;
+            linkPage: string;
+            method: string;
+            nameWarnings?: string[];
+            path: string;
+            readOnly: boolean;
+            reason: string;
+            result?: unknown;
+            route: string;
+            simulation?: unknown;
+            state: string;
+            summary: string;
+            undo?: components["schemas"]["AssistantUndoInfo"] | null;
+            undoSupported: boolean;
+        };
+        /** @description One multiple-choice option in an `ask_user` card. */
+        AssistantQuestionOption: {
+            description: string;
+            label: string;
+        };
+        /** @description An `ask_user` question card. */
+        AssistantQuestionView: {
+            multiple: boolean;
+            options: components["schemas"]["AssistantQuestionOption"][];
+            question: string;
+            toolUseId: string;
+        };
+        /** @description One read tool call displayed as an expandable line in the chat. */
+        AssistantReadEntry: {
+            input: unknown;
+            isError: boolean;
+            result: unknown;
+            summary: string;
+            tool: string;
+            toolUseId: string;
+            truncated: boolean;
+        };
+        /** @description One model API call shown in "What was sent". */
+        AssistantSentCall: {
+            /** Format: int64 */
+            at: number;
+            /** Format: int64 */
+            cacheCreationInputTokens: number;
+            /** Format: int64 */
+            cacheReadInputTokens: number;
+            callIndex: number;
+            /** Format: double */
+            costUsd: number;
+            effort: string;
+            /** Format: int64 */
+            inputTokens: number;
+            messages: unknown[];
+            model: string;
+            /** Format: int64 */
+            outputTokens: number;
+            prefixHash: string;
+            requestedModel: string;
+            response: unknown;
+            stopReason?: string | null;
+            unknownModelPriced: boolean;
+        };
+        /** @description `GET /api/v1/assistant/conversations/{id}/sent`. */
+        AssistantSentView: {
+            calls: components["schemas"]["AssistantSentCall"][];
+            conversationId: string;
+            prefixHash: string;
+            pseudonymize: boolean;
+            /** Format: double */
+            totalCostUsd: number;
         };
         /** @description `GET /api/v1/assistant/settings`. */
         AssistantSettingsView: {
@@ -7853,6 +9361,15 @@ export interface components {
              */
             remoteChat: boolean;
             usage: components["schemas"]["AssistantUsage"];
+        };
+        /** @description Information the UI uses to offer a 10-second Undo after Approve (design §10.2.7). */
+        AssistantUndoInfo: {
+            beforeBody?: unknown;
+            kind: string;
+            label: string;
+            linkPage: string;
+            method: string;
+            path: string;
         };
         /** @description What has been spent (design section 9, the usage view). */
         AssistantUsage: {
@@ -8046,6 +9563,11 @@ export interface components {
              */
             passphrase?: string | null;
         };
+        /**
+         * @description What blocked a name.
+         * @enum {string}
+         */
+        BlockedBy: "category" | "list" | "rule" | "service" | "schedule";
         /** @description Body of `POST /api/dns/blocking`. */
         BlockingBody: {
             /** @description `true` ends every pause, `false` pauses blocking for everyone. */
@@ -8471,6 +9993,13 @@ export interface components {
             /** @description What all of them cost together (distinct sources). */
             total: Record<string, never>;
         };
+        /** @description A category of the catalog. */
+        Category: {
+            /** @example adult */
+            id: string;
+            /** @example Adult content */
+            title: string;
+        };
         /**
          * @description What the node knows that bounds a selection (read from the primary in a cluster: it fetches
          *     and compiles, ADR-994 item 10).
@@ -8594,6 +10123,8 @@ export interface components {
              *     when it depends on the address it's seen at (a device known only by MAC).
              */
             effectiveGroups?: string[];
+            /** @description REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer. */
+            fixed?: string[];
             /** @description Highest priority first. */
             groups: string[];
             /**
@@ -8621,6 +10152,14 @@ export interface components {
              * @example camera
              */
             kind?: string | null;
+            /**
+             * Format: int64
+             * @description REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this
+             *     device was last seen (Unix seconds), merged across cluster members on the primary.
+             *     Absent when never seen or at privacy level 1 and above.
+             * @example 1764460800
+             */
+            lastSeenAt?: number | null;
             /**
              * @description REQ: DSC-910 (T36.10a) - the location in effect: the one it is pinned to (`[[client]]
              *     location`), else the one whose networks hold its address; absent when it is on no
@@ -8673,6 +10212,14 @@ export interface components {
         };
         /** @description A device to create, rename, or change (`PUT /api/v1/clients/{name}`, API-010). */
         ClientInput: {
+            /**
+             * @description REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP
+             *     reservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.
+             * @example [
+             *       "192.168.1.42"
+             *     ]
+             */
+            fixed?: string[] | null;
             /** @description Groups, highest priority first (default `["default"]`). */
             groups?: string[];
             /**
@@ -8776,6 +10323,303 @@ export interface components {
             /** @description Optional operator reason recorded in the audit log. */
             reason?: string | null;
         };
+        /**
+         * @description REQ: CLD-929 (T36.7, ADR-1183) — a certificate for a hosted name that a node of this home asked
+         *     WrenDNS Cloud for.
+         */
+        CloudCertificate: {
+            /**
+             * Format: int64
+             * @description When the node first asked with the key, Unix seconds.
+             * @default 0
+             */
+            askedAt: number;
+            /**
+             * @description The SHA-256 of the certificate; absent while none has come for the key.
+             * @default null
+             */
+            certificateSha256: string | null;
+            /**
+             * Format: int64
+             * @description When this node last heard of the key, to the day, Unix seconds.
+             * @default 0
+             */
+            heardAt: number;
+            /**
+             * @description The SHA-256 of the public key (`SubjectPublicKeyInfo`), 64 hexadecimal characters.
+             * @default
+             */
+            keySha256: string;
+            /**
+             * @description Its name, as it was last known.
+             * @default null
+             */
+            node: string | null;
+            /**
+             * @description The node that made the key, 16 hexadecimal characters.
+             * @default
+             */
+            nodeId: string;
+            /**
+             * Format: int64
+             * @description The last moment that the certificate is good, Unix seconds.
+             * @default null
+             */
+            notAfter: number | null;
+            /**
+             * Format: int64
+             * @description The first moment that the certificate is good, Unix seconds.
+             * @default null
+             */
+            notBefore: number | null;
+            /**
+             * @description `true`: the node is not in the cluster any more. Its certificate stays good until `notAfter`, and
+             *     whoever has the node can pose as this home's DNS site until then.
+             * @default false
+             */
+            removed: boolean;
+            /**
+             * @description The site that the certificate is for, `<slug>-dns.<suffix>`; it is good for the names one label
+             *     below it too.
+             * @default
+             */
+            site: string;
+        };
+        /** @description The home's own record of those certificates (`GET /api/v1/cloud/certificates`). */
+        CloudCertificates: {
+            /**
+             * @description The one that ends last comes first, after the keys that have no certificate yet. A certificate
+             *     stays for a week after its end, and a key without one for 100 days.
+             */
+            certificates: components["schemas"]["CloudCertificate"][];
+            /** @description Members that did not answer, so that their newest keys can be missing. */
+            missingNodes?: string[];
+        };
+        /**
+         * @description REQ: CLD-929 (T36.7, ADR-1183) — a certificate that the search found for this home's names, and what the
+         *     watch makes of it.
+         */
+        CloudCtCertificate: {
+            /**
+             * Format: int64
+             * @description When an admin acknowledged it, Unix seconds.
+             * @default null
+             */
+            acknowledgedAt: number | null;
+            /**
+             * @description Who did.
+             * @default null
+             */
+            acknowledgedBy: string | null;
+            /**
+             * @description The level that it had then; at a higher one it needs a new acknowledgement.
+             * @default null
+             */
+            acknowledgedLevel: string | null;
+            /**
+             * @description It began before this home kept a record of what it asked for, so an unexplained one may be its own.
+             * @default false
+             */
+            beforeRecord: boolean;
+            /**
+             * @description The SHA-256 of the certificate as the search gave it.
+             * @default
+             */
+            certificateSha256: string;
+            /**
+             * Format: int64
+             * @description When the watch found it, Unix seconds.
+             * @default 0
+             */
+            firstSeen: number;
+            /**
+             * @description Names this certificate in an acknowledgement: a hash of its issuer and serial number, which stays
+             *     the same when a log shows the certificate in another form.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Who issued it.
+             * @default
+             */
+            issuer: string;
+            /**
+             * @description The SHA-256 of its public key, to compare with `GET /api/v1/cloud/certificates`.
+             * @default
+             */
+            keySha256: string;
+            /**
+             * @description `known`; `waiting` (a member that may have asked for it can't be reached); `warning`; `severe`; or
+             *     `alarm`, which blocks remote sign-in until an admin acknowledges it on the local network.
+             * @default
+             */
+            level: string;
+            /**
+             * @description The names that it is good for.
+             * @default []
+             */
+            names: string[];
+            /**
+             * @description The node that asked for it, or the members that can't be reached.
+             * @default null
+             */
+            node: string | null;
+            /**
+             * Format: int64
+             * @description The last moment that it is good, Unix seconds.
+             * @default 0
+             */
+            notAfter: number;
+            /**
+             * Format: int64
+             * @description The first moment that it is good, Unix seconds.
+             * @default 0
+             */
+            notBefore: number;
+            /**
+             * @description Why: `member` or `removed_node` (this home asked for it), `member_away`, `before_link` (from before
+             *     this home was linked), `resolver_expected` (probably the cloud resolver's), `unexplained` (for the
+             *     DNS site, and nobody here asked for it), `ui_name` (for the web UI's name) or `other_names` (it is
+             *     good for names that are not this home's too).
+             * @default
+             */
+            reason: string;
+        };
+        /** @description The certificate watch (`GET /api/v1/cloud/ct-watch`). */
+        CloudCtWatch: {
+            /**
+             * @description Those that need an admin first. A certificate stays for a week after its end.
+             * @default []
+             */
+            certificates: components["schemas"]["CloudCtCertificate"][];
+            /**
+             * @description The home that it is about, `<slug>.<suffix>`.
+             * @default
+             */
+            home: string;
+            /**
+             * Format: int64
+             * @description When the search last answered in full, Unix seconds.
+             * @default null
+             */
+            lastAnswer: number | null;
+            /**
+             * @description Why the last question got no good answer.
+             * @default null
+             */
+            lastError: string | null;
+            /**
+             * Format: int64
+             * @description When it was last asked, Unix seconds.
+             * @default null
+             */
+            lastTry: number | null;
+            /**
+             * Format: int64
+             * @description Since when it asks, Unix seconds.
+             * @default null
+             */
+            since: number | null;
+            /**
+             * @description `off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no
+             *     good answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or
+             *     empty while the cluster is not linked.
+             * @default
+             */
+            state: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/ct-watch/ack`. */
+        CloudCtWatchAckRequest: {
+            /** @description The `id` of each certificate to acknowledge; no other one is. */
+            ids: string[];
+        };
+        /**
+         * @description The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
+         *     §4.7), or for the web UI's names (§4.8). The private key never leaves the node.
+         */
+        CloudHostedCertificate: {
+            /**
+             * @description The cloud's last answer since the node started (`cert_issued`, `issuance_pending`,
+             *     `issuance_limited`, `issuance_failed`, `csr_refused`, `cert_names_refused`,
+             *     `node_not_confirmed`, `store_unavailable`).
+             */
+            lastAnswer?: string | null;
+            /** @description Why there is no new certificate, when the last attempt failed. */
+            lastError?: string | null;
+            /**
+             * Format: int64
+             * @description The earliest time of the next request, Unix seconds.
+             */
+            nextRequestAt?: number | null;
+            /**
+             * @description Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never
+             *     shows the node's configured name, because certificates are public.
+             */
+            nodeSite?: string | null;
+            /**
+             * Format: int64
+             * @description `notAfter` of the certificate in use, Unix seconds.
+             */
+            notAfter?: number | null;
+            /**
+             * Format: int64
+             * @description `notBefore` of the certificate in use, Unix seconds.
+             */
+            notBefore?: number | null;
+            /**
+             * Format: int64
+             * @description When the node renews it, Unix seconds.
+             */
+            renewAt?: number | null;
+            /** @description The name that all nodes of the cluster share: the DNS site's, or the web UI's. */
+            site: string;
+            /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
+            state: string;
+        };
+        /** @description REQ: CLD-903 (T36.7, ADR-1186) — a device that used the names of the DNS site, as one node knows it. */
+        CloudHostedDevice: {
+            /** @description Its address when it was last seen at home. */
+            address?: string | null;
+            /**
+             * @description The device in the registry (`dev_...`, or `name:<name>` with no ID), or `mac:` or `ip:` and an
+             *     address for one that is not there.
+             */
+            key: string;
+            /**
+             * Format: int64
+             * @description When it last connected at home, Unix seconds.
+             */
+            lastAtHome?: number | null;
+            /**
+             * Format: int64
+             * @description When it last connected through WrenDNS Cloud, Unix seconds.
+             */
+            lastAway?: number | null;
+            /** @description Its configured name, else the one its router or DHCP lease knows. */
+            name?: string | null;
+        };
+        /** @description The devices to move before (or after) an unlink (`GET /api/v1/cloud/hosted-devices`). */
+        CloudHostedDevices: {
+            /** @description Newest first. One that connected without a break since before `since` can be missing. */
+            devices: components["schemas"]["CloudHostedDevice"][];
+            /** @description `false` at privacy level 1 and above: devices are not kept apart, so an empty list says nothing. */
+            known: boolean;
+            /** @description Members that did not answer, so that their devices can be missing. */
+            missingNodes?: string[];
+            /**
+             * Format: int64
+             * @description The list goes back to this time, at most 30 days, Unix seconds.
+             */
+            since: number;
+            /** @description The DNS site they use, `<slug>-dns.<suffix>`; absent when this node has no certificate for one. */
+            site?: string | null;
+            /**
+             * Format: int64
+             * @description When this node's certificate for it ends, Unix seconds. After an unlink the names work at home
+             *     until then.
+             */
+            worksUntil?: number | null;
+        };
         /** @description Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4). */
         CloudLinkMemberPreview: {
             /** @description Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer. */
@@ -8840,6 +10684,11 @@ export interface components {
             interval: number;
             /** @description Cluster full members included in the link request and any fingerprints they reported. */
             members: components["schemas"]["CloudLinkMemberPreview"][];
+            /**
+             * @description Grouped 8x8 SHA-256 fingerprint of the cluster signing key that the request carries
+             *     (`spec/14` §4.6), when this node could read it.
+             */
+            signingKeyFingerprint?: string | null;
             /** @description Verbatim RFC 8628 user code to enter in the portal confirmation page. */
             userCode: string;
             /** @description Verification URL to open in a browser. */
@@ -9024,6 +10873,11 @@ export interface components {
             /** @description Optional guarded confirmation phrase (`<node> cloud-settings`). */
             confirm?: string | null;
             /**
+             * @description Replicated `[cloud] home_addresses`: the address that the names of the DNS site get at home, one
+             *     IPv4 and one IPv6 address at most. An empty list takes the setting away; omit to leave unchanged.
+             */
+            homeAddresses?: string[] | null;
+            /**
              * @description Replicated `[cloud] lan_networks` CIDRs refused on relayed streams (IPv4 `/8..=32`, IPv6
              *     `/32..=128`, up to 64 entries). Omit to leave unchanged.
              */
@@ -9039,6 +10893,11 @@ export interface components {
             allowRemoteGuarded: boolean;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
+            /**
+             * @description The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+             *     home_addresses`); empty: each node answers with its own address.
+             */
+            homeAddresses?: string[];
             /** @description Stored `[cloud] lan_networks` CIDRs. */
             lanNetworks: string[];
         };
@@ -9068,10 +10927,26 @@ export interface components {
              * @description Broker clock minus this node's clock in seconds (display only; never used to sign).
              */
             clockOffsetSecs?: number | null;
+            /**
+             * @description What the cloud knows of the device keys (`spec/14` §6.6): `recorded`, `waiting`, `stale` (it
+             *     holds a newer set, for example after a restore here), `limit`, `refused` or `unsupported`
+             *     (this cloud does not take them yet). Absent while no device ever had a DoT label.
+             */
+            deviceKeysState?: string | null;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
-            /** @description Active cloud health reason codes (always degraded, never severe; DNS unaffected). */
+            /**
+             * @description Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and
+             *     `hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected.
+             */
             healthReasons: string[];
+            /**
+             * @description The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+             *     home_addresses`); empty: each node answers with its own address.
+             */
+            homeAddresses?: string[];
+            hostedCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
+            hostedUiCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
             /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
             keyFingerprint?: string | null;
             /** @description Configured `[cloud] lan_networks` CIDRs refused on relayed streams. */
@@ -9108,6 +10983,19 @@ export interface components {
              * @description Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).
              */
             roundTripMs?: number | null;
+            /**
+             * @description SHA-256 fingerprint of the cluster signing key's SPKI, the key that signs what the cloud
+             *     takes from this cluster (`spec/14` §4.6), as eight groups of eight hex chars. Compare it
+             *     with the one that the portal shows before confirming it there.
+             */
+            signingKeyFingerprint?: string | null;
+            /**
+             * @description What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
+             *     it in the portal), `waiting` (the cloud does not see enough of the cluster's nodes yet; the
+             *     node asks again by itself), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+             *     (no answer yet).
+             */
+            signingKeyState?: string | null;
             /** @description Cluster slug bound in WrenDNS Cloud when linked. */
             slug?: string | null;
             /** @description Tenant domain suffix (e.g. `wrendns.net`) when linked. */
@@ -9122,6 +11010,229 @@ export interface components {
             tunnelState: string;
             /** @description True while the outbound tunnel is up and heartbeating. */
             tunnelUp: boolean;
+        };
+        /** @description One device that has a key: an opaque ID, never a name or an address. */
+        CloudSyncDevice: {
+            deviceId: string;
+            /**
+             * Format: int32
+             * @description How many DoH keys go. Only the SHA-256 of each is sent.
+             */
+            dohKeys: number;
+            /**
+             * Format: int32
+             * @description How many DoT labels go. They are sent as they are.
+             */
+            dotLabels: number;
+            groups: string[];
+        };
+        /** @description One entry of the policy as the cloud would get it. */
+        CloudSyncEntry: {
+            /** @description Every field that is sent, and nothing else of the entry. */
+            body: Record<string, never>;
+            /** @description `filter`, `group`, `rule`, `schedule` or `special`. */
+            kind: string;
+            name: string;
+            /** @description `api` or `file`. */
+            origin: string;
+        };
+        /** @description A list that the policy uses, and whether it goes to the cloud. */
+        CloudSyncList: {
+            /**
+             * Format: int64
+             * @description The size of its text in bytes, when it goes.
+             */
+            bytes?: number | null;
+            name: string;
+            /**
+             * @description `public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),
+             *     `private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of
+             *     it).
+             */
+            state: string;
+        };
+        /** @description What helps an admin to read the preview, and never leaves the node. */
+        CloudSyncLocal: {
+            /** @description The devices of the preview by ID, with the names that they have here. */
+            deviceNames: {
+                [key: string]: string;
+            };
+            /**
+             * @description The allowed lists of the request by name, with the fingerprint of the source of each: what
+             *     `[cloud.sync] lists` holds.
+             */
+            listSources: {
+                [key: string]: string;
+            };
+        };
+        /** @description What the cloud is not told, counted. It never says the name or address itself. */
+        CloudSyncOmitted: {
+            /**
+             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or
+             *     `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
+             */
+            code: string;
+            /** Format: int32 */
+            count: number;
+            /** @description The groups it touches: their devices are protected less away from home than at home. */
+            groups: string[];
+            /** @description `group`, `rule`, `rewrite`, `schedule` or `list`. */
+            kind: string;
+        };
+        /** @description The view that would be sent, whole. */
+        CloudSyncPreview: {
+            /**
+             * Format: int64
+             * @description The size of the view in bytes, without the lists' texts.
+             */
+            bytes: number;
+            devices: components["schemas"]["CloudSyncDevice"][];
+            entries: components["schemas"]["CloudSyncEntry"][];
+            /** @description The fingerprint of what is shown here. `PUT /api/v1/cloud/sync` takes it. */
+            fingerprint: string;
+            /**
+             * Format: int64
+             * @description The lists' texts together, in bytes, before compression.
+             */
+            listBytes: number;
+            lists: components["schemas"]["CloudSyncPreviewList"][];
+            /** @description The node's version, which is in the view. */
+            nodeVersion: string;
+            omitted: components["schemas"]["CloudSyncOmitted"][];
+            /**
+             * Format: int32
+             * @description The privacy level that the cloud applies to what it reports back.
+             */
+            privacyLevel: number;
+            /** @description The safe search engines whose table is in the view. */
+            safeSearch: string[];
+            /** @description For this page only: nothing of it is sent. */
+            staysHome: components["schemas"]["CloudSyncLocal"];
+            /** @description The time zone of schedules that name none. */
+            timezone: string;
+        };
+        /** @description One list as the cloud would get it: its text goes with it, word for word. */
+        CloudSyncPreviewList: {
+            /** Format: int64 */
+            bytes: number;
+            format: string;
+            kind: string;
+            match: string;
+            mode: string;
+            name: string;
+            /** @description The SHA-256 of its text. */
+            sha256: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/sync/preview`. */
+        CloudSyncPreviewRequest: {
+            /** @description The lists to tick. Omit for the ones that are ticked now. */
+            lists?: string[] | null;
+        };
+        /** @description REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves. */
+        CloudSyncProgress: {
+            /** Format: int64 */
+            actualValue?: number | null;
+            /**
+             * Format: int64
+             * @description When the cloud last said something new about it (Unix seconds).
+             */
+            answered?: number | null;
+            /**
+             * @description The cloud holds something later than this cluster, the copy or the device keys: an admin can
+             *     start again from this cluster's policy.
+             */
+            canStartAgain?: boolean;
+            /** @description The entry and field, or the list, that the reason is about. */
+            detail?: string | null;
+            /**
+             * Format: int64
+             * @description The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.
+             */
+            judgedAfter?: number | null;
+            /** @description The same, more than 24 hours ahead: only that it is later. */
+            judgedLater?: boolean;
+            /** @description With `view_limit`: which limit, its value, and the copy's. */
+            limit?: string | null;
+            /** Format: int64 */
+            limitValue?: number | null;
+            newest?: components["schemas"]["CloudSyncVersion"] | null;
+            /** @description Why it was refused, as the cloud's code. A code that this build does not know is still a refusal. */
+            reason?: string | null;
+            served?: components["schemas"]["CloudSyncVersion"] | null;
+            /**
+             * @description `not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
+             *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+             *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
+             */
+            state: string;
+            /** @description The nodes that have not the version of the newest copy yet, by name. */
+            waitingFor?: string[];
+        };
+        /** @description Request body for `PUT /api/v1/cloud/sync`. */
+        CloudSyncRequest: {
+            /** @description Whether the policy is sent. Omit to leave unchanged. */
+            enabled?: boolean | null;
+            /**
+             * @description The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave
+             *     unchanged.
+             */
+            lists?: string[] | null;
+            /**
+             * @description The `fingerprint` of the preview that the admin saw, for a change that lets more leave the
+             *     house: turning it on, or ticking another list.
+             */
+            preview?: string | null;
+        };
+        /** @description Sending the newest copy again. */
+        CloudSyncSendRequest: {
+            /** @description With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw. */
+            preview?: string | null;
+            /**
+             * @description Start again from this cluster's policy and device keys: they replace whatever the cloud
+             *     holds, also when that is later. Without it, only a refused copy is offered again.
+             */
+            startAgain?: boolean;
+        };
+        /** @description `[cloud.sync]` and what it means for the policy in force. */
+        CloudSyncStatus: {
+            /** @description Whether the filtering policy is sent to the cloud. Off by default. */
+            enabled: boolean;
+            /** @description A configuration file sets the switch, and wins. */
+            enabledByFile: boolean;
+            /** @description Whether the cluster is linked to WrenDNS Cloud. */
+            linked: boolean;
+            /** @description The lists that the policy uses. */
+            lists: components["schemas"]["CloudSyncList"][];
+            /** @description A configuration file sets the ticked lists, and wins. */
+            listsByFile: boolean;
+            /**
+             * @description `false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent
+             *     and it cannot be turned on. Absent while the node is not connected.
+             */
+            offered?: boolean | null;
+            omitted: components["schemas"]["CloudSyncOmitted"][];
+            /** @description Why no view can be made on this node, in words. */
+            problem?: string | null;
+            progress?: components["schemas"]["CloudSyncProgress"] | null;
+            /** @description The lists that an admin allowed and that still have the source they were allowed for. */
+            ticked: string[];
+        };
+        /** @description A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds). */
+        CloudSyncVersion: {
+            /**
+             * Format: int64
+             * @description The epoch and number of the cluster's version that it is of.
+             */
+            epoch: number;
+            /** Format: int64 */
+            generation: number;
+            /**
+             * Format: int64
+             * @description Absent for a copy that this cluster does not know (after a restore).
+             */
+            made?: number | null;
+            /** Format: int64 */
+            seq: number;
         };
         /** @description Response body for `POST /api/v1/cloud/unlink`. */
         CloudUnlinkResponse: {
@@ -9237,6 +11348,17 @@ export interface components {
              */
             voters: number;
         };
+        /** @description REQ: API-016, CLU-003 (T23.12, ADR-903) — metadata for a Git source credential (never a value). */
+        ClusterGitCredential: {
+            /** @description The file path or the stored secret's name. */
+            at: string;
+            /** @description Whether this node can read it (files opened without reading; stored secrets checked by row). */
+            readable: boolean;
+            /** @description Why this node cannot read it. */
+            reason?: string | null;
+            /** @description `file` (set by the configuration file) or `stored` (a stored secret referenced by name). */
+            source: string;
+        };
         /** @description This node's cluster membership and the peers it holds a stream with. */
         ClusterInfo: {
             /** @description When this node's cluster certificate expires (RFC 3339). */
@@ -9288,6 +11410,12 @@ export interface components {
              *     one not heard from. A card links to the node's own address from it.
              */
             apiUrl?: string | null;
+            /**
+             * @description REQ: API-902, CLU-001 (T27.19; ADR-1163) — SHA-256 fingerprint (64 lowercase hex chars) of
+             *     this node's registered Ed25519 guarded-assertion public key; absent for N-1 members with no
+             *     registered assertion key.
+             */
+            assertionKeyFingerprint?: string | null;
             /**
              * Format: int64
              * @description How long it has been behind (absent when in sync).
@@ -9493,6 +11621,7 @@ export interface components {
             commit?: string | null;
             /** @description Commit time (RFC 3339). */
             committedAt?: string | null;
+            credentials?: components["schemas"]["ClusterGitCredential"] | null;
             /** @description Why the last check failed, or why the newest commit was refused. */
             error?: string | null;
             gitRef: string;
@@ -9506,6 +11635,7 @@ export interface components {
             /** @description The allowed signer who signed it (with `require_signed`). */
             signedBy?: string | null;
             subject?: string | null;
+            webhookSecret?: components["schemas"]["ClusterGitCredential"] | null;
         };
         /** @description REQ: CLU-013 — one kept version. */
         ClusterVersion: {
@@ -10029,7 +12159,46 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
+        CompanionAlertReply: {
+            accepted: boolean;
+            /** @description `null` or one of `privacy_level`, `no_rule`, `suppressed`, `flapping`, `duplicate`. */
+            reason?: string | null;
+            sent: boolean;
+        };
+        /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — body of `POST /api/v1/alerts/companion`. */
+        CompanionAlertRequest: {
+            /**
+             * Format: int64
+             * @description Optional Unix timestamp in milliseconds (informational; refused if > 10 minutes off).
+             */
+            at?: number | null;
+            /**
+             * Format: int64
+             * @description Count from 0 to 1,000,000 (required for `review_queue_full`, `link_speed_low`,
+             *     `unmanaged_segment`; refused for `unconfirmed_change`).
+             */
+            count?: number | null;
+            /**
+             * @description Alert kind from the closed set: `unconfirmed_change`, `review_queue_full`,
+             *     `link_speed_low`, `unmanaged_segment`.
+             */
+            kind: string;
+            /** @description Optional companion path (only when `firing`, at most 256 bytes, no query/fragment/`..`). */
+            link?: string | null;
+            /** @description `firing` or `resolved`. */
+            state: string;
+            /** @description Companion reference matching `^[A-Za-z0-9_.:-]{1,128}$`. */
+            subject: string;
+            /** @description Plain text summary (only for firing `unconfirmed_change`, at most 255 bytes after cleaning). */
+            summary?: string | null;
+        };
+        /** @description REQ: DSC-926 (T31.15) — response of `POST /api/v1/alerts/companion/close-all`. */
+        CompanionAlertsClosed: {
+            /** Format: int32 */
+            closed: number;
+        };
         /** @description One active block entry owned by a companion (REQ: API-912). */
         CompanionBlockEntry: {
             companion: string;
@@ -10607,6 +12776,20 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        /** @description Request body for `POST /api/v1/assistant/conversations`. */
+        CreateConversationRequest: {
+            /** @description Optional effort override (`low`, `medium`, or `high`). */
+            effort?: string | null;
+            /** @description Optional conversation ID whose last verified finding is attached as untrusted context data. */
+            fromFinding?: string | null;
+            initialRead?: components["schemas"]["InitialReadRequest"] | null;
+            /** @description Optional model override (`claude-sonnet-5-5` or `claude-opus-5-5`). */
+            model?: string | null;
+            /** @description Replace device names, addresses, MACs, and local domains with placeholders. Set once at start. */
+            pseudonymize?: boolean | null;
+            /** @description Optional short title shown in the sidebar. */
+            title?: string | null;
+        };
         /** @description `POST /api/v1/displays`. */
         CreateDisplay: {
             /**
@@ -10709,6 +12892,11 @@ export interface components {
             reason?: string | null;
             /** Format: int64 */
             sinceUnixSeconds?: number | null;
+        };
+        /** @description `PATCH /api/v1/clients/{id}/links`. */
+        DeviceAnswersInput: {
+            childUse?: boolean | null;
+            sharedUse?: boolean | null;
         };
         /** @description Response for `DELETE /api/v1/routers/{name}/config-backups`. */
         DeviceBackupDeleteResponse: {
@@ -10897,6 +13085,255 @@ export interface components {
             /** @description The MAC's registered vendor. */
             vendor?: string | null;
         };
+        /** @description What a call did, or with `dryRun` would do. */
+        DeviceKeyChange: {
+            /** @description `false` for a dry run. */
+            applied: boolean;
+            /**
+             * Format: int64
+             * @description The configuration version after the call.
+             */
+            configVersion?: number | null;
+            /** @description The device's registry ID. */
+            id: string;
+            key?: components["schemas"]["DeviceKeyInfo"] | null;
+            /** @description What happens, in one sentence. */
+            summary: string;
+            /**
+             * @description The new key's value: 26 characters. **Shown only here**: the node keeps a DoH key's hash
+             *     alone, and no other call returns either value.
+             */
+            value?: string | null;
+        };
+        /** @description A device key as every answer but the first shows it: never its value. */
+        DeviceKeyInfo: {
+            /**
+             * Format: int64
+             * @description When it was made (Unix seconds).
+             * @example 1800000000
+             */
+            created: number;
+            /**
+             * @description The key's ID: 32 hexadecimal characters that mean nothing else.
+             * @example a0a1a2a3a4a5a6a7a8a9aaabacadaeaf
+             */
+            keyId: string;
+            /**
+             * @description WrenDNS Cloud holds this key as revoked, so it does not work away from home (`spec/14`
+             *     §6.6). This happens after a restore from a backup that is older than the revocation:
+             *     revoke it here too, or the node goes on accepting it.
+             */
+            revokedInCloud?: boolean;
+            transport: components["schemas"]["DeviceKeyTransport"];
+            /**
+             * Format: int64
+             * @description After a rotation: when the old value ends (Unix seconds). Absent: it has no end.
+             */
+            until?: number | null;
+        };
+        /** @description `POST /api/v1/clients/{id}/keys`. */
+        DeviceKeyInput: {
+            /** @description Say what would be made, and make nothing. The only form that an agent may send. */
+            dryRun?: boolean;
+            transport: components["schemas"]["DeviceKeyTransport"];
+        };
+        /** @description `POST /api/v1/clients/{id}/keys/{keyId}/rotate`. */
+        DeviceKeyRotateInput: {
+            /** @description Say what would be made, and make nothing. The only form that an agent may send. */
+            dryRun?: boolean;
+            /**
+             * Format: int64
+             * @description How long the old value still works, in seconds: 0 to 2592000 (30 days). Absent: 86400.
+             * @example 86400
+             */
+            graceSecs?: number | null;
+        };
+        /**
+         * @description Which of the two values a key is.
+         * @enum {string}
+         */
+        DeviceKeyTransport: "dot" | "doh";
+        /** @description The keys of one device. */
+        DeviceKeys: {
+            /**
+             * @description The device's registry ID.
+             * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+             */
+            id: string;
+            keys: components["schemas"]["DeviceKeyInfo"][];
+            /**
+             * Format: int32
+             * @description The most keys that a device may have.
+             */
+            max: number;
+        };
+        /** @description What the app says about its computer. The node has not checked any of it. */
+        DeviceLinkClaims: {
+            appVersion: string;
+            hostName?: string | null;
+            osAccount?: string | null;
+            osFamily: string;
+            osVersion?: string | null;
+        };
+        /** @description `POST /api/v1/clients/{id}/links/{linkId}/confirm`. */
+        DeviceLinkConfirm: {
+            /**
+             * @description The fingerprint typed from the computer's screen; case and the `-` don't matter.
+             * @example OURA-7ZCF
+             */
+            fingerprint?: string | null;
+        };
+        /** @description A change that the current primary never saw. */
+        DeviceLinkConflict: {
+            /** @description `linked` (applying it brings the link back) or `ended` (applying it ends the link). */
+            kind: string;
+            label: string;
+            linkId: string;
+            /**
+             * @description What you see, to send back when you settle it.
+             * @example 9f86d081884c7d65
+             */
+            version: string;
+        };
+        /** @description `POST /api/v1/clients/{id}/links/{linkId}/conflict`. */
+        DeviceLinkConflictInput: {
+            /** @description `true` applies the change now, `false` drops it. */
+            apply: boolean;
+            /** @description `linked` or `ended`, as the list names it. */
+            kind: string;
+            /**
+             * @description `version` from the list: 409 when the link or the change is not as you saw it.
+             * @example 9f86d081884c7d65
+             */
+            version: string;
+        };
+        /**
+         * @description Something about a link that an administrator should look at.
+         * @enum {string}
+         */
+        DeviceLinkFinding: "exposed" | "other_source" | "late_repeat" | "two_installs" | "silent" | "unseen" | "maker_gone";
+        /** @description A device link, as the device's page shows it. */
+        DeviceLinkInfo: {
+            claimed?: components["schemas"]["DeviceLinkClaims"] | null;
+            codeExpiresAt?: string | null;
+            createdAt: string;
+            /** @description `revoked`, `unlinked`, `exposed`, `unconfirmed`, `removed`, `ended` or `device_deleted`. */
+            endReason?: string | null;
+            endedAt?: string | null;
+            endsAt?: string | null;
+            findings: components["schemas"]["DeviceLinkFinding"][];
+            /**
+             * @description The install's fingerprint, once the link is confirmed. A link that waits never shows it: it is
+             *     typed from the computer's screen.
+             */
+            fingerprint?: string | null;
+            /** @example ln_3f9a1c2b4d5e6f708192a3b4c5d6e7f8 */
+            id: string;
+            /**
+             * @description The profile's label.
+             * @example Sam's account
+             */
+            label: string;
+            /** @description While it waits: when it ends if nobody confirms it. */
+            lapsesAt?: string | null;
+            /** @description Operators and administrators only. */
+            lastSource?: string | null;
+            /** @description The last contact with this link's token. Not proof that the app is installed or running. */
+            lastUsedAt?: string | null;
+            /** @description The first use of the code. */
+            linkedAt?: string | null;
+            /** @description Decided as managed: a child's profile, or one treated like it. */
+            managed: boolean;
+            /** @description Why: `own`, `child_uses_computer` or `other_link_managed`. */
+            managedReason?: string | null;
+            offeredMatcher?: components["schemas"]["DeviceLinkMatcher"] | null;
+            /** @description In a removal: when the node completes it by itself. */
+            removalEndsAt?: string | null;
+            /**
+             * @description An administrator shows this profile the names blocked on a computer that several people use. Only on
+             *     a link that is not managed.
+             */
+            showNames: boolean;
+            /** @description Where the code was used from. Operators and administrators only. */
+            sources?: components["schemas"]["DeviceLinkSource"][];
+            state: components["schemas"]["DeviceLinkState"];
+            /** @description The person may stop the app's DNS part. Only on a managed link. */
+            userMayStopDns: boolean;
+        };
+        /** @description `POST /api/v1/clients/{id}/links`. */
+        DeviceLinkInput: {
+            /** @description Required with a device's first link, refused after it: does a child use this computer? */
+            childUse?: boolean | null;
+            /** @description When the link ends (RFC 3339). Absent or null: no end. */
+            endsAt?: string | null;
+            /**
+             * Format: int32
+             * @description How long the one-time code lives: 1 to 60, 15 when absent.
+             */
+            expiresInMinutes?: number | null;
+            /**
+             * @description The profile as people know it: 1 to 64 characters.
+             * @example Sam's account
+             */
+            label: string;
+            /** @description Required: is this a child's profile? */
+            managed?: boolean | null;
+            /**
+             * @description Required with a device's first link, refused after it: does more than one person use this
+             *     computer?
+             */
+            sharedUse?: boolean | null;
+            /** @description Only on a managed link: the person may stop the app's DNS part. Absent: no. */
+            userMayStopDns?: boolean | null;
+        };
+        /** @description A matcher the administrator may give the device, from what the node itself saw. */
+        DeviceLinkMatcher: {
+            /**
+             * @description A MAC, or the address when the node holds no MAC for it.
+             * @example 02:00:5e:00:53:01
+             */
+            matcher: string;
+            /** @description The MAC is one that the computer makes up and may change. */
+            randomised: boolean;
+        };
+        /** @description `PATCH /api/v1/clients/{id}/links/{linkId}`. */
+        DeviceLinkPatch: {
+            /** @description Only on a link that is not managed. One of the two in a call. */
+            showNames?: boolean | null;
+            /** @description Only on a managed link. */
+            userMayStopDns?: boolean | null;
+        };
+        /** @description One use of a link's code. */
+        DeviceLinkSource: {
+            /** @example 192.0.2.70 */
+            address: string;
+            at: string;
+            /** @description Whether the node knows the address as this computer's. */
+            attributed: boolean;
+        };
+        /**
+         * @description Where a device link is in its life.
+         * @enum {string}
+         */
+        DeviceLinkState: "offered" | "pending" | "active" | "removing" | "ended";
+        /** @description The links of one device. */
+        DeviceLinks: {
+            /** @description A child uses this computer. Null before its first link. */
+            childUse?: boolean | null;
+            conflicts: components["schemas"]["DeviceLinkConflict"][];
+            /** @description The device's registry ID. */
+            id: string;
+            links: components["schemas"]["DeviceLinkInfo"][];
+            /**
+             * Format: int32
+             * @description The most links a device may have.
+             */
+            max: number;
+            /** @description The device has a matcher of one host, so that its own data can be told from others'. */
+            perHostMatcher: boolean;
+            /** @description More than one person uses this computer. Null before its first link. */
+            sharedUse?: boolean | null;
+        };
         /** @description REQ: OBS-034 — one device's window as lanes and events. */
         DeviceTimeline: {
             /** Format: int64 */
@@ -10934,6 +13371,23 @@ export interface components {
             promote: string;
             remove: string;
             witnessJoin: string;
+        };
+        /** @description What one kind of network boot client is told: `server` and `file`, or `url`. */
+        DhcpBootBody: {
+            /**
+             * @description `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most
+             *     once in a pool.
+             */
+            client: string;
+            /** @description The file name on `server`, at most 127 characters. */
+            file?: string | null;
+            /** @description The TFTP server's IPv4 address, with `file`. */
+            server?: string | null;
+            /**
+             * @description The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255
+             *     characters, with no user name or password.
+             */
+            url?: string | null;
         };
         /** @description Result of `POST /api/v1/dhcp/check`. */
         DhcpCheckResponse: {
@@ -11202,6 +13656,11 @@ export interface components {
          *     comes from the path). Addresses are IPv4 strings; times are seconds.
          */
         DhcpPoolBody: {
+            /**
+             * @description REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are
+             *     sent. A device that does not ask to boot gets the same reply with and without entries.
+             */
+            boot?: components["schemas"]["DhcpBootBody"][];
             /** @description DNS servers (option 6); empty: the serving nodes' own addresses. */
             dns?: string[];
             /** @description The domain name (option 15). */
@@ -11263,6 +13722,11 @@ export interface components {
              * @description The rebinding time T2 in seconds (option 59).
              */
             t2_secs?: number | null;
+            /**
+             * @description REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.
+             *     No other device's reply changes.
+             */
+            vendor?: components["schemas"]["DhcpVendorBody"][];
         };
         /** @description One pool in effect. */
         DhcpPoolEntry: {
@@ -11510,6 +13974,128 @@ export interface components {
              *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
              */
             servingRefusedReason?: string | null;
+            v6?: components["schemas"]["DhcpV6Status"] | null;
+        };
+        /** @description One sub-option of option 43: a code (1 to 254) and exactly one typed value. */
+        DhcpSubOptionBody: {
+            /**
+             * Format: int32
+             * @description The code, each once in an entry.
+             */
+            code: number;
+            /** @description IPv4 addresses, at most 8. */
+            ipv4?: string[];
+            /** @description Text, at most 64 characters. */
+            text?: string | null;
+            /**
+             * Format: int32
+             * @description A number of two bytes.
+             */
+            u16?: number | null;
+            /**
+             * Format: int32
+             * @description A number of four bytes.
+             */
+            u32?: number | null;
+            /**
+             * Format: int32
+             * @description A number of one byte.
+             */
+            u8?: number | null;
+        };
+        /** @description Result of `POST /api/v1/dhcp/v6/check`. */
+        DhcpV6CheckResponse: {
+            /** @description The identifiers (hexadecimal) of the DHCPv6 servers outside this cluster that answered. */
+            servers: string[];
+        };
+        /** @description One interface of the DHCPv6 listener. */
+        DhcpV6Link: {
+            /** @description The DNS servers that devices on it get when they ask. Empty: they get no answer. */
+            dns: string[];
+            /** @description Whether the node hears DHCPv6 messages on it. */
+            listening: boolean;
+            /** @description The interface's name. */
+            name: string;
+            /**
+             * @description Whether the router tells devices to ask for DHCPv6 settings: `set`, `not_set`, or `unknown`
+             *     (no advertisement was taken by this host).
+             */
+            routerFlag: string;
+        };
+        /** @description Another DHCPv6 server, known by its identifier. */
+        DhcpV6Server: {
+            /** @description The server's DHCP unique identifier, in hexadecimal. */
+            identifier: string;
+            /**
+             * Format: int64
+             * @description Seconds since a device last named it.
+             */
+            lastSeenSecsAgo: number;
+        };
+        /**
+         * @description REQ: OPS-908 (T52.4, T52.5) - DHCPv6 on this node: it listens, and when it was switched on the active
+         *     node answers with DNS settings. It never gives an address.
+         */
+        DhcpV6Status: {
+            /**
+             * Format: int64
+             * @description Answers sent since the start.
+             */
+            answered: number;
+            /** @description Why port 547 could not be opened. DNS and DHCPv4 are not affected. */
+            bindError?: string | null;
+            /** @description `[dhcp.v6] enabled`. */
+            enabled: boolean;
+            /** @description Why nothing is answered although the node was switched on. */
+            heldBack?: string | null;
+            /** @description The LAN interfaces with IPv6. */
+            links: components["schemas"]["DhcpV6Link"][];
+            /**
+             * Format: int64
+             * @description How long the node has listened, in seconds.
+             */
+            listenOnlySecs?: number | null;
+            /**
+             * @description Messages heard since the start, by type (`unreadable` for those that do not parse,
+             *     `not_local` for those that do not come from a device on a LAN link, which are not read).
+             */
+            messages: {
+                [key: string]: number;
+            };
+            /** @description `[node] dhcp_v6_serve`: this node was switched on for answers. */
+            serve: boolean;
+            /** @description Those servers; empty at privacy level 2 and above. */
+            serversSeen: components["schemas"]["DhcpV6Server"][];
+            /** @description How many other DHCPv6 servers devices named in the last 24 hours. */
+            serversSeenCount: number;
+            /**
+             * @description `off` (not enabled, or not on this node), `listen_only`, `answering`, `standby` (ready, and
+             *     another node of the cluster answers), or `bind_failed`.
+             */
+            state: string;
+            /** @description Messages that got no answer while this node answered, by reason. */
+            unanswered: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * @description What devices of one vendor class are told: `controller` or `sub_options` (option 43),
+         *     `tftp_name` (66), `tftp_servers` (150); at least one of them.
+         */
+        DhcpVendorBody: {
+            /**
+             * @description Matches a device whose option 60 starts with it (case matters; the longest match wins). At
+             *     most 64 characters, each class once in a pool.
+             */
+            class: string;
+            /** @description A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`. */
+            controller?: string | null;
+            /** @description The sub-options of option 43, at most 16 and 255 bytes in all. */
+            sub_options?: components["schemas"]["DhcpSubOptionBody"][];
+            /** @description The TFTP server name (option 66). */
+            tftp_name?: string | null;
+            /** @description The TFTP server addresses (option 150), at most 4. */
+            tftp_servers?: string[];
         };
         /** @description A running DHCPv4 safety wait (W or Wl). */
         DhcpWaitInfo: {
@@ -11684,6 +14270,60 @@ export interface components {
             stop?: string | null;
             /** @description `arp`, `ifmib`, `bridge` or `lldp`. */
             table: string;
+        };
+        /**
+         * @description REQ: DSC-004, API-901 (T38.11; ADR-1131 point 2) — `GET /api/v1/discovery/health`: the node's
+         *     in-memory health store read model for the UI, device pages, and primary alert engine.
+         */
+        DiscoveryHealthResponse: {
+            /**
+             * Format: int64
+             * @description When this snapshot was taken (Unix seconds).
+             */
+            at_unix: number;
+            /**
+             * Format: int32
+             * @description Summary counts for KPI tiles and overview strips.
+             */
+            device_count: number;
+            /** @description Per-device entries (empty when discovery is off or privacy level >= 2). */
+            devices: components["schemas"]["LiveDeviceHealth"][];
+            /** @description Whether discovery is enabled on the designated node. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Estimated heap footprint of the health store in bytes.
+             */
+            estimated_bytes: number;
+            /** Format: int32 */
+            flapping_ports: number;
+            /** @description Node that answered with the health store (if known). */
+            node?: string | null;
+            /** Format: int32 */
+            offline_devices: number;
+            /** Format: int32 */
+            port_count: number;
+            /** @description Per-port entries (empty when discovery is off or privacy level >= 2). */
+            ports: components["schemas"]["LivePortHealth"][];
+            /**
+             * Format: int32
+             * @description Effective privacy level (`telemetry.qlog.privacy_level`, 0 to 3). Empty at level 2 or 3.
+             */
+            privacy_level: number;
+            /**
+             * Format: int32
+             * @description Wi-Fi clients with `roams_24h > 0`.
+             */
+            roaming_wifi_count: number;
+            /**
+             * Format: int32
+             * @description Wi-Fi clients with `signal_dbm <= -75`.
+             */
+            weak_signal_count: number;
+            /** @description Per-Wi-Fi-client entries (empty when discovery is off or privacy level >= 2). */
+            wifi: components["schemas"]["LiveWifiHealth"][];
+            /** Format: int32 */
+            wifi_count: number;
         };
         /**
          * @description REQ: DSC-009 (T25.10, ADR-912) - one extra read of one router, as the inventory thread last saw
@@ -12219,6 +14859,69 @@ export interface components {
             /** @example iot */
             group: string;
         };
+        /** @description REQ: DSC-915 (T36.10e) - what an action did, or would do, to one record. */
+        DynamicDnsChange: {
+            /** @description `create`, `update`, `delete`, `unchanged`, or `refused` with the reason. */
+            action: string;
+            new?: string[];
+            old?: string[];
+            reason?: string | null;
+            recordType: string;
+        };
+        /** @description REQ: DSC-915 (T36.10e) - one location's dynamic DNS. */
+        DynamicDnsEntry: {
+            /** @description The settings in effect: the `[[dynamic_dns]]` fields as JSON. */
+            definition: Record<string, never>;
+            /** @description The location's slug. */
+            location: string;
+            /** @description The provider only computes changes until its first successful test. */
+            providerDryRun: boolean;
+            /** @description One for each address family that is on. Empty when the state could not be read. */
+            records: components["schemas"]["DynamicDnsRecord"][];
+            /** @description `file` (read-only here) or `api`. */
+            source: string;
+        };
+        /** @description REQ: DSC-915 (T36.10e) - dynamic DNS (`GET /api/v1/dynamic-dns`). */
+        DynamicDnsList: {
+            /**
+             * @description Why nothing is published now, whatever the entries say: no node may write, the entries are held
+             *     until every member's build knows them, or the primary can't be reached for their state.
+             */
+            blocked?: string | null;
+            items: components["schemas"]["DynamicDnsEntry"][];
+        };
+        /** @description REQ: DSC-915 (T36.10e) - one public address record and where it stands. */
+        DynamicDnsRecord: {
+            /**
+             * @description The address the router or the entry's source gives now. Only an admin sees it: it may be one that
+             *     is not published.
+             */
+            currentAddress?: string | null;
+            /** @description The address this node last saw written, since it started. */
+            publishedAddress?: string | null;
+            /**
+             * Format: int64
+             * @description When, Unix seconds.
+             */
+            publishedAt?: number | null;
+            /** @description Why, in a sentence. It never holds the address or a credential. */
+            reason?: string | null;
+            /** @description `A` or `AAAA`. */
+            recordType: string;
+            /**
+             * @description `off`, `waiting` (a new address is standing out its debounce, a rate limit or a retry),
+             *     `published`, `dry_run` (computed and not sent), `refused` (the address may not be
+             *     published), `no_read` (no address from the router), `not_owned` (the record at the DNS host
+             *     is not this node's to change) or `failed`.
+             */
+            state: string;
+        };
+        /** @description REQ: DSC-915 (T36.10e) - the answer of an update now or a withdrawal: what was done to each record. */
+        DynamicDnsResult: {
+            /** @description Nothing was sent to the DNS host: asked for, or the provider is in dry run. */
+            dryRun: boolean;
+            records: components["schemas"]["DynamicDnsChange"][];
+        };
         /** @description REQ: OBS-019 — answers carrying one EDE code. */
         EdeCount: {
             /**
@@ -12338,8 +15041,8 @@ export interface components {
             /**
              * @description REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:
              *     `private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,
-             *     `chaos`, or `localhost`. A rule's name, not a field of `[special]`: the UI maps it to the
-             *     switch that controls it.
+             *     `chaos`, `localhost`, or `onion` (REQ: DNS-910, which has no switch). A rule's name, not a
+             *     field of `[special]`: the UI maps it to the switch that controls it.
              */
             special?: string | null;
             /** @description One sentence for people. */
@@ -13189,7 +15892,10 @@ export interface components {
              *     `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
              *     `discovery_agent_failing`,
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
-             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,
+             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
+             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
+             *     `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+             *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
              */
@@ -13500,6 +16206,26 @@ export interface components {
             /** Format: float */
             score: number;
         };
+        /** @description Optional first read attached when starting a conversation from a UI entry point (T59.5). */
+        InitialReadRequest: {
+            client: string;
+            id?: string | null;
+            /** @enum {string} */
+            kind: "queryRow";
+            name: string;
+            qtype?: string | null;
+            status?: string | null;
+            time?: string | null;
+        } | {
+            client: string;
+            /** @enum {string} */
+            kind: "device";
+        } | {
+            code: string;
+            /** @enum {string} */
+            kind: "healthReason";
+            node?: string | null;
+        };
         /** @description A list wrapper used by every collection endpoint. */
         Items_AnomalyFinding: {
             items: {
@@ -13651,6 +16377,8 @@ export interface components {
                  *     when it depends on the address it's seen at (a device known only by MAC).
                  */
                 effectiveGroups?: string[];
+                /** @description REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer. */
+                fixed?: string[];
                 /** @description Highest priority first. */
                 groups: string[];
                 /**
@@ -13678,6 +16406,14 @@ export interface components {
                  * @example camera
                  */
                 kind?: string | null;
+                /**
+                 * Format: int64
+                 * @description REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this
+                 *     device was last seen (Unix seconds), merged across cluster members on the primary.
+                 *     Absent when never seen or at privacy level 1 and above.
+                 * @example 1764460800
+                 */
+                lastSeenAt?: number | null;
                 /**
                  * @description REQ: DSC-910 (T36.10a) - the location in effect: the one it is pinned to (`[[client]]
                  *     location`), else the one whose networks hold its address; absent when it is on no
@@ -14176,6 +16912,81 @@ export interface components {
             missingNodes?: string[];
         };
         /** @description A list wrapper used by every collection endpoint. */
+        Items_NetworkDnsCheck: {
+            items: {
+                /** Format: int64 */
+                checkedUnixSeconds: number;
+                /**
+                 * Format: int32
+                 * @description Consecutive external check failures (2 or more raise `dns_down`).
+                 */
+                consecutiveFailures: number;
+                /**
+                 * Format: int32
+                 * @description Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).
+                 */
+                consecutiveSlow: number;
+                /** @description Why the external check failed. */
+                error?: string | null;
+                /**
+                 * @description The external domain asked.
+                 * @example example.com
+                 */
+                externalName: string;
+                /**
+                 * Format: int64
+                 * @description When the external check last succeeded, and when it was last run (Unix seconds).
+                 */
+                lastOkUnixSeconds?: number | null;
+                /**
+                 * Format: double
+                 * @description External check round-trip time in milliseconds.
+                 */
+                latencyMs?: number | null;
+                /**
+                 * Format: int32
+                 * @description Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).
+                 */
+                localConsecutiveFailures: number;
+                /** @description Why the local-name check failed. */
+                localError?: string | null;
+                /**
+                 * Format: double
+                 * @description Local-name check round-trip time in milliseconds.
+                 */
+                localLatencyMs?: number | null;
+                /** @description The local name asked (absent when no local name is configured or derived from `[[record]]`). */
+                localName?: string | null;
+                /** @description Whether the last local-name check succeeded (`None` when skipped). */
+                localOk?: boolean | null;
+                /** @description Why the local-name check was skipped (e.g. public server address or no local name). */
+                localSkipped?: string | null;
+                /** @description Router or DHCP pool names that advertised this server (at most 8). */
+                networks?: string[];
+                /** @description The node that ran the check (cluster nodes only). */
+                node?: string | null;
+                /** @description Whether the last external check returned `NOERROR` with at least 1 answer record. */
+                ok: boolean;
+                /**
+                 * Format: double
+                 * @description Previous round's external check round-trip time in milliseconds (if the previous round succeeded).
+                 */
+                prevLatencyMs?: number | null;
+                /**
+                 * @description Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).
+                 * @example gateway
+                 */
+                role: string;
+                /**
+                 * @description The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).
+                 * @example 192.168.1.1:53
+                 */
+                server: string;
+            }[];
+            /** @description Cluster nodes that couldn't be read, for federated reads (CLU-002). */
+            missingNodes?: string[];
+        };
+        /** @description A list wrapper used by every collection endpoint. */
         Items_NetworkInfo: {
             items: {
                 /**
@@ -14193,6 +17004,11 @@ export interface components {
                 dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
                 /** @description The DHCP pool, when the router serves DHCP on it. */
                 dhcpStart?: string | null;
+                /**
+                 * @description REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi
+                 *     `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true).
+                 */
+                dnsServers?: string[];
                 /** @description The domain the router hands out on it. */
                 domain?: string | null;
                 gateway?: string | null;
@@ -14654,6 +17470,7 @@ export interface components {
                 name: string;
                 /** Format: int64 */
                 requests: number;
+                rootCopy?: components["schemas"]["RootCopyStatus"] | null;
                 /**
                  * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
                  *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.
@@ -14799,6 +17616,30 @@ export interface components {
             p999Ms: number;
             /** Format: double */
             p99Ms: number;
+        };
+        /** @description `POST /api/v1/auth/link`, from the app on the computer. */
+        LinkExchange: {
+            appVersion: string;
+            /** @description The one-time code, as issued. */
+            code: string;
+            hostName?: string | null;
+            /** @description Made by the app before the exchange: 22 to 64 characters of `A-Z a-z 0-9 - _`. */
+            installId: string;
+            os: components["schemas"]["LinkExchangeOs"];
+            osAccount?: string | null;
+        };
+        /** @description The computer's operating system, as the app says. */
+        LinkExchangeOs: {
+            /** @description `windows`, `macos` or `linux`. */
+            family: string;
+            version?: string | null;
+        };
+        /** @description The answer to an exchange. The token is **shown only here**. */
+        LinkToken: {
+            device: components["schemas"]["SelfDeviceName"];
+            link: components["schemas"]["SelfLink"];
+            /** @description The link token: it reads and reports this computer's own state, and nothing else. */
+            token: string;
         };
         /**
          * @description REQ: FLT-004 (T24.28, ADR-992) - names a list shares with another list that does the same
@@ -15265,6 +18106,142 @@ export interface components {
             queued: string[];
             /** @description Named lists left out, and why. */
             skipped: components["schemas"]["ListRefreshSkip"][];
+        };
+        /**
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one infrastructure device's health
+         *     and two-round presence from the node's in-memory health store.
+         */
+        LiveDeviceHealth: {
+            /**
+             * Format: float
+             * @description CPU utilisation percentage when reported by the device.
+             */
+            cpu_pct?: number | null;
+            /** @description Scoped device key (`<source>|device`: source part hashed at level 1). */
+            device_key: string;
+            /**
+             * Format: int64
+             * @description When this device was last polled (Unix seconds).
+             */
+            last_seen_unix: number;
+            /**
+             * Format: float
+             * @description Memory utilisation percentage when reported by the device.
+             */
+            mem_pct?: number | null;
+            /** @description True once at least two rounds were recorded and both missed. */
+            offline: boolean;
+            /** @description Presence in the last two poll rounds (`[previous, latest]`). */
+            present_rounds: boolean[];
+            /**
+             * Format: int32
+             * @description How many rounds have been recorded for this device (saturating at 2).
+             */
+            rounds_seen: number;
+            /** @description The source's label (`privacy::source_label`: configured names are hashed at level 1). */
+            source: string;
+            /**
+             * Format: float
+             * @description Storage utilisation percentage (highest volume) when reported by the device.
+             */
+            storage_pct?: number | null;
+            /**
+             * Format: float
+             * @description Temperature in degrees Celsius when reported by the device.
+             */
+            temp_c?: number | null;
+        };
+        /**
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one port's latest state and 1-hour
+         *     state-change count from the node's in-memory health store.
+         */
+        LivePortHealth: {
+            /** @description Scoped device key (`<source>|device`: source part hashed at level 1). */
+            device_key: string;
+            /**
+             * Format: int32
+             * @description REQ: DSC-919 (T46.1) — new receive + transmit interface errors recorded in the latest poll
+             *     round; backwards counters contribute 0.
+             */
+            error_delta?: number;
+            /** @description True when `state_changes_1h >= 3`. */
+            flapping: boolean;
+            /** @description True for full duplex, false for half duplex, when reported. */
+            full_duplex?: boolean | null;
+            /**
+             * Format: int64
+             * @description When this port was last polled (Unix seconds).
+             */
+            last_seen_unix: number;
+            /** @description Operational state word (`up`, `down`, ...), if reported. */
+            oper?: string | null;
+            /**
+             * Format: float
+             * @description Power over Ethernet draw in watts when reported by the device.
+             */
+            poe_watts?: number | null;
+            /** @description Numeric port identifier (`if<index>` or `port<idx>`; hashed if another shape appears). */
+            port_id: string;
+            /**
+             * Format: int64
+             * @description Receive rate in bits per second (populated by milestone B counter reads).
+             */
+            rx_bps?: number | null;
+            /**
+             * Format: int64
+             * @description Receive error count (populated by milestone B counter reads).
+             */
+            rx_errors?: number | null;
+            /** @description The source's label (`privacy::source_label`: configured names are hashed at level 1). */
+            source: string;
+            /**
+             * Format: int64
+             * @description Link speed in Mbit/s, if reported.
+             */
+            speed_mbps?: number | null;
+            /**
+             * Format: int32
+             * @description Operational state changes observed in the last 3,600 seconds (capped at 16).
+             */
+            state_changes_1h: number;
+            /**
+             * Format: int64
+             * @description Transmit rate in bits per second (populated by milestone B counter reads).
+             */
+            tx_bps?: number | null;
+            /**
+             * Format: int64
+             * @description Transmit error count (populated by milestone B counter reads).
+             */
+            tx_errors?: number | null;
+        };
+        /**
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one Wi-Fi client's latest radio
+         *     health and 24-hour roam count. Holds no access point MAC, access point name, SSID, or place.
+         */
+        LiveWifiHealth: {
+            /**
+             * Format: int32
+             * @description Latest Wi-Fi channel number, if reported.
+             */
+            channel?: number | null;
+            /**
+             * Format: int64
+             * @description When this client was last seen (Unix seconds).
+             */
+            last_seen_unix: number;
+            /** @description Client MAC address (`aa:bb:cc:dd:ee:ff`). */
+            mac: string;
+            /**
+             * Format: int32
+             * @description Access point changes observed in the last 24 hours (capped at 16).
+             */
+            roams_24h: number;
+            /**
+             * Format: int32
+             * @description Latest received signal strength in dBm, if reported.
+             */
+            signal_dbm?: number | null;
         };
         /** @description A name WrenDNS answers itself. */
         LocalName: {
@@ -15795,6 +18772,81 @@ export interface components {
             total: number;
         };
         /**
+         * @description REQ: OBS-020 (T47.1, ADR-1161) — one network DNS server check: a router/DHCP gateway, DHCP DNS
+         *     server, or `[probe.network_dns] targets` entry tested with an external UDP `A` query and (for
+         *     private/loopback/link-local/CGNAT/ULA addresses only) a local-name query.
+         */
+        NetworkDnsCheck: {
+            /** Format: int64 */
+            checkedUnixSeconds: number;
+            /**
+             * Format: int32
+             * @description Consecutive external check failures (2 or more raise `dns_down`).
+             */
+            consecutiveFailures: number;
+            /**
+             * Format: int32
+             * @description Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).
+             */
+            consecutiveSlow: number;
+            /** @description Why the external check failed. */
+            error?: string | null;
+            /**
+             * @description The external domain asked.
+             * @example example.com
+             */
+            externalName: string;
+            /**
+             * Format: int64
+             * @description When the external check last succeeded, and when it was last run (Unix seconds).
+             */
+            lastOkUnixSeconds?: number | null;
+            /**
+             * Format: double
+             * @description External check round-trip time in milliseconds.
+             */
+            latencyMs?: number | null;
+            /**
+             * Format: int32
+             * @description Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).
+             */
+            localConsecutiveFailures: number;
+            /** @description Why the local-name check failed. */
+            localError?: string | null;
+            /**
+             * Format: double
+             * @description Local-name check round-trip time in milliseconds.
+             */
+            localLatencyMs?: number | null;
+            /** @description The local name asked (absent when no local name is configured or derived from `[[record]]`). */
+            localName?: string | null;
+            /** @description Whether the last local-name check succeeded (`None` when skipped). */
+            localOk?: boolean | null;
+            /** @description Why the local-name check was skipped (e.g. public server address or no local name). */
+            localSkipped?: string | null;
+            /** @description Router or DHCP pool names that advertised this server (at most 8). */
+            networks?: string[];
+            /** @description The node that ran the check (cluster nodes only). */
+            node?: string | null;
+            /** @description Whether the last external check returned `NOERROR` with at least 1 answer record. */
+            ok: boolean;
+            /**
+             * Format: double
+             * @description Previous round's external check round-trip time in milliseconds (if the previous round succeeded).
+             */
+            prevLatencyMs?: number | null;
+            /**
+             * @description Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).
+             * @example gateway
+             */
+            role: string;
+            /**
+             * @description The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).
+             * @example 192.168.1.1:53
+             */
+            server: string;
+        };
+        /**
          * @description `GET /api/v1/map/health`: counts by health, what is red or yellow and why, and the busiest
          *     flows. Device names are left out at privacy level 2 and above (they are not in the map then).
          */
@@ -15833,6 +18885,11 @@ export interface components {
             dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
             /** @description The DHCP pool, when the router serves DHCP on it. */
             dhcpStart?: string | null;
+            /**
+             * @description REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi
+             *     `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true).
+             */
+            dnsServers?: string[];
             /** @description The domain the router hands out on it. */
             domain?: string | null;
             gateway?: string | null;
@@ -15867,6 +18924,14 @@ export interface components {
             usedPercent: number;
             /** Format: int32 */
             vlan?: number | null;
+        };
+        /** @description A new link. The link string and the code are **shown only here**. */
+        NewDeviceLink: {
+            /** @description The one-time code, which is also in the link string. */
+            code: string;
+            info: components["schemas"]["DeviceLinkInfo"];
+            /** @description One line to paste into the app on the computer. */
+            linkString: string;
         };
         /** @description A new display: its link's code, shown only in this response. */
         NewDisplay: {
@@ -16140,6 +19205,32 @@ export interface components {
          * @enum {string}
          */
         ObjectKind: "clients" | "records" | "zones" | "forwards" | "locations" | "rules" | "upstreams" | "lists" | "groups" | "schedules" | "alerts" | "anomalies" | "ratelimit" | "exclusions" | "simulate" | "map" | "special" | "local" | "kubernetes" | "cmdb" | "tuning" | "analytics" | "querylog" | "blocking" | "cache" | "annotations" | "maintenance" | "drills" | "plans" | "roles" | "guarded" | "secrets" | "routers" | "dns_providers" | "dhcp" | "companions" | "cloud" | "dnstap" | "telemetry" | "oidc_providers" | "discovery" | "cluster" | "updates" | "access" | "users" | "audit" | "pihole" | "backup";
+        /**
+         * @description REQ: DSC-918 (T38.11; ADR-1131 point 2; design section 2.5) — `GET /api/v1/observations/live`:
+         *     latest health snapshot served directly from the producer's in-memory health store.
+         */
+        ObservationLive: {
+            /**
+             * Format: int64
+             * @description When this live snapshot was taken (Unix seconds).
+             */
+            at_unix: number;
+            /** @description Infrastructure device health and two-round presence. */
+            devices: components["schemas"]["LiveDeviceHealth"][];
+            /** @description The feed producer's epoch (16 hexadecimal digits). */
+            epoch: string;
+            /** @description Port state, speed, duplex, counters (when read), and 1-hour state changes. */
+            ports: components["schemas"]["LivePortHealth"][];
+            /**
+             * Format: int32
+             * @description The producer's privacy level (0 or 1; refused at 2 or 3).
+             */
+            privacy_level: number;
+            /** @description The producer's node ID (label hashed at level 1 if needed, matching the feed status). */
+            producer: string;
+            /** @description Wi-Fi client radio health and 24-hour roam counts (no place). */
+            wifi: components["schemas"]["LiveWifiHealth"][];
+        };
         /** @description A page of observations. */
         ObservationPage: {
             /**
@@ -16181,6 +19272,13 @@ export interface components {
         };
         /** @description `GET /api/v1/observations/status`: the producer and its ring, and the node's privacy level. */
         ObservationStatus: {
+            /** @description Per-source last complete batch marker and ring end cursor (ADR-1131 point 2). */
+            batches?: components["schemas"]["SourceBatchStatus"][];
+            /**
+             * Format: int32
+             * @description Default `ring_mib` when unset (4 with discovery on, 2 otherwise; ADR-1131 point 2).
+             */
+            default_ring_mib?: number;
             /**
              * Format: int64
              * @description Observations the full ring dropped before they were read.
@@ -16202,6 +19300,26 @@ export interface components {
              *     started.
              */
             last_pull_unix_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Records the latest batch of each source left out for want of snapshot-store room.
+             */
+            left_out_room?: number;
+            /**
+             * Format: int64
+             * @description Records the latest batch of each source left out at the tracked/port record cap.
+             */
+            left_out_tracked?: number;
+            /**
+             * Format: int64
+             * @description Effective tracked record limit (20,480 while topology is on, 16,384 otherwise).
+             */
+            max_tracked?: number;
+            /**
+             * Format: int64
+             * @description Present port records held in the snapshot store.
+             */
+            port_records?: number;
             /**
              * Format: int32
              * @description `telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2
@@ -16246,8 +19364,8 @@ export interface components {
             /**
              * Format: int64
              * @description What the snapshot store holds in memory, in bytes (the latest body of every present record,
-             *     with its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not
-             *     sent (`untracked`).
+             *     with its key), and its cap: `ring_mib`, at least 4 MiB (8 MiB while topology is on,
+             *     ADR-1131 point 2). Past the cap a new record is not sent (`untracked`).
              */
             snapshot_bytes?: number;
             /** Format: int64 */
@@ -16257,10 +19375,12 @@ export interface components {
              * @description When the producer started (Unix ms).
              */
             started_unix_ms?: number | null;
+            /** @description Whether topology facts are being collected and sent (discovery and feed both on, level < 2). */
+            topology?: boolean;
             /**
              * Format: int64
              * @description Source records not sent because the producer tracks the most it keeps (16,384 records, or
-             *     the snapshot store's cap).
+             *     20,480 while topology is on, or the snapshot store's cap).
              */
             untracked: number;
             /**
@@ -16798,6 +19918,28 @@ export interface components {
             /** @description From a signed-in session with two-factor sign-in on: the current code. */
             totp?: string | null;
         };
+        /** @description REQ: DSC-917 (T36.10f) - one published name. */
+        PublicNameEntry: {
+            /** @description The settings in effect: the `[[public_name]]` fields as JSON. */
+            definition: Record<string, never>;
+            /** @description The public name. */
+            name: string;
+            /** @description The provider only computes changes until its first successful test. */
+            providerDryRun: boolean;
+            /**
+             * @description One for each address family that is on. Empty when the state could not be read. The state
+             *     `confirm` means that the device or record changed since an admin saved the entry.
+             */
+            records: components["schemas"]["DynamicDnsRecord"][];
+            /** @description `file` (read-only here) or `api`. */
+            source: string;
+        };
+        /** @description REQ: DSC-917 (T36.10f) - the local names published in a public zone (`GET /api/v1/public-names`). */
+        PublicNameList: {
+            /** @description Why nothing is published now, as in [`DynamicDnsList`]. */
+            blocked?: string | null;
+            items: components["schemas"]["PublicNameEntry"][];
+        };
         /** @description Pulls by one token (or user). */
         Puller: {
             name: string;
@@ -17030,12 +20172,16 @@ export interface components {
             qname: string;
             /** @description The type asked, as text (`A`, `NS`). */
             qtype: string;
-            /** @description The server's address (none for `start`). */
+            /** @description The server's address (none for `start`, nor for an answer from the local root zone copy). */
             server?: string | null;
-            /** @description `udp` or `tcp` (empty for `start`). */
+            /** @description `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`). */
             transport: string;
             /** @description The zone whose servers were asked (`start`: the zone the lookup began at). */
             zone: string;
+        };
+        /** @description Request body for `POST /api/v1/assistant/proposals/{id}/reject`. */
+        RejectProposalRequest: {
+            reason?: string | null;
         };
         /** @description A group's rewrite: `domain` (or `*.domain`) answered with `answer`. */
         RewriteInfo: {
@@ -17221,6 +20367,41 @@ export interface components {
             version?: string | null;
             /** @description Since when a change has waited for a canary (RFC 3339). */
             waitingSince?: string | null;
+        };
+        /** @description REQ: DNS-909 (T40.8) — a node's local copy of the root zone (RFC 8806). */
+        RootCopyStatus: {
+            /**
+             * Format: int64
+             * @description Questions for the root answered from it since start.
+             */
+            answers: number;
+            /**
+             * Format: int64
+             * @description The memory it takes.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description When a server last gave or confirmed the copy (Unix seconds).
+             */
+            confirmedAtS?: number | null;
+            /**
+             * Format: int64
+             * @description When the copy stops being used if no server confirms it (Unix seconds).
+             */
+            expiresAtS?: number | null;
+            /** @description Why the last refresh failed. */
+            lastError?: string | null;
+            /**
+             * Format: int32
+             * @description The zone's serial number.
+             */
+            serial?: number | null;
+            /**
+             * @description `active` (verified and in use), `loading` (not fetched yet), `expired` or `unavailable`.
+             *     In every state but `active` the root servers are asked as usual.
+             */
+            state: string;
         };
         /**
          * @description REQ: API-016 (T23.8) — a router's certificate as the console presents it
@@ -17554,6 +20735,132 @@ export interface components {
             reason?: string | null;
             /** @description `starting`, `ready`, `locked`, or `ephemeral` (a resolver pod: it holds none). */
             state: string;
+        };
+        /** @description Whether the node knows this call's address as this computer's. */
+        SelfAttribution: {
+            /**
+             * @description `client_id`, `mac`, `workload`, `address`, `network`, `router_name` or `default`; null when the
+             *     address is another device's. Left out on a managed link.
+             */
+            by?: string | null;
+            matched: boolean;
+        };
+        /** @description `GET /api/v1/self/blocked`. */
+        SelfBlocked: {
+            /** @description False when the node has nothing that it can show. */
+            available: boolean;
+            items: components["schemas"]["SelfBlockedItem"][];
+            /** @description Members that could not be read. */
+            missingNodes: string[];
+            nextCursor?: string | null;
+            /** @description `privacy_level`, `querylog_off`, `unmatched` or `shared_attribution`. */
+            reason?: string | null;
+        };
+        /** @description A blocked name, for the computer. */
+        SelfBlockedItem: {
+            blockedBy: components["schemas"]["BlockedBy"];
+            category?: components["schemas"]["Category"] | null;
+            /**
+             * Format: int64
+             * @description How often, in the time that was asked for.
+             */
+            count: number;
+            /** @description The last time. When names are hidden: the start of its hour. */
+            lastAt: string;
+            /** @description In ASCII: any octet but `a-z`, `0-9`, `-` and `_` is `\DDD`. Null when `read.names` is `hidden`. */
+            name?: string | null;
+        };
+        /** @description The device as its linked computer sees it. */
+        SelfDevice: {
+            /** @description Left out until the link is active. */
+            id?: string | null;
+            name: string;
+        };
+        /** @description The device's name, until the link is confirmed. */
+        SelfDeviceName: {
+            name: string;
+        };
+        /** @description A link as its own computer sees it. */
+        SelfLink: {
+            endsAt?: string | null;
+            id: string;
+            label: string;
+            lapsesAt?: string | null;
+            managed: boolean;
+            managedReason?: string | null;
+            /** @description `pending`, `active` or `removing`. */
+            state: components["schemas"]["DeviceLinkState"];
+            /** @description Only on a managed link. */
+            userMayStopDns?: boolean | null;
+        };
+        /** @description How the computer's blocked names are read. */
+        SelfRead: {
+            /** @description `shown` or `hidden`. */
+            names: string;
+            /** @description `shared_computer` when hidden. */
+            namesReason?: string | null;
+        };
+        /**
+         * @description `GET /api/v1/self`. While the link waits or is being removed, only `link`, `device.name`, `contracts`,
+         *     `apiAddresses` and `apiPins` are here.
+         */
+        SelfState: {
+            /** @description Every member's API address, to try in order. */
+            apiAddresses: string[];
+            /** @description Every member's certificate key, `sha256/` and base64. Empty: the certificates are checked by chain. */
+            apiPins: string[];
+            attribution?: components["schemas"]["SelfAttribution"] | null;
+            /**
+             * @description The versions this node serves of each contract, by its name.
+             * @example {
+             *       "blocked": [
+             *         1
+             *       ],
+             *       "link": [
+             *         1
+             *       ]
+             *     }
+             */
+            contracts: {
+                [key: string]: number[];
+            };
+            device: components["schemas"]["SelfDevice"];
+            /** @description The display name of the device's group, or null. Left out until the link is active, as is all below. */
+            group?: string | null;
+            link: components["schemas"]["SelfLink"];
+            /** @description The member that answered. */
+            node?: string | null;
+            read?: components["schemas"]["SelfRead"] | null;
+            /** @description The addresses the devices here should use for DNS. */
+            resolvers?: string[] | null;
+            usage?: components["schemas"]["SelfUsage"] | null;
+        };
+        /** @description Whether this computer used WrenDNS lately. */
+        SelfUsage: {
+            available: boolean;
+            /** @description `privacy_level`, `querylog_off`, `unmatched`, `shared_attribution` or `incomplete`. */
+            reason?: string | null;
+            /**
+             * @description A query in the current 5-minute step of the node's clock or the three before it. Only with
+             *     `available: true`.
+             */
+            recentQuery?: boolean | null;
+        };
+        /** @description Request body for `POST /api/v1/assistant/conversations/{id}/answers`. */
+        SendAnswerRequest: {
+            /** @description Selected option labels. */
+            selected?: string[];
+            /** @description Optional free-text answer (masked for credentials before storing or sending). */
+            text?: string | null;
+            /** @description The `tool_use_id` of the open question card. */
+            toolUseId: string;
+        };
+        /** @description Request body for `POST /api/v1/assistant/conversations/{id}/messages`. */
+        SendMessageRequest: {
+            /** @description Continue after a cut-off or `max_tokens` turn (never uses assistant prefill). */
+            continueCut?: boolean | null;
+            /** @description Message text (masked for credentials before storing or sending). */
+            text?: string | null;
         };
         /** @description REQ: FLT-012 (T7.9) — a blockable service. */
         ServiceInfo: {
@@ -17942,6 +21249,29 @@ export interface components {
             oids: components["schemas"]["SnmpTestOid"][];
             /** @description Whether the agent answered (a dry run is always `true`). */
             ok: boolean;
+        };
+        /**
+         * @description REQ: DSC-918 (ADR-1131 point 2, T38.10) — the last complete batch one source applied to the
+         *     observation feed, and the ring cursor where it ended.
+         */
+        SourceBatchStatus: {
+            /**
+             * Format: int64
+             * @description When the batch was applied (Unix ms).
+             */
+            at_unix_ms: number;
+            /**
+             * Format: int64
+             * @description Monotonic sequence number of the last complete batch in this epoch (starting at 1).
+             */
+            batch_seq: number;
+            /**
+             * @description The ring cursor `<epoch>.<seq>` at which the last complete batch ended.
+             * @example 9f86d081884c7d65.1042
+             */
+            end_cursor: string;
+            /** @description The source's label (`privacy::source_label`: configured names are hashed at level 1). */
+            source: string;
         };
         /** @description Where a source stands on this node. */
         SourceState: {
@@ -18455,6 +21785,17 @@ export interface components {
             /** @description The node (cluster nodes only). */
             node?: string | null;
         };
+        /** @description One file of an `unbound.conf` import. */
+        UnboundFile: {
+            /** @description Its base name (`unbound.conf`), which an `include:` is matched with. */
+            name: string;
+            text: string;
+        };
+        /** @description REQ: API-903 (T40.10) — the files of an `unbound.conf` import. */
+        UnboundFiles: {
+            /** @description `unbound.conf` first, then the files it includes. Nothing else is read. */
+            files: components["schemas"]["UnboundFile"][];
+        };
         /** @description REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed. */
         UnlistedProxy: {
             /** @description Its address (the connection's peer). */
@@ -18881,6 +22222,7 @@ export interface components {
             name: string;
             /** Format: int64 */
             requests: number;
+            rootCopy?: components["schemas"]["RootCopyStatus"] | null;
             /**
              * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
              *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.
@@ -19725,6 +23067,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlertsStatus"];
+                };
+            };
+        };
+    };
+    post_companion_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionAlertRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted by the alert handler. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionAlertReply"];
+                };
+            };
+            /** @description Body exceeds 4 KiB, invalid JSON, or unknown field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Caller is not companion:cmdb with cmdb:alert, or request was relayed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Refused at privacy level 2 or above. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node is a replica; send the alert to the primary. */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown kind or invalid field value. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Per-companion rate or open-alert cap reached. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    close_all_companion_alerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Closed open companion alerts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionAlertsClosed"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin session required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -20592,6 +24059,613 @@ export interface operations {
             };
         };
     };
+    get_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description This node's keys, public parts only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+        };
+    };
+    announce_api_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiKeyAnnounce"];
+            };
+        };
+        responses: {
+            /** @description The keys as announced now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description `field: keys`: not a pin or a certificate, or more than 2. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    make_next_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, with the next one. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description One is announced already, or this node does not serve its API with a key it made. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancel_next_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, without a next one. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No next key is announced. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismiss_api_key_warning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, without the warning. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such warning. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_assistant_conversations: {
+        parameters: {
+            query?: {
+                /** @description Admins only: return every user's conversations (other users' are read-only). */
+                all?: boolean;
+                /** @description Maximum conversations to return (1..=500; default 100). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conversations and assistant availability. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversationList"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`), or viewers are off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_assistant_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConversationRequest"];
+            };
+        };
+        responses: {
+            /** @description The newly created conversation. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversationSummary"];
+                };
+            };
+            /** @description Not a signed-in session, viewers are off, or remote chat is off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid model or effort. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Assistant is off, missing a key, or on a witness/resolver node. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_assistant_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conversation timeline and metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversationDetail"];
+                };
+            };
+            /** @description Not a signed-in session, or not the starter or an admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conversation not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_assistant_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conversation deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a signed-in session, remote chat off, or not allowed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conversation not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_assistant_answer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description SSE stream of resumed assistant turn events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Not a signed-in session, not the starter, or remote chat is off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No matching open question or a turn is already running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Already running 2 conversations on this node or over rate limit. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_assistant_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description SSE stream of assistant turn events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Not a signed-in session, not the starter, or remote chat is off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A turn is already running or a question is open. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Already running 2 conversations on this node or over rate limit. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_assistant_sent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-call request, response, tokens, and cost. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantSentView"];
+                };
+            };
+            /** @description Not a signed-in session, or not the starter or an admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conversation not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    approve_assistant_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Proposal ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveProposalRequest"];
+            };
+        };
+        responses: {
+            /** @description Proposal applied (or replayed result on duplicate approve). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantProposalDecision"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`), not the starter (`not_your_proposal`), or refused over the relay (`remote_not_allowed`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Proposal not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Hash mismatch (`proposal_changed`), configuration moved (`stale`), expired, or already decided. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Confirmation phrase missing or wrong, or proposal no longer passes validator. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reject_assistant_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Proposal ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RejectProposalRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Proposal rejected. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantProposalDecision"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`) or not the starter (`not_your_proposal`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Proposal not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Proposal is not open. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_assistant_settings: {
         parameters: {
             query?: never;
@@ -21034,6 +25108,75 @@ export interface operations {
             };
             /** @description Too many failed second-factor attempts for this account. */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exchange_link_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkExchange"];
+            };
+        };
+        responses: {
+            /** @description The link token (shown only now). The link is `pending`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkToken"];
+                };
+            };
+            /** @description A malformed code or `installId`, a missing field or a wrong type; `field` names it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The code is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `insecure_transport`: over plain HTTP. The code is spent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed codes from this address; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: primary_unreachable`. The code is not used. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21807,7 +25950,10 @@ export interface operations {
     };
     flush: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -21818,7 +25964,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description What each node removed. */
+            /** @description What each node removed (or empty on dryRun). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -21829,6 +25975,15 @@ export interface operations {
             };
             /** @description Not a domain name, an unknown type, kind, recursor or node, or a recursor flush combined with an answer flush. */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An Idempotency-Key reused for a different request. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22169,7 +26324,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin may change `mdns`; agents never. */
+            /** @description Only an admin may change these; agents never. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22178,7 +26333,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files set `mdns`, and they win. */
+            /** @description `set_by_file`: the config files set the field, and they win. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -22231,7 +26386,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin may change `mdns`; agents never. */
+            /** @description Only an admin may change these; agents never. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22593,6 +26748,687 @@ export interface operations {
             };
         };
     };
+    list_device_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device's keys in force. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeys"];
+                };
+            };
+            /** @description No configured device has this registry ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_device_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceKeyInput"];
+            };
+        };
+        responses: {
+            /** @description The key with its value, or the plan of a dry run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeyChange"];
+                };
+            };
+            /** @description Only an admin can make a key (an agent gets a plan with `dryRun`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No configured device has this registry ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device or the cluster has its most keys, or `upgrade_required`: a member's build does not know device keys. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_device_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+                /** @description The key's ID. */
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key that was revoked. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeyChange"];
+                };
+            };
+            /** @description Only an admin can revoke a key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such device, or no such key in force. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rotate_device_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+                /** @description The key's ID. */
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceKeyRotateInput"];
+            };
+        };
+        responses: {
+            /** @description The new key with its value, or the plan of a dry run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeyChange"];
+                };
+            };
+            /** @description A grace of more than 30 days. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only an admin can rotate a key (an agent gets a plan with `dryRun`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such device, or no such key in force. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The key is in its grace already, or the device or the cluster has its most keys. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_device_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device's links, the ended ones included. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinks"];
+                };
+            };
+            /** @description No configured device with a registry ID answers to this. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node's device links can't be read. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkInput"];
+            };
+        };
+        responses: {
+            /** @description The link, with its link string and code (shown only now). */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewDeviceLink"];
+                };
+            };
+            /** @description An answer is missing or not allowed here; `field` names it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator (API tokens, Basic credentials and agents included). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No configured device with a registry ID answers to this. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has its most links or codes, `reason: no_https_address`, or `upgrade_required`: a member's build does not know device links. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: primary_unreachable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_device_answers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceAnswersInput"];
+            };
+        };
+        responses: {
+            /** @description Changed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `field: sharedUse`: the computer has two or more links. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no link yet. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link, ended. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link, or it is over. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkPatch"];
+            };
+        };
+        responses: {
+            /** @description The link as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Not one switch in the body, or one that this link does not have. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    clear_device_link_installs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link, without the finding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The link has no such finding. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirm_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkConfirm"];
+            };
+        };
+        responses: {
+            /** @description The link, active. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description `field: fingerprint`: not the app that used the code. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The link does not wait for a confirmation. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    settle_device_link_conflict: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceLinkConflictInput"];
+            };
+        };
+        responses: {
+            /** @description Settled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such conflict. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not as you saw it (`version`), the link is over since, or the device has its most links. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_device_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID, or its configured name. */
+                id: string;
+                /** @description The link's ID. */
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link, in removal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceLinkInfo"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device has no such link. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The code is not used yet, or the removal has begun. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     client_policy: {
         parameters: {
             query?: never;
@@ -22722,6 +27558,133 @@ export interface operations {
             };
         };
     };
+    cloud_certificates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The certificates and keys. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCertificates"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_ct_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The watch and what it found. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCtWatch"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_ct_watch_ack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudCtWatchAckRequest"];
+            };
+        };
+        responses: {
+            /** @description The watch after it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCtWatch"];
+                };
+            };
+            /** @description No certificate, more than 100, or one that the watch doesn't have. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an admin's session on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_hosted_state: {
         parameters: {
             query?: never;
@@ -22741,6 +27704,44 @@ export interface operations {
                 };
             };
             /** @description Admin session required; refused for agents. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_hosted_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The devices, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudHostedDevices"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22776,6 +27777,15 @@ export interface operations {
             };
             /** @description Requires a LAN interactive admin session. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The certificate watch raised it: acknowledge the certificate itself. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -23506,7 +28516,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudSettingsResponse"];
                 };
             };
-            /** @description Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32. */
+            /** @description Invalid CIDR, prefix shorter than IPv4 /8 or IPv6 /32, or invalid home address. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -23524,7 +28534,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`. */
+            /** @description Config files set the same key of `[cloud]`, node is not primary, or a cluster member lacks `Feature::Cloud`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -23564,6 +28574,179 @@ export interface operations {
             };
             /** @description Agent token lacks the `cloud:read` scope. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policy sync of this cluster. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy sync after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description An invalid list name, or a preview is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy changed since the preview (`preview_stale`), a file sets the key, the cluster is not linked, this node is not the primary, or a member does not know the setting. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description The view that would be sent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncPreview"];
+                };
+            };
+            /** @description Not an admin session (`agent_not_allowed` or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node cannot make a view, for example because its time zone has no name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_send: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncSendRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy sync; the copy goes in the background. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description The preview is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26600,6 +31783,53 @@ export interface operations {
             };
         };
     };
+    dhcp_v6_check_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The check ran; lists the other DHCPv6 servers that answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpV6CheckResponse"];
+                };
+            };
+            /** @description Not an admin session (`agent_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Checked too recently (`rate_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node does not listen for DHCPv6, or port 546 is in use. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     put_discovery_settings: {
         parameters: {
             query?: {
@@ -26715,6 +31945,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discovery_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The health store snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryHealthResponse"];
                 };
             };
         };
@@ -27844,6 +33094,439 @@ export interface operations {
                 };
             };
             /** @description No such drill, or its node is unreachable. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_dynamic_dns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The dynamic DNS entries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsList"];
+                };
+            };
+        };
+    };
+    put_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can change dynamic DNS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong; the message names it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove dynamic DNS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The location has no dynamic DNS. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can publish an address (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The location has no dynamic DNS. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is off, this cluster has no node that may write, the record is not this node's to change, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    withdraw_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can withdraw a record (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The location has no dynamic DNS. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is still on, the record is not this node's to delete, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_edns_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Not allowed for this role, or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: a field the configuration files set. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is unknown or out of range. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_edns_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Not allowed for this role, or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing was changed through the API: the file's settings are in effect already. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -29118,6 +34801,125 @@ export interface operations {
             };
         };
     };
+    put_identify_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin may change device identification; agents never. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the configuration files set that field, and they win. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is unknown (`signatures_file` is file-only) or out of range. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_identify_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin may change device identification; agents never. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing was changed through the API: the file's settings are in effect already. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     preview: {
         parameters: {
             query?: {
@@ -29217,6 +35019,164 @@ export interface operations {
         };
     };
     apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plan's ID, from the preview. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied: counts of what was added, changed and skipped. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such plan (it expired, or was applied or discarded). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the preview. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The plan no longer loads with the configuration. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The change was stored but the node couldn't reload it; the audit record says so. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_unbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnboundFiles"];
+            };
+        };
+        responses: {
+            /** @description The plan: what would be added, changed or skipped, and what has no equivalent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The upload is larger than 64 MiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The first file isn't an unbound.conf. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discard_unbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plan's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such plan. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    apply_unbound: {
         parameters: {
             query?: never;
             header?: never;
@@ -31070,6 +37030,53 @@ export interface operations {
             };
         };
     };
+    observations_live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The live health snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationLive"];
+                };
+            };
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     observations_snapshot: {
         parameters: {
             query?: {
@@ -31813,6 +37820,320 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProfileDevices"];
+                };
+            };
+        };
+    };
+    list_public_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The published names. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicNameList"];
+                };
+            };
+        };
+    };
+    put_public_name: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The public name, such as `nas.example.net`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can publish a name. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong, or the name or address may not be published; the message says why. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_public_name: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The public name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove a published name. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The name is not published. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_public_name: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The public name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can publish an address (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The name is not published. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is off, this cluster has no node that may write, the record is not this node's to change, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    withdraw_public_name: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The public name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can withdraw a record (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The name is not published. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is still on, the record is not this node's to delete, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -33641,6 +39962,179 @@ export interface operations {
             };
         };
     };
+    read_self: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the link, and of the computer once the link is active. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfState"];
+                };
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a link token, or `insecure_transport`: over plain HTTP, and the link is ended. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 12 calls in a minute; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: identities_stale`: this node has not heard from the primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unlink_self: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The link is over, and the token with it. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `managed_link`, or not a link token, or `insecure_transport`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: primary_unreachable` or `identities_stale`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_self_blocked: {
+        parameters: {
+            query?: {
+                /** @description `-24h` (the default), `-90m`, `-7d`, or an RFC 3339 time: at most 7 days back. */
+                from?: string;
+                /** @description 1 to 50, 20 when absent. */
+                limit?: number;
+                /** @description `nextCursor` of the page before. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The names, or why there are none to show. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfBlocked"];
+                };
+            };
+            /** @description `field`: `from`, `limit` or `cursor`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `link_not_active` with `reason` `pending` or `removing`, not a link token, or `insecure_transport`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 12 calls in a minute; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: identities_stale`: this node has not heard from the primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     services: {
         parameters: {
             query?: never;
@@ -34862,6 +41356,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemInfo"];
+                };
+            };
+        };
+    };
+    system_network_dns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every network DNS server check, by node. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Items_NetworkDnsCheck"];
                 };
             };
         };

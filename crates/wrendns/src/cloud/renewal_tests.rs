@@ -49,18 +49,18 @@ const DAY: u64 = 86_400;
 
 /// Injectable deterministic clock for renewal and 180-day grace tests.
 #[derive(Debug)]
-struct ManualClock(AtomicU64);
+pub(super) struct ManualClock(AtomicU64);
 
 impl ManualClock {
-    fn new(now: u64) -> Arc<Self> {
+    pub(super) fn new(now: u64) -> Arc<Self> {
         Arc::new(Self(AtomicU64::new(now)))
     }
 
-    fn set(&self, now: u64) {
+    pub(super) fn set(&self, now: u64) {
         self.0.store(now, Ordering::SeqCst);
     }
 
-    fn advance(&self, delta: u64) -> u64 {
+    pub(super) fn advance(&self, delta: u64) -> u64 {
         self.0.fetch_add(delta, Ordering::SeqCst) + delta
     }
 }
@@ -186,6 +186,10 @@ fn seed_identity_with_cert(
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
+            device_keys: None,
+            view: None,
         },
     );
     identity.save_binding(&binding).unwrap();
@@ -212,6 +216,7 @@ async fn complete_full_handshake(
             slug: SLUG.into(),
             ca_rollover: None,
             renew_only: false,
+            ..Default::default()
         })),
     })
     .await;
@@ -275,6 +280,7 @@ async fn complete_full_handshake_for(
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: false,
+                ..Default::default()
             })),
         })
         .await;
@@ -807,6 +813,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -866,6 +873,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -1004,6 +1012,7 @@ async fn cld_902_renew_only_disagreement_arms_self_bootstrap() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -1029,6 +1038,7 @@ async fn cld_902_renew_only_disagreement_arms_self_bootstrap() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -1130,6 +1140,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     site: site.to_owned(),
                     eligible: true,
                     version: crate::build_info::VERSION.to_owned(),
+                    assertion_key: String::new(),
                 },
             )
             .await
@@ -1357,6 +1368,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     slug: SLUG.into(),
                     ca_rollover: None,
                     renew_only: false,
+                    ..Default::default()
                 })),
             })
             .await;
@@ -1382,6 +1394,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     slug: SLUG.into(),
                     ca_rollover: None,
                     renew_only: true,
+                    ..Default::default()
                 })),
             })
             .await;
@@ -1460,6 +1473,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;

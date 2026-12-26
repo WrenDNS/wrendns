@@ -115,6 +115,40 @@ pub struct QuickMatch {
     pub rule: u32,
 }
 
+/// REQ: CLD-922, FLT-005 — a rule, or a part of one, that is not applied as it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedOver {
+    /// The rule's ID.
+    pub rule: String,
+    pub why: PassedWhy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PassedWhy {
+    /// Its domain is no name: the rule is not applied.
+    Name,
+    /// Its regular expression is not applied (with it, those of the same scope).
+    Regex,
+    /// It names a device that is not configured: it does not apply to that one.
+    Device(String),
+    /// It names a group that is not configured: it does not apply to that one.
+    Group(String),
+    /// Its end can't be read: the rule applies without an end.
+    Expires,
+}
+
+impl std::fmt::Display for PassedWhy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Name => "its domain is not a name",
+            Self::Regex => "its regular expression can't be applied",
+            Self::Device(_) => "it names a device that is not configured",
+            Self::Group(_) => "it names a group that is not configured",
+            Self::Expires => "its end can't be read, so it has none",
+        })
+    }
+}
+
 /// The rules of one configuration, indexed by domain (lowercase wire format).
 #[derive(Debug, Default, Clone)]
 pub struct QuickRules {
@@ -127,6 +161,8 @@ pub struct QuickRules {
     /// REQ: FLT-005 (T58.3) — the regex rules, one automaton per scope (everyone, groups,
     /// devices), built once per configuration.
     regex: Vec<RegexSet>,
+    /// What was not applied as written ([`Self::passed_over`]).
+    passed_over: Vec<PassedOver>,
 }
 
 /// The regex rules of one scope kind as one automaton, and who they can apply to.
@@ -143,11 +179,25 @@ struct RegexSet {
 /// The regex rules of each scope kind as automata, each with the clients it can reach.
 /// Validation built the same sets under the same limits; one that still fails leaves its rules
 /// unapplied rather than the node unstarted.
-fn regex_sets(rules: &[QuickRule], at: &[Vec<(u32, String)>; 3]) -> Vec<RegexSet> {
+fn regex_sets(
+    rules: &[QuickRule],
+    at: &[Vec<(u32, String)>; 3],
+    passed: &mut Vec<PassedOver>,
+) -> Vec<RegexSet> {
     let mut out = Vec::new();
     for (class, at) in at.iter().enumerate() {
-        let Ok(Some(set)) = NameSet::build(at.iter().map(|(_, p)| p.as_str())) else {
-            continue;
+        let set = match NameSet::build(at.iter().map(|(_, p)| p.as_str())) {
+            Ok(Some(set)) => set,
+            Ok(None) => continue,
+            Err(_) => {
+                passed.extend(at.iter().filter_map(|(i, _)| {
+                    Some(PassedOver {
+                        rule: rules.get(*i as usize)?.id.to_string(),
+                        why: PassedWhy::Regex,
+                    })
+                }));
+                continue;
+            }
         };
         let idx: Vec<u32> = at.iter().map(|(i, _)| *i).collect();
         let scopes = idx
@@ -209,6 +259,59 @@ fn wire(domain: &str) -> Option<Box<[u8]>> {
     (out.len() <= 255).then(|| out.into_boxed_slice())
 }
 
+/// Who rule `r` applies to; `passed` is told each device and group that is not configured.
+fn scope_of(
+    r: &wrendns_config::RuleConfig,
+    clients: &ClientTable,
+    passed: &mut impl FnMut(PassedWhy),
+) -> RuleScope {
+    if !r.devices.is_empty() {
+        let mut ids = Vec::new();
+        let mut nets = Vec::new();
+        let mut hosts = Vec::new();
+        for d in &r.devices {
+            if let Some(i) = clients
+                .clients()
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(d))
+            {
+                ids.extend(u16::try_from(i));
+            } else if let Ok(net) = Cidr::parse(d) {
+                nets.push(net);
+            } else if is_router_key(d) {
+                // REQ: FLT-006 (T24.9, ADR-973) — `hostname:<label>`, the label lowercased.
+                hosts.push(d[9..].to_ascii_lowercase().into_boxed_str());
+            } else {
+                passed(PassedWhy::Device(d.to_string()));
+            }
+        }
+        RuleScope::Devices {
+            clients: ids,
+            nets,
+            hosts,
+        }
+    } else if !r.groups.is_empty() {
+        let ids = r
+            .groups
+            .iter()
+            .filter_map(|g| {
+                clients
+                    .groups()
+                    .iter()
+                    .position(|x| x.name.as_ref() == g.as_str())
+                    .or_else(|| {
+                        passed(PassedWhy::Group(g.to_string()));
+                        None
+                    })
+            })
+            .filter_map(|i| u16::try_from(i).ok())
+            .collect();
+        RuleScope::Groups(ids)
+    } else {
+        RuleScope::Everyone
+    }
+}
+
 impl QuickRules {
     /// Builds the table from a validated configuration and the client table built from it.
     /// Unknown device names and groups are skipped (validation reports them).
@@ -223,6 +326,12 @@ impl QuickRules {
         }
         let mut regex_at: [Vec<(u32, String)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for r in &cfg.rule {
+            let mut passed = |why| {
+                t.passed_over.push(PassedOver {
+                    rule: r.id.to_string(),
+                    why,
+                });
+            };
             let is_regex = r.match_kind == MatchKind::Regex;
             // A regex is kept as written: lower-casing would turn `\S` into `\s`.
             let domain = if is_regex {
@@ -235,47 +344,14 @@ impl QuickRules {
             } else if let Some(key) = wire(&domain) {
                 key
             } else {
+                passed(PassedWhy::Name);
                 continue;
             };
-            let scope = if !r.devices.is_empty() {
-                let mut ids = Vec::new();
-                let mut nets = Vec::new();
-                let mut hosts = Vec::new();
-                for d in &r.devices {
-                    if let Some(i) = clients
-                        .clients()
-                        .iter()
-                        .position(|c| c.name.eq_ignore_ascii_case(d))
-                    {
-                        ids.extend(u16::try_from(i));
-                    } else if let Ok(net) = Cidr::parse(d) {
-                        nets.push(net);
-                    } else if is_router_key(d) {
-                        // REQ: FLT-006 (T24.9, ADR-973) — `hostname:<label>`, the label lowercased.
-                        hosts.push(d[9..].to_ascii_lowercase().into_boxed_str());
-                    }
-                }
-                RuleScope::Devices {
-                    clients: ids,
-                    nets,
-                    hosts,
-                }
-            } else if !r.groups.is_empty() {
-                let ids = r
-                    .groups
-                    .iter()
-                    .filter_map(|g| {
-                        clients
-                            .groups()
-                            .iter()
-                            .position(|x| x.name.as_ref() == g.as_str())
-                    })
-                    .filter_map(|i| u16::try_from(i).ok())
-                    .collect();
-                RuleScope::Groups(ids)
-            } else {
-                RuleScope::Everyone
-            };
+            let scope = scope_of(r, clients, &mut passed);
+            let expires = r.expires.as_deref().and_then(wrendns_config::parse_rfc3339);
+            if r.expires.is_some() && expires.is_none() {
+                passed(PassedWhy::Expires);
+            }
             let idx = u32::try_from(t.rules.len()).unwrap_or(u32::MAX);
             t.rules.push(QuickRule {
                 id: r.id.as_str().into(),
@@ -288,7 +364,7 @@ impl QuickRules {
                 kind: r.match_kind,
                 domain: domain.as_str().into(),
                 scope,
-                expires: r.expires.as_deref().and_then(wrendns_config::parse_rfc3339),
+                expires,
                 note: r.note.as_deref().map(Into::into),
                 targets: r
                     .devices
@@ -304,7 +380,7 @@ impl QuickRules {
                 t.by_domain.entry(xxh3_64(&key)).or_default().push(idx);
             }
         }
-        t.regex = regex_sets(&t.rules, &regex_at);
+        t.regex = regex_sets(&t.rules, &regex_at, &mut t.passed_over);
         t
     }
 
@@ -315,6 +391,13 @@ impl QuickRules {
     /// The rule a query-log reference names ([`quick_ref`]), if it still exists.
     pub fn by_ref(&self, r: u16) -> Option<&QuickRule> {
         self.rules.iter().find(|q| quick_ref(&q.id) == r)
+    }
+
+    /// REQ: CLD-922, FLT-005 — the rules that are not applied as they are written, with the reason.
+    /// Validation refuses them all, so on the node this is empty; a caller that builds a policy from
+    /// elsewhere must refuse it, because an unapplied rule shows nowhere.
+    pub fn passed_over(&self) -> &[PassedOver] {
+        &self.passed_over
     }
 
     pub fn rules(&self) -> &[QuickRule] {

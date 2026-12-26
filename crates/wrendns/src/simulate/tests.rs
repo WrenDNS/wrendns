@@ -197,6 +197,7 @@ fn event(ts_us: u64, ip: [u8; 4], blocked: bool) -> QueryEvent {
         ts_us,
         client_ip: std::net::Ipv4Addr::from(ip).to_ipv6_mapped().octets(),
         client_ref: 0,
+        numbered: 0,
         group: default_gid(),
         qtype: rtype::A,
         qclass: 1,

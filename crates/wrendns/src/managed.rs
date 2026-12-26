@@ -32,6 +32,12 @@ pub(crate) const LOCATION: &str = "location";
 /// REQ: CLD-904 (T36.10b) - DNS providers made through the API, by name: the body is a
 /// `[[dns_provider]]` (the files' providers win). The credential is only ever a stored secret's name.
 pub(crate) const DNS_PROVIDER: &str = "dns_provider";
+/// REQ: DSC-915 (T36.10e) - a location's dynamic DNS entry, by the location's slug: shaped like
+/// `[[dynamic_dns]]` (the files' entries win).
+pub(crate) const DYNAMIC_DNS: &str = "dynamic_dns";
+/// REQ: DSC-917 (T36.10f) - a published local name, by the public name: shaped like `[[public_name]]` (the
+/// files' entries win).
+pub(crate) const PUBLIC_NAME: &str = "public_name";
 /// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools made through the API, by name: the body is a
 /// `[[dhcp.pool]]` (the files' pools win).
 pub(crate) const DHCP_POOL: &str = "dhcp_pool";
@@ -82,6 +88,8 @@ pub(crate) const DISCOVERY: &str = "discovery";
 pub(crate) const CMDB: &str = "cmdb";
 /// REQ: DSC-918 (T31.9b, ADR-1118) — `[cmdb_feed]`: the observation feed's settings, one entry.
 pub(crate) const CMDB_FEED: &str = "cmdb_feed";
+/// REQ: API-016, OBS-025 (T23.13) — `[identify]`: device identification settings, one entry.
+pub(crate) const IDENTIFY: &str = "identify";
 /// REQ: DNS-006 (T27.2, ADR-1006) — `[cache]` for one node, named by the node (node-managed).
 pub(crate) const CACHE: &str = "cache";
 /// REQ: OPS-011 (T27.11, ADR-1006) — `[support] persist_logs` for one node (node-managed).
@@ -114,6 +122,7 @@ pub(crate) const SINK: &str = "sink";
 pub(crate) const SLO: &str = "slo";
 pub(crate) const PROBE: &str = "probe";
 pub(crate) const UPSTREAM_CHECK: &str = "upstream_check";
+pub(crate) const EDNS: &str = "edns";
 /// REQ: AGT-904 (T59.2, ADR-1149) — `[assistant]`: a shared singleton (one entry, `default`), admins
 /// only, written only by `PUT /api/v1/assistant/settings`; the files win field by field.
 pub(crate) const ASSISTANT: &str = "assistant";
@@ -259,6 +268,8 @@ pub(crate) struct Entries {
     pub(crate) locations: Vec<(String, wrendns_config::LocationConfig)>,
     /// REQ: CLD-904 (T36.10b) - the DNS providers made through the API, by name.
     pub(crate) dns_providers: Vec<(String, wrendns_config::DnsProviderConfig)>,
+    pub(crate) dynamic_dns: Vec<(String, wrendns_config::DynamicDnsConfig)>,
+    pub(crate) public_name: Vec<(String, wrendns_config::PublicNameConfig)>,
     /// REQ: OPS-008 (T51.3) - the DHCP pools made through the API, by name.
     pub(crate) dhcp_pools: Vec<(String, wrendns_config::DhcpPoolConfig)>,
     /// REQ: OPS-008, DSC-919 (T51.3) - the DHCP reservations made through the API, by MAC.
@@ -308,6 +319,8 @@ pub(crate) struct Entries {
     pub(crate) cmdb: Option<serde_json::Value>,
     /// REQ: DSC-918 (T31.9b) — the stored `[cmdb_feed]` section, likewise.
     pub(crate) cmdb_feed: Option<serde_json::Value>,
+    /// REQ: API-016, OBS-025 (T23.13) — the stored `[identify]` section, likewise.
+    pub(crate) identify: Option<serde_json::Value>,
     /// REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — the per-node sections stored
     /// through the API or UI: (kind, node, body) for every node. A node applies its own rows.
     pub(crate) node_settings: Vec<(String, String, serde_json::Value)>,
@@ -326,6 +339,7 @@ pub(crate) struct Entries {
     pub(crate) slo: Option<serde_json::Value>,
     pub(crate) probe: Option<serde_json::Value>,
     pub(crate) upstream_check: Option<serde_json::Value>,
+    pub(crate) edns: Option<serde_json::Value>,
     /// REQ: AGT-904 (T59.2) — the stored `[assistant]` section, likewise.
     pub(crate) assistant: Option<serde_json::Value>,
     /// REQ: OBS-013, OBS-003, OBS-005 (T27.5) — the stored `[telemetry.*]` sections, likewise.
@@ -337,6 +351,8 @@ pub(crate) struct Entries {
     /// REQ: DSC-919 (T42.1) - the node's name-to-ID map (`client_id`): a device's name and the
     /// registry ID the node minted for it.
     pub(crate) client_ids: Vec<(String, String)>,
+    /// REQ: CLD-923 (T36.8a) - the keys of roaming devices this node keeps.
+    pub(crate) device_keys: Vec<wrendns_config::device_key::DeviceKey>,
 }
 
 impl Entries {
@@ -529,6 +545,8 @@ pub(crate) fn entries(state: &State) -> Entries {
         zones: decode(state, ZONE),
         locations: decode(state, LOCATION),
         dns_providers: decode(state, DNS_PROVIDER),
+        dynamic_dns: decode(state, DYNAMIC_DNS),
+        public_name: decode(state, PUBLIC_NAME),
         dhcp_pools: decode(state, DHCP_POOL),
         dhcp_reservations: decode(state, DHCP_RESERVATION),
         companions: decode(state, COMPANION),
@@ -578,6 +596,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         discovery: single(state, DISCOVERY),
         cmdb: single(state, CMDB),
         cmdb_feed: single(state, CMDB_FEED),
+        identify: single(state, IDENTIFY),
         node_settings: [CACHE, SUPPORT, UPDATES]
             .into_iter()
             .flat_map(|k| {
@@ -597,12 +616,14 @@ pub(crate) fn entries(state: &State) -> Entries {
         slo: single(state, SLO),
         probe: single(state, PROBE),
         upstream_check: single(state, UPSTREAM_CHECK),
+        edns: single(state, EDNS),
         assistant: single(state, ASSISTANT),
         telemetry_anomaly: single(state, ANOMALY_SETTINGS),
         telemetry_qlog: single(state, QLOG_SETTINGS),
         telemetry_metrics: single(state, METRICS_SETTINGS),
         guarded: crate::guarded::store::all(state),
         client_ids: crate::client_ids::map_of(state),
+        device_keys: crate::device_keys::keys_of(state),
     }
 }
 
@@ -705,13 +726,42 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
     }
     // REQ: CLD-902 (T36.5, ADR-1120 point 5) — `[cloud] lan_networks` stored through the API;
     // the config files win when they set `cloud.lan_networks` (ADR-040).
-    let cloud_file_wins = own.file_set.iter().any(|k| k == "cloud.lan_networks")
-        || !own.cloud.lan_networks.is_empty();
-    if let Some(cloud) = &e.cloud_settings
-        && !cloud_file_wins
-    {
-        cfg.cloud.lan_networks.clone_from(&cloud.lan_networks);
+    // The same for `home_addresses` (REQ: CLD-927), each key by itself.
+    if let Some(cloud) = &e.cloud_settings {
+        if !cloud_file_sets(own, "cloud.lan_networks") {
+            cfg.cloud.lan_networks.clone_from(&cloud.lan_networks);
+        }
+        if !cloud_file_sets(own, "cloud.home_addresses") {
+            cfg.cloud.home_addresses.clone_from(&cloud.home_addresses);
+        }
+        // REQ: CLD-922 — and the two of `[cloud.sync]`.
+        if !cloud_file_sets(own, "cloud.sync.enabled") {
+            cfg.cloud.sync.enabled = cloud.sync.enabled;
+        }
+        if !cloud_file_sets(own, "cloud.sync.lists") {
+            cfg.cloud.sync.lists.clone_from(&cloud.sync.lists);
+        }
     }
+}
+
+/// Whether the configuration files set this key of `[cloud]`; they then win over the stored one.
+pub(crate) fn cloud_file_sets(file: &Config, key: &str) -> bool {
+    let used = match key {
+        "cloud.home_addresses" => !file.cloud.home_addresses.is_empty(),
+        "cloud.sync.enabled" => file.cloud.sync.enabled,
+        "cloud.sync.lists" => !file.cloud.sync.lists.is_empty(),
+        _ => !file.cloud.lan_networks.is_empty(),
+    };
+    used || file.file_set.iter().any(|k| k == key)
+}
+
+/// The stored `[cloud]` settings, without what the files say.
+pub(crate) fn stored_cloud(state: &State) -> wrendns_config::CloudConfig {
+    decode::<wrendns_config::CloudConfig>(state, CLOUD_SETTINGS)
+        .into_iter()
+        .next()
+        .map(|(_, c)| c)
+        .unwrap_or_default()
 }
 
 /// REQ: API-016 (T23.10, T23.11, ADR-967, ADR-984) - the node-managed kinds: OIDC providers, event
@@ -818,6 +868,8 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
     // REQ: DSC-919 (T42.1, ADR-1118 point 3) - a file's device with no `id` takes the one the node
     // keeps for its name.
     crate::client_ids::overlay(&mut cfg, &e.client_ids);
+    // REQ: CLD-923 (T36.8a) - the device keys go by those IDs.
+    cfg.device_key.clone_from(&e.device_keys);
     // A rule ID the files use wins (ADR-067).
     for r in &e.rules {
         if !cfg.rule.iter().any(|f| f.id == r.id) {
@@ -918,6 +970,20 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
             continue;
         }
         cfg.dns_provider.push(p.clone());
+    }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS made through the API; an entry the files define wins.
+    for (_, d) in &e.dynamic_dns {
+        if file.dynamic_dns.iter().any(|f| f.location == d.location) {
+            continue;
+        }
+        cfg.dynamic_dns.push(d.clone());
+    }
+    // REQ: DSC-917 (T36.10f) - the published names, the same way.
+    for (_, d) in &e.public_name {
+        if file.public_name.iter().any(|f| f.name == d.name) {
+            continue;
+        }
+        cfg.public_name.push(d.clone());
     }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations made through the API; one the files
     // define wins (a reservation by its MAC).
@@ -1089,21 +1155,22 @@ pub(crate) fn merge_clients(
 /// The effective config: `file` plus what the API stored. Opens `state.db` briefly; any
 /// problem falls back to `file`.
 pub(crate) fn effective(file: &Config) -> Config {
-    effective_on(file, file)
+    effective_whole(file, file).0
 }
 
 /// [`effective`] over `file`, a cluster version built on this node's own files `own` (see
-/// [`merge_on`]).
-pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
+/// [`merge_on`]), and whether it is the whole configuration: `false` when what the API stored
+/// could not be used, so entries are missing that nobody removed.
+pub(crate) fn effective_whole(file: &Config, own: &Config) -> (Config, bool) {
     let path = state_path(file);
     if !path.exists() {
-        return file.clone();
+        return (file.clone(), true);
     }
     let state = match State::open(&path) {
         Ok(s) => s,
         Err(e) => {
             warn!("config made in the UI is unavailable ({e}); using the config files only");
-            return file.clone();
+            return (file.clone(), false);
         }
     };
     let e = entries(&state);
@@ -1111,7 +1178,7 @@ pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
         warn!(kind = i.kind, name = %i.name, field = i.field, "a path set through the UI or API: {}", i.reason);
     }
     match merge_on(file, own, &e) {
-        Ok(c) => c,
+        Ok(c) => (c, true),
         Err(errs) => {
             for e in &errs {
                 error!("config made in the UI/API: {e}");
@@ -1119,7 +1186,7 @@ pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
             error!(
                 "ignoring config made in the UI until this is fixed; using the config files only"
             );
-            file.clone()
+            (file.clone(), false)
         }
     }
 }
@@ -1141,6 +1208,7 @@ mod tests {
             location: None,
             id: None,
             owner: None,
+            fixed: Vec::new(),
         }
     }
 
@@ -1558,6 +1626,8 @@ url = \"{PRO}\"
         let e = Entries {
             cloud_settings: Some(wrendns_config::CloudConfig {
                 lan_networks: vec!["203.0.113.0/24".into()],
+                home_addresses: vec!["192.0.2.10".into()],
+                ..Default::default()
             }),
             ..Entries::default()
         };
@@ -1575,6 +1645,8 @@ url = \"{PRO}\"
             .config;
         let kept = merge(&file_set, &e).unwrap();
         assert_eq!(kept.cloud.lan_networks, vec!["198.51.100.0/24".to_owned()]);
+        // REQ: CLD-927 — each key by itself: the stored home address stays.
+        assert_eq!(kept.cloud.home_addresses, vec!["192.0.2.10".to_owned()]);
 
         let file_empty = wrendns_config::Loader::new()
             .toml_str(
@@ -1591,9 +1663,45 @@ url = \"{PRO}\"
         let bad = Entries {
             cloud_settings: Some(wrendns_config::CloudConfig {
                 lan_networks: vec!["0.0.0.0/0".into()],
+                ..Default::default()
             }),
             ..Entries::default()
         };
         assert!(merge(&base(), &bad).is_err());
+    }
+
+    // REQ: CLD-922 (T36.16b) — `[cloud.sync]`: off without a word; stored through the API it counts; and
+    // each of its keys that a file sets wins, a switch at `false` too.
+    #[test]
+    fn cld_922_the_sync_switch_is_off_and_a_file_wins() {
+        let file = |toml: &str| {
+            let base = "[[upstream]]\nname = \"up\"\nurl = \"udp://9.9.9.9\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"up\"]\n";
+            let l = wrendns_config::Loader::new().toml_str("t", format!("{base}{toml}"));
+            l.load().unwrap().config
+        };
+        let stored = Entries {
+            cloud_settings: Some(wrendns_config::CloudConfig {
+                sync: wrendns_config::CloudSync {
+                    enabled: true,
+                    lists: vec![wrendns_config::CloudSyncTick {
+                        name: wrendns_config::SafeString::new("mine").unwrap(),
+                        source: wrendns_config::SafeString::new("0a".repeat(32)).unwrap(),
+                    }],
+                },
+                ..Default::default()
+            }),
+            ..Entries::default()
+        };
+        let sync = |own: &Config, e: &Entries| {
+            let s = merge(own, e).unwrap().cloud.sync;
+            let lists: Vec<String> = s.lists.iter().map(|t| t.name.to_string()).collect();
+            (s.enabled, lists)
+        };
+        assert_eq!(sync(&file(""), &Entries::default()), (false, vec![]));
+        assert_eq!(sync(&file(""), &stored), (true, vec!["mine".to_owned()]));
+        let off = file("[cloud.sync]\nenabled = false\n");
+        assert_eq!(sync(&off, &stored), (false, vec!["mine".to_owned()]));
+        let lists = file("[cloud.sync]\nlists = []\n");
+        assert_eq!(sync(&lists, &stored), (true, vec![]));
     }
 }

@@ -118,10 +118,36 @@ pub(crate) async fn primary_router_networks(
                 dhcp_stop: n.dhcp_end.and_then(|s| s.parse().ok()),
                 domain: n.domain,
                 purpose: n.purpose,
+                dns_servers: n
+                    .dns_servers
+                    .into_iter()
+                    .filter_map(|s| s.parse().ok())
+                    .collect(),
             })
         })
         .collect();
     Some((nets, view.statuses, view.networks_unreadable))
+}
+
+/// REQ: CLD-929 (T36.7, ADR-1183) — what `peer` knows of the home's certificates; `None` when it does not
+/// answer or has an older build. The caller decides what it believes of it.
+pub(crate) async fn own_certificates_of(
+    cluster: &Cluster,
+    peer: &str,
+) -> Option<Vec<wrendns_api::cloud_api::CloudCertificate>> {
+    let body = serde_json::to_vec(&Read::OwnCertificates).ok()?;
+    let reply = cluster.call(peer, KIND, body, DEADLINE).await.ok()?;
+    serde_json::from_slice(&reply).ok()
+}
+
+/// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch of `primary`; `None` as above.
+pub(crate) async fn ct_watch_of(
+    cluster: &Cluster,
+    primary: &str,
+) -> Option<wrendns_api::cloud_api::CloudCtWatch> {
+    let body = serde_json::to_vec(&Read::CtWatch).ok()?;
+    let reply = cluster.call(primary, KIND, body, DEADLINE).await.ok()?;
+    serde_json::from_slice(&reply).ok()
 }
 
 #[path = "federated_routers.rs"]
@@ -284,6 +310,8 @@ enum Read {
     Health,
     /// REQ: OBS-020 — the peer's own probes (older peers don't know it).
     Probes,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — the peer's own network DNS server checks.
+    NetworkDnsChecks,
     /// REQ: OBS-030 — the peer's own exemplars (older peers don't know it).
     Exemplars {
         from_us: u64,
@@ -354,7 +382,29 @@ enum Read {
     ObservationsSnapshot {
         req: wrendns_api::observations_api::FeedRequest,
     },
+    ObservationsLive {
+        req: wrendns_api::observations_api::FeedRequest,
+    },
     ObservationsStatus,
+    /// REQ: DSC-004, API-901 (T38.11) — health store snapshot read from the designated node.
+    DiscoveryHealth {
+        min_level: u8,
+    },
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — the peer's own per-device/matcher last-seen
+    /// timestamps (empty at privacy level 1 and above).
+    DeviceLastSeen,
+    /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the DNS site's names at the peer.
+    HostedUse,
+    /// REQ: CLD-929 (T36.7, ADR-1183) — the certificates of the home as the peer knows them.
+    OwnCertificates,
+    /// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch as the peer has it; the primary's counts.
+    CtWatch,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot read
+    /// from the designated node.
+    InventoryAlerts {
+        min_level: u8,
+        now: u64,
+    },
 }
 
 /// REQ: CLU-004 (upstream #7) — runs a federated read's future to completion on `rt` from
@@ -565,6 +615,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::Anomalies { since_s } => serde_json::to_vec(&b.anomalies(since_s)),
         Read::Health => serde_json::to_vec(&b.health()),
         Read::Probes => serde_json::to_vec(&b.probes()),
+        Read::NetworkDnsChecks => serde_json::to_vec(&b.network_dns_checks()),
         Read::SloParts { q } => serde_json::to_vec(&b.slo_parts(&q)),
         Read::HeatmapKey { q } => serde_json::to_vec(&b.heatmap_key(&q).map_err(text)?),
         Read::HeatmapNetwork { q } => serde_json::to_vec(&b.heatmap_network(&q)),
@@ -588,10 +639,24 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::RouterView => serde_json::to_vec(&routers_view::own_view(b)),
         // REQ: OPS-011 (ADR-172) — already compressed bytes, not a JSON value.
         Read::SupportCollect { req } => return b.support_part(&req).map_err(text),
-        // REQ: DSC-918 (T31.9b) - this node's own feed, or "not the producer".
+        // REQ: DSC-918 (T31.9b, T38.11) - this node's own feed, or "not the producer".
         r @ (Read::Observations { .. }
         | Read::ObservationsSnapshot { .. }
+        | Read::ObservationsLive { .. }
         | Read::ObservationsStatus) => serde_json::to_vec(&feed_reads::answer(b, r)),
+        // REQ: DSC-004, API-901 (T38.11) - this node's health store snapshot capped at min_level.
+        Read::DiscoveryHealth { min_level } => {
+            serde_json::to_vec(&b.discovery_health_at(min_level))
+        }
+        // REQ: DSC-919 (T31.10b, ADR-1118 point 2) - this node's own device last-seen snapshot.
+        Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
+        Read::HostedUse => serde_json::to_vec(&b.hosted_use()),
+        Read::OwnCertificates => serde_json::to_vec(&b.own_certificates()),
+        Read::CtWatch => serde_json::to_vec(&b.ct_watch()),
+        // REQ: DSC-919 (T46.1, ADR-1131 point 11) - this node's privacy-filtered inventory alerts.
+        Read::InventoryAlerts { min_level, now } => {
+            serde_json::to_vec(&b.inventory_alerts_at(min_level, now))
+        }
     }
     .map_err(|e| e.to_string())
 }
@@ -695,6 +760,23 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::companion_keys::handle_keys_rpc(&src);
             }
+            if kind == crate::assistant::cluster_ledger::KIND_LEDGER {
+                // REQ: AGT-904, CLU-004 (T59.2(b)) — primary ledger mutations (`reserve`,
+                // `settle`, `release`, allowance report). Full members only.
+                if ephemeral || cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("witness and ephemeral nodes hold no assistant ledger".into());
+                }
+                return crate::assistant::cluster_ledger::handle_ledger(src, cluster, peer, body)
+                    .await;
+            }
+            if kind == crate::assistant::cluster_ledger::KIND_USAGE {
+                // REQ: AGT-904, CLU-004 (T59.2(b)) — live primary ledger snapshot read.
+                if ephemeral || cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("witness and ephemeral nodes hold no assistant ledger".into());
+                }
+                return crate::assistant::cluster_ledger::handle_usage(src, cluster, peer, body)
+                    .await;
+            }
             if kind == crate::secrets::sync::KIND_FETCH {
                 // REQ: CLU-015 (ADR-903 §6) — a full member reads this node's stored secrets (the
                 // primary's rows, or a replica's for the primary's reverse heal). Over mTLS only.
@@ -729,6 +811,30 @@ pub(crate) fn rpc_handler(
                     return Err("an ephemeral member holds no cloud binding".into());
                 }
                 return crate::cloud::sync::answer_fetch(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::DEVICE_LINKS_FETCH {
+                // REQ: CLU-901 (T42.2) - a full member reads the primary's device-link rows.
+                if ephemeral {
+                    return Err("an ephemeral member holds no device links".into());
+                }
+                return crate::device_links::answer_fetch(&src, &cluster, &peer);
+            }
+            if kind == crate::device_links::KIND_ADDRESSES {
+                // REQ: API-909 (T42.4) - this node's API addresses and certificate key, both public.
+                return serde_json::to_vec(&crate::device_links::own_addresses(&src))
+                    .map_err(|e| e.to_string());
+            }
+            if kind == crate::device_links::KIND_SEEN {
+                // REQ: API-908 (T42.5) - what this node saw of one device, a DNS-only member included.
+                return crate::device_links::answer_seen(&src, &body);
+            }
+            if kind == crate::device_links::KIND_PASS_ON {
+                // REQ: API-908 (T42.6) - a member asks those that it has no stream to.
+                return crate::device_links::answer_pass_on(&cluster, &body).await;
+            }
+            if kind == crate::device_blocks::KIND_BLOCKED {
+                // REQ: API-908 (T42.6) - what this node logged as blocked for one device.
+                return crate::device_blocks::answer(&src, &body).await;
             }
             if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
                 // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
@@ -1281,6 +1387,21 @@ pub(crate) fn label_in(members: &[wrendns_cluster::net::Member], node: &str) -> 
         .map_or_else(|| node.to_owned(), member_label)
 }
 
+/// This node's own label.
+pub(crate) fn own_label_of(cluster: &Cluster) -> String {
+    // T6.14 — Kubernetes pods share a site: their pod name tells them apart.
+    let pod = cluster.local_state().pod;
+    if !pod.is_empty() {
+        return pod;
+    }
+    let m = &cluster.identity.meta;
+    if m.site.is_empty() {
+        m.node_id.clone()
+    } else {
+        m.site.clone()
+    }
+}
+
 impl Federated {
     pub(crate) fn new(
         local: Shared,
@@ -1477,17 +1598,7 @@ impl Federated {
     }
 
     fn own_label(&self) -> String {
-        // T6.14 — Kubernetes pods share a site: their pod name tells them apart.
-        let pod = self.cluster.local_state().pod;
-        if !pod.is_empty() {
-            return pod;
-        }
-        let m = &self.cluster.identity.meta;
-        if m.site.is_empty() {
-            m.node_id.clone()
-        } else {
-            m.site.clone()
-        }
+        own_label_of(&self.cluster)
     }
 
     /// REQ: OBS-901 — starts the map's gather task on the runtime this read runs on. Without a
@@ -3037,6 +3148,38 @@ impl Backend for Federated {
             }),
         }
     }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS runs on the primary: a replica forwards, and a primary without
+    // its lease writes nothing (its state is still readable).
+    fn dynamic_dns_op(
+        &self,
+        op: wrendns_api::DynamicDnsOp,
+    ) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        if self.cluster.is_primary() {
+            if !self.cluster.may_publish() && !op.action.is_read() {
+                return Box::pin(async { Err(no_lease()) });
+            }
+            return self.local.dynamic_dns_op(op);
+        }
+        match self.cluster.reachable_primary() {
+            Some(primary) => Box::pin(crate::forward::dynamic_dns_op(
+                Arc::clone(&self.cluster),
+                Some(primary),
+                op,
+            )),
+            None => Box::pin(async {
+                Err(Problem::unavailable(
+                    "this node can't reach the primary, and dynamic DNS runs there",
+                )
+                .hint("Try again when the primary is reachable; see the Cluster page."))
+            }),
+        }
+    }
+    fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
+        self.local.dynamic_dns()
+    }
+    fn public_names(&self) -> wrendns_api::model::PublicNameList {
+        self.local.public_names()
+    }
     // REQ: DSC-004 (ADR-1002) - the SNMP poller runs on the designated node: this one when it runs
     // the inventory; else, with no `[discovery] node` named, the primary (a replica forwards). A
     // node that isn't designated and can't forward answers `discovery_not_here` itself.
@@ -3444,6 +3587,20 @@ impl Backend for Federated {
     fn alerts_status(&self) -> wrendns_api::model::AlertsStatus {
         self.local.alerts_status()
     }
+    // REQ: DSC-926 (T31.15) — companion alerts are accepted on the primary only (421 on replica).
+    fn companion_alert_preflight(&self) -> Result<(), Problem> {
+        self.local.companion_alert_preflight()
+    }
+    fn submit_companion_alert(
+        &self,
+        caller: wrendns_api::companion_alerts_api::CompanionAlertCaller,
+        req: wrendns_api::model::CompanionAlertRequest,
+    ) -> Result<wrendns_api::model::CompanionAlertReply, Problem> {
+        self.local.submit_companion_alert(caller, req)
+    }
+    fn close_all_companion_alerts(&self) -> u32 {
+        self.local.close_all_companion_alerts()
+    }
     // REQ: DSC-906 (T31.2) — the CMDB runs on the node `[discovery]` designates only; any other node
     // answers 503 naming that node (and the status says where it runs).
     fn cmdb_status(&self) -> wrendns_api::cmdb_api::CmdbStatus {
@@ -3494,6 +3651,12 @@ impl Backend for Federated {
     ) -> Result<wrendns_api::observations_api::ObservationSnapshot, Problem> {
         self.feed_snapshot(req)
     }
+    fn observations_live(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationLive, Problem> {
+        self.feed_live(req)
+    }
     fn observations_status(
         &self,
     ) -> Result<wrendns_api::observations_api::ObservationStatus, Problem> {
@@ -3502,6 +3665,27 @@ impl Backend for Federated {
     // REQ: DSC-014 (T25.3) — this node's own inventory status: each node runs its own workers.
     fn discovery_status(&self) -> wrendns_api::model::DiscoveryStatus {
         self.local.discovery_status()
+    }
+    // REQ: DSC-004, API-901 (T38.11) — health store from the node `[discovery]` designates.
+    fn discovery_health(&self) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        self.discovery_health_federated()
+    }
+    fn discovery_health_at(
+        &self,
+        min_level: u8,
+    ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        self.local.discovery_health_at(min_level)
+    }
+    // REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — inventory alerts from designated node.
+    fn inventory_alerts(&self, now: u64) -> wrendns_api::model::InventoryAlertsSnapshot {
+        self.inventory_alerts_federated(now)
+    }
+    fn inventory_alerts_at(
+        &self,
+        min_level: u8,
+        now: u64,
+    ) -> wrendns_api::model::InventoryAlertsSnapshot {
+        self.local.inventory_alerts_at(min_level, now)
     }
     fn alert_test(
         &self,
@@ -3614,6 +3798,13 @@ impl Backend for Federated {
         Result<wrendns_api::dhcp_actions_api::DhcpCheckResponse, wrendns_api::problem::Problem>,
     > {
         self.local.dhcp_check_now()
+    }
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpV6CheckResponse, wrendns_api::problem::Problem>,
+    > {
+        self.local.dhcp_v6_check_now()
     }
     fn dhcp_release_lease(
         &self,
@@ -3841,6 +4032,111 @@ impl Backend for Federated {
             }));
         }
         rows
+    }
+    // REQ: OBS-020 (T47.1, ADR-1161) — each node checks its own network DNS servers: every node's, labelled.
+    fn network_dns_checks(&self) -> Vec<wrendns_api::model::NetworkDnsCheck> {
+        let own = self.own_label();
+        let mut rows: Vec<_> = if self.with_me() {
+            self.local
+                .network_dns_checks()
+                .into_iter()
+                .map(|mut r| {
+                    r.node = Some(own.clone());
+                    r
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (label, peer_rows) in self
+            .everyone_labelled::<Vec<wrendns_api::model::NetworkDnsCheck>>(|| {
+                Read::NetworkDnsChecks
+            })
+        {
+            rows.extend(peer_rows.into_iter().map(|mut r| {
+                r.node = Some(label.clone());
+                r
+            }));
+        }
+        rows
+    }
+    // REQ: CLD-903 (T36.7, ADR-1186) — a phone uses whichever member holds the address, so every one is
+    // asked. A member with an older build does not know the question and is named as missing.
+    fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
+        let asked = self.peers();
+        let told = self.everyone_labelled::<wrendns_api::cloud_api::HostedUse>(|| Read::HostedUse);
+        let mut missing = self.missing_nodes();
+        for label in asked.iter().map(|p| self.label_of(p)) {
+            if !told.iter().any(|(l, _)| *l == label) && !missing.contains(&label) {
+                missing.push(label);
+            }
+        }
+        self.record_missing(missing);
+        let own = self.with_me().then(|| self.local.hosted_use());
+        crate::cloud::hosted_use::merge(own.into_iter().chain(told.into_iter().map(|(_, u)| u)))
+    }
+    // REQ: CLD-929 (T36.7, ADR-1183) — each node has its copy of the watch, and the primary alone takes
+    // an acknowledgement; every member's block ends with its next copy.
+    fn ct_watch(&self) -> wrendns_api::cloud_api::CloudCtWatch {
+        self.local.ct_watch()
+    }
+    fn ct_watch_ack(
+        &self,
+        w: wrendns_api::cloud_api::CtWatchAck,
+    ) -> BoxFuture<Result<wrendns_api::cloud_api::CloudCtWatch, Problem>> {
+        if self.cluster.is_primary() {
+            return self.local.ct_watch_ack(w);
+        }
+        Box::pin(crate::forward::ct_watch_ack(
+            Arc::clone(&self.cluster),
+            self.cluster.reachable_primary(),
+            w,
+        ))
+    }
+    // REQ: CLD-929 (T36.7, ADR-1183) — every member keeps the others' records too; they are asked again
+    // here for the keys of the last minutes. A member with an older build is named as missing.
+    fn own_certificates(&self) -> Vec<wrendns_api::cloud_api::CloudCertificate> {
+        use crate::cloud::own_certs;
+        let asked = self.peers();
+        let primary = self.cluster.reachable_primary();
+        let present = own_certs::present(&self.cluster);
+        let reads = asked.iter().map(|p| (p.clone(), Read::OwnCertificates));
+        let answers = self.gather(reads.collect());
+        let mut missing = self.missing_nodes();
+        let mut told = Vec::new();
+        for peer in asked {
+            let rows = answers
+                .iter()
+                .find(|(p, _)| *p == peer)
+                .and_then(|(_, body)| serde_json::from_slice(body).ok());
+            if let Some(rows) = rows {
+                let from_primary = primary.as_ref() == Some(&peer);
+                told.extend(own_certs::admissible(rows, &peer, from_primary, &present));
+            } else {
+                let label = self.label_of(&peer);
+                if !missing.contains(&label) {
+                    missing.push(label);
+                }
+            }
+        }
+        self.record_missing(missing);
+        own_certs::merge(self.local.own_certificates(), told, &present)
+    }
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last seen merged from every
+    // reachable cluster member. Older peers that do not know `Read::DeviceLastSeen` are skipped.
+    fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
+        let mut parts = Vec::new();
+        if self.with_me() {
+            parts.push(self.local.device_last_seen());
+        }
+        for (_, rows) in
+            self.everyone_labelled::<Vec<wrendns_api::model::DeviceLastSeenRecord>>(|| {
+                Read::DeviceLastSeen
+            })
+        {
+            parts.push(rows);
+        }
+        crate::device_last_seen::merge_snapshots(parts)
     }
     // REQ: OBS-033 (ADR-133) — each node keeps its own markers: every node's, labelled,
     // newest first.
@@ -4274,6 +4570,81 @@ impl Backend for Federated {
             WriteRoute::NoLease => Box::pin(async { Err(no_lease()) }),
         }
     }
+    fn device_keys(&self, id: &str) -> Result<wrendns_api::device_keys_api::DeviceKeys, Problem> {
+        self.local.device_keys(id)
+    }
+    // REQ: CLD-923 (T36.8a) - a key is made where the writes are taken: a replica forwards the call,
+    // and the value comes back over the cluster's own channel.
+    fn device_key_op(
+        &self,
+        op: wrendns_api::device_keys_api::DeviceKeyOp,
+    ) -> BoxFuture<Result<wrendns_api::device_keys_api::DeviceKeyChange, Problem>> {
+        match self.write_route() {
+            WriteRoute::Primary(primary) => Box::pin(crate::forward::device_key(
+                Arc::clone(&self.cluster),
+                primary,
+                op,
+            )),
+            WriteRoute::Here => self.local.device_key_op(op),
+            WriteRoute::NoLease => Box::pin(async { Err(no_lease()) }),
+        }
+    }
+    // REQ: CLU-901 (T42.2, ADR-1123 points 4 and 16) - runtime state of the primary: forwarded also under
+    // a GitOps authority, where `write_route` keeps a configuration write here to refuse it.
+    fn device_link_write(
+        &self,
+        w: wrendns_api::device_link::ops::LinkWrite,
+    ) -> BoxFuture<Result<Option<wrendns_api::device_link::ops::LinkNow>, Problem>> {
+        if self.cluster.is_primary() {
+            // It checks its lease itself.
+            return self.local.device_link_write(w);
+        }
+        Box::pin(crate::forward::device_link(
+            Arc::clone(&self.cluster),
+            self.cluster.reachable_primary(),
+            w,
+        ))
+    }
+    fn device_link_device(
+        &self,
+        segment: &str,
+    ) -> Option<wrendns_api::device_link::api::LinkDevice> {
+        self.local.device_link_device(segment)
+    }
+    fn device_link_source(
+        &self,
+        id: &str,
+        ip: IpAddr,
+    ) -> wrendns_api::device_link::api::SourceView {
+        self.local.device_link_source(id, ip)
+    }
+    fn device_link_addresses(&self) -> BoxFuture<wrendns_api::device_link::api::Addresses> {
+        self.local.device_link_addresses()
+    }
+    fn api_key(&self) -> Result<wrendns_api::device_link::keys::ApiKey, Problem> {
+        self.local.api_key()
+    }
+    fn api_key_change(
+        &self,
+        op: wrendns_api::device_link::keys::ApiKeyOp,
+    ) -> Result<Vec<String>, Problem> {
+        self.local.api_key_change(op)
+    }
+    fn device_link_self(
+        &self,
+        device: String,
+        from: std::net::IpAddr,
+    ) -> BoxFuture<wrendns_api::device_link::api::SelfFacts> {
+        self.local.device_link_self(device, from)
+    }
+    fn device_link_blocked(
+        &self,
+        device: String,
+        window: (u64, u64),
+        hours: bool,
+    ) -> BoxFuture<wrendns_api::device_link::blocked::BlockedNames> {
+        self.local.device_link_blocked(device, window, hours)
+    }
     // REQ: DSC-919 (T31.10a) - a hint is stored where the writes are taken: a replica forwards it
     // (an older primary refuses the write it does not know, and the replica says so).
     fn write_cmdb_hint(
@@ -4422,10 +4793,21 @@ impl Backend for Federated {
     fn secrets_over_http_allowed(&self) -> bool {
         self.local.secrets_over_http_allowed()
     }
-    // REQ: AGT-904 (T59.2) — the price table and this node's books (its view of the primary's
-    // ledgers and its own local allowance).
-    fn assistant_status(&self) -> wrendns_api::assistant_api::AssistantStatus {
-        self.local.assistant_status()
+    // REQ: AGT-904 (T59.2(b)) — the price table and live cluster usage from the primary (falling
+    // back to the last replicated ledger snapshot when the primary is unreachable).
+    fn assistant_status(&self) -> BoxFuture<wrendns_api::assistant_api::AssistantStatus> {
+        let Some(src) = self.sources.as_ref().map(Arc::clone) else {
+            return self.local.assistant_status();
+        };
+        let cluster = Arc::clone(&self.cluster);
+        let now = i64::try_from(self.local.now_unix_seconds()).unwrap_or(i64::MAX);
+        Box::pin(crate::assistant::cluster_ledger::federated_status(
+            src, cluster, now,
+        ))
+    }
+    // REQ: AGT-901, AGT-903, API-913 (T59.3) — conversations run on the node serving the session.
+    fn assistant_backend(&self) -> Option<&dyn wrendns_api::assistant_api::AssistantBackend> {
+        self.local.assistant_backend()
     }
     // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded actions run on this
     // node's local cloud runtime (which enforces primary/member authority itself).
@@ -5217,6 +5599,7 @@ mod bounded_tests {
             wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED,
             wrendns_cluster::wire::CLOUD_CERT_RELAY,
             wrendns_cluster::wire::CLOUD_NEEDS_NEW_KEY,
+            crate::assistant::cluster_ledger::KIND_LEDGER,
         ];
         for k in orders {
             assert!(is_order_kind(k), "{k} is not in ORDER_KINDS");
@@ -5232,7 +5615,13 @@ mod bounded_tests {
             crate::companion_keys::KIND_KEYS,
             crate::secrets::sync::KIND_FETCH,
             crate::cmdb::replication::KIND_FETCH,
+            crate::assistant::cluster_ledger::KIND_USAGE,
             wrendns_cluster::wire::CLOUD_BINDING_FETCH,
+            wrendns_cluster::wire::DEVICE_LINKS_FETCH,
+            crate::device_links::KIND_ADDRESSES,
+            crate::device_links::KIND_SEEN,
+            crate::device_blocks::KIND_BLOCKED,
+            crate::device_links::KIND_PASS_ON,
             wrendns_cluster::wire::CLOUD_KEY_QUERY,
         ] {
             assert!(!is_order_kind(k), "{k} is a read");

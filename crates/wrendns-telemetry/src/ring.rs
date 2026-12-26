@@ -53,8 +53,10 @@ pub struct Hub {
     excluded: AtomicU64,
     /// REQ: OBS-903 — queries kept out of the query log only (the analytics still count them),
     /// and how many so far.
-    log_exclusions: Mutex<Option<Arc<crate::exclude::LogExclusions>>>,
+    log_rules: Mutex<Arc<crate::exclude::LogRules>>,
     log_excluded: AtomicU64,
+    /// REQ: OBS-008 (ADR-1206) — the analytics' groups, for whoever names the group of an event.
+    groups: Mutex<Arc<crate::groups::Groups>>,
     /// REQ: FLT-017 — pod address → workload analytics key, read once per drain.
     workload_keys: Mutex<Option<Arc<crate::workload::Keys>>>,
     /// REQ: OBS-901 (ADR-958) — the live map's sampler; `None` while the map is off. Locked by
@@ -108,8 +110,9 @@ impl Hub {
             privacy: AtomicU8::new(0),
             exclusions: Mutex::new(None),
             excluded: AtomicU64::new(0),
-            log_exclusions: Mutex::new(None),
+            log_rules: Mutex::default(),
             log_excluded: AtomicU64::new(0),
+            groups: Mutex::default(),
             workload_keys: Mutex::new(None),
             map: Mutex::new(None),
         })
@@ -182,12 +185,19 @@ impl Hub {
 
     /// REQ: OBS-903 (T24.35) — from the next drain on, queries these match stay out of the query
     /// log, the live view and the event sinks, and still count in the analytics (`None` or
-    /// empty: nothing is left out).
-    pub fn set_log_exclusions(&self, x: Option<crate::exclude::LogExclusions>) {
-        *self
-            .log_exclusions
+    /// empty: nothing is left out). `number` is that of the configuration they belong to and
+    /// `devices` its device names by place: set before a query can be answered with it.
+    pub fn set_log_exclusions(
+        &self,
+        number: u16,
+        x: Option<crate::exclude::LogExclusions>,
+        devices: Vec<Box<str>>,
+    ) {
+        let mut g = self
+            .log_rules
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = x.filter(|x| !x.is_empty()).map(Arc::new);
+            .unwrap_or_else(PoisonError::into_inner);
+        *g = Arc::new(g.follow(number, x.unwrap_or_default(), devices));
     }
 
     /// Queries kept out of the log so far ([`Self::set_log_exclusions`]), for `/metrics`.
@@ -195,16 +205,24 @@ impl Hub {
         self.log_excluded.load(Ordering::Relaxed)
     }
 
-    fn log_exclusions(&self) -> Option<Arc<crate::exclude::LogExclusions>> {
-        self.log_exclusions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    pub(crate) fn log_rules(&self) -> Arc<crate::exclude::LogRules> {
+        Arc::clone(
+            &self
+                .log_rules
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
-    /// Whether `r` stays out of the log (counting it when it does).
-    fn log_left_out(&self, x: Option<&crate::exclude::LogExclusions>, r: &Record) -> bool {
-        let out = x.is_some_and(|x| x.excludes(r));
+    /// Whether `r` stays out of the log (counting it when it does). `x` is read again for an event
+    /// of another configuration: a reload may have come after it was read for this drain.
+    pub(crate) fn log_left_out(&self, x: &mut Arc<crate::exclude::LogRules>, r: &Record) -> bool {
+        if let Record::Query(e, _, _) = r
+            && x.number() != Some(e.numbered)
+        {
+            *x = self.log_rules();
+        }
+        let out = x.excludes(r);
         if out {
             self.log_excluded.fetch_add(1, Ordering::Relaxed);
         }
@@ -249,7 +267,14 @@ impl Hub {
             m.set_privacy(level);
             m.freeze(now_s)
         };
-        Some(frozen.window())
+        let mut w = frozen.window();
+        // REQ: OBS-901 (ADR-1206) — a reader knows the groups by their place in the configuration of
+        // now; one that is gone has none.
+        let groups = self.groups();
+        for e in &mut w.entries {
+            e.group = groups.place(e.group).unwrap_or(u16::MAX);
+        }
+        Some(w)
     }
 
     /// Events every ring has dropped so far (a plain sum of the rings' counters).
@@ -392,6 +417,28 @@ impl Hub {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// REQ: OBS-004, OBS-008 (ADR-1206) — the groups of configuration `number`, by place. Called
+    /// before the first event can carry the number.
+    pub fn put_groups(&self, number: u16, groups: &[&str]) {
+        let mut agg = self.aggregates();
+        let given_up = agg.put_groups(number, groups);
+        if let Some(m) = self
+            .map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            m.give_up_groups(&given_up);
+        }
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(agg.groups());
+    }
+
+    /// REQ: OBS-008 (ADR-1206) — the groups events name by their place. A sink on the aggregator
+    /// thread may read it, unlike [`Self::aggregates`], which that thread holds.
+    pub fn groups(&self) -> Arc<crate::groups::Groups> {
+        Arc::clone(&self.groups.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Starts the aggregator thread (`spec/06` §2): drains every ring each `period`, folds
     /// the events into [`Hub::aggregates`], and passes each to `sink` (the query log). Stops
     /// when the handle is dropped; the sink is dropped on the thread after a final drain.
@@ -414,7 +461,7 @@ impl Hub {
                     {
                         let level = hub.privacy.load(Ordering::Relaxed);
                         let excluded = hub.exclusions();
-                        let log_excluded = hub.log_exclusions();
+                        let mut log_rules = hub.log_rules();
                         let keys = hub.workload_keys();
                         let mut agg = hub.aggregates();
                         // REQ: OBS-901 (ADR-958) — the map's sampler sits beside the analytics,
@@ -429,7 +476,7 @@ impl Hub {
                                          k: &Record| {
                             agg.record_private(k, level);
                             if let Some(m) = map.as_mut() {
-                                m.offer_record(k);
+                                m.offer_record(k, agg.groups());
                             }
                             if let Some(s) = sink.as_mut() {
                                 s.record_analytics(k);
@@ -449,7 +496,7 @@ impl Hub {
                             // pod's address; the analytics count a pod's query under its
                             // workload's key, and may see an unknown address's query late.
                             // REQ: OBS-903 — kept out of the log, still in the analytics below.
-                            if !hub.log_left_out(log_excluded.as_deref(), &r)
+                            if !hub.log_left_out(&mut log_rules, &r)
                                 && let Some(s) = sink.as_mut()
                             {
                                 s.record_log(&r);
@@ -509,7 +556,7 @@ impl Hub {
                 let r = keyed.as_ref().unwrap_or(&r);
                 agg.record_private(r, level);
                 if let Some(m) = map.as_mut() {
-                    m.offer_record(r);
+                    m.offer_record(r, agg.groups());
                 }
             }
         });

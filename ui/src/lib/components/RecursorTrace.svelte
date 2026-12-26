@@ -56,7 +56,7 @@
               <td></td>
               <td></td>
             {:else}
-              <td class="mono">{s.server} <span class="muted small">{s.transport}</span></td>
+              {#if s.transport === 'local'}<td>Local root zone copy</td>{:else}<td class="mono">{s.server} <span class="muted small">{s.transport}</span></td>{/if}
               <td class="mono">{s.qname} {s.qtype}</td>
               <td class="mono">{s.zone}</td>
               <td data-testid="trace-outcome">{s.outcome}{s.detail ? ` → ${s.detail}` : ''}</td>

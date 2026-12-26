@@ -263,6 +263,50 @@ pub fn append_opt(buf: &mut [u8], len: usize, edns: &EdnsOut<'_>) -> Result<usiz
     Ok(end)
 }
 
+/// The OPT record's RDLENGTH offset when that record ends the message in `msg`.
+fn trailing_opt(msg: &[u8]) -> Option<usize> {
+    let r = records(msg)
+        .ok()?
+        .flatten()
+        .find(crate::record::Record::is_opt)?;
+    (r.rdata_off + usize::from(r.rdlen) == msg.len()).then(|| r.rdata_off - 2)
+}
+
+/// REQ: DNS-021, DNS-908 — appends an EDNS option to the OPT record that ends the message in
+/// `buf[..len]`; the new length, or `None` (and nothing changed) without such a record or room,
+/// or when the message would pass 65,535 bytes, the most a TCP frame holds.
+pub fn add_option(buf: &mut [u8], len: usize, code: u16, value: &[u8]) -> Option<usize> {
+    let at = trailing_opt(buf.get(..len)?)?;
+    let size = u16::try_from(value.len()).ok()?;
+    let rdlen = be16(buf, at)?.checked_add(size.checked_add(4)?)?;
+    let end = len + 4 + value.len();
+    u16::try_from(end).ok()?;
+    let dst = buf.get_mut(len..end)?;
+    dst[..2].copy_from_slice(&code.to_be_bytes());
+    dst[2..4].copy_from_slice(&size.to_be_bytes());
+    dst[4..].copy_from_slice(value);
+    buf[at..at + 2].copy_from_slice(&rdlen.to_be_bytes());
+    Some(end)
+}
+
+/// REQ: DNS-908 — pads the message (RFC 7830) with zeros to a multiple of `block` bytes, as
+/// [`add_option`] does; the last option to add. A message that can't reach the next multiple
+/// within 65,535 bytes is left as it is.
+pub fn add_padding(buf: &mut [u8], len: usize, block: usize) -> Option<usize> {
+    let end = (len + 4).checked_next_multiple_of(block)?;
+    if end > usize::from(u16::MAX) || end > buf.len() {
+        return None;
+    }
+    let at = trailing_opt(buf.get(..len)?)?;
+    let size = end - len - 4;
+    let rdlen = be16(buf, at)?.checked_add(u16::try_from(size + 4).ok()?)?;
+    buf[len..len + 2].copy_from_slice(&opt::PADDING.to_be_bytes());
+    buf[len + 2..len + 4].copy_from_slice(&u16::try_from(size).ok()?.to_be_bytes());
+    buf[len + 4..end].fill(0);
+    buf[at..at + 2].copy_from_slice(&rdlen.to_be_bytes());
+    Some(end)
+}
+
 /// EDNS for our response to `q`: present only if the client used EDNS (RFC 6891 §7),
 /// echoing the DO bit.
 pub fn response_edns<'t>(

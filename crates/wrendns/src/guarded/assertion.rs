@@ -1,15 +1,16 @@
-//! REQ: API-902, CLU-004, CLU-010 (T27.13; ADR-956 §5, §4a) — what the primary signs to forward a
-//! guarded request for another node.
+//! REQ: API-902, CLU-004, CLU-010 (T27.13, T27.19; ADR-956 §5, §4a, ADR-1163) — what the primary
+//! signs to forward a guarded request for another node.
 //!
 //! Every guarded setting is node-local. Only the **primary** forwards a request for node X (a
 //! replica answers 421 with the primary's address), over the existing cluster channel, with an
-//! assertion of the admin's identity, role and sign-in time, signed by the primary's cluster key,
-//! short-lived and **single use** (it carries a nonce bound to the preview, the node, the setting
-//! and the action; X keeps the used nonces for the assertion's lifetime and refuses a replay). X
-//! checks it itself: its own checks do not stand in for the forwarding node's, and the forwarding
-//! node's do not stand in for X's. X accepts the assertion only from the primary (the member that
-//! already signs everything X trusts, ADR-005): a replica's signature is refused, so a compromised
-//! replica can't turn on `allow-secrets-over-http` or widen `secret-file-dirs` on another node.
+//! assertion of the admin's identity, role and sign-in time, signed by the primary's own node-local
+//! Ed25519 assertion key (`assertion.key`, registered at init/join in `NodeRecord.assertion_key`
+//! and never shared), short-lived and **single use** (it carries a nonce bound to the preview, the
+//! node, the setting and the action; X keeps the used nonces for the assertion's lifetime and
+//! refuses a replay). X checks it itself: its own checks do not stand in for the forwarding node's,
+//! and the forwarding node's do not stand in for X's. X accepts the assertion only from the primary
+//! and strictly under the key registered for the primary's node ID, so even a compromised
+//! CA-holding replica that mints a certificate carrying the primary's node ID cannot forge one.
 
 use serde::{Deserialize, Serialize};
 use wrendns_api::guarded::{

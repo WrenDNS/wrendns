@@ -11,6 +11,7 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -171,8 +172,7 @@ test('api_004_api_016 pending subjects show unverified label, reject cleanly, an
     stmt.run(bob, 'https://auth.wrendns.cloud', 'bob@example.com', now - 30, now, exp, '198.51.100.11');
   });
 
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=cloud');
+  await reopen(page, '/#/settings?tab=cloud');
 
   const pendingTable = card().getByTestId('hosted-pending-table');
   await expect(pendingTable).toBeVisible({ timeout: 15_000 });
@@ -315,8 +315,7 @@ test('api_004_cld_902 CT alert banner renders and LAN admin acknowledges it live
     ).run('unexpected cert for home.wrendns.cloud', now);
   });
 
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=cloud');
+  await reopen(page, '/#/settings?tab=cloud');
 
   await expect(card().getByTestId('hosted-status-badge')).toHaveText('CT alert', { timeout: 15_000 });
   const alertBox = card().getByTestId('hosted-ct-alert');

@@ -688,7 +688,8 @@ fn dsc_918_disk_cap_drops_oldest_runs_first() {
                     &format!("c{i}"),
                     T0 + w * HOUR,
                     now + w * HOUR * 1000,
-                    &format!("n-{i}-{w}"),
+                    // Keep name stable so authored value history (DSC-905) does not fill the 1 MiB cap; blob varies per window.
+                    &format!("n-{i}"),
                     &mac_of(i),
                 );
                 o.attrs.insert("blob".into(), json!(noise().repeat(5)));
@@ -1085,9 +1086,11 @@ async fn dsc_918_the_api_takes_observations_and_refuses_outbound() {
     let app = crate::api::App {
         db: std::sync::Arc::new(db),
         dev_token: Some(tok.into()),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),
+        feed: None,
     };
     let addr = serve(crate::api::router(app)).await;
     let ext = rec(
@@ -1589,9 +1592,11 @@ async fn dsc_918_the_body_is_read_only_after_the_sign_in() {
     let app = crate::api::App {
         db: std::sync::Arc::new(db),
         dev_token: Some(key.into()),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),
+        feed: None,
     };
     let addr = serve(crate::api::router(app)).await;
     let big = "x".repeat(crate::api::MAX_BODY + 1);

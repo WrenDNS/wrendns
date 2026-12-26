@@ -911,6 +911,7 @@ mod tests {
                 .to_ipv6_mapped()
                 .octets(),
             client_ref: u32::from(client),
+            numbered: 0,
             group: 0,
             qtype: if i.is_multiple_of(4) { 28 } else { 1 },
             qclass: 1,

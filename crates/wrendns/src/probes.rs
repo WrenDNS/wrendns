@@ -59,6 +59,30 @@ pub(crate) fn reachable(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, addr.port())
 }
 
+/// Why the listener `l` isn't probed, or `None` when it is.
+fn skipped(l: &wrendns_config::Listener) -> Option<&'static str> {
+    // REQ: DNS-901 — a gated listener refuses a query without a device key, and the probe
+    // has none: probing it would fail every round and count as the node's own traffic.
+    if crate::gate_host::is_closed(l) {
+        // REQ: DNS-901 — closed by a gate turned on that could not be applied: it is not
+        // answering at all, so it is neither probed nor reported as gated.
+        Some(
+            "it is closed: its last change could not be applied (see the health report, listener_not_applied)",
+        )
+    } else if l.proxy_protocol {
+        Some("it requires a PROXY protocol header, which probes don't send")
+    } else if crate::gate_host::effective_gate(l) {
+        Some("it answers only a known device key, which probes don't have")
+    } else if crate::cloud::hosted_cert::waits(l) {
+        // REQ: CLD-927 — it refuses every handshake until then (health says so).
+        Some(
+            "it waits for the certificate of this node's DNS site (see the health report, hosted_certificate_waiting)",
+        )
+    } else {
+        None
+    }
+}
+
 /// What to probe for `cfg`: its listeners, then the extra targets.
 pub(crate) fn targets(cfg: &Config) -> Vec<Target> {
     let mut out: Vec<Target> = Vec::new();
@@ -91,19 +115,7 @@ pub(crate) fn targets(cfg: &Config) -> Vec<Target> {
                 .filter(|_| l.proto.needs_tls())
                 .map(|t| t.cert.to_string()),
             self_signed: false,
-            // REQ: DNS-901 — a gated listener refuses a query without a device key, and the probe
-            // has none: probing it would fail every round and count as the node's own traffic.
-            skipped: if crate::gate_host::is_closed(l) {
-                // REQ: DNS-901 — closed by a gate turned on that could not be applied: it is not
-                // answering at all, so it is neither probed nor reported as gated.
-                Some("it is closed: its last change could not be applied (see the health report, listener_not_applied)")
-            } else if l.proxy_protocol {
-                Some("it requires a PROXY protocol header, which probes don't send")
-            } else if crate::gate_host::effective_gate(l) {
-                Some("it answers only a known device key, which probes don't have")
-            } else {
-                None
-            },
+            skipped: skipped(l),
         });
     }
     // REQ: API-003 (ADR-149) — the web UI and API over HTTPS, and their certificate.

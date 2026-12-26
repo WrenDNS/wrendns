@@ -64,6 +64,12 @@ pub(crate) fn validate(
     for (path, msg) in crate::dns_provider::problems(cfg) {
         r.err(path, msg);
     }
+    for (path, msg) in crate::dynamic_dns::problems(cfg) {
+        r.err(path, msg);
+    }
+    for (path, msg) in crate::public_name::problems(cfg) {
+        r.err(path, msg);
+    }
     for (path, msg) in crate::companion::problems(cfg) {
         r.err(path, msg);
     }
@@ -139,6 +145,31 @@ pub fn cloud_lan_network_ok(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// REQ: CLD-927 (ADR-1180 point 8) — validates `[cloud] home_addresses`: at most one address of each
+/// family, each one that a device can reach. The error names the entry.
+pub fn cloud_home_addresses_ok(list: &[String]) -> Result<(), (usize, String)> {
+    use std::net::IpAddr;
+    let mut seen = [false; 2];
+    for (i, raw) in list.iter().enumerate() {
+        let ip: IpAddr = (raw.trim().parse()).map_err(|_| (i, "not an IP address".to_owned()))?;
+        let unreachable = ip.is_loopback()
+            || ip.is_unspecified()
+            || ip.is_multicast()
+            || match ip {
+                IpAddr::V4(a) => a.is_link_local() || a.is_broadcast(),
+                IpAddr::V6(a) => a.segments()[0] & 0xffc0 == 0xfe80 || a.to_ipv4_mapped().is_some(),
+            };
+        if unreachable {
+            return Err((i, "not an address that a device can reach".to_owned()));
+        }
+        let family = usize::from(ip.is_ipv6());
+        if std::mem::replace(&mut seen[family], true) {
+            return Err((i, "at most one IPv4 and one IPv6 address".to_owned()));
+        }
+    }
+    Ok(())
+}
+
 // REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2) — `[cloud] lan_networks`: up to 64 CIDRs,
 // each matching the tunnel relay prefix floor (IPv4 /8..=32, IPv6 /32..=128).
 fn cloud(cfg: &Config, r: &mut Report<'_>) {
@@ -152,6 +183,34 @@ fn cloud(cfg: &Config, r: &mut Report<'_>) {
     for (i, entry) in nets.iter().enumerate() {
         if let Err(why) = cloud_lan_network_ok(entry) {
             r.err(format!("cloud.lan_networks[{i}]"), why);
+        }
+    }
+    if let Err((i, why)) = cloud_home_addresses_ok(&cfg.cloud.home_addresses) {
+        r.err(format!("cloud.home_addresses[{i}]"), why);
+    }
+    // REQ: CLD-922 — a ticked list that is not there any more is no error: removing a list must not
+    // need two changes.
+    let lists = &cfg.cloud.sync.lists;
+    if lists.len() > crate::schema::MAX_CLOUD_SYNC_LISTS {
+        r.err(
+            "cloud.sync.lists",
+            format!("at most {} lists", crate::schema::MAX_CLOUD_SYNC_LISTS),
+        );
+    }
+    let mut seen = HashSet::new();
+    for (i, t) in lists.iter().enumerate() {
+        if t.name.trim().is_empty() || !seen.insert(t.name.as_str()) {
+            r.err(
+                format!("cloud.sync.lists[{i}].name"),
+                "a list's name, each one once",
+            );
+        }
+        let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+        if t.source.len() != 64 || !t.source.bytes().all(hex) {
+            r.err(
+                format!("cloud.sync.lists[{i}].source"),
+                "the list's fingerprint from the policy sync page: 64 characters of 0-9 and a-f",
+            );
         }
     }
 }
@@ -1178,6 +1237,7 @@ fn pushover_url_ok(u: &str) -> bool {
 
 // REQ: OBS-010 (T7.12) — alerts: unique names, rules sent to destinations that exist,
 // http(s) URLs, a sane interval and threshold.
+#[allow(clippy::too_many_lines)] // one branch per alert condition's threshold bounds
 fn alerts(cfg: &Config, r: &mut Report<'_>) {
     let a = &cfg.alerts;
     if a.interval_secs < 5 {
@@ -1257,10 +1317,92 @@ fn alerts(cfg: &Config, r: &mut Report<'_>) {
             {
                 r.err(format!("{p}.threshold"), "seconds from 15 to 86400");
             }
+        } else if x.when == crate::schema::AlertWhen::DnsSlow {
+            // REQ: OBS-020 (T47.1, ADR-1161) — external answer latency in milliseconds.
+            if let Some(t) = x.threshold
+                && !(50.0..=10_000.0).contains(&t)
+            {
+                r.err(format!("{p}.threshold"), "milliseconds from 50 to 10000");
+            }
+        } else if x.when == crate::schema::AlertWhen::InterfaceErrors {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — new interface errors per poll round.
+            if let Some(t) = x.threshold
+                && !(crate::schema::INTERFACE_ERRORS_MIN..=crate::schema::INTERFACE_ERRORS_MAX)
+                    .contains(&t)
+            {
+                r.err(
+                    format!("{p}.threshold"),
+                    "errors per round from 1 to 1000000",
+                );
+            }
+        } else if x.when == crate::schema::AlertWhen::LinkFlapping {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — port state changes in 1 hour.
+            if let Some(t) = x.threshold
+                && !(crate::schema::LINK_FLAPPING_MIN..=crate::schema::LINK_FLAPPING_MAX)
+                    .contains(&t)
+            {
+                r.err(
+                    format!("{p}.threshold"),
+                    "state changes in an hour from 2 to 16",
+                );
+            }
+        } else if matches!(
+            x.when,
+            crate::schema::AlertWhen::InfraCpu
+                | crate::schema::AlertWhen::InfraMemory
+                | crate::schema::AlertWhen::DhcpPoolFull
+        ) {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — percentage threshold 1..=100.
+            if let Some(t) = x.threshold
+                && !(crate::schema::INFRA_PCT_MIN..=crate::schema::INFRA_PCT_MAX).contains(&t)
+            {
+                r.err(format!("{p}.threshold"), "a percentage from 1 to 100");
+            }
+        } else if x.when == crate::schema::AlertWhen::InfraTemperature {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — temperature in degrees Celsius.
+            if let Some(t) = x.threshold
+                && !(crate::schema::INFRA_TEMPERATURE_MIN..=crate::schema::INFRA_TEMPERATURE_MAX)
+                    .contains(&t)
+            {
+                r.err(format!("{p}.threshold"), "degrees Celsius from 20 to 150");
+            }
+        } else if x.when == crate::schema::AlertWhen::NewDevicesBurst {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — new devices observed in 10 minutes.
+            if let Some(t) = x.threshold
+                && !(crate::schema::NEW_DEVICES_BURST_MIN..=crate::schema::NEW_DEVICES_BURST_MAX)
+                    .contains(&t)
+            {
+                r.err(
+                    format!("{p}.threshold"),
+                    "devices in 10 minutes from 2 to 1000",
+                );
+            }
+        } else if x.when == crate::schema::AlertWhen::CmdbCompanion {
+            // REQ: DSC-926 (T31.15) — companion alerts do not use a threshold.
+            if x.threshold.is_some() {
+                r.err(
+                    format!("{p}.threshold"),
+                    "not used for when = \"cmdb_companion\"",
+                );
+            }
         } else if let Some(t) = x.threshold
             && !(0.0..=100.0).contains(&t)
         {
             r.err(format!("{p}.threshold"), "a percentage from 0 to 100");
+        }
+        if x.when == crate::schema::AlertWhen::DeviceQuiet {
+            // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — quiet threshold in hours (1..=720).
+            if let Some(h) = x.quiet_after_hours
+                && !(crate::schema::DEVICE_QUIET_MIN_HOURS..=crate::schema::DEVICE_QUIET_MAX_HOURS)
+                    .contains(&h)
+            {
+                r.err(format!("{p}.quiet_after_hours"), "hours from 1 to 720");
+            }
+        } else if x.quiet_after_hours.is_some() {
+            r.err(
+                format!("{p}.quiet_after_hours"),
+                "only valid for when = \"device_quiet\"",
+            );
         }
     }
 }
@@ -1339,6 +1481,81 @@ fn probes(cfg: &Config, r: &mut Report<'_>) {
     if !(1..=365).contains(&p.cert_warn_days) {
         r.err("probe.cert_warn_days", "from 1 to 365 days");
     }
+    // REQ: OBS-020 (T47.1, ADR-1161) — active checks of the network's DNS servers.
+    let n = &p.network_dns;
+    if !(5..=3600).contains(&n.interval_secs) {
+        r.err("probe.network_dns.interval_secs", "from 5 to 3600 seconds");
+    }
+    if !(100..=10_000).contains(&n.timeout_ms) {
+        r.err(
+            "probe.network_dns.timeout_ms",
+            "from 100 to 10000 milliseconds",
+        );
+    }
+    if n.timeout_ms / 1000 >= n.interval_secs {
+        r.err("probe.network_dns.timeout_ms", "shorter than interval_secs");
+    }
+    if !(50..=10_000).contains(&n.slow_ms) {
+        r.err("probe.network_dns.slow_ms", "from 50 to 10000 milliseconds");
+    }
+    if !valid_dns_name(&n.external_name) {
+        r.err("probe.network_dns.external_name", "use a valid DNS name");
+    }
+    if let Some(local) = &n.local_name
+        && !local.trim().is_empty()
+        && !valid_dns_name(local)
+    {
+        r.err("probe.network_dns.local_name", "use a valid DNS name");
+    }
+    if n.targets.len() > 32 {
+        r.err("probe.network_dns.targets", "at most 32 extra servers");
+    }
+    for (i, t) in n.targets.iter().enumerate() {
+        if let Err(why) = network_dns_target(t) {
+            r.err(format!("probe.network_dns.targets[{i}]"), why);
+        }
+    }
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — parses an `IP` or `IP:port` target for `[probe.network_dns]`.
+/// Bare IPs default to port 53. Rejects URLs, credentials, hostnames, port 0, unspecified, and
+/// multicast addresses.
+pub fn network_dns_target(t: &str) -> Result<std::net::SocketAddr, &'static str> {
+    let s = t.trim();
+    if s.is_empty() || s.contains("://") || s.contains('@') || s.contains('/') {
+        return Err("use an IP address or IP:port, e.g. 192.168.1.1 or 192.168.1.1:53");
+    }
+    let addr = if let Ok(sa) = s.parse::<std::net::SocketAddr>() {
+        sa
+    } else if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+        std::net::SocketAddr::new(ip, 53)
+    } else {
+        return Err("use an IP address or IP:port, e.g. 192.168.1.1 or [fd00::1]:53");
+    };
+    if addr.port() == 0 {
+        return Err("port must be from 1 to 65535");
+    }
+    if addr.ip().is_unspecified() || addr.ip().is_multicast() {
+        return Err("unspecified and multicast addresses cannot be checked");
+    }
+    Ok(addr)
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — ASCII DNS name check (non-empty, `<= 253` bytes, labels
+/// `1..=63` chars in `[A-Za-z0-9_-]` without leading or trailing hyphen).
+fn valid_dns_name(s: &str) -> bool {
+    let name = s.trim().trim_end_matches('.');
+    if name.is_empty() || name.len() > 253 {
+        return false;
+    }
+    name.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
 }
 
 // REQ: OBS-016 (T11.1) — objectives below 100% (a 100% target leaves no budget to burn), a
@@ -2077,11 +2294,12 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
                 format!("duplicate listener {:?} on {}", l.proto, l.addr),
             );
         }
+        // REQ: CLD-927 (ADR-1180 point 7) — without files the listener uses the certificate of the
+        // node's DNS site, and waits for it. Most who leave them out forgot them, so say it.
         if l.proto.needs_tls() && l.tls.is_none() {
-            r.err(
-                format!("{p}.tls"),
-                "required for dot, doh, doh3, and doq listeners",
-            );
+            r.warn(format!(
+                "{p}.tls is not set: the listener uses the certificate that this node gets from WrenDNS Cloud for its DNS site, and refuses every connection until there is one; set tls to use a certificate of your own"
+            ));
         }
         if !l.proto.needs_tls() && l.tls.is_some() {
             r.err(
@@ -2626,6 +2844,19 @@ pub(crate) fn router_label_ok(label: &str) -> bool {
 }
 
 impl MatchKey {
+    /// The address, when the key is one: an address, or a network of one address.
+    #[must_use]
+    pub fn one_address(&self) -> Option<std::net::IpAddr> {
+        match self {
+            Self::Ip(ip) => Some(*ip),
+            Self::Cidr(c) => {
+                let whole = if c.addr.is_ipv4() { 32 } else { 128 };
+                (c.prefix == whole).then_some(c.addr)
+            }
+            _ => None,
+        }
+    }
+
     /// Parses `192.168.1.20`, `10.0.5.0/24`, `aa:bb:cc:dd:ee:ff` (or `-` separated), or
     /// `id:<client-id>` (1–63 of `a-z0-9-`, the DoH path / SNI label form).
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -2809,7 +3040,9 @@ fn cmdb(cfg: &Config, r: &mut Report<'_>) {
 fn cmdb_feed(cfg: &Config, r: &mut Report<'_>) {
     use crate::cmdb_feed as f;
     let d = &cfg.cmdb_feed;
-    if !(f::RING_MIN_MIB..=f::RING_MAX_MIB).contains(&d.ring_mib) {
+    if let Some(m) = d.ring_mib
+        && !(f::RING_MIN_MIB..=f::RING_MAX_MIB).contains(&m)
+    {
         r.err("cmdb_feed.ring_mib", "from 1 to 16 (MiB)");
     }
     if d.enabled && cfg.telemetry.qlog.privacy_level >= 2 {
@@ -3120,6 +3353,17 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
         {
             r.err(format!("{p}.color"), "must be a color like #3b82f6");
         }
+        // REQ: API-908 (T42.5) - this one is shown on other people's screens.
+        if let Some(d) = &g.display_name {
+            let bad =
+                |c: char| c.is_control() || wrendns_observation::safe_string::is_hidden_format(c);
+            if d.trim().is_empty() || d.chars().count() > 64 || d.chars().any(bad) {
+                r.err(
+                    format!("{p}.display_name"),
+                    "1 to 64 characters, without control, hidden or text-direction characters",
+                );
+            }
+        }
         for (j, n) in g.networks.iter().enumerate() {
             if let Some(other) = networks.insert(n.to_string(), g.name.as_str()) {
                 r.err(
@@ -3183,6 +3427,16 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 );
             }
         }
+        // REQ: API-907 (T42.3) - a name that is new through the API is refused; one that is here already
+        // goes on working.
+        if c.name
+            .chars()
+            .any(wrendns_observation::safe_string::is_bidi_control)
+        {
+            r.warn(format!(
+                "{p}.name: holds characters that change the direction of text, so it can read as another name; type it again without them"
+            ));
+        }
         // A name of the ID's form would read as an ID in `/api/v1/clients/{id}`: the ID wins there.
         if crate::schema::is_device_id(&c.name) {
             r.warn(format!(
@@ -3209,6 +3463,28 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 }
             }
         }
+        // REQ: API-908 (T42.5, ADR-1223) - only one address can be one computer's.
+        for (j, f) in c.fixed.iter().enumerate() {
+            let one = MatchKey::parse(f)
+                .ok()
+                .filter(|k| k.one_address().is_some());
+            let known = |k: &MatchKey| {
+                c.match_keys
+                    .iter()
+                    .any(|m| MatchKey::parse(m).is_ok_and(|m| m.one_address() == k.one_address()))
+            };
+            if one.is_none() {
+                r.err(
+                    format!("{p}.fixed[{j}]"),
+                    format!("`{f}` is not one address: only an address can be fixed to a computer"),
+                );
+            } else if !one.as_ref().is_some_and(known) {
+                r.err(
+                    format!("{p}.fixed[{j}]"),
+                    format!("`{f}` is not in this device's `match`"),
+                );
+            }
+        }
         for (j, g) in c.groups.iter().enumerate() {
             if !groups.contains(g.as_str()) {
                 r.err(format!("{p}.groups[{j}]"), format!("unknown group `{g}`"));
@@ -3226,6 +3502,24 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
     }
     if cfg.clients.neighbor_refresh_secs < 5 {
         r.err("clients.neighbor_refresh_secs", "must be at least 5");
+    }
+    // REQ: API-908 (T42.5) - what a linked computer is told to use.
+    let resolvers = &cfg.clients.resolvers;
+    if resolvers.len() > 16 {
+        r.err("clients.resolvers", "at most 16");
+    }
+    for (i, a) in resolvers.iter().enumerate() {
+        if a.is_unspecified() || a.is_loopback() || a.is_multicast() {
+            r.err(
+                format!("clients.resolvers[{i}]"),
+                format!("`{a}` is not an address that another computer can ask"),
+            );
+        } else if resolvers[..i].contains(a) {
+            r.err(
+                format!("clients.resolvers[{i}]"),
+                format!("`{a}` is listed twice"),
+            );
+        }
     }
 }
 
@@ -4080,6 +4374,66 @@ mod tests {
             assert!(
                 e.iter().any(|m| m.contains("provider.issuer")),
                 "{shown}: {e:?}"
+            );
+        }
+    }
+
+    // REQ: CLD-922 (T36.16b) — `[cloud.sync]`: off by default and then not written, so an older member
+    // never sees it; a ticked list is named once.
+    #[test]
+    fn cld_922_the_sync_section_is_checked() {
+        let load = |t: &str| crate::Loader::new().toml_str("t", t.to_owned()).load();
+        let tick = |n: &str| format!("{{ name = \"{n}\", source = \"{}\" }}", "0a".repeat(32));
+        let none = load("").unwrap().config;
+        assert!(!none.cloud.sync.enabled);
+        assert!(none.cloud.is_default());
+        let on = load(&format!(
+            "[cloud.sync]\nenabled = true\nlists = [{}]\n",
+            tick("mine")
+        ))
+        .unwrap();
+        assert!(on.config.cloud.sync.enabled);
+        assert!(on.config.file_set.iter().any(|k| k == "cloud.sync.enabled"));
+        for bad in [
+            format!("lists = [{0}, {0}]", tick("a")),
+            format!("lists = [{}]", tick(" ")),
+            // A name alone would be a tick for whatever stands behind it.
+            "lists = [\"mine\"]".to_owned(),
+            "lists = [{ name = \"mine\" }]".to_owned(),
+            "lists = [{ name = \"mine\", source = \"abc\" }]".to_owned(),
+            "on = true".to_owned(),
+        ] {
+            assert!(load(&format!("[cloud.sync]\n{bad}\n")).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (0..1025).map(|i| tick(&format!("l{i}"))).collect();
+        let e = load(&format!("[cloud.sync]\nlists = [{}]\n", many.join(", ")));
+        assert!(format!("{:?}", e.unwrap_err()).contains("at most 1024 lists"));
+    }
+
+    // REQ: CLD-927 (ADR-1180 point 8) — one address of each family, and only one that a device can reach.
+    #[test]
+    fn cld_927_home_addresses_are_checked() {
+        let load = |list: &str| {
+            let toml = format!("[cloud]\nhome_addresses = [{list}]\n");
+            crate::Loader::new().toml_str("t", toml).load()
+        };
+        for ok in ["", "\"192.0.2.10\"", "\"2001:db8::10\", \"192.0.2.10\""] {
+            assert!(load(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "\"nas\"",
+            "\"192.0.2.10/24\"",
+            "\"127.0.0.1\"",
+            "\"0.0.0.0\"",
+            "\"169.254.1.1\"",
+            "\"fe80::1\"",
+            "\"::ffff:192.0.2.1\"",
+            "\"192.0.2.10\", \"192.0.2.11\"",
+        ] {
+            let e = load(bad).unwrap_err();
+            assert!(
+                format!("{e:?}").contains("cloud.home_addresses"),
+                "{bad}: {e:?}"
             );
         }
     }

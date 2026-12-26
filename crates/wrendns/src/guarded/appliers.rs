@@ -43,6 +43,7 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
         guarded::API_COMPANION_ORIGINS => Some(Arc::new(ApiCompanionOrigins)),
         guarded::TRUSTED_PROXIES => Some(Arc::new(super::trusted_proxies::TrustedProxies)),
         guarded::DHCP_SERVE => Some(Arc::new(super::dhcp::DhcpServe::default())),
+        guarded::DHCP_V6_SERVE => Some(Arc::new(super::dhcp6::DhcpV6Serve)),
         guarded::DHCP_STORE_RESTORED => Some(Arc::new(super::dhcp::DhcpStoreRestored)),
         guarded::DHCP_WAIT_END => Some(Arc::new(super::dhcp::DhcpWaitEnd)),
         guarded::DHCP_MEMBER_REMOVE_STATEMENT => {

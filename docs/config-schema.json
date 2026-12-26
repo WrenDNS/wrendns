@@ -225,6 +225,18 @@
         "schedule": "off"
       }
     },
+    "dynamic_dns": {
+      "description": "REQ: DSC-915 (T36.10e, ADR-1083, ADR-1230) - dynamic DNS: a location's public name that follows\nthe router's WAN address, written through a DNS provider. Shared by the cluster, admin only,\nempty by default; the first entry waits for every member's build to know the table.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/DynamicDnsConfig"
+      }
+    },
+    "edns": {
+      "description": "REQ: DNS-908 — the EDNS options answers carry. Left out while at its defaults: an older\ncluster member refuses a section it doesn't know (CLU-010).",
+      "$ref": "#/$defs/EdnsConfig"
+    },
     "exclusions": {
       "description": "REQ: OBS-022 (T12.1) — names and devices kept out of the query log and analytics.\nAlways serialized, like every top-level section: a replica merges the primary's shared\nsections into its own by key (`shared::with_shared`).",
       "$ref": "#/$defs/ExclusionsConfig",
@@ -365,6 +377,7 @@
       "default": {
         "data_dir": "/var/lib/wrendns",
         "dhcp_serve": false,
+        "dhcp_v6_serve": false,
         "drain_delay_secs": 0,
         "maintenance_default_secs": 3600,
         "name": "",
@@ -388,6 +401,14 @@
         "enabled": true,
         "interval_secs": 30,
         "timeout_ms": 2000
+      }
+    },
+    "public_name": {
+      "description": "REQ: DSC-917 (T36.10f, ADR-1097, ADR-1231) - the local names an admin chose to publish in a public\nzone, one entry each, written through a DNS provider. Shared by the cluster, admin only,\nempty by default; the first entry waits for every member's build to know the table.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PublicNameConfig"
       }
     },
     "ratelimit": {
@@ -834,6 +855,15 @@
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
+        "quiet_after_hours": {
+          "description": "REQ: DSC-919 (T31.10b, ADR-1118 point 2) — `device_quiet`: hours without seeing any\nmatcher or key of a configured device before alerting (default 24, 1 to 720).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "threshold": {
           "description": "`servfail_rate`: the percentage of queries (default 5).",
           "type": [
@@ -989,6 +1019,81 @@
           "description": "REQ: API-910 (T43.6, ADR-1124 points 18 and 19, design 5.2) — the primary performed an\nupdate's start, Retry or Continue (the account, the node it was entered on, the kind of\nproof, the operation), or locked a node's forwarded proofs after too many failures (info;\nonce each, from the primary's audit log). The primary sends it through every alert\ndestination whatever the rules (a rule for it can only add destinations): it is how an admin\nlearns of an update they did not make.",
           "type": "string",
           "const": "update_action"
+        },
+        {
+          "description": "REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server (router/DHCP gateway, DHCP DNS server,\nor `[probe.network_dns] targets` entry) failed its external DNS check twice in a row (one\nalert per node and server; `[probe.network_dns]`).",
+          "type": "string",
+          "const": "dns_down"
+        },
+        {
+          "description": "REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server answered its external DNS check slower\nthan `slow_ms` (default 500 ms; or this rule's `threshold` in milliseconds, 50 to 10000)\ntwice in a row (one alert per node and server).",
+          "type": "string",
+          "const": "dns_slow"
+        },
+        {
+          "description": "REQ: OBS-020 (T47.1, ADR-1161) — a private network DNS server answered externally but failed\nits local-name query twice in a row (one alert per node and server).",
+          "type": "string",
+          "const": "dns_local"
+        },
+        {
+          "description": "REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — a configured registry device none\nof whose matchers or keys has been seen for `quiet_after_hours` (default 24, 1 to 720).\nOff at privacy level 1 and above; runs on the primary with no companion required.",
+          "type": "string",
+          "const": "device_quiet"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device in the health store was\nmissing for two consecutive poll rounds (off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_offline"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an active port in the health store is running at\nhalf duplex (off at privacy level 2 and above).",
+          "type": "string",
+          "const": "half_duplex"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store recorded at least\n`threshold` new receive+transmit errors in the latest poll round (default 1, 1 to 1000000;\noff at privacy level 2 and above).",
+          "type": "string",
+          "const": "interface_errors"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store changed operational\nstate at least `threshold` times in the last hour (default 3, 2 to 16; off at privacy\nlevel 2 and above).",
+          "type": "string",
+          "const": "link_flapping"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's CPU usage is at or\nabove `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_cpu"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's memory usage is at or\nabove `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_memory"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's temperature is at or\nabove `threshold` degrees Celsius (default 80, 20 to 150; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_temperature"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — two MAC entries claimed the same IP address in\nthe inventory (unmuted finding; no device names at level 1; off at level 2 and above).",
+          "type": "string",
+          "const": "ip_conflict"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — at least `threshold` unmuted new devices joined\nthe inventory within 10 minutes (default 5, 2 to 1000; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "new_devices_burst"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a DHCP address pool (WrenDNS DHCP server or\nrouter range) is at or above `threshold` percent full (default 85, 1 to 100; CIDR only at\nprivacy level 1 and above).",
+          "type": "string",
+          "const": "dhcp_pool_full"
+        },
+        {
+          "description": "REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB\ncompanion (`companion:cmdb`) through `POST /api/v1/alerts/companion`. At privacy level 1,\n`unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;\nrefused with 409 `privacy_level` at level 2 and above.",
+          "type": "string",
+          "const": "cmdb_companion"
         }
       ]
     },
@@ -1582,6 +1687,14 @@
       "description": "A known device (FLT-006).",
       "type": "object",
       "properties": {
+        "fixed": {
+          "description": "REQ: API-908 (T42.5, ADR-1223) - the addresses in `match` that always belong to this one computer, for\nexample by a DHCP reservation: `[\"192.168.1.20\"]`. A linked computer is shown its own data only\nwhen the device is known by a MAC, a client ID or an address marked here; an address that may\npass to another computer would show that one's. A network cannot be marked.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
         "groups": {
           "description": "Groups it belongs to, highest priority first.\nEmpty (the default): the group of the device's network (`[[group]] networks`), else\n`default` (ADR-050).",
           "type": "array",
@@ -1683,6 +1796,14 @@
           "type": "boolean",
           "default": true
         },
+        "resolvers": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - the addresses your devices should use for DNS, as a linked computer\nis told them (at most 16, addresses only). Add a router that forwards to WrenDNS here if the\ndevices are given its address. Empty (the default): every member's plain DNS listeners.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
+        },
         "trust_edns_mac_from": {
           "description": "Forwarders whose EDNS MAC option (dnsmasq `add-mac`) is trusted. Empty = ignore the\noption: any client could send it and claim another device's identity.",
           "type": "array",
@@ -1696,18 +1817,69 @@
       "additionalProperties": false
     },
     "CloudConfig": {
-      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
+      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. The cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
       "type": "object",
       "properties": {
+        "home_addresses": {
+          "description": "REQ: CLD-927 (ADR-1180 point 8) — the address that the names of the cluster's DNS site get at\nhome, one IPv4 and one IPv6 address at most: the shared address (VIP) of a cluster, or the\naddress of a load balancer or a container's host. Without it a node answers a client on one of\nits own networks with its own address there.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "lan_networks": {
           "description": "Additional CIDRs refused as relayed source addresses (`spec/14` §12.2), beyond the\nbuilt-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.",
           "type": "array",
           "items": {
             "type": "string"
           }
+        },
+        "sync": {
+          "description": "REQ: CLD-922 (T36.16b, `spec/14` §6.4) — what the cloud is told about the filtering policy. Off\nby default.",
+          "$ref": "#/$defs/CloudSync"
         }
       },
       "additionalProperties": false
+    },
+    "CloudSync": {
+      "description": "REQ: CLD-922 (T36.16b, `spec/14` §6.4, ADR-1176) — `[cloud.sync]`: whether the cluster tells WrenDNS\nCloud its filtering policy, so that roaming devices get the same answers while home is\nunreachable. DNS at home never depends on it (CLU-004).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether the policy is sent. An admin turns it on, on the LAN.",
+          "type": "boolean",
+          "default": false
+        },
+        "lists": {
+          "description": "The lists that may be sent although they are not public (typed in, from a file, or from an\naddress with a token). Their text goes word for word.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CloudSyncTick"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CloudSyncTick": {
+      "description": "REQ: CLD-922 (ADR-1191 point 10) — one list that an admin allowed, and what it was allowed for: a name\nalone would let whoever may change lists put another text behind it.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The list's name.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "source": {
+          "description": "The SHA-256 of the list's source, in hexadecimal: its address, its file, or its typed rules.\nThe policy sync page shows it. When the list has another source, it stays home again.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source"
+      ]
     },
     "ClusterConfig": {
       "type": "object",
@@ -1904,10 +2076,12 @@
           "default": false
         },
         "ring_mib": {
-          "description": "The memory the producer keeps unread observations in, in MiB (1 to 16). When it is full\nthe oldest go and the companion takes a snapshot. Nothing is written to disk.",
-          "type": "integer",
+          "description": "The memory the producer keeps unread observations in, in MiB (1 to 16). When omitted, it\ndefaults to 4 MiB while discovery and the feed are both on (ADR-1131 point 2) and 2 MiB\notherwise. When it is full the oldest go and the companion takes a snapshot. Nothing is\nwritten to disk.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
-          "default": 2,
           "minimum": 0
         }
       },
@@ -2188,6 +2362,84 @@
         }
       ]
     },
+    "DhcpBootClient": {
+      "description": "REQ: OPS-906 — the kinds of network boot client an entry can answer.",
+      "oneOf": [
+        {
+          "description": "A BIOS PXE ROM.",
+          "type": "string",
+          "const": "bios"
+        },
+        {
+          "description": "UEFI PXE, 32-bit x86.",
+          "type": "string",
+          "const": "uefi-x86"
+        },
+        {
+          "description": "UEFI PXE, x64.",
+          "type": "string",
+          "const": "uefi-x64"
+        },
+        {
+          "description": "UEFI PXE, 64-bit ARM.",
+          "type": "string",
+          "const": "uefi-arm64"
+        },
+        {
+          "description": "UEFI HTTP boot, x64.",
+          "type": "string",
+          "const": "http-x64"
+        },
+        {
+          "description": "UEFI HTTP boot, 64-bit ARM.",
+          "type": "string",
+          "const": "http-arm64"
+        },
+        {
+          "description": "iPXE, on any architecture.",
+          "type": "string",
+          "const": "ipxe"
+        }
+      ]
+    },
+    "DhcpBootEntry": {
+      "description": "REQ: OPS-906 — what one kind of boot client is told: `server` and `file`, or `url`. WrenDNS\nserves no boot files itself.",
+      "type": "object",
+      "properties": {
+        "client": {
+          "description": "The client type: `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or\n`ipxe`. Each at most once in a pool.",
+          "$ref": "#/$defs/DhcpBootClient"
+        },
+        "file": {
+          "description": "The file name on `server`: 1 to 127 printable ASCII characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "server": {
+          "description": "The TFTP server's IPv4 address, with `file` (`bios`, the `uefi` types and `ipxe`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "url": {
+          "description": "The boot URL instead of `server` and `file` (the `http` types and `ipxe`): `http`, `https`\nor, for `ipxe`, `tftp`; at most 255 characters, with no user name or password.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "client"
+      ]
+    },
     "DhcpConfig": {
       "description": "The `[dhcp]` section.",
       "type": "object",
@@ -2221,6 +2473,10 @@
           "items": {
             "$ref": "#/$defs/DhcpReservation"
           }
+        },
+        "v6": {
+          "description": "REQ: OPS-908 (T52.4, ADR-1210) — DHCPv6. Left out while it is at its defaults, so an older\nmember still reads the section.",
+          "$ref": "#/$defs/DhcpV6Config"
         }
       },
       "additionalProperties": false
@@ -2229,6 +2485,13 @@
       "description": "One address pool (the options of `docs/design/dhcp.md` section 5).",
       "type": "object",
       "properties": {
+        "boot": {
+          "description": "REQ: OPS-906 (T52.2, ADR-1210) — network boot: one entry per client type. Only a device that\nsays it is of that type gets the boot fields; every other device's reply is unchanged.\nEmpty: no boot fields are sent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpBootEntry"
+          }
+        },
         "dns": {
           "description": "DNS servers (option 6). Empty: the serving nodes' own addresses.",
           "type": "array",
@@ -2361,6 +2624,13 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "vendor": {
+          "description": "REQ: OPS-907 (T52.3, ADR-1210) — options for devices of a named vendor class (option 60),\nsuch as access points and phones. No other device's reply changes. Empty: none are sent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpVendorEntry"
+          }
         }
       },
       "additionalProperties": false,
@@ -2414,6 +2684,148 @@
       "required": [
         "mac",
         "ip"
+      ]
+    },
+    "DhcpSubOption": {
+      "description": "REQ: OPS-907 — one sub-option of option 43: a code and exactly one typed value.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The sub-option's code, 1 to 254. Each at most once in an entry.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "ipv4": {
+          "description": "IPv4 addresses, 1 to 8.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        },
+        "text": {
+          "description": "Text, 1 to 64 printable ASCII characters (spaces allowed inside).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "u16": {
+          "description": "A number of two bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "u32": {
+          "description": "A number of four bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "u8": {
+          "description": "A number of one byte.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ]
+    },
+    "DhcpV6Config": {
+      "description": "REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. A node listens and records\nother DHCPv6 servers; it answers with DNS settings only after the guarded switch-on\n(`[node] dhcp_v6_serve`). It never gives an address or a prefix.",
+      "type": "object",
+      "properties": {
+        "dns": {
+          "description": "REQ: OPS-908 (T52.5) — the DNS servers that devices get, at most 4 IPv6 addresses. Empty: the\nanswering node's own stable addresses on the device's network.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv6"
+          }
+        },
+        "enabled": {
+          "description": "Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of\n`[dhcp] enabled`.",
+          "type": "boolean",
+          "default": false
+        },
+        "refresh_secs": {
+          "description": "After how many seconds a device asks again: 600 to 604800 (7 days). Default one day.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "search": {
+          "description": "The search domains that devices get, at most 8.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DhcpVendorEntry": {
+      "description": "REQ: OPS-907 — what devices of one vendor class are told, as typed values: `controller` or\n`sub_options` (option 43), `tftp_name` (66) and `tftp_servers` (150); at least one of them.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "The vendor class: matches a device whose option 60 starts with it (case matters; the longest\nmatch wins). 1 to 64 printable ASCII characters. `PXEClient` and `HTTPClient` belong to\n`boot`.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "controller": {
+          "description": "A UniFi controller's IPv4 address: option 43, sub-option 1. Not with `sub_options`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "sub_options": {
+          "description": "The sub-options of option 43, in order: at most 16, 255 bytes in all.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpSubOption"
+          }
+        },
+        "tftp_name": {
+          "description": "The TFTP server name (option 66): a host name or an IPv4 address.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "tftp_servers": {
+          "description": "The TFTP server addresses (option 150): at most 4.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "class"
       ]
     },
     "DiscoveryConfig": {
@@ -2876,6 +3288,85 @@
         }
       ]
     },
+    "DynamicDnsConfig": {
+      "description": "Dynamic DNS for one location: a public name that follows the router's WAN address.",
+      "type": "object",
+      "properties": {
+        "debounce_secs": {
+          "description": "Seconds a new address must stand before it is written (30 to 3600; default 120).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 120,
+          "minimum": 0
+        },
+        "enabled": {
+          "description": "Off: nothing is written, and the record already published stays until an admin removes it.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv4": {
+          "description": "Publish the IPv4 address as an A record. On by default.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv6": {
+          "description": "Publish the IPv6 address as an AAAA record. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "location": {
+          "description": "The location's slug. One entry for each location.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_interval_secs": {
+          "description": "The least seconds between two writes of one record (60 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside the names of a private location.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "provider": {
+          "description": "The `[[dns_provider]]` that writes the record (not a `delegated` one).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "router": {
+          "description": "The `[[router]]` whose WAN address is used (UniFi or OPNsense). Needed when more than one\nrouter could answer; without it the only one is used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ttl": {
+          "description": "The record's TTL in seconds (30 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "wan": {
+          "description": "The router's WAN interface, as the router names it (UniFi `wan1`, `wan2`; OPNsense `wan`,\n`opt1`). Without it the interface the router says is active is used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "name",
+        "provider"
+      ]
+    },
     "EdeKind": {
       "description": "EDE code on block answers.",
       "type": "string",
@@ -2883,6 +3374,28 @@
         "blocked",
         "filtered"
       ]
+    },
+    "EdnsConfig": {
+      "description": "`[edns]`: options answers carry for clients that ask for them (REQ: DNS-908, T40.7). All off\nby default.",
+      "type": "object",
+      "properties": {
+        "cookies": {
+          "description": "DNS cookies (RFC 7873, RFC 9018) over UDP and TCP: a client that sends a cookie gets a\nserver cookie back, which makes a forged answer harder. No query is refused for a wrong\none. Each node has its own secret.",
+          "type": "boolean",
+          "default": false
+        },
+        "keepalive": {
+          "description": "The idle timeout (RFC 7828), told over TCP and DoT to clients that ask, so they keep the\nconnection for their next question.",
+          "type": "boolean",
+          "default": false
+        },
+        "padding": {
+          "description": "Padding (RFC 7830, RFC 8467), so the size of an encrypted message says less about it:\nanswers over DoT, DoH, DoH3 and DoQ to clients that pad, in blocks of 468 bytes, and\nqueries to `tls://`, `https://`, `h3://` and `quic://` upstreams, in blocks of 128.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "ExclusionsConfig": {
       "description": "REQ: OBS-022 (T12.1, ADR-111) — queries left out of the query log, the live view, the\nanalytics (dashboard, top lists, anomalies), and every export: noise like connectivity checks,\ntime servers, or a monitoring probe. They're still answered normally, and still counted in\n`/metrics`. Shared by the whole cluster.",
@@ -3405,6 +3918,14 @@
             "$ref": "#/$defs/DeviceClass"
           }
         },
+        "display_name": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - what a linked computer in this group shows as its group (at most\n64 characters). Unset: it shows none. The group's own name never leaves the node this way.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
         "dns64": {
           "description": "REQ: DNS-016 (T7.21) — DNS64 (RFC 6147): IPv6-only devices behind NAT64 get AAAA\nanswers made from A records when a name has no AAAA.",
           "type": "boolean"
@@ -3796,7 +4317,7 @@
           ]
         },
         "tls": {
-          "description": "Certificate and key (required for dot/doh/doh3/doq; reloaded on change).",
+          "description": "Certificate and key for dot/doh/doh3/doq, reloaded on change. Without them the listener uses the\ncertificate that the node gets from WrenDNS Cloud for its DNS site, and waits until it has one.",
           "anyOf": [
             {
               "$ref": "#/$defs/TlsFiles"
@@ -4296,6 +4817,60 @@
       },
       "additionalProperties": false
     },
+    "NetworkDnsProbeConfig": {
+      "description": "REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in UDP checks of the network's DNS servers:\neach server gets an external `A` query (`external_name`), and private servers also get a\nlocal-name query (`local_name` or the first non-wildcard `[[record]]` `A`/`AAAA`). Off by\ndefault because queries go to DNS servers WrenDNS does not own.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "external_name": {
+          "description": "External domain asked via UDP `A` on each server.",
+          "type": "string",
+          "default": "example.com",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "interval_secs": {
+          "description": "Seconds between rounds (5 to 3600).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "local_name": {
+          "description": "Optional local domain asked only on private/loopback/link-local/CGNAT/ULA servers. When\nunset, derived from the alphabetically first non-wildcard `[[record]]` `A`/`AAAA` entry.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "slow_ms": {
+          "description": "External answer latency threshold in milliseconds (50 to 10000). Two consecutive slow\nanswers raise `dns_slow`.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 500,
+          "minimum": 0
+        },
+        "targets": {
+          "description": "Extra DNS servers to check (`IP` or `IP:port`, UDP, default port 53; at most 32).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "timeout_ms": {
+          "description": "How long one UDP query may take, in milliseconds (100 to 10000).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 2000,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "NodeConfig": {
       "type": "object",
       "properties": {
@@ -4307,6 +4882,11 @@
         },
         "dhcp_serve": {
           "description": "REQ: OPS-905, API-901 (T51.3, ADR-1132; owner Q2 Option A) - this node's own intent to\nserve DHCP. Node-local, never shared. May be set in the config file or via the guarded\n`dhcp-serve` entry; the node still starts listen-only at every start and serves only after\nits switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi\noverlap), raising `DHCPServingHeldBack` until clear.",
+          "type": "boolean",
+          "default": false
+        },
+        "dhcp_v6_serve": {
+          "description": "REQ: OPS-908, API-902 (T52.5, ADR-1210) - this node's own intent to answer DHCPv6 (DNS\nsettings only, no addresses). Node-local, never shared, and separate from `dhcp_serve`. Set in\nthe config file or via the guarded `dhcp-v6-serve` entry; the node still starts listen-only at\nevery start and answers only after its own checks pass.",
           "type": "boolean",
           "default": false
         },
@@ -4696,6 +5276,10 @@
           "default": 30,
           "minimum": 0
         },
+        "network_dns": {
+          "description": "REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in active DNS checks of the network's DNS\nservers (router/DHCP gateways, DHCP DNS servers, and configured targets). Omitted when at\ndefaults so older cluster members can still parse `[probe]`.",
+          "$ref": "#/$defs/NetworkDnsProbeConfig"
+        },
         "targets": {
           "description": "Extra addresses to probe, by IP: `udp://10.50.5.112:53` (a load balancer's address),\n`tcp://…`, `tls://…:853`, `https://…:443/dns-query`, `h3://…`, `quic://…:853`.\nCertificates aren't verified (the listeners' own expiry is checked from their files).",
           "type": "array",
@@ -4713,6 +5297,127 @@
         }
       },
       "additionalProperties": false
+    },
+    "PublicNameConfig": {
+      "description": "A local name published in a public zone.",
+      "type": "object",
+      "properties": {
+        "address4": {
+          "description": "The IPv4 address the admin confirmed. Needed with `record`; with `device` it is the one address\nto publish, and without it the device's only public one is.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "address6": {
+          "description": "The IPv6 address the admin confirmed, as `address4`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv6"
+        },
+        "debounce_secs": {
+          "description": "Seconds a new address must stand before it is written (30 to 3600; default 120).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 120,
+          "minimum": 0
+        },
+        "device": {
+          "description": "The `[[client]]` whose address is published, as the routers report it. Set this, `record` or\n`location`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "enabled": {
+          "description": "Off: nothing is written, and the record already published stays until an admin removes it.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv4": {
+          "description": "Publish an IPv4 address as an A record. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "ipv6": {
+          "description": "Publish an IPv6 address as an AAAA record. On by default.",
+          "type": "boolean",
+          "default": true
+        },
+        "location": {
+          "description": "REQ: DSC-917 (ADR-1231 point 12) - the slug of the `[[location]]` whose router's WAN address is\npublished, for port forwarding: the home's own public address. It is followed as dynamic DNS\nfollows it. Through the API only an admin's signed-in session sets it, never a token.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "mac": {
+          "description": "With `device`: the MAC address the admin confirmed. When the device no longer has it, nothing\nmore is published until an admin confirms the device again.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_interval_secs": {
+          "description": "The least seconds between two writes of one record (60 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The public name, inside the provider's zone and outside a private location's names: lowercase,\nno trailing dot. Anyone can look it up.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "provider": {
+          "description": "The `[[dns_provider]]` that writes the record (not a `delegated` one).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "record": {
+          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this, `device` or\n`location`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "router": {
+          "description": "With `location`: the `[[router]]` (UniFi or OPNsense) whose WAN address is used. Needed when\nmore than one could answer.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ttl": {
+          "description": "The record's TTL in seconds (30 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "wan": {
+          "description": "With `location`: the router's WAN interface, as in `[[dynamic_dns]]`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider"
+      ]
     },
     "QlogConfig": {
       "description": "Query-log store (`spec/06` §4).",
@@ -4854,10 +5559,18 @@
           "type": "boolean",
           "default": false
         },
+        "cookies": {
+          "description": "REQ: DNS-908 — send DNS cookies (RFC 7873) to authoritative servers: a reply with another\ncookie is dropped, and a server that insists on cookies can be asked. Off by default.",
+          "type": "boolean"
+        },
         "ipv6": {
           "description": "Ask servers over IPv6 too (needs an IPv6 route to the Internet).",
           "type": "boolean",
           "default": false
+        },
+        "local_root": {
+          "description": "REQ: DNS-909 — keep a local copy of the root zone (RFC 8806) and answer the root's part\nof each lookup from it, so the root servers see no question. The copy is fetched from\nroot servers that allow it, checked (ZONEMD and DNSSEC) before it is used, and refreshed.\nWithout a good copy the root servers are asked as usual. Off by default.",
+          "type": "boolean"
         },
         "qname_minimization": {
           "description": "RFC 9156: each server sees only as much of the name as it needs.",
@@ -5835,7 +6548,7 @@
       ]
     },
     "SnmpTable": {
-      "description": "REQ: DSC-004 — a table group an agent may be polled for (ADR-908 \"Tables\").",
+      "description": "REQ: DSC-004 — a table group an agent may be polled for (ADR-908 \"Tables\", ADR-1131 point 12).",
       "oneOf": [
         {
           "description": "`ipNetToPhysicalTable`, else `ipNetToMediaTable`.",
@@ -5856,6 +6569,26 @@
           "description": "The LLDP remote table.",
           "type": "string",
           "const": "lldp"
+        },
+        {
+          "description": "Opt-in (T45.1): IF-MIB interface octet and error counters (64-bit, else 32-bit).",
+          "type": "string",
+          "const": "if_counters"
+        },
+        {
+          "description": "Opt-in (T45.1): EtherLike-MIB duplex status (`dot3StatsDuplexStatus`).",
+          "type": "string",
+          "const": "etherlike"
+        },
+        {
+          "description": "Opt-in (T45.1): HOST-RESOURCES-MIB CPU load and RAM/storage utilisation.",
+          "type": "string",
+          "const": "host_resources"
+        },
+        {
+          "description": "Opt-in (T45.1): ENTITY-SENSOR-MIB temperature readings.",
+          "type": "string",
+          "const": "entity_sensor"
         }
       ]
     },
@@ -5902,7 +6635,7 @@
           "default": true
         },
         "private_ptr_nxdomain": {
-          "description": "Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,\nunless a local record or route covers them (Pi-hole \"bogus-priv\").",
+          "description": "Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,\nunless a local record or route covers them (Pi-hole \"bogus-priv\"). Also for the addresses\nno computer has: the documentation networks, `255.255.255.255` and `::` (RFC 6303).",
           "type": "boolean",
           "default": true
         },

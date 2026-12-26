@@ -213,12 +213,13 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
                         .filter(|s| !s.is_empty())
                         .and_then(|s| SafeString::new(s).ok())
                 };
-                Some(TlsFiles {
-                    cert: get("cert")
-                        .ok_or_else(|| bad(format!("{who}: `tls.cert` must be a path")))?,
-                    key: get("key")
-                        .ok_or_else(|| bad(format!("{who}: `tls.key` must be a path")))?,
-                })
+                match (get("cert"), get("key")) {
+                    // REQ: CLD-927 — both fields left empty in the web UI: no files.
+                    (None, None) => None,
+                    (None, _) => return Err(bad(format!("{who}: `tls.cert` must be a path"))),
+                    (_, None) => return Err(bad(format!("{who}: `tls.key` must be a path"))),
+                    (Some(cert), Some(key)) => Some(TlsFiles { cert, key }),
+                }
             }
             Some(_) => return Err(bad(format!("{who}: `tls` must be an object or null"))),
         };
@@ -242,11 +243,6 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
         };
         let (max_connections, max_connections_per_address) =
             (limit("maxConnections")?, limit("maxConnectionsPerAddress")?);
-        if proto.needs_tls() && tls.is_none() {
-            return Err(bad(format!(
-                "{who}: `tls` (a certificate and a key) is required for dot, doh, doh3 and doq"
-            )));
-        }
         if !proto.needs_tls() && tls.is_some() {
             return Err(bad(format!(
                 "{who}: `tls` is only for dot, doh, doh3 and doq"
@@ -636,7 +632,20 @@ pub(crate) fn evaluate(
     let mut checks: Vec<GuardedCheck> = Vec::new();
     let mut certs: Vec<(TlsFiles, Result<CertInfo, String>)> = Vec::new();
     for l in &new {
-        let Some(t) = &l.tls else { continue };
+        let Some(t) = &l.tls else {
+            // REQ: CLD-927 — a listener that would refuse everybody can't prove itself before the
+            // swap. (A file may name one: it starts, waits, and health says so.)
+            if crate::cloud::hosted_cert::waits(l) && status(running, l) != "kept" {
+                return Err(Problem::new(
+                    Code::InvalidConfig,
+                    format!(
+                        "`listeners`: {}: this node has no certificate for its DNS site yet, so `tls` (a certificate and a key) is required",
+                        name(l)
+                    ),
+                ));
+            }
+            continue;
+        };
         // A listener the node already runs as it is is judged by a warning, not a refusal: its files
         // are the node's business today, and a change elsewhere must not wait for them.
         let kept = status(running, l) == "kept";
@@ -745,6 +754,10 @@ pub(crate) fn evaluate(
                 .find(|(c, _)| c == t)
                 .and_then(|(_, r)| r.as_ref().ok())
                 .map(CertInfo::describe)
+        });
+        let certificate = certificate.or_else(|| {
+            (l.proto.needs_tls() && l.tls.is_none())
+                .then(|| "the certificate of this node's DNS site, from WrenDNS Cloud".to_owned())
         });
         lines.push(GuardedListenerLine {
             change: st.to_owned(),

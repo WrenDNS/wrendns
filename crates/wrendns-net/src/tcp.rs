@@ -35,7 +35,7 @@ fn framed(msg: &[u8]) -> Option<Vec<u8>> {
 
 /// How long a TCP or DoT client has to send a query or take an answer (`spec/03` §1), and the
 /// deadline the DoH listener's requests share (ADR-1144).
-pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// TCP listener settings.
 #[derive(Clone, Debug)]
@@ -305,16 +305,14 @@ async fn open<H: QueryHandler + ?Sized>(
         (Some(store), Some(sni)) => store.client_id(sni),
         _ => None,
     };
-    serve_conn(
-        tls,
-        plain_meta(cfg, peer, client_id),
-        false,
-        handler,
-        cfg,
-        stop,
-        stats,
-    )
-    .await;
+    let meta = plain_meta(cfg, peer, client_id);
+    if let Some(store) = &cfg.tls
+        && store.hosted_name(tls.get_ref().1.server_name())
+        && (!meta.gated || handler.knows(&meta))
+    {
+        store.note_hosted(&meta, false);
+    }
+    serve_conn(tls, meta, false, handler, cfg, stop, stats).await;
 }
 
 /// The facts of a query on a socket this listener accepted.

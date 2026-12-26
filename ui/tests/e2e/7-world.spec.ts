@@ -26,6 +26,9 @@ const OPERATOR = { user: 'geo-operator', pass: 'geo operator long password' };
 const VIEWER = { user: 'worldviewer', pass: 'a viewer pass phrase 7' };
 const MAXMIND_ACCOUNT = '987654';
 const MAXMIND_KEY = 'maxmind-e2e-license-key';
+// One build time for all requests: the checksum and the archive are asked for one after the other, and a
+// database that is built anew for each would differ when the second changes between them.
+const MAXMIND_BUILT = Math.floor(Date.now() / 1000);
 const MAXMIND_AUTH = `Basic ${Buffer.from(`${MAXMIND_ACCOUNT}:${MAXMIND_KEY}`).toString('base64')}`;
 
 /** Minimal ustar `.tar.gz` builder holding a single `.mmdb` member. */
@@ -85,16 +88,16 @@ test.beforeAll(async () => {
           ? mmdb(edId, [
               { cidr: '8.8.8.0/24', record: owner(15169, 'Example Org') },
               { cidr: '192.0.2.0/24', record: owner(64500, 'Example Hosting') },
-            ])
+            ], MAXMIND_BUILT)
           : edId.includes('City')
             ? mmdb(edId, [
                 { cidr: '8.8.8.0/24', record: city('US', 'Mountain View', 37.4, -122.1) },
                 { cidr: '192.0.2.0/24', record: city('IE', 'Dublin', 53.3, -6.3) },
-              ])
+              ], MAXMIND_BUILT)
             : mmdb(edId, [
                 { cidr: '8.8.8.0/24', record: { country: { iso_code: 'US' } } },
                 { cidr: '192.0.2.0/24', record: { country: { iso_code: 'IE' } } },
-              ]);
+              ], MAXMIND_BUILT);
         const archive = makeTarGz(`${edId}_20261222/${edId}.mmdb`, dbBytes);
         if (suffix === 'tar.gz') {
           res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(archive.length) });
@@ -1401,7 +1404,7 @@ test('obs_902 your network is drawn only when a home country is set', async ({ b
 
 // ================================================================== sizes
 
-test('obs_902 the world chunk is at most 30 KiB and dist at most 560 KiB gzipped', () => {
+test('obs_902 the world chunk is at most 30 KiB and dist at most 600 KiB gzipped', () => {
   const dist = resolve(process.cwd(), 'dist');
   const files: { rel: string; size: number }[] = [];
   const walk = (d: string) => {
@@ -1422,7 +1425,7 @@ test('obs_902 the world chunk is at most 30 KiB and dist at most 560 KiB gzipped
   console.log(`world chunk ${(chunkBytes / 1024).toFixed(1)} KiB gzipped, world data ${(data / 1024).toFixed(1)} KiB gzipped, dist total ${(total / 1024).toFixed(1)} KiB gzipped`);
   expect(chunkBytes).toBeLessThanOrEqual(30 * 1024);
   expect(data, 'the world data on its own (ADR-958 section 8: at most 12 KiB)').toBeLessThanOrEqual(12 * 1024);
-  expect(total).toBeLessThanOrEqual(560 * 1024); // ADR-1151
+  expect(total).toBeLessThanOrEqual(600 * 1024); // ADR-1200
   // The main bundle doesn't carry the page or its data.
   const main = files.find((f) => /^assets\/index-.*\.js\.gz$/.test(f.rel));
   expect(main).toBeTruthy();

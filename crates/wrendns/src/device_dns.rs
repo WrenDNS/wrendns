@@ -67,8 +67,10 @@ impl Settings {
             .as_ref()
             .map(|d| d.trim().trim_end_matches('.').to_ascii_lowercase())
             .unwrap_or_default();
-        // REQ: DSC-908 - locations name devices too, so they turn the table on.
-        (!domain.is_empty() || !cfg.location.is_empty()).then(|| {
+        // REQ: DSC-908 - locations name devices too, so they turn the table on. REQ: DSC-917 - so do the
+        // published names, which are answered from it.
+        let on = !domain.is_empty() || !cfg.location.is_empty() || !cfg.public_name.is_empty();
+        on.then(|| {
             let mut reserved: Vec<String> = cfg
                 .companion
                 .iter()
@@ -169,6 +171,8 @@ pub(crate) enum Hit<'a> {
     Location(&'a str),
     /// A flat name that still answers for a device in this location (DSC-916).
     Flat(&'a str),
+    /// REQ: DSC-917 - a public name, with the address last written for it.
+    Published,
     /// A name in this location's subtree that is no device: no such name, said locally.
     NoSuchName(&'a str),
 }
@@ -183,6 +187,9 @@ pub(crate) struct DeviceNames {
     /// REQ: OPS-008, ADR-102 (T51.5 AC2) — addresses whose winning DNS name came from an own
     /// DHCPv4 lease (so level-1 API views never leak it via `dnsName`).
     pub(crate) from_dhcp_ips: HashSet<Ipv4Addr>,
+    /// REQ: DSC-917, DSC-915 (T36.10f, ADR-1231 point 8) - the public names with the addresses last written
+    /// (A and AAAA, no PTR).
+    pub(crate) published: LocalData,
     /// One per location, in the plan's order.
     pub(crate) locs: Vec<LocTable>,
     /// REQ: DSC-909 - every device with its location, for the API.
@@ -222,7 +229,11 @@ impl DeviceNames {
         explain: bool,
     ) -> Option<(usize, Hit<'a>)> {
         if self.locs.is_empty() {
-            return self.data.answer(q, out, edns).map(|n| (n, Hit::Device));
+            return self
+                .data
+                .answer(q, out, edns)
+                .map(|n| (n, Hit::Device))
+                .or_else(|| self.published(q, false, out, edns));
         }
         for l in &self.locs {
             if l.private
@@ -245,8 +256,14 @@ impl DeviceNames {
         }
         for l in &self.locs {
             if q.qname.is_subdomain_of(&l.apex) {
+                if let Some(hit) = self.published(q, true, out, edns) {
+                    return Some(hit);
+                }
                 return Self::no_such_name(l, q, out, edns).map(|n| (n, Hit::NoSuchName(&l.slug)));
             }
+        }
+        if let Some(hit) = self.published(q, false, out, edns) {
+            return Some(hit);
         }
         for l in &self.locs {
             if (l.private && !l.has_member(peer)) || l.flat.is_empty() {
@@ -260,6 +277,29 @@ impl DeviceNames {
             }
         }
         None
+    }
+
+    /// REQ: DSC-917, DSC-915 (T36.10f, ADR-1231 point 8) - the answer for a public name from what was last
+    /// written for it. A type the node did not write may well exist in the public zone (an MX, or an
+    /// A record someone else keeps), so it is left to the resolver, unless this node owns the name's
+    /// subtree (`own`): there it is no data, since the name exists.
+    fn published(
+        &self,
+        q: &Query<'_>,
+        own: bool,
+        out: &mut [u8],
+        edns: Option<EdnsOut<'_>>,
+    ) -> Option<(usize, Hit<'_>)> {
+        if self.published.is_empty() {
+            return None;
+        }
+        let (name, record) = self.published.holds(&q.qname, q.qtype);
+        if !(record || (own && name)) {
+            return None;
+        }
+        self.published
+            .answer(q, out, edns)
+            .map(|n| (n, Hit::Published))
     }
 
     /// The answer for a name in a location's subtree that no device, node or record holds: the
@@ -637,12 +677,18 @@ pub(crate) fn build_located(
         data,
         by_ip: named.iter().map(|n| (n.ip, n.name.clone())).collect(),
         from_dhcp_ips: named.iter().filter(|n| n.from_dhcp).map(|n| n.ip).collect(),
+        published: LocalData::default(),
         locs,
         named,
         collisions,
         resolved: resolved.clone(),
         plan: plan.clone(),
     }
+}
+
+/// REQ: DSC-917 - the table of the public names.
+pub(crate) fn published_table(names: &[(String, IpAddr)], ttl: u32) -> LocalData {
+    LocalData::from_aliases(names.iter().map(|(n, a)| (n.as_str(), *a)), ttl)
 }
 
 /// Everything a rebuild is decided by: when none of it changed the stored table stays.
@@ -653,6 +699,8 @@ struct Built {
     resolved: Resolved,
     named: Vec<Named>,
     collisions: Vec<Collision>,
+    /// REQ: DSC-917 - the public names last written.
+    published: Arc<Vec<(String, IpAddr)>>,
 }
 
 /// Rebuilds the table every [`EVERY`] until `stop`, storing it only when it changed. Reads the
@@ -770,6 +818,7 @@ pub(crate) async fn run(
             resolved,
             named: composed.named.clone(),
             collisions: composed.collisions.clone(),
+            published: pipeline.published_names.load_full(),
         };
         if last.as_ref().is_some_and(|b| *b == now) {
             last_rebuild = Some(Instant::now());
@@ -782,7 +831,7 @@ pub(crate) async fn run(
             locations = now.plan.locs.len(),
             "device names in DNS: updated"
         );
-        let table = if now.plan.is_empty() {
+        let mut table = if now.plan.is_empty() {
             build(&now.named, now.settings.ttl)
         } else {
             flat_uses.retain(|slug, _| now.plan.locs.iter().any(|l| &l.slug == slug));
@@ -794,6 +843,7 @@ pub(crate) async fn run(
                 .collect();
             build_located(composed, now.settings.ttl, &now.plan, &now.resolved, &uses)
         };
+        table.published = published_table(&now.published, now.settings.ttl);
         pipeline.device_names.store(Arc::new(table));
         last = Some(now);
         last_rebuild = Some(Instant::now());

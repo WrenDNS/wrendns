@@ -13,7 +13,8 @@ use wrendns_api::guarded::GuardedCheck;
 use wrendns_api::model::RouterStatus;
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::guarded::{
-    DHCP_MEMBER_REMOVE_STATEMENT, DHCP_RECORD_NEW, DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_WAIT_END,
+    DHCP_MEMBER_REMOVE_STATEMENT, DHCP_RECORD_NEW, DHCP_SERVE, DHCP_STORE_RESTORED, DHCP_V6_SERVE,
+    DHCP_WAIT_END,
 };
 use wrendns_config::{Config, RouterConfig, RouterKind};
 use wrendns_dhcp::control::Command;
@@ -30,7 +31,7 @@ use crate::routers::Network;
 /// Primary router view payload tuple `(networks, statuses, networks_unreadable)`.
 pub(crate) type PrimaryRouterPayload = (Vec<Network>, Vec<(String, RouterStatus)>, Vec<String>);
 
-/// Domain audit action name for the three DHCP guarded rows (kept alongside `settings.guarded`).
+/// Domain audit action name for the DHCP guarded rows (kept alongside `settings.guarded`).
 pub(crate) fn domain_audit_action(id: &str, value: &Value) -> Option<&'static str> {
     match id {
         DHCP_SERVE => {
@@ -40,6 +41,11 @@ pub(crate) fn domain_audit_action(id: &str, value: &Value) -> Option<&'static st
                 Some("dhcp.serving.disable")
             }
         }
+        DHCP_V6_SERVE => Some(if parse_serve(value).unwrap_or(false) {
+            "dhcp.v6.serving.enable"
+        } else {
+            "dhcp.v6.serving.disable"
+        }),
         DHCP_STORE_RESTORED => Some("dhcp.store.restored"),
         DHCP_WAIT_END => Some("dhcp.wait.end"),
         DHCP_MEMBER_REMOVE_STATEMENT => Some("dhcp.member.remove_statement"),
@@ -49,7 +55,7 @@ pub(crate) fn domain_audit_action(id: &str, value: &Value) -> Option<&'static st
 }
 
 /// Parses `{"serve": true|false}` (or a bare boolean) for `dhcp-serve`.
-fn parse_serve(value: &Value) -> Result<bool, Problem> {
+pub(super) fn parse_serve(value: &Value) -> Result<bool, Problem> {
     match value {
         Value::Bool(b) => Ok(*b),
         Value::Object(m) => match m.get("serve") {

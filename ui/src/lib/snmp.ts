@@ -4,16 +4,24 @@
 // node's secret directories: the secret itself is never typed or shown here (T25.8 adds the stored
 // secrets).
 
-/** The tables an agent may be polled for. */
-export const SNMP_TABLES = ['arp', 'ifmib', 'bridge', 'lldp'] as const;
+/** Default tables polled when an agent leaves `tables` unset. */
+export const DEFAULT_SNMP_TABLES = ['arp', 'ifmib', 'bridge', 'lldp'] as const;
+/** Opt-in milestone B health tables (T45.1). */
+export const HEALTH_SNMP_TABLES = ['if_counters', 'etherlike', 'host_resources', 'entity_sensor'] as const;
+/** All tables an agent may be polled for. */
+export const SNMP_TABLES = [...DEFAULT_SNMP_TABLES, ...HEALTH_SNMP_TABLES] as const;
 export type SnmpTable = (typeof SNMP_TABLES)[number];
 
-/** What each table gives the inventory, for the form. */
+/** What each table gives the inventory or health store, for the form. */
 export const TABLE_HELP: Record<SnmpTable, string> = {
   arp: 'ARP: which MAC sits behind each address (a gateway or router)',
   ifmib: 'Interfaces: port names and the agent’s own addresses',
   bridge: 'Forwarding table: which switch port and VLAN a MAC is on (a switch)',
   lldp: 'LLDP: the neighbours each port sees (a switch)',
+  if_counters: 'IF-MIB counters: port octet rates and error counts (opt-in)',
+  etherlike: 'EtherLike duplex: full or half duplex per port (opt-in)',
+  host_resources: 'HOST-RESOURCES: CPU, RAM, and storage usage (opt-in)',
+  entity_sensor: 'ENTITY-SENSOR: Celsius temperature readings (opt-in)',
 };
 
 export interface AgentDraft {
@@ -45,7 +53,7 @@ export const blankAgent = (): AgentDraft => ({
   credential: '',
   interval_secs: 300,
   max_repetitions: 10,
-  tables: [...SNMP_TABLES],
+  tables: [...DEFAULT_SNMP_TABLES],
 });
 
 export const blankCred = (): CredDraft => ({
@@ -73,7 +81,7 @@ export function agentsOf(def: Record<string, unknown>): AgentDraft[] {
     credential: str(a.credential),
     interval_secs: num(a.interval_secs, 300),
     max_repetitions: num(a.max_repetitions, 10),
-    tables: Array.isArray(a.tables) ? (a.tables as unknown[]).map(String) : [...SNMP_TABLES],
+    tables: Array.isArray(a.tables) ? (a.tables as unknown[]).map(String) : [...DEFAULT_SNMP_TABLES],
   }));
 }
 

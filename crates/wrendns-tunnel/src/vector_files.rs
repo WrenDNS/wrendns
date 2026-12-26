@@ -19,6 +19,8 @@
 //! equal to the value named in the README (`01` to `04`, `0a`), and the P-256 keys of R2 are the
 //! scalars of spec/14 §14.7. They are secrets of nothing.
 
+pub(crate) mod cloud;
+pub(crate) mod hosted;
 mod identity;
 
 use std::path::PathBuf;
@@ -326,6 +328,15 @@ fn broker_hello_file() -> Value {
         Vb::new("broker_hello/tenant_id_all_zero", "A", Some("ADR-1117 p3"), "down", "BrokerHello",
             "tenant_id all zero is malformed.",
             with(broker_hello(), "tenant_id", json!("00000000000000000000000000000000"))).build("close:protocol_error"),
+        Vb::new("broker_hello/features_and_view_revision", "3", Some("ADR-1176 p1"), "down", "BrokerHello",
+            "The groups the broker serves and the highest cloud view revision it can serve; an unknown name is ignored.",
+            with(with(broker_hello(), "features", json!(["cloud-view-v1", "device-keys-v1", "later-v9"])), "view_revision", json!(1))).build("accept"),
+        Vb::new("broker_hello/features_65", "A", Some("ADR-1176 p1"), "down", "BrokerHello",
+            "More than 64 features is out of range.",
+            with(broker_hello(), "features", json!((0..65).map(|i| format!("f{i}-v1")).collect::<Vec<_>>()))).build("close:protocol_error"),
+        Vb::new("broker_hello/feature_33_bytes", "A", Some("ADR-1176 p1"), "down", "BrokerHello",
+            "A feature name of 33 bytes is out of range.",
+            with(broker_hello(), "features", json!([format!("{}-v1", "a".repeat(30))]))).build("close:protocol_error"),
         Vb::new("broker_hello/unknown_field_appended", "2.4", None, "down", "BrokerHello",
             "An unknown field number appended to the message is skipped.",
             broker_hello()).unknown().build("accept"),
@@ -2003,6 +2014,8 @@ fn sanity_file() -> Value {
 pub(crate) fn all_files() -> Vec<(&'static str, Value)> {
     let mut files = base_files();
     files.extend(identity::files());
+    files.extend(cloud::files());
+    files.extend(hosted::files());
     files
 }
 

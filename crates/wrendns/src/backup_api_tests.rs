@@ -461,6 +461,7 @@ async fn api_007_secrets_exported_alert() {
         when: wrendns_config::AlertWhen::SecretsExported,
         for_secs: 60,
         threshold: None,
+        quiet_after_hours: None,
         to: vec![wrendns_config::SafeString::new("phone").unwrap()],
         enabled: true,
     };

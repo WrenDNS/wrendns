@@ -260,6 +260,18 @@ static REAL: &[Row] = &[
         weakens: dhcp_serve_enabled,
         test_only: false,
     },
+    // REQ: OPS-908, API-902 (T52.5, ADR-1210) - `[node] dhcp_v6_serve`, `{"serve": true|false}`. An
+    // answer to DHCPv6 changes a device's DNS server, so it is guarded as DHCPv4's switch is, and on
+    // its own.
+    Row {
+        id: DHCP_V6_SERVE,
+        label: "DHCPv6 answers",
+        paths: &["node.dhcp_v6_serve"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: dhcp_serve_enabled,
+        test_only: false,
+    },
     // REQ: CLU-903, API-902 (T51.3 stage 3, ADR-1132, ADR-956, ADR-978) - admin statement that
     // this node's DHCP lease store was restored from a backup; starts the long safety wait (Wl).
     Row {
@@ -359,10 +371,22 @@ static REAL: &[Row] = &[
     Row {
         id: CLOUD_SETTINGS,
         label: "WrenDNS Cloud settings",
-        paths: &["cloud.lan_networks"],
+        paths: &["cloud.lan_networks", "cloud.home_addresses"],
         mode: Mode::Immediate,
         proof: None,
         weakens: cloud_settings_weakened,
+        test_only: false,
+    },
+    // REQ: CLD-922, API-902 (T36.16b; ADR-1176) - `[cloud.sync]`: whether the filtering policy leaves the
+    // house, and which lists may go although they are not public. Turning it off, or taking a list
+    // back, needs no recent sign-in.
+    Row {
+        id: CLOUD_SYNC,
+        label: "WrenDNS Cloud policy sync",
+        paths: &["cloud.sync.enabled", "cloud.sync.lists"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: cloud_sync_widened,
         test_only: false,
     },
     // REQ: AGT-904, API-913 (T59.2; ADR-1149 amendment, design section 6.7) - this node's two
@@ -406,6 +430,20 @@ pub const CLOUD_MOVE_SLUG: &str = "cloud-move-slug";
 /// The ID of the WrenDNS Cloud settings row (T36.4/T36.5, CLD-901/CLD-902, ADR-1120).
 pub const CLOUD_SETTINGS: &str = "cloud-settings";
 
+/// The ID of the WrenDNS Cloud policy sync row (T36.16b, CLD-922, ADR-1176).
+pub const CLOUD_SYNC: &str = "cloud-sync";
+
+/// REQ: CLD-922 (ADR-1176) — turning the policy sync on, or ticking another list, lets more leave the
+/// house.
+pub fn cloud_sync_widened(old: &Value, new: &Value) -> bool {
+    let on = |v: &Value| v.get("enabled").and_then(Value::as_bool) == Some(true);
+    // Name and source together: the same name for another source is another tick.
+    let lists = |v: &Value| v.get("lists").and_then(Value::as_array).cloned();
+    let before = lists(old).unwrap_or_default();
+    let after = lists(new).unwrap_or_default();
+    (on(new) && !on(old)) || after.iter().any(|l| !before.contains(l))
+}
+
 /// REQ: CLD-901, CLD-902 (ADR-1047, ADR-1120) — turning remote admin/guarded opt-ins on or
 /// dropping a configured `[cloud] lan_networks` CIDR weakens relay isolation.
 pub fn cloud_settings_weakened(old: &Value, new: &Value) -> bool {
@@ -425,6 +463,9 @@ pub const COMPANIONS: &str = "companions";
 
 /// The ID of the DHCP serving switch-on row (T51.3 stage 3, OPS-905).
 pub const DHCP_SERVE: &str = "dhcp-serve";
+
+/// The ID of the DHCPv6 answers switch-on row (T52.5, OPS-908).
+pub const DHCP_V6_SERVE: &str = "dhcp-v6-serve";
 
 /// The ID of the DHCP lease store restored action (T51.3 stage 3, CLU-903).
 pub const DHCP_STORE_RESTORED: &str = "dhcp-store-restored";
@@ -1466,6 +1507,29 @@ addr = \"127.0.0.1:5\"
     fn api_902_phrase_forms() {
         assert_eq!(phrase("pi-a", "listen"), "pi-a listen");
         assert_eq!(phrase("pi-a", RESTART_NOW), "pi-a restart");
+    }
+
+    // REQ: CLD-922, API-902 (T36.16b) — more leaving the house needs a recent sign-in, less does not.
+    #[test]
+    fn cld_922_only_more_sync_weakens() {
+        let v = |on: bool, lists: &[&str]| {
+            let l: Vec<Value> = lists
+                .iter()
+                .map(|s| json!({"name": "a", "source": s}))
+                .collect();
+            json!({"enabled": on, "lists": l})
+        };
+        let weakens = row(CLOUD_SYNC).unwrap().weakens;
+        for (old, new, want) in [
+            (v(false, &[]), v(true, &[]), true),
+            (Value::Null, v(true, &[]), true),
+            (v(true, &["a"]), v(true, &["a", "b"]), true),
+            (v(false, &["a"]), v(false, &["b"]), true),
+            (v(true, &["a", "b"]), v(true, &["b"]), false),
+            (v(true, &["a"]), v(false, &["a"]), false),
+        ] {
+            assert_eq!(weakens(&old, &new), want, "{old} {new}");
+        }
     }
 
     // REQ: API-902 (ADR-956 §3) — a release build has no test rows.

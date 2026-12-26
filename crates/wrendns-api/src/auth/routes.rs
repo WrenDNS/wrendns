@@ -54,14 +54,14 @@ type AuthState = Arc<Auth>;
 #[derive(Debug, Clone, Copy)]
 pub struct OnBehalfOf(pub IpAddr);
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         // A clock before 1970 fails closed: every token then reads as expired.
         .map_or(u64::MAX, |d| d.as_secs())
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, Problem> + Send + 'static,
 ) -> Result<T, Problem> {
     tokio::task::spawn_blocking(f)
@@ -779,7 +779,7 @@ pub async fn same_site_gate(
     if api_or_mcp { with_corp(resp) } else { resp }
 }
 
-fn presented(
+pub(crate) fn presented(
     headers: &HeaderMap,
     https: bool,
 ) -> (Option<String>, Option<String>, Option<(String, String)>) {
@@ -879,6 +879,24 @@ pub async fn authenticate(
         }
         _ => None,
     };
+    // REQ: API-907 (T42.3, ADR-1123 points 1 and 6) - a link token works on its own few routes only, which
+    // don't come through here. In clear it is spent, whatever it was sent to.
+    if let Some(t) = &bearer
+        && auth.links().knows(t)
+    {
+        if !relayed && !crate::device_link::gate::encrypted(&auth, req.extensions(), &headers) {
+            let _ = crate::device_link::gate::expose(&auth, t.clone()).await;
+        }
+        if req.uri().path().trim_end_matches('/') == "/api/v1/alerts/companion" {
+            let ip_s = ip.map(|a| a.to_string());
+            auth.record_companion_alert_refusal("device_link_token", None, ip_s.as_deref(), None);
+        }
+        return Problem::new(
+            Code::Forbidden,
+            "a link token only reads and reports the state of its own computer",
+        )
+        .into_response();
+    }
     let presented_token = bearer.is_some();
     let auth2 = Arc::clone(&auth);
     let result = blocking(move || {
@@ -916,6 +934,19 @@ pub async fn authenticate(
     if let Some(comp) = &principal.companion
         && !super::companion_allows(&method, &path, comp)
     {
+        if path == "/api/v1/alerts/companion" {
+            let tid = match &principal.via {
+                Via::Token { id } => Some(id.as_str()),
+                _ => None,
+            };
+            let reason = if comp.rotated_pull_only {
+                "token_rotated"
+            } else {
+                "missing_scope"
+            };
+            let ip_s = ip.map(|a| a.to_string());
+            auth.record_companion_alert_refusal(reason, tid, ip_s.as_deref(), None);
+        }
         if comp.rotated_pull_only {
             return Problem::new(
                 Code::TokenRotated,
@@ -982,6 +1013,15 @@ pub async fn authenticate(
             why.as_deref(),
             (!in_process).then_some(now_ms),
         ) {
+            if path == "/api/v1/alerts/companion" {
+                let ip_s = ip.map(|a| a.to_string());
+                auth.record_companion_alert_refusal(
+                    "agent_not_allowed",
+                    Some(id),
+                    ip_s.as_deref(),
+                    None,
+                );
+            }
             return p.into_response();
         }
         // REQ: AGT-004 — a group-restricted agent's reads are narrowed to its group,

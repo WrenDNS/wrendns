@@ -1877,3 +1877,185 @@ async fn dns_904_the_tap_sees_each_exchange() {
     );
     assert!(seen.iter().all(|e| !e.1 && e.2 && e.3), "{seen:?}");
 }
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — `resolve_with_prover` sets DO=1 on
+/// minimised queries, skips the prover for unsigned NXDOMAINs (no NSEC/NSEC3 + RRSIG), stops
+/// the walk when the prover returns `true`, and falls back to the full name when it returns
+/// `false`.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn dns_902_t40_12_recursor_prover_hook_stops_only_when_proven() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct MockProver {
+        calls: Arc<AtomicUsize>,
+        answer: bool,
+    }
+
+    impl wrendns_recursor::ProveNxDomain for MockProver {
+        fn prove<'a>(
+            &'a self,
+            _qname: NameBuf,
+            _response_wire: Vec<u8>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let answer = self.answer;
+            Box::pin(async move { answer })
+        }
+    }
+
+    let port = free_port();
+    let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+    let seen_srv = Arc::clone(&seen);
+    let signed_mode = Arc::new(AtomicBool::new(false));
+    let signed_srv = Arc::clone(&signed_mode);
+    let sock = tokio::net::UdpSocket::bind(("127.0.0.2", port))
+        .await
+        .unwrap();
+    let task = tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while let Ok((len, peer)) = sock.recv_from(&mut buf).await {
+            let Ok(q) = wrendns_proto::parse_query(&buf[..len]) else {
+                continue;
+            };
+            let qname = q.qname.display().to_string();
+            let do_bit = q.edns.is_some_and(|e| e.dnssec_ok);
+            seen_srv.lock().unwrap().push((qname.clone(), do_bit));
+            let mut resp = Vec::with_capacity(256);
+            resp.extend_from_slice(&q.header.id.to_be_bytes());
+            resp.extend_from_slice(&(0x8400u16 | 3).to_be_bytes()); // QR|AA|NXDOMAIN
+            resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+            resp.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
+            let has_denial = signed_srv.load(Ordering::Relaxed);
+            resp.extend_from_slice(&(if has_denial { 2u16 } else { 1u16 }).to_be_bytes()); // NSCOUNT
+            resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+            resp.extend_from_slice(q.qname.as_wire());
+            resp.extend_from_slice(&q.qtype.to_be_bytes());
+            resp.extend_from_slice(&q.qclass.to_be_bytes());
+            // NSEC dummy (minimal well-formed record) when signed_mode is enabled.
+            if has_denial {
+                resp.extend_from_slice(&[0]); // owner "."
+                resp.extend_from_slice(&rtype::NSEC.to_be_bytes());
+                resp.extend_from_slice(&1u16.to_be_bytes());
+                resp.extend_from_slice(&60u32.to_be_bytes());
+                resp.extend_from_slice(&2u16.to_be_bytes());
+                resp.extend_from_slice(&[0, 0]);
+                // RRSIG dummy (covered = NSEC)
+                resp.extend_from_slice(&[0]); // owner "."
+                resp.extend_from_slice(&rtype::RRSIG.to_be_bytes());
+                resp.extend_from_slice(&1u16.to_be_bytes());
+                resp.extend_from_slice(&60u32.to_be_bytes());
+                resp.extend_from_slice(&2u16.to_be_bytes());
+                resp.extend_from_slice(&rtype::NSEC.to_be_bytes());
+            } else {
+                // Plain SOA dummy
+                resp.extend_from_slice(&[0]);
+                resp.extend_from_slice(&rtype::SOA.to_be_bytes());
+                resp.extend_from_slice(&1u16.to_be_bytes());
+                resp.extend_from_slice(&60u32.to_be_bytes());
+                resp.extend_from_slice(&22u16.to_be_bytes());
+                resp.extend_from_slice(&[0u8; 22]);
+            }
+            let _ = sock.send_to(&resp, peer).await;
+        }
+    });
+
+    let settings = Settings {
+        roots: vec![IpAddr::from([127, 0, 0, 2])],
+        port,
+        prime: false,
+        hedge: false,
+        qname_minimization: true,
+        allow_local_servers: true,
+        ..Settings::default()
+    };
+    let r = Recursor::new(settings);
+
+    // 1. Unsigned NXDOMAIN: prover is never called; full name is asked with DO=1.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let prover: wrendns_recursor::NxDomainProver = Arc::new(MockProver {
+        calls: Arc::clone(&calls),
+        answer: true,
+    });
+    let res = r
+        .resolve_with_prover(name("deep.sub.nope.example"), rtype::A, true, Some(&prover))
+        .await
+        .unwrap();
+    assert_eq!(res.rcode, wrendns_proto::rcode::NXDOMAIN);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log[0], ("example".to_owned(), true), "{log:?}");
+        assert_eq!(
+            log[1],
+            ("deep.sub.nope.example".to_owned(), true),
+            "{log:?}"
+        );
+    }
+
+    // 2. Signed NXDOMAIN + prover returns false: falls back to the full name.
+    seen.lock().unwrap().clear();
+    signed_mode.store(true, Ordering::Relaxed);
+    let calls_false = Arc::new(AtomicUsize::new(0));
+    let prover_false: wrendns_recursor::NxDomainProver = Arc::new(MockProver {
+        calls: Arc::clone(&calls_false),
+        answer: false,
+    });
+    r.resolve_with_prover(
+        name("deep.sub.nope.example"),
+        rtype::A,
+        true,
+        Some(&prover_false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls_false.load(Ordering::Relaxed), 1);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|(n, _)| n == "deep.sub.nope.example"),
+        "fallback asks full name"
+    );
+
+    // 3. Signed NXDOMAIN + prover returns true: walk stops immediately at minimised label.
+    seen.lock().unwrap().clear();
+    let calls_true = Arc::new(AtomicUsize::new(0));
+    let prover_true: wrendns_recursor::NxDomainProver = Arc::new(MockProver {
+        calls: Arc::clone(&calls_true),
+        answer: true,
+    });
+    let res = r
+        .resolve_with_prover(
+            name("deep.sub.nope.example"),
+            rtype::A,
+            true,
+            Some(&prover_true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.rcode, wrendns_proto::rcode::NXDOMAIN);
+    assert_eq!(calls_true.load(Ordering::Relaxed), 1);
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 1, "stopped at minimised label: {log:?}");
+        assert_eq!(log[0], ("example".to_owned(), true));
+    }
+
+    // 4. Without prover (validation off): DO=0 on minimised query and full name is asked.
+    seen.lock().unwrap().clear();
+    r.resolve_with_prover(name("deep.sub.nope.example"), rtype::A, true, None)
+        .await
+        .unwrap();
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log[0], ("example".to_owned(), false), "{log:?}");
+        assert_eq!(
+            log[1],
+            ("deep.sub.nope.example".to_owned(), true),
+            "{log:?}"
+        );
+    }
+
+    task.abort();
+}

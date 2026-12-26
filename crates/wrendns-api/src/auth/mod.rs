@@ -613,6 +613,8 @@ pub struct Auth {
     /// REQ: API-906 (T31.21, ADR-1121) — companion token store, 24h ended-sessions ring,
     /// per-session ticket rate limits, step-up cooldowns, and OIDC step-up proofs.
     companions: companion::CompanionAuthStore,
+    /// REQ: CLU-901, API-907 (T42.2, ADR-1123) - the device links this node holds.
+    links: crate::device_link::store::LinkStore,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -686,6 +688,7 @@ impl Auth {
     pub fn new(state: Arc<State>, settings: Settings) -> Self {
         Self {
             pihole: crate::pihole_api::PiholeCompat::load(Arc::clone(&state)),
+            links: crate::device_link::store::LinkStore::load(&state),
             state,
             trusted_proxies: arc_swap::ArcSwap::from_pointee(settings.trusted_proxies.clone()),
             settings,
@@ -722,6 +725,11 @@ impl Auth {
     /// REQ: API-910 (ADR-1125 point 24f) — the per-caller count of update plans on this node.
     pub fn update_plans(&self) -> &crate::updates_api::PlanCallers {
         &self.update_plans
+    }
+
+    /// REQ: CLU-901, API-907 (T42.2) - the device links this node holds.
+    pub fn links(&self) -> &crate::device_link::store::LinkStore {
+        &self.links
     }
 
     /// REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API.
@@ -2440,7 +2448,19 @@ impl Auth {
         Ok(user)
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// REQ: AGT-901 (T59.3; design §7.2) — re-resolves an interactive session by its hash
+    /// before each assistant read tool call so sign-out, expiry, disablement, or a role change
+    /// ends the turn immediately. Blocking.
+    pub fn verify_active_session(
+        &self,
+        id_hash: &[u8],
+        relayed: bool,
+        remote: Option<IpAddr>,
+        now: u64,
+    ) -> Result<Option<Principal>, Problem> {
+        self.by_session_hash(id_hash, now, remote, relayed)
+    }
+
     fn by_session(
         &self,
         cookie: &str,
@@ -2449,22 +2469,33 @@ impl Auth {
         relayed: bool,
     ) -> Result<Option<Principal>, Problem> {
         let id_hash = crypto::secret_hash(cookie);
-        let Some(s) = self.state.session(&id_hash).map_err(db)? else {
+        self.by_session_hash(&id_hash, now, remote, relayed)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn by_session_hash(
+        &self,
+        id_hash: &[u8],
+        now: u64,
+        remote: Option<IpAddr>,
+        relayed: bool,
+    ) -> Result<Option<Principal>, Problem> {
+        let Some(s) = self.state.session(id_hash).map_err(db)? else {
             return Ok(None); // a stale cookie is just "not signed in"
         };
         // REQ: OBS-035 (T14.13) — a display session has no idle limit (a wall is unattended).
         let idle = s.display_token.is_none()
             && now.saturating_sub(s.last_seen) > self.settings.session_idle_secs;
         if s.expires <= now || idle {
-            let _ = self.state.delete_session(&id_hash);
+            let _ = self.state.delete_session(id_hash);
             if s.display_token.is_none() {
                 self.companions
-                    .record_ended(&self.state, &[id_hash], now, "expired");
+                    .record_ended(&self.state, &[id_hash.to_vec()], now, "expired");
             }
             return Ok(None);
         }
         if let Some(tid) = &s.display_token {
-            return self.by_display_session(&s, tid, id_hash, now, remote, relayed);
+            return self.by_display_session(&s, tid, id_hash.to_vec(), now, remote, relayed);
         }
         let origin = SessionOrigin::parse(&s.session_origin);
         let auth_kind = SessionAuthKind::parse(&s.auth_kind);
@@ -2503,25 +2534,25 @@ impl Auth {
         // factor presence. Custom roles are intersected with `PermissionSet::preset(max_role)`.
         if auth_kind == SessionAuthKind::HostedOidc {
             let Some(sub) = s.hosted_subject.as_deref() else {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Ok(None);
             };
             let Some(hs) = self.state.hosted_subject(sub).map_err(db)? else {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Err(Problem::new(
                     Code::PendingApproval,
                     "this hosted account is no longer approved on this node",
                 ));
             };
             if hs.disabled {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Err(Problem::new(
                     Code::Forbidden,
                     "this hosted account is disabled on this node",
                 ));
             }
             if relayed && !self.state.hosted_subject_has_factor(sub).map_err(db)? {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Err(Problem::new(
                     Code::NodeFactorRequired,
                     "this hosted account no longer has an enrolled node-held second factor",
@@ -2549,11 +2580,11 @@ impl Auth {
         }
         // Record this client address (normalized: IPv6 /64) for Stage 2 pass binding (§8.3).
         if let Some(ip) = remote {
-            self.companions.record_session_ip(&id_hash, ip, now);
+            self.companions.record_session_ip(id_hash, ip, now);
         }
         // Touch at most once a minute: reads stay reads.
         if now.saturating_sub(s.last_seen) >= 60 {
-            let _ = self.state.touch_session(&id_hash, now);
+            let _ = self.state.touch_session(id_hash, now);
         }
         let is_custom_role = resolved.is_custom();
         Ok(Some(Principal {
@@ -2564,7 +2595,7 @@ impl Auth {
             is_custom_role,
             username: user.username,
             via: Via::Session {
-                id_hash,
+                id_hash: id_hash.to_vec(),
                 csrf: s.csrf,
             },
             agent: None,
@@ -3073,6 +3104,42 @@ impl Auth {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+    }
+
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — audits a refused `POST /api/v1/alerts/companion`
+    /// call as `cmdb.alert.refused`, rate-limited to at most once per 60 seconds per reason with
+    /// the count omitted since the last row. Never records a summary or subject.
+    pub fn record_companion_alert_refusal(
+        &self,
+        reason: &str,
+        token_id: Option<&str>,
+        source_ip: Option<&str>,
+        kind: Option<&str>,
+    ) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let Some(suppressed) = self.companions.take_alert_refusal_slot(reason, now) else {
+            return;
+        };
+        let mut detail = serde_json::json!({
+            "reason": reason,
+            "suppressed": suppressed,
+        });
+        if let Some(tid) = token_id {
+            detail["tokenId"] = serde_json::Value::String(tid.to_owned());
+        }
+        if let Some(k) = kind {
+            detail["kind"] = serde_json::Value::String(k.to_owned());
+        }
+        let actor = Actor {
+            name: "companion:cmdb".to_owned(),
+            kind: "token",
+            remote: source_ip.map(str::to_owned),
+            reason: None,
+            relay: None,
+        };
+        self.record(&actor, "cmdb.alert.refused", "companion:cmdb", &detail);
     }
 }
 

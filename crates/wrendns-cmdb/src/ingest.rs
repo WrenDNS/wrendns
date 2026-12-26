@@ -16,7 +16,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use wrendns_observation::{Kind, Observation};
 
-use crate::identity::{self, Linked};
+use crate::identity;
 use crate::store::{Result, Tx};
 
 /// The most outbound rows kept per source record per window (design section 6.1).
@@ -201,6 +201,8 @@ pub struct Batch<'a> {
     /// batch goes.
     pub ci_room: i64,
     pub record_room: i64,
+    /// True during `rebuild` replay so authored MACD and history rows are not mutated.
+    pub replaying: bool,
 }
 
 impl<'a> Batch<'a> {
@@ -216,6 +218,7 @@ impl<'a> Batch<'a> {
             snap,
             ci_room: MAX_CIS - cis,
             record_room: MAX_SOURCE_RECORDS - recs,
+            replaying: false,
         })
     }
 }
@@ -445,7 +448,18 @@ pub fn apply(
         params![id, rid, obs.window, kind_code(obs.kind), body_key, outbound, obs.observed_at, batch.now_ms],
     )?;
     if !outbound {
-        update_state(tx, batch, rid, &body_key, obs, batch.origin, batch.snap)?;
+        update_state_with_flags(
+            tx,
+            batch,
+            rid,
+            &body_key,
+            obs,
+            batch.origin,
+            batch.snap,
+            ann.echo_of.is_some(),
+        )?;
+    } else if !batch.replaying {
+        crate::macd::on_outbound(tx, obs, batch.now_ms)?;
     }
     Ok(if outbound {
         Outcome::OutboundStored
@@ -487,6 +501,7 @@ fn put_body(
 
 /// The latest state of the source record, its location row and its CI. Used by [`apply`] and by a
 /// rebuild (which replays the stored observations through it).
+#[allow(clippy::too_many_lines)]
 pub fn update_state(
     tx: &Tx<'_>,
     batch: &mut Batch<'_>,
@@ -496,13 +511,37 @@ pub fn update_state(
     origin: &str,
     snap: i64,
 ) -> Result<()> {
+    update_state_with_flags(tx, batch, rid, body_key, obs, origin, snap, false)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn update_state_with_flags(
+    tx: &Tx<'_>,
+    batch: &mut Batch<'_>,
+    rid: i64,
+    body_key: &str,
+    obs: &Observation,
+    origin: &str,
+    snap: i64,
+    is_echo: bool,
+) -> Result<()> {
     // Only the newest observation of a record sets its latest state (a late older one does not).
-    let last_obs: i64 = tx.c.query_row(
-        "SELECT last_obs FROM source_record WHERE rid = ?1",
+    let (last_obs, prev_body_key): (i64, Option<String>) = tx.c.query_row(
+        "SELECT last_obs, body FROM source_record WHERE rid = ?1",
         [rid],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let newest = obs.observed_at >= last_obs;
+    let prev_obs = if !batch.replaying
+        && newest
+        && !is_echo
+        && !obs.source_system.is_wren_app()
+        && let Some(pkey) = prev_body_key.as_deref()
+    {
+        read_body(tx, pkey)?.map(|(o, _)| o)
+    } else {
+        None
+    };
     if newest {
         let state = if obs.kind == Kind::Gone {
             "gone"
@@ -514,6 +553,8 @@ pub fn update_state(
                     origin = ?5, snap = CASE WHEN ?6 > 0 THEN ?6 ELSE snap END,
                     ci_category = COALESCE(?7, ci_category), ci_class = COALESCE(?8, ci_class),
                     name = COALESCE(?9, name),
+                    location = COALESCE(?10, location),
+                    last_window = MAX(last_window, ?11),
                     first_seen = MIN(first_seen, ?3)
              WHERE rid = ?1",
             params![
@@ -525,10 +566,13 @@ pub fn update_state(
                 snap,
                 obs.ci_category.map(|c| format!("{c:?}").to_lowercase()),
                 obs.ci_class,
-                obs.name
+                obs.name,
+                obs.location,
+                obs.window,
             ],
         )?;
     }
+    let site_id = identity::site_of(obs);
     if obs.kind == Kind::Full
         && let Some(loc) = &obs.location
     {
@@ -537,18 +581,111 @@ pub fn update_state(
             loc,
             obs.source_system.as_str(),
             &obs.source_instance,
-            &identity::site_of(obs),
+            &site_id,
             "stamped",
             batch.now_ms,
         )?;
     }
-    match identity::link(tx, obs, batch.now_ms, &mut batch.ci_room)? {
-        Linked::Hit(uid) | Linked::Minted(uid) => {
-            if obs.kind == Kind::Full {
-                identity::index(tx, &uid, obs)?;
-            }
+    let auth = identity::effective_authoritative(tx, obs)?;
+    let raise_id_serial = identity::effective_identity_serials(tx, obs)?;
+    let cfg = crate::matching::MatchingSettings::load(tx)?;
+    let ev = crate::matching::IdentityEvidence::from_observation(obs, raise_id_serial);
+    let ctx = crate::matching::RecordCtx::from_obs(obs, body_key, &site_id, auth, batch.now_ms);
+    let outcome = crate::matching::match_observation(tx, &ev, &ctx, &cfg, &mut batch.ci_room)?;
+    if outcome.withdraw_reviews {
+        crate::review::withdraw_for_record(
+            tx,
+            obs.source_system.as_str(),
+            &obs.source_instance,
+            &obs.source_record_id,
+            batch.now_ms,
+        )?;
+    }
+    for rev in &outcome.reviews {
+        crate::review::open_review_item(
+            tx,
+            obs.source_system.as_str(),
+            &obs.source_instance,
+            &obs.source_record_id,
+            body_key,
+            rev,
+            obs.observed_at,
+            &cfg,
+        )?;
+    }
+    let flagged_name_addr = if outcome.name_candidates.is_empty() {
+        false
+    } else {
+        crate::review::flag_name_addr(
+            tx,
+            obs,
+            body_key,
+            &outcome.name_candidates,
+            outcome.location.as_deref(),
+            &cfg,
+        )?
+    };
+    if let Some(q) = &outcome.quarantine {
+        crate::review::open_quarantine(
+            tx,
+            obs.source_system.as_str(),
+            &obs.source_instance,
+            &obs.source_record_id,
+            q,
+            obs.observed_at,
+        )?;
+    }
+    if outcome.keyless_review && !flagged_name_addr && !outcome.is_wren_app {
+        let is_addr_only =
+            !obs.addresses.is_empty() || matches!(obs.source_system.as_str(), "mdns" | "queries");
+        if is_addr_only {
+            crate::review::open_address_group_member(
+                tx,
+                obs.source_system.as_str(),
+                &obs.source_instance,
+                &obs.source_record_id,
+                obs.name.as_deref(),
+                outcome.location.as_deref(),
+                body_key,
+                obs.observed_at,
+                &cfg,
+            )?;
+        } else {
+            let rev = crate::matching::PendingReview {
+                reason: "keyless",
+                candidates: Vec::new(),
+                detail: "Record has no MAC, serial, stack id, or stable key".into(),
+                location: outcome.location.clone(),
+            };
+            crate::review::open_review_item(
+                tx,
+                obs.source_system.as_str(),
+                &obs.source_instance,
+                &obs.source_record_id,
+                body_key,
+                &rev,
+                obs.observed_at,
+                &cfg,
+            )?;
         }
-        Linked::Unlinked | Linked::None => {}
+    }
+    if let Some(uid) = &outcome.uid
+        && outcome.quarantine.is_none()
+        && !outcome.is_wren_app
+    {
+        // Always update CI-level presence so rebuild reconstructs `last_seen_ms` / `days_seen`.
+        crate::macd::record_presence(tx, uid, obs)?;
+        if !batch.replaying && newest && !is_echo {
+            crate::macd::on_observation(
+                tx,
+                uid,
+                obs,
+                prev_obs.as_ref(),
+                outcome.minted,
+                outcome.location.as_deref(),
+                batch.now_ms,
+            )?;
+        }
     }
     Ok(())
 }
@@ -557,6 +694,11 @@ pub fn update_state(
 /// (`snap` differs) has missed one more complete snapshot, and is `gone` at the second (design
 /// section 3.3, ADR-924). A record the snapshot carried has `miss = 0`.
 pub fn sweep(tx: &Tx<'_>, origin: &str, snap: i64) -> Result<u64> {
+    sweep_at(tx, origin, snap, crate::now_ms())
+}
+
+/// [`sweep`] with an explicit clock for MACD reversion timestamps.
+pub fn sweep_at(tx: &Tx<'_>, origin: &str, snap: i64, now_ms: i64) -> Result<u64> {
     tx.c.execute(
         "UPDATE source_record SET miss = miss + 1 WHERE origin = ?1 AND snap <> ?2 AND state = 'present'",
         params![origin, snap],
@@ -583,6 +725,7 @@ pub fn sweep(tx: &Tx<'_>, origin: &str, snap: i64) -> Result<u64> {
                AND state = 'active'",
             params![s, i, r],
         )?;
+        crate::macd::on_record_gone(tx, s, i, r, now_ms)?;
     }
     Ok(gone.len() as u64)
 }

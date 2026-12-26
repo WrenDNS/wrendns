@@ -1131,6 +1131,7 @@ mod tests {
             joined: 0,
             witness,
             ephemeral: false,
+            assertion_key: String::new(),
         }
     }
 

@@ -37,8 +37,14 @@ pub(crate) struct AdminPress {
 }
 
 impl AdminPress {
-    /// Mints an admin-press proof. Only `ApiBackend::dhcp_check_now` may call this (T51.3 AC14).
+    /// Mints an admin-press proof. Only `ApiBackend::dhcp_check_now` and
+    /// `dhcp_v6_check_now` may call this (T51.3 AC14, T52.5).
     pub(crate) const fn from_admin_route() -> Self {
+        Self { _priv: () }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_tests() -> Self {
         Self { _priv: () }
     }
 }
@@ -526,8 +532,11 @@ mod tests {
                 exclusions: Vec::new(),
                 listen_only_min_secs: 600,
                 relay_agents: Vec::new(),
+                boot: Vec::new(),
+                vendor: Vec::new(),
             }],
             reservation: Vec::new(),
+            v6: wrendns_config::DhcpV6Config::default(),
         });
         let mut ifnames = HashMap::new();
         ifnames.insert(2u32, "eth0".to_owned());

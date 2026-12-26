@@ -16,6 +16,7 @@
   import { watchUpdateReturn } from './lib/updates.svelte';
   import HealthIcon from './lib/components/HealthIcon.svelte';
   import { health, watchHealth } from './lib/health.svelte';
+  import { refreshAssistantEntry, resetAssistantEntry } from './lib/assistant-entry.svelte';
   import AgentChanges from './pages/AgentChanges.svelte';
   import { navigate } from './lib/router.svelte';
   import { currentMode, loadMode, setMode } from './lib/mode.svelte';
@@ -57,6 +58,8 @@
   // REQ: OBS-902 (T26.5, ADR-958) — the world view, a lazy chunk with its map data.
   import WorldRoute from './pages/WorldRoute.svelte';
   import Anomalies from './pages/Anomalies.svelte';
+  // REQ: AGT-901, API-913 (T59.3; ADR-1149; design §11) — troubleshooting assistant, a lazy chunk.
+  import AssistantRoute from './pages/AssistantRoute.svelte';
   import Cluster from './pages/Cluster.svelte';
   import Cache from './pages/Cache.svelte';
   import Groups from './pages/Groups.svelte';
@@ -79,6 +82,7 @@
     { path: '/analyze', label: 'Analyze', page: Analyze, icon: 'analyze', section: 'Monitor' },
     { path: '/explain', label: 'Explain', page: Explain, icon: 'explain', section: 'Monitor' },
     { path: '/anomalies', label: 'Anomalies', page: Anomalies, icon: 'anomalies', section: 'Monitor' },
+    { path: '/assistant', label: 'Assistant', page: AssistantRoute, icon: 'assistant', section: 'Monitor' },
     { path: '/clients', label: 'Clients', page: Clients, icon: 'clients', section: 'Devices' },
     // REQ: API-013 (T24.15) — the networks the routers report, beside Clients.
     { path: '/networks', label: 'Networks', page: Networks, icon: 'networks', section: 'Devices' },
@@ -236,6 +240,21 @@
   // REQ: OBS-015 — health for the sidebar icon and the phone menu's dot.
   $effect(() => {
     if (session.user) return watchHealth();
+  });
+  // REQ: API-913, AGT-901 (T59.5) — availability for "Ask the assistant about this" entry points.
+  $effect(() => {
+    if (!session.user || session.user.display) {
+      resetAssistantEntry();
+      return;
+    }
+    const stop = poll(() => refreshAssistantEntry(), 60_000);
+    const changed = () => void refreshAssistantEntry();
+    window.addEventListener('wrendns:assistant-changed', changed);
+    return () => {
+      stop();
+      window.removeEventListener('wrendns:assistant-changed', changed);
+      resetAssistantEntry();
+    };
   });
   const unwell = $derived(health.value && health.value.level !== 'healthy' ? health.value.level : null);
 

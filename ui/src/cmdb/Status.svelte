@@ -26,7 +26,56 @@
       <dt>Configuration items</dt><dd data-testid="cmdb-cis">{status.cis}</dd>
       <dt>Source records</dt><dd data-testid="cmdb-records">{status.source_records}</dd>
       <dt>Records not linked to an item</dt><dd>{status.unlinked_records}</dd>
+      <dt>Review queue</dt>
+      <dd data-testid="cmdb-review-open">
+        <a href="#/review">{status.review_open} open</a>
+        {#if status.review_overflow > 0}
+          <span class="badge warn" data-testid="cmdb-review-overflow">{status.review_overflow} dropped (queue full)</span>
+        {/if}
+      </dd>
+      <dt>Quarantine</dt>
+      <dd data-testid="cmdb-quarantine-open">
+        <a href="#/quarantine">{status.quarantine_open} open</a>
+        {#if status.quarantine_overflow > 0}
+          <span class="badge bad" data-testid="cmdb-quarantine-overflow">{status.quarantine_overflow} dropped (queue full)</span>
+        {/if}
+      </dd>
+      <dt>Conflicts</dt>
+      <dd data-testid="cmdb-conflicts-open">
+        <a href="#/conflicts">{status.conflicts_open} open</a>{#if status.conflicts_muted > 0} <span class="muted">({status.conflicts_muted} muted)</span>{/if}
+      </dd>
+      <dt>Changes (MACD)</dt>
+      <dd data-testid="cmdb-macd-status">
+        <a href="#/changes">{status.macd_open} open</a>
+        <span class="muted">({status.macd_requested} requested, {status.macd_approved} approved)</span>
+        {#if status.macd_in_learning}
+          <span class="badge warn">Learning until {when(status.macd_learning_until_ms)}</span>
+        {/if}
+        {#if status.macd_detected_overflow > 0}
+          <span class="badge bad">{status.macd_detected_overflow} overflow</span>
+        {/if}
+      </dd>
+      <dt>Silent sources (&gt; 24 h)</dt><dd data-testid="cmdb-silent-sources">{status.silent_sources}</dd>
+      <dt>Precedence rules</dt><dd data-testid="cmdb-precedence-rules">{status.precedence_rules}</dd>
     </dl>
+  </div>
+
+  <div class="card" data-testid="cmdb-alerts-status">
+    <div class="title-row">
+      <h2>Alerts to WrenDNS</h2>
+      <HelpButton id="cmdb-companion-alert-delivery" />
+    </div>
+    <dl class="kv">
+      <dt>State</dt><dd data-testid="cmdb-alerts-state">{status.alerts.state}</dd>
+      <dt>Open alerts</dt><dd data-testid="cmdb-alerts-open">{status.alerts.open}</dd>
+      <dt>Primary</dt><dd><code>{status.alerts.primary ?? '-'}</code></dd>
+      <dt>Last attempt</dt><dd>{when(status.alerts.last_ms)}</dd>
+      <dt>Last accepted</dt><dd>{when(status.alerts.last_ok_ms)}</dd>
+      {#if status.alerts.reason}<dt>Reason</dt><dd><code>{status.alerts.reason}</code></dd>{/if}
+    </dl>
+    {#if status.alerts.error}
+      <p class="notice warn" role="status" data-testid="cmdb-alerts-error">{status.alerts.error}</p>
+    {/if}
   </div>
 
   <div class="card" data-testid="cmdb-pull">

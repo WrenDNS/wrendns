@@ -1,0 +1,24 @@
+[package]
+name = "wrendns-verdict"
+description = "The order of the filtering verdict: quick rules, schedules, list rewrites, lists, group rewrites, safe search, and the answers they give."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arc-swap = "1.9.2"
+wrendns-config = { version = "1.1.0", path = "../wrendns-config" }
+wrendns-filter = { version = "1.1.0", path = "../wrendns-filter" }
+wrendns-net = { version = "1.1.0", path = "../wrendns-net" }
+wrendns-policy = { version = "1.1.0", path = "../wrendns-policy" }
+wrendns-proto = { version = "1.1.0", path = "../wrendns-proto" }
+
+[dev-dependencies]
+allocation-counter = "0.8.1"
+tempfile = "3.27.0"

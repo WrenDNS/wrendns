@@ -14,6 +14,7 @@ import { hoverRing, rectRing } from './svg-ring';
 import { alertConditions } from '../../src/lib/alert-conditions';
 import { customUrl, nextCustomName, planFor, readSaved, type Transport } from '../../src/lib/upstream-picker';
 import { FrameHub, Loop, PANEL_MIN, Particles, Ticker, chooseLayout, dotBudget, lerpBoxes, motionAllowed, parseEvery, parseLayout, parsePanels, screenClass, screenClassStable, type Box } from '../../src/lib/wall';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -134,14 +135,12 @@ test('api_005 the previous dashboard is reachable and remembered', async () => {
   await expect(page.getByRole('heading', { name: 'Queries by status' })).toBeVisible();
   await expect(page.getByTestId('dashboard-chart')).toHaveCount(0);
   // Remembered: away and back without the parameter.
-  await page.goto('/#/queries');
-  await page.goto('/#/');
+  await reopen(page, '/#/');
   await expect(page.getByRole('heading', { name: 'Queries by status' })).toBeVisible();
   // And back to the new one.
   await page.getByTestId('dashboard-new-link').click();
   await expect(page.getByTestId('dashboard-chart')).toBeVisible();
-  await page.goto('/#/queries');
-  await page.goto('/#/');
+  await reopen(page, '/#/');
   await expect(page.getByTestId('dashboard-chart')).toBeVisible();
 });
 
@@ -1417,6 +1416,55 @@ test('dns_902 recursive upstream options are shown for recursive:// only and sav
     await expect(row).toContainText('udp://192.0.2.2');
   } finally {
     await r.delete('/api/v1/upstreams/dns902-rec', { headers: h });
+    await page.getByRole('button', { name: 'Simple', exact: true }).click({ timeout: 2000 }).catch(() => {});
+  }
+});
+
+// REQ: DNS-909 (T40.8) — the local copy of the root zone is off by default, turned on with a
+// switch on the recursive upstream, and its state is on the upstream's row: here no server gives
+// one, so the row and the health reason say the root servers are asked as usual.
+test('dns_909 the local root zone copy: the switch and its state', async () => {
+  const r = page.request;
+  const h = { 'x-csrf-token': await csrfOf(r) };
+  try {
+    await page.goto('/#/upstreams');
+    await page.reload();
+    await page.getByTestId('view-advanced').click();
+    const editor = page.getByTestId('editor-upstream');
+    await editor.getByRole('button', { name: 'Add upstream', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('dns909-rec');
+    await page.getByRole('textbox', { name: 'Address', exact: true }).fill('recursive://');
+    const sw = page.getByRole('switch', { name: 'Keep a local copy of the root zone', exact: true });
+    await expect(sw).not.toBeChecked();
+    await sw.click();
+    await page.getByRole('button', { name: 'Check', exact: true }).click();
+    const put = page.waitForRequest((q: Request) => q.method() === 'PUT' && q.url().endsWith('/api/v1/upstreams/dns909-rec'));
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    expect(JSON.parse((await put).postData() ?? '{}').recursive).toEqual({ local_root: true });
+    const copy = async () => {
+      const list = await (await r.get('/api/v1/upstreams')).json();
+      return list.items.find((u: { name: string }) => u.name === 'dns909-rec')?.rootCopy;
+    };
+    await expect.poll(async () => (await copy())?.state, { timeout: 40_000 }).toBe('unavailable');
+    await page.reload();
+    const state = page.getByTestId('upstream-root-copy');
+    await expect(state).toHaveAttribute('data-state', 'unavailable');
+    await expect(state).toContainText('the root servers are asked as usual');
+    const health = await (await r.get('/api/v1/system/health')).text();
+    expect(health).toContain('root_copy_unavailable');
+    // A copy in use, as the row words it (no real root zone here).
+    await page.route('**/api/v1/upstreams', async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const u of body.items) if (u.rootCopy) u.rootCopy = { state: 'active', serial: 2026122500, bytes: 2000000, answers: 1234 };
+      await route.fulfill({ response: res, json: body });
+    });
+    await page.reload();
+    await expect(state).toHaveAttribute('data-state', 'active');
+    await expect(state).toContainText('serial 2026122500');
+  } finally {
+    await page.unroute('**/api/v1/upstreams');
+    await r.delete('/api/v1/upstreams/dns909-rec', { headers: h });
     await page.getByRole('button', { name: 'Simple', exact: true }).click({ timeout: 2000 }).catch(() => {});
   }
 });
@@ -2751,6 +2799,51 @@ test('clu_008 cluster topology', async () => {
   await expect(topo.getByTestId('topology-pod')).toHaveCount(6, { timeout: 10_000 });
   await expect(topo).toContainText('+3');
   await expect(topo).toContainText('node k3s-1 · 8 replica pods');
+  await page.unroute('**/api/v1/cluster');
+  await page.unroute('**/api/v1/cluster/rollout');
+  await page.unroute('**/api/v1/cluster/versions');
+});
+
+// REQ: API-902, CLU-001 (T27.19; ADR-1163) — the Cluster page shows each registered member's
+// guarded-assertion key fingerprint (first 16 hex chars, full SHA-256 on hover) with its help
+// topic, and omits the line for an N-1 member with no registered key.
+test('api_902 cluster member assertion key fingerprint', async () => {
+  const fpA = '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff';
+  const fpB = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+  const node = (o: Record<string, unknown>) => ({
+    ephemeral: false, witness: false, protocol: 4, role: 'replica', thisNode: false, eligible: true, version: '1.1.0',
+    up: true, connected: true, link: 'inbound', lastSeenSecondsAgo: 1, rttMs: 3, configSeq: 9, configLag: 0, ready: true,
+    qps: 10, servfailPercent: 0, upstreamP90Ms: 12, uptimeSeconds: 3600, restarts: 0, cacheEntries: 500,
+    cacheHitPercent: 80, querySharePercent: 33, ...o,
+  });
+  await page.route('**/api/v1/cluster', (route) => route.fulfill({
+    json: {
+      enabled: true, clusterId: 'c1', name: 'home', thisNode: 'id-a', newestConfigSeq: 9, healthy: true, checks: [],
+      events: [], conflicts: [], authority: 'primary',
+      nodes: [
+        node({ nodeId: 'id-a', site: 'pi-a', role: 'primary', thisNode: true, link: 'self', rttMs: null, assertionKeyFingerprint: fpA }),
+        node({ nodeId: 'id-b', site: 'pi-b', assertionKeyFingerprint: fpB }),
+        node({ nodeId: 'id-old', site: 'pi-old', version: '1.0.0' }),
+      ],
+    },
+  }));
+  await page.route('**/api/v1/cluster/rollout', (route) => route.fulfill({ json: { fromPrimary: true, canaries: [], bakeSecs: 300, stable: '1.9', stage: 'none', nodes: [] } }));
+  await page.route('**/api/v1/cluster/versions', (route) => route.fulfill({ json: { items: [], history: 20 } }));
+  // A fresh document, so the route's data is fetched even if the page is already on #/cluster.
+  await page.goto('about:blank');
+  await page.goto('/#/cluster');
+
+  const keyA = page.locator('#node-id-a').getByTestId('cluster-node-assertion-key');
+  await expect(keyA).toContainText(`key ${fpA.slice(0, 16)}`);
+  await expect(keyA).toHaveAttribute('title', `Assertion key SHA-256: ${fpA}`);
+  const keyB = page.locator('#node-id-b').getByTestId('cluster-node-assertion-key');
+  await expect(keyB).toContainText(`key ${fpB.slice(0, 16)}`);
+  await expect(keyB).toHaveAttribute('title', `Assertion key SHA-256: ${fpB}`);
+  await expect(page.locator('#node-id-old').getByTestId('cluster-node-assertion-key')).toHaveCount(0);
+
+  await keyA.getByRole('button').click();
+  await expect(page.getByRole('dialog')).toContainText('guarded-assertion signing key');
+
   await page.unroute('**/api/v1/cluster');
   await page.unroute('**/api/v1/cluster/rollout');
   await page.unroute('**/api/v1/cluster/versions');
@@ -5235,6 +5328,14 @@ test('dns_019 special names card switches private relay off', async () => {
   await expect(page.getByTestId('explain-special')).toContainText('Block iCloud Private Relay names', { timeout: 30_000 });
 });
 
+// REQ: DNS-910 — a Tor name is a special answer in Explain, with the reason and no switch.
+test('dns_910 explain says why a tor name is not forwarded', async () => {
+  await page.goto('/#/explain?name=shop.onion&client=127.0.0.1');
+  const card = page.getByTestId('explain-special');
+  await expect(card).toContainText('A Tor name', { timeout: 30_000 });
+  await expect(page.getByTestId('explain-special-switch')).toHaveCount(0);
+});
+
 // REQ: DNS-019 (T24.12, ADR-914) — a listener's certificate that doesn't cover the DDR name
 // is said so in the card's hint (the listener checks' results are mocked here).
 test('dns_019 ddr name warns when not on the certificate', async () => {
@@ -5356,8 +5457,7 @@ test('dns_023 mdns switch needs clients mdns', async () => {
   await page.route(/\/api\/v1\/config\/entries\?kind=clients/, (route) => route.fulfill({ json: clientsEntry(false) }));
   try {
     // The card is already mounted from the test before: leave the page and come back, so it reads the mocked entry.
-    await page.goto('/#/settings?tab=queries');
-    await page.goto('/#/local-dns');
+    await reopen(page, '/#/local-dns');
     const card = page.getByTestId('device-names-card');
     await card.getByTestId('device-names-edit').click();
     await expect(card.getByRole('switch', { name: 'Name devices by their mDNS names' })).toBeDisabled();
@@ -5391,8 +5491,7 @@ test('dns_023 device-name fields set by file are locked', async () => {
     });
   });
   try {
-    await page.goto('/#/settings?tab=queries');
-    await page.goto('/#/local-dns');
+    await reopen(page, '/#/local-dns');
     const card = page.getByTestId('device-names-card');
     await expect(card.getByTestId('device-domain')).toContainText('home.arpa');
     await card.getByTestId('device-names-edit').click();
@@ -5431,8 +5530,7 @@ test('dns_023 admin turns on clients mdns', async () => {
     await route.fulfill({ json: change(!dry) });
   });
   try {
-    await page.goto('/#/settings?tab=queries');
-    await page.goto('/#/local-dns');
+    await reopen(page, '/#/local-dns');
     const mdnsSection = page.getByTestId('clients-mdns');
     await mdnsSection.getByRole('switch', { name: 'Listen for mDNS announcements' }).check();
     const applied = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/clients-settings/default') && !r.url().includes('dryRun') && r.postData()?.includes('"mdns":true') === true);
@@ -5587,7 +5685,7 @@ test('obs_020 change probe interval', async () => {
   const row = editor.getByTestId('entry-row');
   await expect(row).toContainText('Every 30 s');
   await row.getByRole('button', { name: 'Edit' }).click();
-  await page.getByRole('spinbutton', { name: 'Seconds between rounds' }).fill('45');
+  await page.getByRole('spinbutton', { name: 'Seconds between rounds', exact: true }).fill('45');
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(row).toContainText('Every 45 s');
@@ -5678,7 +5776,7 @@ test('obs_020 form refuses a timeout longer than the interval', async () => {
   const row = page.getByTestId('editor-probe').getByTestId('entry-row');
   await expect(row).toContainText('Every 30 s');
   await row.getByRole('button', { name: 'Edit' }).click();
-  await page.getByRole('spinbutton', { name: 'Seconds between rounds' }).fill('5');
+  await page.getByRole('spinbutton', { name: 'Seconds between rounds', exact: true }).fill('5');
   await page.getByRole('spinbutton', { name: 'Timeout per check (ms)' }).fill('6000');
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await expect(page.getByText('The timeout must be shorter than the interval')).toBeVisible();
@@ -6362,6 +6460,9 @@ test('obs_033 change markers', async () => {
   await expect(list).not.toHaveAttribute('open', '');
   await list.locator('summary').click();
   await expect(list).toHaveAttribute('open', '');
+  // The browser opens the list at once, and the page keeps that when its `toggle` event comes, a
+  // moment later. A reload in between would lose it.
+  await page.waitForFunction(() => localStorage.getItem('wrendns.settings.changesOpen') === '1');
   await page.reload();
   await expect(list).toHaveAttribute('open', '');
   await expect(list).toContainText(applied);
@@ -7436,9 +7537,7 @@ test('clu_004 primary unreachable shows on the cluster page', async () => {
     ],
   };
   await page.route('**/api/v1/cluster', (route) => route.fulfill({ json: view }));
-  // Leave the page first: a hash-only goto to the page already shown keeps its old data until the next poll.
-  await page.goto('/#/alerts');
-  await page.goto('/#/cluster?tab=nodes');
+  await reopen(page, '/#/cluster?tab=nodes');
   const rows = page.getByTestId('cluster-node');
   await expect(rows).toHaveCount(3);
   const silent = rows.nth(1).getByTestId('cluster-node-primary-silent');
@@ -8095,8 +8194,7 @@ test('dns_023 discovered device shows its ipv6 address', async () => {
   await page.route('**/api/v1/dhcp/leases', (route) => route.fulfill({ json: { items } }));
   await page.route('**/api/v1/networks', (route) => route.fulfill({ json: { items: NETWORKS } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/clients?tab=discovered');
+    await reopen(page, '/#/clients?tab=discovered');
     const row = page.getByRole('row').filter({ hasText: '192.168.1.41' });
     await expect(row.getByTestId('dns-name')).toContainText('kitchen-tablet.home.arpa');
     await expect(row.getByTestId('ipv6')).toContainText('2001:db8:1::41');
@@ -8149,8 +8247,7 @@ test('api_012 discovered devices name the router that named them', async () => {
   ];
   await page.route('**/api/v1/dhcp/leases', (route) => route.fulfill({ json: { items } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/clients?tab=discovered');
+    await reopen(page, '/#/clients?tab=discovered');
     await expect(page.getByRole('row').filter({ hasText: '10.20.2.41' }).getByTestId('named-by')).toHaveText('router: home-assistant');
     await expect(page.getByRole('row').filter({ hasText: '10.20.2.42' }).getByTestId('named-by')).toHaveText('router: udm');
     await expect(page.getByRole('row').filter({ hasText: '10.20.2.43' }).getByTestId('named-by')).toHaveText('mDNS');
@@ -8166,8 +8263,7 @@ test('api_012 discovered devices name the type of their router', async () => {
   await page.route('**/api/v1/dhcp/leases', (route) => route.fulfill({ json: { items } }));
   await page.route('**/api/v1/routers', (route) => route.fulfill({ json: { items: [{ name: 'udm', kind: 'unifi' }] } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/clients?tab=discovered');
+    await reopen(page, '/#/clients?tab=discovered');
     await expect(page.getByRole('row').filter({ hasText: '10.20.2.51' }).getByTestId('named-by')).toHaveText('router: udm (UniFi)');
   } finally {
     await page.unroute('**/api/v1/dhcp/leases');
@@ -8219,8 +8315,7 @@ test('api_013 a network opens its devices with their DNS names', async () => {
   await page.route('**/api/v1/networks', (route) => route.fulfill({ json: { items: NETWORKS } }));
   await page.route('**/api/v1/dhcp/leases', (route) => route.fulfill({ json: { items: DEVICES_ON_NETWORKS } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/networks');
+    await reopen(page, '/#/networks');
     await page.getByRole('row').filter({ hasText: '192.168.20.0/24' }).getByTestId('network-open').click();
     const devices = page.getByTestId('network-devices');
     await expect(devices).toContainText('192.168.20.31');
@@ -8236,8 +8331,7 @@ test('api_013 a network opens its devices with their DNS names', async () => {
 test('api_013 make a group from a network', async () => {
   await page.route('**/api/v1/networks', (route) => route.fulfill({ json: { items: NETWORKS } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/networks');
+    await reopen(page, '/#/networks');
     const iot = page.getByRole('row').filter({ hasText: '192.168.20.0/24' });
     await iot.getByTestId('make-group').click();
     await expect(page.getByRole('dialog', { name: 'Add group' })).toBeVisible();
@@ -8281,8 +8375,7 @@ test('api_013 viewer cannot make a group', async () => {
 test('api_013 networks page says where networks come from when there are none', async () => {
   await page.route('**/api/v1/networks', (route) => route.fulfill({ json: { items: [] } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/networks');
+    await reopen(page, '/#/networks');
     await expect(page.getByTestId('networks-empty')).toContainText('[[router]]');
   } finally {
     await page.unroute('**/api/v1/networks');
@@ -8310,8 +8403,7 @@ test('api_013 a replica shows the primary router networks and says when the prim
   await page.route('**/api/v1/networks', (route) => route.fulfill({ json: { items: nets, ...(missingNodes.length ? { missingNodes } : {}) } }));
   await page.route('**/api/v1/dhcp/leases', (route) => route.fulfill({ json: { items: leases } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/networks');
+    await reopen(page, '/#/networks');
     const row = page.getByRole('row').filter({ hasText: '192.168.30.0/24' });
     await expect(row).toContainText('vlan-30');
     await expect(row).toContainText('30');
@@ -8377,8 +8469,7 @@ test('api_013 networks fit a phone width', async () => {
   await page.route('**/api/v1/networks', (route) => route.fulfill({ json: { items: NETWORKS } }));
   try {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto('/#/');
-    await page.goto('/#/networks');
+    await reopen(page, '/#/networks');
     await expect(page.getByTestId('network-open').first()).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
@@ -8396,8 +8487,7 @@ test('api_013 an IPv6 network says its device list is IPv4 only', async () => {
   await page.route('**/api/v1/networks', (route) => route.fulfill({ json: { items: v6 } }));
   await page.route('**/api/v1/dhcp/leases', (route) => route.fulfill({ json: { items: DEVICES_ON_NETWORKS } }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/networks');
+    await reopen(page, '/#/networks');
     await page.getByTestId('network-open').click();
     await expect(page.getByTestId('network-no-devices')).toContainText('IPv4 addresses only');
   } finally {
@@ -8414,8 +8504,7 @@ test('api_013 a made group takes a name no group uses', async () => {
     return route.fulfill({ json: { items: [{ kind: 'group', name: 'iot', source: 'file', definition: { networks: ['10.9.0.0/24'] } }] } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/networks');
+    await reopen(page, '/#/networks');
     await page.getByRole('row').filter({ hasText: '192.168.20.0/24' }).getByTestId('make-group').click();
     await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('iot-2');
     await expect(page.getByRole('textbox', { name: 'Networks', exact: true })).toHaveValue('192.168.20.0/24');
@@ -8489,8 +8578,7 @@ test('dsc_001 file-set discovery shows set by file', async () => {
   await page.route(/\/api\/v1\/config\/entries\?kind=discovery/, (route) => route.fulfill({ json: entry }));
   try {
     // Leave the page first, so the page mounts again and reads the mocked entry.
-    await page.goto('/#/');
-    await page.goto('/#/network-inventory');
+    await reopen(page, '/#/network-inventory');
     const settings = page.getByTestId('inventory-settings');
     await expect(settings.getByTestId('set-by-file')).toHaveCount(2);
     await expect(settings.getByRole('switch', { name: 'Turn the network inventory on' })).toBeDisabled();
@@ -8513,8 +8601,7 @@ test('dsc_002 failing worker shows on the inventory page', async () => {
   };
   await page.route(/\/api\/v1\/discovery\/status/, (route) => route.fulfill({ json: status }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/network-inventory');
+    await reopen(page, '/#/network-inventory');
     await expect(page.getByTestId('inventory-state')).toHaveText('Runs on this node');
     const row = page.getByTestId('worker-snmp');
     await expect(row.getByTestId('worker-failing')).toHaveText('failing');
@@ -8563,8 +8650,7 @@ test('dsc_001 members too old is shown', async () => {
     return route.fulfill({ status: 409, json: { type: 'about:blank', title: 'Conflict', status: 409, detail, code: 'members_too_old' } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/network-inventory');
+    await reopen(page, '/#/network-inventory');
     const settings = page.getByTestId('inventory-settings');
     await settings.getByLabel('Subnets it may read').fill('192.168.60.0/24');
     await settings.getByRole('button', { name: 'Check', exact: true }).click();
@@ -8598,8 +8684,7 @@ test('dsc_001 a poll keeps unsaved edits', async () => {
 // 60-second cooldown refusal.
 test('dsc_004 add an agent and test it', async () => {
   // Leave the page first, so it mounts again and reads the stored settings (an earlier test mocked them).
-  await page.goto('/#/');
-  await page.goto('/#/network-inventory');
+  await reopen(page, '/#/network-inventory');
   const settings = page.getByTestId('inventory-settings');
   // A credential: the form names files, and holds no secret field.
   await settings.getByTestId('credential-add').click();
@@ -8733,8 +8818,7 @@ test('dsc_004 operator sees agents read-only', async () => {
   // The admin sees every control on the same data.
   await mock(page);
   try {
-    await page.goto('/#/');
-    await page.goto('/#/network-inventory');
+    await reopen(page, '/#/network-inventory');
     const mine = page.getByTestId('inventory-settings');
     await expect(mine.getByTestId('agent-gateway').getByTestId('agent-state')).toHaveText('Failing');
     await expect(mine.getByTestId('agent-gateway').getByTestId('agent-error')).toHaveText('no reply (timeout)');
@@ -8789,8 +8873,7 @@ test('dsc_004 file-set agents show set by file', async () => {
   };
   await page.route(/\/api\/v1\/config\/entries\?kind=discovery/, (route) => route.fulfill({ json: entry }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/network-inventory');
+    await reopen(page, '/#/network-inventory');
     const settings = page.getByTestId('inventory-settings');
     await expect(settings.getByTestId('agent-gateway')).toBeVisible();
     await expect(settings.getByTestId('inventory-agents').getByTestId('set-by-file')).toBeVisible();
@@ -8810,8 +8893,7 @@ test('dsc_004 file-set agents show set by file', async () => {
 // (the key is unknown) without echoing it.
 test('dsc_007 credential form names files and takes no secret', async () => {
   // Leave the page first, so it mounts again and reads the stored settings (an earlier test mocked them).
-  await page.goto('/#/');
-  await page.goto('/#/network-inventory');
+  await reopen(page, '/#/network-inventory');
   const settings = page.getByTestId('inventory-settings');
   await settings.getByTestId('credential-add').click();
   const form = settings.getByTestId('credential-form');
@@ -8888,8 +8970,7 @@ test('dsc_009 refused read shows on the inventory page', async () => {
   };
   await page.route(/\/api\/v1\/discovery\/status/, (route) => route.fulfill({ json: status }));
   try {
-    await page.goto('/#/');
-    await page.goto('/#/network-inventory');
+    await reopen(page, '/#/network-inventory');
     const dev = page.getByTestId('read-udm-devices');
     await expect(dev.getByTestId('read-state')).toHaveText('refused');
     await expect(dev).toContainText('HTTP 403');
@@ -9104,6 +9185,42 @@ test('api_007 import from pi-hole with preview', async () => {
     await r.delete('/api/v1/lists/pihole-deny-exact', { headers: h });
     await r.delete('/api/v1/upstreams/pihole-1', { headers: h });
     await r.delete('/api/v1/records/import-test.lan', { headers: h });
+  }
+});
+
+// REQ: API-903 (T40.10) — importing an unbound.conf and the file it includes: the preview lists what
+// would change and what has no equivalent, and applying it needs the typed confirmation.
+test('api_903 import from unbound with preview', async () => {
+  const r = page.request;
+  await openImport();
+  const panel = page.getByTestId('unbound-import');
+  await expect(panel.getByRole('heading', { name: 'Import from Unbound' })).toBeVisible();
+  const conf = 'server:\n made-up: 1\n access-control: 198.51.100.0/24 allow\n include: "/etc/unbound/unbound.conf.d/*.conf"\nforward-zone:\n name: "."\n forward-addr: 192.0.2.1\n';
+  await panel.getByTestId('unbound-file').setInputFiles([
+    { name: 'lab.conf', mimeType: 'text/plain', buffer: Buffer.from('forward-zone:\n name: lab903.example\n forward-addr: 192.0.2.9\n') },
+    { name: 'unbound.conf', mimeType: 'text/plain', buffer: Buffer.from(conf) },
+  ]);
+  await panel.getByTestId('unbound-preview').click();
+  await expect(panel.getByTestId('unbound-summary')).toContainText('to add', { timeout: 20_000 });
+  const items = panel.getByTestId('unbound-item');
+  await expect(items.filter({ hasText: 'lab903.example' }).first()).toContainText('add');
+  await expect(items.filter({ hasText: '198.51.100.0/24' }).first()).toContainText('skip');
+  await panel.locator('summary').click();
+  await expect(panel).toContainText('unbound.conf:2: made-up 1: no equivalent');
+  await expect(panel.getByTestId('unbound-apply')).toBeDisabled();
+  await panel.getByTestId('unbound-confirm').fill('IMPORT');
+  await panel.getByTestId('unbound-apply').click();
+  await expect(panel.getByTestId('unbound-applied')).toContainText('Applied:', { timeout: 20_000 });
+  try {
+    const f = await (await r.get('/api/v1/forwards')).json();
+    expect(f.items.some((x: { domain: string }) => x.domain === 'lab903.example')).toBe(true);
+    const audit = await (await r.get('/api/v1/audit?limit=20')).text();
+    expect(audit).toContain('import.unbound');
+  } finally {
+    const h = { 'x-csrf-token': await csrfOf(r) };
+    await r.delete('/api/v1/forwards/lab903.example', { headers: h });
+    await r.delete('/api/v1/upstream-groups/default', { headers: h });
+    await r.delete('/api/v1/upstreams/unbound-1', { headers: h });
   }
 });
 
@@ -10099,8 +10216,7 @@ test('dsc_914 the locations page says when the start-up hold keeps them out', as
     items: LOCATIONS.items.map((l) => ({ ...l, held: true, heldReason: 'node pi-b has not announced locations yet' })),
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await expect(page.getByTestId('locations-held')).toContainText('pi-b has not announced locations yet');
     await expect(page.getByTestId('location-held')).toHaveCount(2);
     await expect(page.getByTestId('location-conflict')).toContainText('claimed by home and lab');
@@ -10113,8 +10229,7 @@ test('dsc_914 the locations page shows why held file entries were not published 
   const why = 'the held locations (locations: lab) were not published before this node stopped leading; entries that only a config file holds are not carried to the new primary';
   await stubLocations({ ...LOCATIONS, heldReason: why });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await expect(page.getByTestId('locations-held')).toContainText('were not published before this node stopped leading');
     await expect(page.getByTestId('location-held')).toHaveCount(0);
   } finally {
@@ -10131,8 +10246,7 @@ test('dsc_914 a location is created, with a dry run first', async () => {
     await r.fulfill({ json: { applied: !req.url().includes('dryRun'), configVersion: 1, warnings: ['the VLAN is not reported yet'], impact: 'Adds the location garden.' } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await page.getByTestId('location-new').click();
     const form = page.getByTestId('location-form');
     await form.getByLabel('Slug').fill('Garden');
@@ -10173,8 +10287,7 @@ test('dsc_914 turning flat names off asks for a reason, and the reason is sent',
     await r.fulfill({ json: { applied: !req.url().includes('dryRun'), configVersion: 2, warnings: [], impact: 'The old names stop answering.' } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await page.getByTestId('location-row').filter({ hasText: 'Home' }).getByTestId('location-open').click();
     await page.getByTestId('location-edit').click();
     const form = page.getByTestId('location-form');
@@ -10213,8 +10326,7 @@ test('dsc_914 a location that follows the device domain keeps following it when 
     await r.fulfill({ json: { applied: !req.url().includes('dryRun'), configVersion: 2, warnings: [], impact: 'Changes home.' } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await page.getByTestId('location-row').filter({ hasText: 'Home' }).getByTestId('location-open').click();
     await page.getByTestId('location-edit').click();
     await expect(page.getByLabel('Parent domain')).toHaveValue('');
@@ -10243,8 +10355,7 @@ test('dsc_914 a cleared parent domain is sent as null, and one Escape closes onl
     await r.fulfill({ json: { applied: !req.url().includes('dryRun'), configVersion: 2, warnings: [], impact: 'Changes home.' } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await page.getByTestId('location-row').filter({ hasText: 'Home' }).getByTestId('location-open').click();
     await page.getByTestId('location-edit').click();
     // The details drawer makes way for the form: one dialog, so one Escape closes one thing.
@@ -10275,8 +10386,7 @@ test('dsc_914 a refused delete says why inside the drawer and keeps saying it af
     await r.fulfill({ status: 422, contentType: 'application/problem+json', json: { type: 'about:blank', title: 'Unprocessable', status: 422, detail: 'device laptop is still pinned to home' } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await page.getByTestId('location-row').filter({ hasText: 'Home' }).getByTestId('location-open').click();
     await page.getByTestId('location-delete').click();
     await page.getByTestId('location-delete-yes').click();
@@ -10304,8 +10414,7 @@ test('dsc_914 a location is deleted after a question', async () => {
     await r.fulfill({ json: { applied: true, configVersion: 3, warnings: [] } });
   });
   try {
-    await page.goto('/#/');
-    await page.goto('/#/locations');
+    await reopen(page, '/#/locations');
     await page.getByTestId('location-row').filter({ hasText: 'Home' }).getByTestId('location-open').click();
     await page.getByTestId('location-delete').click();
     await expect(page.getByTestId('location-delete-ask')).toContainText('unpinned first');
@@ -10421,8 +10530,7 @@ test('dsc_910 the device form names the location an IPv6 address gives, by CIDR'
     r.fulfill({ json: { items: [lease('2001:db8:1::5', 1), lease('2001:db8:1:ffff::9', 2), lease('2001:db8:2::1', 3)] } }),
   );
   const first = async (ip: string) => {
-    await page.goto('/#/');
-    await page.goto('/#/clients?tab=discovered');
+    await reopen(page, '/#/clients?tab=discovered');
     await page.getByRole('row').filter({ hasText: ip }).getByRole('button', { name: ip }).first().click();
     await page.getByRole('menuitem', { name: 'Name this device…' }).click();
     const opt = page.getByTestId('device-location').locator('option').first();
@@ -10452,8 +10560,7 @@ test('dsc_914 the clients lists show a location badge and filter by location', a
     r.fulfill({ json: { items: [{ ip: '192.0.2.10', mac: 'aa:bb:cc:dd:ee:10', hostname: 'nas', dnsName: 'nas.home.example.net', source: 'router', router: 'udm', expiresUnixSeconds: 0 }, { ip: '203.0.113.9', mac: 'aa:bb:cc:dd:ee:09', hostname: 'stray', source: 'router', router: 'udm', expiresUnixSeconds: 0 }] } }),
   );
   try {
-    await page.goto('/#/');
-    await page.goto('/#/clients?tab=devices');
+    await reopen(page, '/#/clients?tab=devices');
     const nas = page.getByRole('row').filter({ hasText: 'Nas' });
     await expect(nas.getByTestId('location-badge')).toHaveText('Home');
     await expect(page.getByRole('row').filter({ hasText: 'Bench' }).getByTestId('location-badge')).toHaveText('lab (pinned)');
@@ -10462,8 +10569,7 @@ test('dsc_914 the clients lists show a location badge and filter by location', a
     await expect(nas).toBeVisible();
     await page.getByTestId('location-filter').selectOption('');
     // The discovered list gets the badge from the address.
-    await page.goto('/#/');
-    await page.goto('/#/clients?tab=discovered');
+    await reopen(page, '/#/clients?tab=discovered');
     await expect(page.getByRole('row').filter({ hasText: '192.0.2.10' }).getByTestId('location-badge')).toHaveText('Home');
     await expect(page.getByRole('row').filter({ hasText: '203.0.113.9' }).getByTestId('location-badge')).toHaveCount(0);
     await page.getByTestId('location-filter').selectOption('lab');

@@ -405,6 +405,7 @@ mod imp {
                 slug: SLUG.to_owned(),
                 ca_rollover: None,
                 renew_only: false,
+                ..Default::default()
             })),
         };
         ctrl.send(&hello).await;

@@ -16,12 +16,12 @@ const ADR: Option<&str> = Some("ADR-1120 p2");
 
 /// One frame's table: the base fields, then `(name, description, fields, expect)` for every
 /// further vector. The accepted, unknown-field and wrong-direction vectors are added for it.
-struct Fr {
-    frame: &'static str,
-    snake: &'static str,
-    dir: &'static str,
-    base: Value,
-    more: Vec<(&'static str, String, Value, &'static str)>,
+pub(super) struct Fr {
+    pub(super) frame: &'static str,
+    pub(super) snake: &'static str,
+    pub(super) dir: &'static str,
+    pub(super) base: Value,
+    pub(super) more: Vec<(&'static str, String, Value, &'static str)>,
 }
 
 fn csr() -> &'static str {
@@ -39,6 +39,15 @@ fn long(n: usize) -> String {
 
 impl Fr {
     fn vectors(self, file_name: &str) -> Vec<Value> {
+        self.vectors_of("4.5", ADR, file_name)
+    }
+
+    pub(super) fn vectors_of(
+        self,
+        spec: &'static str,
+        adr: Option<&'static str>,
+        file_name: &str,
+    ) -> Vec<Value> {
         let id = |n: &str| format!("{file_name}/{}_{n}", self.snake);
         let wrong = if self.dir == "up" { "down" } else { "up" };
         let who = if self.dir == "up" {
@@ -47,7 +56,7 @@ impl Fr {
             "the broker sends it"
         };
         let mk = |dir: &'static str, id: String, desc: String, f: Value| {
-            Vb::new(&id, "4.5", ADR, dir, self.frame, &desc, f)
+            Vb::new(&id, spec, adr, dir, self.frame, &desc, f)
         };
         let mut out = vec![
             mk(

@@ -1,5 +1,5 @@
-// Precompresses dist/ for the embedded server and enforces the bundle budget: ≤ 560 KiB gzipped
-// in total (`spec/07` §3, API-005; ADR-1020 raised it from 400 KiB, ADR-1137 from 512, ADR-1147 from 520, ADR-1151 from 536).
+// Precompresses dist/ for the embedded server and enforces the bundle budget: ≤ 600 KiB gzipped
+// in total (`spec/07` §3, API-005; ADR-1020 raised it from 400 KiB, ADR-1137 from 512, ADR-1147 from 520, ADR-1151 from 536, ADR-1200 from 560).
 // REQ: DSC-918 (T31.11c; ADR-1118 note (e)) - `node scripts/postbuild.mjs dist-cmdb 256` does the
 // same for the CMDB companion's pages (the UI's second entry, `npm run build:cmdb`) under their
 // own 256 KiB budget; the companion embeds dist-cmdb/ as the node embeds dist/. A text file is replaced by
@@ -11,14 +11,14 @@ import { join, relative } from 'node:path';
 import { gzipSync, constants } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-// Arguments: the output directory under ui/ (default dist) and its budget in KiB (default 560).
-const [distArg = 'dist', budgetArg = '560'] = process.argv.slice(2);
+// Arguments: the output directory under ui/ (default dist) and its budget in KiB (default 600).
+const [distArg = 'dist', budgetArg = '600'] = process.argv.slice(2);
 if (!/^[a-z][a-z0-9-]*$/.test(distArg) || !/^[0-9]+$/.test(budgetArg)) {
   console.error('usage: postbuild.mjs [dist-dir] [budget-KiB]');
   process.exit(2);
 }
 const DIST = fileURLToPath(new URL(`../${distArg}/`, import.meta.url));
-const BUDGET = Number(budgetArg) * 1024; // ADR-1151 (the node, 560); the companion 256
+const BUDGET = Number(budgetArg) * 1024; // ADR-1200 (the node, 600); the companion 256
 const TEXT = /\.(html|js|css|svg|json|txt|map)$/;
 
 function* walk(dir) {

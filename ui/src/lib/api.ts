@@ -174,6 +174,43 @@ async function call<T>(
   return json as T;
 }
 
+/** REQ: AGT-901, API-913 (T59.3) — POST returning an SSE stream (`text/event-stream`), throwing `ApiError` on non-2xx. */
+export async function assistantStreamFetch(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  const headers: Record<string, string> = {
+    accept: 'text/event-stream, application/json',
+    'content-type': 'application/json',
+  };
+  if (csrf) headers['x-csrf-token'] = csrf;
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${path}`, {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new ApiError({ status: 0, code: 'unavailable', detail: 'cannot reach the server' });
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = text ? JSON.parse(text) : undefined;
+    } catch {
+      json = undefined;
+    }
+    const p = (json ?? {}) as Partial<Problem>;
+    const wait = Number(res.headers.get('retry-after'));
+    const err = new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText), retryAfter: wait > 0 ? wait : undefined });
+    if (res.status === 401 && err.code === 'unauthorized') onSignedOut?.();
+    throw err;
+  }
+  return res;
+}
+
 /** A random Idempotency-Key (getRandomValues also works on plain-HTTP LAN addresses). */
 function newKey(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -192,7 +229,7 @@ export type UpdateOidcBegin = {
 /** REQ: OBS-902 (T26.10) - the editions of the GeoIP database (`[map.geoip] databases`). */
 export type GeoipEdition = 'country' | 'city' | 'network_owner';
 
-export type EntryPath = 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'anomaly-mutes' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'discovery-settings' | 'cmdb-settings' | 'cmdb-feed-settings' | 'sinks' | 'cache-settings' | 'support-settings' | 'updates-settings' | 'dnssec-settings' | 'filter-settings' | 'drill-settings' | 'access-settings' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
+export type EntryPath = 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'anomaly-mutes' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'discovery-settings' | 'cmdb-settings' | 'cmdb-feed-settings' | 'identify-settings' | 'sinks' | 'cache-settings' | 'support-settings' | 'updates-settings' | 'dnssec-settings' | 'filter-settings' | 'drill-settings' | 'access-settings' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'edns-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
 
 /** REQ: API-007 (T23.9) — a backup made through the API. */
 export type BackupResult = { blob: Blob; name: string; secrets: 'included' | 'omitted'; count: number; warnings: string[] };
@@ -331,6 +368,11 @@ export const api = {
     call<PiholePreview>('POST', '/import/pihole', { raw: file, query: q }),
   piholeApply: (planId: string) => post<PiholeApplied>(`/import/pihole/plans/${enc(planId)}/apply`),
   piholeDiscard: (planId: string) => del<{ discarded: boolean }>(`/import/pihole/plans/${enc(planId)}`),
+  // REQ: API-903 (T40.10) — the same for an unbound.conf and the files it includes.
+  unboundPreview: (files: S['UnboundFile'][]) =>
+    call<PiholePreview>('POST', '/import/unbound', { raw: new Blob([JSON.stringify({ files })]) }),
+  unboundApply: (planId: string) => post<PiholeApplied>(`/import/unbound/plans/${enc(planId)}/apply`),
+  unboundDiscard: (planId: string) => del<{ discarded: boolean }>(`/import/unbound/plans/${enc(planId)}`),
   // Sign-in (API-003)
   status: () => get<S['AuthStatus']>('/auth/status'),
   setup: (b: S['SetupRequest']) => post<S['LoginResponse']>('/auth/setup', b),
@@ -592,6 +634,8 @@ export const api = {
   annotate: (b: S['NoteRequest']) => post<S['Annotation']>('/annotations', b),
   // REQ: OBS-020 — the synthetic probes of every node's listeners.
   probes: () => get<S['Items_ProbeResult']>('/system/probes'),
+  // REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers.
+  networkDns: () => get<S['Items_NetworkDnsCheck']>('/system/network-dns'),
   // REQ: OBS-009 (T7.14)
   newDomains: (since = '-24h', limit = 200) =>
     get<S['Items_NewDomain']>('/analytics/new-domains', { since, limit: String(limit) }),
@@ -608,6 +652,8 @@ export const api = {
   // REQ: OBS-010 (T9.6)
   alertsStatus: () => get<S['AlertsStatus']>('/alerts'),
   alertTest: (name: string) => post<S['AlertTest']>(`/alerts/destinations/${enc(name)}/test`),
+  // REQ: DSC-926 (T31.15) — admin-only action closing all open CMDB companion alerts.
+  closeAllCompanionAlerts: () => post<S['CompanionAlertsClosed']>('/alerts/companion/close-all'),
   // REQ: API-002 (T9.12) — pre-save checks of a draft.
   checkUpstream: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/upstream', body),
   checkList: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/list', body),
@@ -717,6 +763,33 @@ export const api = {
   assistantSettings: () => get<S['AssistantSettingsView']>('/assistant/settings'),
   putAssistantSettings: (b: Record<string, unknown>, dryRun = false) => putCfg('/assistant/settings', b, dryRun),
   assistantUsage: () => get<S['AssistantStatus']>('/assistant/usage'),
+  // REQ: AGT-901, AGT-903, API-913 (T59.3) — session-only assistant conversations and "What was sent".
+  assistantConversations: (all = false, limit?: number) => {
+    const q: Record<string, string | number | boolean> = {};
+    if (all) q.all = true;
+    if (limit !== undefined) q.limit = limit;
+    return get<S['AssistantConversationList']>('/assistant/conversations', Object.keys(q).length ? q : undefined);
+  },
+  createAssistantConversation: (b: S['CreateConversationRequest']) =>
+    post<S['AssistantConversationSummary']>('/assistant/conversations', b),
+  assistantConversation: (id: string) =>
+    get<S['AssistantConversationDetail']>(`/assistant/conversations/${enc(id)}`),
+  deleteAssistantConversation: (id: string) =>
+    del(`/assistant/conversations/${enc(id)}`),
+  assistantSent: (id: string) =>
+    get<S['AssistantSentView']>(`/assistant/conversations/${enc(id)}/sent`),
+  // REQ: AGT-902, API-913 (T59.4) — session-only assistant proposal approve, reject, and Undo.
+  approveAssistantProposal: (id: string, b: S['ApproveProposalRequest']) =>
+    post<S['AssistantProposalDecision']>(`/assistant/proposals/${enc(id)}/approve`, b),
+  rejectAssistantProposal: (id: string, b: S['RejectProposalRequest'] = {}) =>
+    post<S['AssistantProposalDecision']>(`/assistant/proposals/${enc(id)}/reject`, b),
+  undoAssistantProposal: (u: S['AssistantUndoInfo']) => {
+    if (!u.path.startsWith('/api/v1/')) throw new Error('Invalid undo path');
+    const p = u.path.slice('/api/v1'.length);
+    if (u.method === 'DELETE') return call<unknown>('DELETE', p);
+    if (u.method === 'PUT') return call<unknown>('PUT', p, { body: u.beforeBody });
+    throw new Error('Unsupported undo method');
+  },
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
   /** REQ: API-901 (T58.2) — the entries with the configuration version they were read at (the ETag), for `If-Match`. */
@@ -727,6 +800,7 @@ export const api = {
   },
   // REQ: DSC-014 (T25.3) — the network inventory's status and its discovery workers.
   discoveryStatus: () => get<S['DiscoveryStatus']>('/discovery/status'),
+  discoveryHealth: () => get<S['DiscoveryHealthResponse']>('/discovery/health'),
   // REQ: DSC-906, DSC-902, DSC-903 (T31.2) — the CMDB: its status, a page of CIs, one CI with its records
   // side by side, the merge proposals, and the manual link, unlink, merge and split (each with a dry
   // run that previews the records that would move).
@@ -766,6 +840,19 @@ export const api = {
   // REQ: CLD-919 (release) - the inverse of adopt: the node no longer manages the record set; nothing is sent.
   releaseDnsRecord: (name: string, record: { name: string; recordType: string }) =>
     post<S['DnsProviderReleased']>(`/dns-providers/${enc(name)}/records/release`, record),
+  // REQ: DSC-915 (T36.10e) — dynamic DNS: each location's public address record, an admin's entry, and the
+  // admin's two actions (publish now, remove the record), each with a dry run.
+  dynamicDns: () => get<S['DynamicDnsList']>('/dynamic-dns'),
+  putDynamicDns: (location: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/dynamic-dns/${enc(location)}`, b, dryRun),
+  deleteDynamicDns: (location: string) => delCfg(`/dynamic-dns/${enc(location)}`),
+  dynamicDnsAct: (location: string, op: 'update' | 'withdraw', dryRun: boolean) =>
+    call<S['DynamicDnsResult']>('POST', `/dynamic-dns/${enc(location)}/${op}`, { query: { dryRun: dryRun || undefined } }),
+  // REQ: DSC-917 (T36.10f) — the local names an admin chose to publish, the same way.
+  publicNames: () => get<S['PublicNameList']>('/public-names'),
+  putPublicName: (name: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/public-names/${enc(name)}`, b, dryRun),
+  deletePublicName: (name: string) => delCfg(`/public-names/${enc(name)}`),
+  publicNameAct: (name: string, op: 'update' | 'withdraw', dryRun: boolean) =>
+    call<S['DynamicDnsResult']>('POST', `/public-names/${enc(name)}/${op}`, { query: { dryRun: dryRun || undefined } }),
   // REQ: DSC-914 (T36.10c) — the locations with the names each composes, and a location's create, replace and
   // delete (the writes with a dry run; a reason goes in the audit record).
   locations: () => get<S['LocationList']>('/locations'),
@@ -786,16 +873,25 @@ export const api = {
   deleteDhcpReservation: (mac: string, dryRun = false) => delCfg(`/dhcp/reservations/${enc(mac)}`, dryRun),
   // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
   dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
+  dhcpV6CheckNow: () => post<S['DhcpV6CheckResponse']>('/dhcp/v6/check'),
   dhcpReleaseLease: (mac: string) => post<S['DhcpReleaseResponse']>(`/dhcp/leases/${enc(mac)}/release`),
   // REQ: CLD-901, CLD-902 (T36.5; spec/14 §4.4, §4.5, §9, §12.2, §13) — WrenDNS Cloud status and guarded LAN-only admin actions.
   cloudStatus: () => get<S['CloudStatus']>('/cloud/status'),
   cloudLinkStart: (b: S['CloudLinkStartRequest'] = {}) => post<S['CloudLinkStartResponse']>('/cloud/link/start', b),
   cloudLinkPoll: (attemptId: string) => get<S['CloudLinkPollResponse']>(`/cloud/link/poll/${enc(attemptId)}`),
+  cloudCtWatch: () => get<S['CloudCtWatch']>('/cloud/ct-watch'),
+  cloudCtAck: (ids: string[]) => post<S['CloudCtWatch']>('/cloud/ct-watch/ack', { ids }),
+  cloudHostedDevices: () => get<S['CloudHostedDevices']>('/cloud/hosted-devices'),
   cloudUnlink: (b: S['CloudActionRequest'] = {}) => post<S['CloudUnlinkResponse']>('/cloud/unlink', b),
   cloudNewKey: (b: S['CloudActionRequest'] = {}) => post<S['CloudNewKeyResponse']>('/cloud/key/new', b),
   cloudMoveSlug: (b: S['CloudMoveSlugRequestBody']) => post<S['CloudMoveSlugResponse']>('/cloud/move-slug', b),
   cloudRetry: (b: S['CloudActionRequest'] = {}) => post<S['CloudRetryResponse']>('/cloud/retry', b),
   cloudUpdateSettings: (b: S['CloudSettingsRequest']) => call<S['CloudSettingsResponse']>('PUT', '/cloud/settings', { body: b }),
+  // REQ: CLD-922 (T36.16b; spec/14 §6.4) — the policy sync: its status, the exact preview (changes nothing) and the change.
+  cloudSync: () => get<S['CloudSyncStatus']>('/cloud/sync'),
+  cloudSyncPreview: (b: S['CloudSyncPreviewRequest']) => post<S['CloudSyncPreview']>('/cloud/sync/preview', b),
+  cloudSyncSend: (b: S['CloudSyncSendRequest']) => post<S['CloudSyncStatus']>('/cloud/sync/send', b),
+  cloudSyncUpdate: (b: S['CloudSyncRequest']) => call<S['CloudSyncStatus']>('PUT', '/cloud/sync', { body: b }),
   // REQ: API-004, API-016, CLD-902 (T36.6) — hosted sign-in approvals, node factors, settings, and relayed verification.
   hostedVerify: (b: S['HostedVerifyRequest']) => post<S['HostedVerifyResponse']>('/auth/hosted/verify', b),
   hostedTotpSetup: (sub?: string) => post<S['TotpSetup']>(sub ? hs(sub, '/totp/setup') : '/auth/hosted/totp/setup'),
@@ -839,4 +935,30 @@ export const api = {
     delCfg(`/${path}/${enc(name)}`, dryRun, undefined, ifMatch ? { 'if-match': ifMatch } : undefined),
   deleteRule: (id: string, ifMatch?: string) => delCfg(`/rules/${enc(id)}`, false, undefined, ifMatch ? { 'if-match': ifMatch } : undefined),
   deleteClient: (name: string) => delCfg<S['ClientChange']>(`/clients/${enc(name)}`),
+  // REQ: CLD-923 (T36.8a) — a device's keys; a value is only in the answer of the call that made it.
+  deviceKeys: (id: string) => call<S['DeviceKeys']>('GET', `/clients/${enc(id)}/keys`),
+  createDeviceKey: (id: string, transport: S['DeviceKeyTransport']) =>
+    call<S['DeviceKeyChange']>('POST', `/clients/${enc(id)}/keys`, { body: { transport } }),
+  rotateDeviceKey: (id: string, keyId: string, graceSecs: number) =>
+    call<S['DeviceKeyChange']>('POST', `/clients/${enc(id)}/keys/${enc(keyId)}/rotate`, { body: { graceSecs } }),
+  revokeDeviceKey: (id: string, keyId: string) => call<S['DeviceKeyChange']>('DELETE', `/clients/${enc(id)}/keys/${enc(keyId)}`),
+  // REQ: API-909 (T42.4) — a device's links; the link string is only in the answer of the call that made it.
+  deviceLinks: (id: string) => call<S['DeviceLinks']>('GET', `/clients/${enc(id)}/links`),
+  createDeviceLink: (id: string, body: S['DeviceLinkInput']) => post<S['NewDeviceLink']>(`/clients/${enc(id)}/links`, body),
+  patchDeviceAnswers: (id: string, body: S['DeviceAnswersInput']) => call<void>('PATCH', `/clients/${enc(id)}/links`, { body }),
+  patchDeviceLink: (id: string, link: string, body: S['DeviceLinkPatch']) =>
+    call<S['DeviceLinkInfo']>('PATCH', `/clients/${enc(id)}/links/${enc(link)}`, { body }),
+  confirmDeviceLink: (id: string, link: string, fingerprint: string) =>
+    post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/confirm`, { fingerprint }),
+  removeDeviceLink: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/remove`),
+  revokeDeviceLink: (id: string, link: string) => call<S['DeviceLinkInfo']>('DELETE', `/clients/${enc(id)}/links/${enc(link)}`),
+  clearDeviceLinkInstalls: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/clear-installs`),
+  // REQ: API-908 (T42.5) — the keys of this node's API certificate.
+  apiKey: () => get<S['ApiKey']>('/api-key'),
+  makeNextApiKey: () => post<S['ApiKey']>('/api-key/next'),
+  cancelNextApiKey: () => del<S['ApiKey']>('/api-key/next'),
+  announceApiKeys: (keys: string[]) => call<S['ApiKey']>('PUT', '/api-key/announced', { body: { keys } }),
+  dismissApiKeyWarning: () => del<S['ApiKey']>('/api-key/unannounced'),
+  settleDeviceLink: (id: string, link: string, body: S['DeviceLinkConflictInput']) =>
+    post<void>(`/clients/${enc(id)}/links/${enc(link)}/conflict`, body),
 };
