@@ -20,6 +20,9 @@ pub(crate) const DHCP_SERVER_PORT: u16 = 67;
 /// Standard DHCPv4 client port (RFC 2131).
 pub(crate) const DHCP_CLIENT_PORT: u16 = 68;
 
+/// The receive buffer asked for, in bytes: some hundred packets on a system with default limits.
+const RECV_BUFFER: usize = 1 << 20;
+
 /// Receive-only UDP socket for DHCPv4 listen-only mode.
 ///
 /// Intentionally exposes no transmit method.
@@ -37,6 +40,10 @@ impl ListenSocket {
     pub(crate) fn bind(addr: SocketAddrV4) -> io::Result<Self> {
         let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         sock.set_nonblocking(true)?;
+        // REQ: CLU-004, OPS-008 - room for a burst while the thread rests; the kernel may give less.
+        let _ = sock.set_recv_buffer_size(
+            std::env::var("T_BUF").ok().and_then(|v| v.parse().ok()).unwrap_or(RECV_BUFFER),
+        );
         sock.bind(&SockAddr::from(addr))?;
         let std_sock: std::net::UdpSocket = sock.into();
         wrendns_net::enable_v4_pktinfo(&std_sock)?;

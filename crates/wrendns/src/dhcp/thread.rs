@@ -63,6 +63,47 @@ const PUBLISH_MIN_INTERVAL_MS: i64 = 50;
 /// cap under floods so cloning [`LeaseBook`] never starves DNS).
 const PREVIEW_MIN_INTERVAL_MS: i64 = 50;
 
+/// The most packets read in one [`READ_WINDOW`]; then the thread rests until the window ends.
+const READ_BURST: u32 = 40;
+/// See [`READ_BURST`]. Short, so that the socket's buffer holds what comes in while the thread rests.
+const READ_WINDOW: Duration = Duration::from_millis(10);
+
+/// REQ: CLU-004, OPS-008, NFR-001 - how fast the thread reads. Under a flood it leaves the rest to the
+/// kernel, which drops what does not fit the socket's buffer. Reading every packet kept a core more
+/// than half busy, and a DNS worker that wakes there waits until the kernel has taken this thread off
+/// it, although it has the lowest priority. Lease commits, cluster messages and commands do not wait.
+#[derive(Debug, Default)]
+struct Pace {
+    /// When the current window began and how many packets were read in it.
+    window: Option<(tokio::time::Instant, u32)>,
+}
+
+impl Pace {
+    /// Counts one packet read at `now`.
+    fn note(&mut self, now: tokio::time::Instant) {
+        let (start, read) = self
+            .window
+            .filter(|(start, _)| now.duration_since(*start) < READ_WINDOW)
+            .unwrap_or((now, 0));
+        self.window = Some((start, read.saturating_add(1)));
+    }
+
+    /// Until when nothing is read, once the window is used up.
+    fn rest_until(&self) -> Option<tokio::time::Instant> {
+        self.window
+            .filter(|(_, read)| *read >= burst())
+            .map(|(start, _)| start + READ_WINDOW)
+    }
+}
+
+// TEMPORARY sweep switch
+fn burst() -> u32 {
+    static B: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+        std::env::var("T_BURST").ok().and_then(|v| v.parse().ok()).unwrap_or(READ_BURST)
+    });
+    *B
+}
+
 /// Snapshot of leases and host names published for the API's lock-free reads.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LeaseSnapshot {
@@ -1822,10 +1863,12 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
     let _ = scan_iv.tick().await;
 
     let mut buf = vec![0u8; MAX_PACKET_LEN];
+    let mut pace = Pace::default();
     loop {
         let flush_deadline = ctx.pending.flush_deadline();
         tokio::select! {
-            recv = recv_opt(ctx.sock.as_ref(), &mut buf) => {
+            recv = recv_opt(pace.rest_until(), ctx.sock.as_ref(), &mut buf) => {
+                pace.note(tokio::time::Instant::now());
                 if let Some(Ok((n, _src, local))) = recv {
                     let now = boot_now();
                     if let Some(slice) = buf.get(..n) {
@@ -1934,10 +1977,15 @@ async fn run_thread(args: ThreadArgs, mut rx: mpsc::Receiver<ThreadMsg>) {
     }
 }
 
+/// Waits for the next packet, and before it until `rest_until`.
 async fn recv_opt(
+    rest_until: Option<tokio::time::Instant>,
     sock: Option<&ModeSocket>,
     buf: &mut [u8],
 ) -> Option<io::Result<(usize, SocketAddrV4, Option<LocalAddr>)>> {
+    if let Some(at) = rest_until {
+        tokio::time::sleep_until(at).await;
+    }
     match sock {
         Some(s) => Some(s.recv_pktinfo(buf).await),
         None => std::future::pending().await,
