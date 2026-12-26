@@ -57,7 +57,7 @@ test.describe('cld_903 certificates in the UI', () => {
     await page.getByTestId('cert-add').click();
     const form = page.getByTestId('cert-form');
     await expect(form).toContainText('public for ever');
-    await form.getByLabel('For', { exact: true }).selectOption('cluster');
+    await form.getByRole('combobox', { name: /^For/ }).selectOption('cluster');
     await form.getByLabel('Names, one on each line').fill(NAMES.join('\n'));
     await form.getByLabel(/DNS provider/).selectOption(PROVIDER);
     await expect(form.getByLabel(/Test certificates/)).toBeChecked();
