@@ -488,6 +488,9 @@ test('cld_929 the certificate watch lists what it found and acknowledges one cer
     const panel = page.getByTestId('ct-watch');
     await expect(panel.getByTestId('ct-watch-state')).toHaveText('failing', { timeout: 15_000 });
     await expect(panel.getByTestId('ct-watch-error')).toContainText('HTTP 503');
+    const terms = panel.getByTestId('ct-watch-terms');
+    await expect(terms).toContainText('opt out by email');
+    await expect(terms.getByRole('link')).toHaveAttribute('href', 'https://sslmate.com/policies/tos');
     const rows = panel.getByTestId('ct-watch-row');
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toContainText('<b>example</b>.wrendns.net');
