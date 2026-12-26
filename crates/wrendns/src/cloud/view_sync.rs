@@ -321,6 +321,13 @@ pub(crate) fn judged(after: u64, now: u64) -> (Option<u64>, bool) {
     ((after > now && !far).then_some(after), far)
 }
 
+/// REQ: CLD-922, CLD-929 — whether the cloud can hold a copy of this cluster's policy: while the sync is on,
+/// and after it until the cloud said that its copy is deleted. `sync_off_stale` does not say so: the
+/// cloud kept something later.
+pub(crate) fn in_the_cloud(v: Option<&ViewState>) -> bool {
+    v.is_some_and(|v| (v.off.as_ref()).is_none_or(|o| o.result.as_deref() != Some(OFF_RECORDED)))
+}
+
 /// The health reason of a [`state_word`].
 pub(crate) fn health_code(word: &str) -> Option<&'static str> {
     match word {

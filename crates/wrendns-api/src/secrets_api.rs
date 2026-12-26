@@ -746,6 +746,11 @@ pub(crate) async fn delete_secret(
 /// The primary alone writes it, and no list shows it.
 pub const DNS_COOKIE_SECRET: &str = "dns.cookie_secret";
 
+/// REQ: CLD-929 (T36.7, ADR-1183) - the stored secret with the admin's own API key for the search of the
+/// Certificate Transparency logs. An admin sets and clears it like any other; while it is there the
+/// certificate watch runs, and only the watch reads it.
+pub const CT_SEARCH_KEY: &str = "cloud.ct_search_key";
+
 /// REQ: CLD-920, DSC-908 (ADR-1097 point 1, amended 2026-11-26) - the five names the certificate
 /// issuer keeps for itself: `acme.account`, `cert.cluster.key`, `cert.cluster.chain`, and
 /// `cert.<slug>.key` / `cert.<slug>.chain`. The public API neither writes nor deletes them, so no

@@ -38,6 +38,8 @@ pub const KINDS: &[&str] = &[
     // REQ: CLU-014 — a failover drill started, and ended (with its report's summary).
     "drill.started",
     "drill.ended",
+    // REQ: CLD-929 — the certificate watch found one that this home did not ask for.
+    "cloud.certificate",
 ];
 
 /// The longest note, in characters.

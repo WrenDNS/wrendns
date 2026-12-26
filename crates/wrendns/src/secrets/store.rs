@@ -71,9 +71,11 @@ struct Cached {
 /// REQ: AGT-904 (T59.2) - a name reserved for the assistant is refused to every reader but
 /// [`SecretStore::get_assistant_key`], so a `*_ref` field can't send the key to another host.
 /// REQ: DNS-908 - the same for the cluster's DNS cookie secret.
+/// REQ: CLD-929 - and for the key of the certificate search.
 fn reserved(name: &str) -> Result<(), Unavailable> {
     if wrendns_config::assistant::is_assistant_secret_name(name)
         || name == wrendns_api::secrets_api::DNS_COOKIE_SECRET
+        || name == wrendns_api::secrets_api::CT_SEARCH_KEY
     {
         return Err(Unavailable::Reserved);
     }
@@ -119,7 +121,7 @@ impl fmt::Display for Unavailable {
                 "it is a `text` secret; a certificate is stored as a secret of the `pem` kind",
             ),
             Self::Reserved => f.write_str(
-                "it is reserved for the assistant, which sends it only to the Anthropic API; a credential field can't name it",
+                "it is reserved for the assistant or the certificate watch, which send it only to their own service; a credential field can't name it",
             ),
             Self::NotSet => f.write_str("no secret of that name is stored"),
             Self::Locked(why) => write!(f, "the secrets store is locked: {why}"),
@@ -762,6 +764,12 @@ impl SecretStore {
     /// REQ: DNS-908 (T40.7, ADR-1204) — the cluster's DNS cookie secret, for `cookie_secret` only.
     pub(crate) fn get_dns_cookie_secret(&self) -> Result<SecretValue, Unavailable> {
         self.get_kind(wrendns_api::secrets_api::DNS_COOKIE_SECRET, false)
+    }
+
+    /// REQ: CLD-929 (T36.7, ADR-1183) — the admin's API key, for `cloud::ct_watch` only, which sends it to
+    /// the certificate search and nowhere else.
+    pub(crate) fn get_ct_search_key(&self) -> Result<SecretValue, Unavailable> {
+        self.get_kind(wrendns_api::secrets_api::CT_SEARCH_KEY, false)
     }
 
     /// REQ: OBS-006 (T41.2) — the value of a `pem` secret, for the one reader that only parses

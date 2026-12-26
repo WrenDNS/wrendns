@@ -352,3 +352,22 @@ fn cld_922_only_a_refused_view_is_tried_again() {
     assert_eq!(tried_again(&after(1, ACCEPTED, "")), None);
     assert_eq!(tried_again(&on(1)), None);
 }
+
+// CLD-929: the cloud resolver can have a certificate for the home's DNS site as long as the cloud has the
+// policy: on, and off until the cloud said that its copy is deleted.
+#[test]
+fn cld_922_the_policy_is_in_the_cloud_until_the_cloud_says_deleted() {
+    assert!(!in_the_cloud(None), "never on");
+    let v = on(1);
+    assert!(in_the_cloud(Some(&v)));
+    let off = switched(Some(&v), false, NOW, "aa").unwrap();
+    assert!(in_the_cloud(Some(&off)), "not answered yet");
+    let stale = off_answered(&off, "aa", OFF_STALE).unwrap();
+    assert!(in_the_cloud(Some(&stale)), "the cloud kept a later copy");
+    let done = off_answered(&off, "aa", OFF_RECORDED).unwrap();
+    assert!(!in_the_cloud(Some(&done)));
+    assert!(
+        in_the_cloud(switched(Some(&done), true, NOW, "").as_ref()),
+        "on again"
+    );
+}
