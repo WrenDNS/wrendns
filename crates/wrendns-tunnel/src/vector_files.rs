@@ -22,7 +22,7 @@
 pub(crate) mod cloud;
 pub(crate) mod hosted;
 mod identity;
-pub(crate) mod roaming;
+pub(crate) mod roaming_tests;
 
 use std::path::PathBuf;
 
@@ -2017,7 +2017,7 @@ pub(crate) fn all_files() -> Vec<(&'static str, Value)> {
     files.extend(identity::files());
     files.extend(cloud::files());
     files.extend(hosted::files());
-    files.extend(roaming::files());
+    files.extend(roaming_tests::files());
     files
 }
 

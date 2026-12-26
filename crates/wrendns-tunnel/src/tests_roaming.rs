@@ -9,7 +9,7 @@ use crate::roaming::{
     RoamingEventsBody, events_aad, events_info, open_events,
 };
 use crate::vector_files::cloud::owner;
-use crate::vector_files::roaming::{seal, secret};
+use crate::vector_files::roaming_tests::{seal, secret};
 
 const BATCH: [u8; 16] = [7; 16];
 

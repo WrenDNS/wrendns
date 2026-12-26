@@ -114,7 +114,7 @@ fn cld_901_vector_files_read_back() {
                 }
                 // REQ: CLD-925 — a sealed batch of roaming events.
                 "(object)" if v["object"] == "RoamingEvents" => {
-                    crate::vector_files::roaming::check(v);
+                    crate::vector_files::roaming_tests::check(v);
                 }
                 "(object)" => {
                     let (got, step) = crate::vector_files::cloud::judge_object(v);

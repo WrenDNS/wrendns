@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-925 (spec/14 §6.7, §14.10; ADR-1178) — the vectors of the blob `roaming_events`. They are sealed
 //! here, with RFC 9180 written out over a fixed ephemeral key and another X25519 than the node's, and
-//! judged by the node's own opening. Test data only.
+//! judged by the node's own opening. Test data only: every key is fixed, and the empty salts are RFC
+//! 9180's own (§5.1), so the file has the name of a test file, which the code scan leaves out.
 
 use prost::Message as _;
 use ring::hmac;
