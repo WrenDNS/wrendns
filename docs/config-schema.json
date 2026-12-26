@@ -4326,6 +4326,10 @@
               "type": "null"
             }
           ]
+        },
+        "ui": {
+          "description": "REQ: CLD-931 (ADR-1185 point 5) — on a `doh` listener: pass connections for the web UI's hosted names\n(`<slug>.<suffix>` and `<label>.<slug>.<suffix>`) to the web UI, for clients in the home's own\nnetworks only, so that the address works at home as it does away. Off by default. It needs HTTPS\non an API listener that is not on loopback, and is not for a listener with `proxy_protocol` or\n`require_client_id`. Without a certificate for the names (WrenDNS Cloud) it has no effect.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,

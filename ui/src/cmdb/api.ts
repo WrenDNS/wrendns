@@ -225,6 +225,7 @@ export interface Status {
   macd_in_learning: boolean;
   macd_learning_until_ms: number | null;
   macd_settings: MacdSettings;
+  plans_pending: number;
   alerts: AlertDeliveryStatus;
   precedence_rules: number;
   matching: MatchingSettings;
@@ -247,7 +248,15 @@ export interface Status {
   settings: Settings;
   ui: boolean;
   dev_signin: boolean;
-  signin: { paired: boolean; issuer?: string; members?: string[]; pairing_needed?: boolean };
+  signin: {
+    paired: boolean;
+    issuer?: string;
+    members?: string[];
+    pairing_needed?: boolean;
+    keys?: number;
+    sessions?: number;
+    failing?: string[];
+  };
   https: HttpsState;
   you: { role: Role; name: string; source: string };
 }
@@ -503,6 +512,8 @@ export interface SilentFinding {
 
 export interface ConflictsResponse {
   items: ConflictItem[];
+  next_cursor: number | null;
+  total: number;
   total_open: number;
   total_muted: number;
   mute_cap: number;
@@ -587,6 +598,108 @@ export interface CiDetailResponse {
   macd: MacdRecord[];
   history: AttrHistoryRow[];
   unexpected_flags: string[];
+  policy?: { registry_device_id: string; node_path: string; href: string } | null;
+}
+
+export interface ClientPolicyItem {
+  label?: string;
+  name?: string;
+  state?: string;
+  detail?: string;
+  summary?: string;
+  value?: string;
+  from?: string;
+  untilUnixSeconds?: number | null;
+}
+
+export interface ClientPolicySection {
+  id?: string;
+  kind?: string;
+  title?: string;
+  label?: string;
+  state?: string;
+  summary?: string;
+  items?: ClientPolicyItem[];
+}
+
+export interface ClientPolicyResponse {
+  uid: string;
+  registry_device_id: string;
+  client?: string;
+  device?: string | null;
+  address?: string | null;
+  mac?: string | null;
+  identifiedBy?: string;
+  matchedKey?: string | null;
+  group: string | null;
+  groupFrom: string | null;
+  groupKey?: string | null;
+  groups?: string[];
+  precedence?: string[];
+  sections: ClientPolicySection[];
+  notes?: string[];
+  node?: string | null;
+  missingNodes?: string[];
+}
+
+export interface PlanRecord {
+  source_system: string;
+  source_instance: string;
+  source_record_id: string;
+  current_uid?: string | null;
+  current_name?: string | null;
+  current_state?: string | null;
+}
+
+/** What a plan will change, as the companion resolved it when the plan was made. */
+export interface PlanPreview {
+  uid?: string;
+  ci_name?: string;
+  attribute?: string;
+  manual_value?: string | null;
+  clear_manual?: boolean;
+  pin_source?: string | null;
+  clear_pin?: boolean;
+  current?: { value: string | null; manual_value: string | null; pin_source: string | null };
+  source_system?: string;
+  source_instance?: string;
+  source_record_id?: string;
+  previous_uid?: string | null;
+  previous_name?: string | null;
+  previous_state?: string | null;
+  target_uid?: string;
+  target_name?: string;
+  secondary_uid?: string;
+  secondary_name?: string;
+  records?: PlanRecord[];
+  [key: string]: unknown;
+}
+
+export interface AgentPlan {
+  id: string;
+  plan_id: string;
+  tool: string;
+  action: string;
+  summary: string;
+  target_uid: string | null;
+  preview: PlanPreview;
+  reason: string;
+  requested_by: string;
+  state: 'pending' | 'applied' | 'discarded' | 'expired';
+  human_apply_required: boolean;
+  created_at: number;
+  expires_at: number;
+  ttl_seconds: number;
+  decided_by?: string | null;
+  decided_at?: number | null;
+  result?: Record<string, unknown> | null;
+}
+
+export interface PlanListResponse {
+  items: AgentPlan[];
+  next_cursor: number | null;
+  total: number;
+  pending_count: number;
 }
 
 export interface ReviewListResponse {

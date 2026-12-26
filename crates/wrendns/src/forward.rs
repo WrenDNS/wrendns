@@ -248,7 +248,7 @@ impl From<ClientWrite> for Write {
 
 /// A [`Problem`] across the channel (its code, so the entry node answers with the same status).
 #[derive(Debug, Serialize, Deserialize)]
-struct WireProblem {
+pub(crate) struct WireProblem {
     code: Code,
     detail: String,
     hint: Option<String>,

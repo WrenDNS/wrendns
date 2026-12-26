@@ -196,7 +196,7 @@ pub(crate) struct State<'a> {
     /// REQ: DNS-023 — the device names answered in DNS (`None`: off).
     pub(crate) devices: Option<&'a crate::device_dns::DeviceNames>,
     /// REQ: CLD-927 — the names of this node's DNS site at home (`None`: none).
-    pub(crate) hosted: Option<&'a crate::cloud::hosted_names::Site>,
+    pub(crate) hosted: Option<&'a crate::cloud::hosted_names::Sites>,
 }
 
 /// Explains `req` against `st`, reading list sources through `source(list name)`.
@@ -511,13 +511,33 @@ fn quick_decision(
         return None;
     }
     let r = policy.quick.rules().get(m.rule as usize)?;
-    let mut desc = r.label();
+    // REQ: API-912 (T55.2) — name the companion, reason, and expiry timestamp when explaining a
+    // companion-owned block rule.
+    let companion = policy
+        .companion_rule_owners
+        .iter()
+        .find(|(rid, _)| rid.as_ref() == r.id.as_ref())
+        .map(|(_, cid)| cid.as_ref());
+    let mut desc = match companion {
+        Some(cid) => match r.note.as_deref() {
+            Some(reason) => format!("companion {cid}: {reason}"),
+            None => format!("companion {cid}: {}", r.domain),
+        },
+        None => r.label(),
+    };
     if !r.targets.is_empty() {
         let _ = write!(desc, ", for {}", r.targets.join(", "));
     }
     if let Some(at) = r.expires {
         let left = at - i64::try_from(now).unwrap_or(0);
-        let _ = write!(desc, ", ends in {} min", (left + 59) / 60);
+        if companion.is_some() {
+            let ts = wrendns_api::time::format_us(
+                u64::try_from(at).unwrap_or(0).saturating_mul(1_000_000),
+            );
+            let _ = write!(desc, ", ends in {} min ({ts})", (left + 59) / 60);
+        } else {
+            let _ = write!(desc, ", ends in {} min", (left + 59) / 60);
+        }
     }
     Some((m.allow, desc))
 }
@@ -735,7 +755,7 @@ pub(crate) fn answered_early(
     client: IpAddr,
     groups: &[Box<str>],
     devices: Option<&crate::device_dns::DeviceNames>,
-    hosted: Option<&crate::cloud::hosted_names::Site>,
+    hosted: Option<&crate::cloud::hosted_names::Sites>,
 ) -> Result<Option<Special>, (Outcome, String)> {
     if !wrendns_policy::is_allowed(&policy.allowed, client) {
         return Err((

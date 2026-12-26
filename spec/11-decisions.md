@@ -8037,6 +8037,26 @@ REQ: CLU-001, CLU-005, CLU-006.
 
 REQ: OBS-905, OBS-906, CLU-010.
 
+## ADR-1160 — Companion block hook implementation details, `Feature::CompanionBlocks`, anti-prefix-collision ownership, and rate limiting (Accepted 2026-12-26, on merge after review; API-912, API-906, API-004, API-901, CLU-010; implements ADR-1139 points 1–6 and 12; T55.2; GitHub issue #319)
+
+**Context.** ADR-1139 settled the policy for companion blocks (`block:write` scope, immediate effect, 500-entry cap, 1–200 char reason, 1 min–30 day expiry defaulting to 24 h, quick rules with `created_by = companion:<id>` and ID `c-<id>-<entry>`, refused names, Explain, audit, and cleanup on companion removal). Six implementation choices were left to the build.
+
+**Decision (Proposed).**
+1. **Cluster gate (`Feature::CompanionBlocks`, `"companion_blocks"`).** Older members reject unknown companion scopes (`block:write`). `upgrade_gate::enforce_companions` gates granting `block:write` (when `uses_companion_blocks(after) && !uses_companion_blocks(before)`) behind `Feature::CompanionBlocks`.
+2. **Anti-prefix-collision ownership.** Every ownership check compares `r.created_by.as_deref() == Some("companion:<id>")` verbatim instead of prefix-matching `r.id` against `c-<id>-`, preventing companion `xdr` from reading, overwriting, or deleting companion `xdr-lab`'s entry `evil` via `entry = "lab-evil"`. Non-admin rule writes via `/api/v1/rules/{id}` refuse any `c-`-prefixed ID (case-insensitive, trimmed) and any existing rule whose `created_by` starts with `"companion:"` (`check_companion_rule_admin` in `config_api.rs` and `check_managed_rule_write` in `plan_managed`).
+3. **Replica-to-primary forwarding (`KIND_BLOCKS = "companions.blocks"`).** Replicas forward `Put`, `DeleteOne`, and `DeleteAll` over the cluster link to the primary, which rejects unknown and ephemeral members. On `Put`, the replica waits until its loaded config matches the returned rule's `domain`, `expires`, and `note` (up to 5 s) so updates to an existing entry never return stale data.
+4. **Per-token write rate limit.** `CompanionAuthStore::check_block_write_rate` enforces 60 `PUT`/`DELETE` requests per minute per token ID (bounded at 1,024 tracked keys, per receiving node) before JSON body extraction so malformed write requests are also rate-limited, returning `429 rate_limited` with `Retry-After`.
+5. **Refused-domain policy.** `validate_block_domain` strips at most one trailing dot, refuses the root, single-label TLDs, 2-label ccTLD public suffixes and common multi-tenant hosting suffixes, `localhost`/`*.localhost`, `wrendns.internal`/`*.wrendns.internal`, and any name equal to or an ancestor of `cfg.local.device_domain`, `cfg.node.name`, `node_name(cfg)`, `cfg.api.public_url`, `cfg.api.companion_origins`, `cfg.cluster.name`, `cfg.cluster.init.advertise`, `cfg.cluster.join_url`, `cluster.identity.meta`, registry members, or live members' `node_id`/`advertise`/`api_url`. When the node is linked to WrenDNS Cloud it also covers `<slug>.<suffix>`, `<node>.<slug>.<suffix>` (the node ID and each member's hosted UI name) and `<slug>-dns.<suffix>`, and it always covers the non-wildcard names of the answering primary's API certificate (a replica's own certificate is not seen). Published names (`[[public_name]]`) and dynamic DNS names (`[[dynamic_dns]]`) are not protected: they name devices and locations, not a node's UI.
+6. **Explain without touching the hot path.** `Policy` stores `companion_rule_owners: Vec<(Box<str>, Box<str>)>` populated in `Policy::from_config` for `created_by` starting with `"companion:"`. Only `explain::quick_decision` reads it to display the companion ID, reason, targets, and RFC 3339 expiry.
+
+7. **Target cap.** One entry takes at most 32 `devices` and `groups` together.
+8. **A block write is refused where a rule write is.** The primary refuses it while the cluster is pinned, while its lease is lapsed (`503 unavailable`), and while the configuration comes from Git (`409 gitops_managed`).
+9. **Refusals cross the cluster link whole.** `KIND_BLOCKS` carries the problem as forwarded writes do (code, detail, hint, diff), so a replica answers as the primary would.
+
+**Consequences.** Zero new runtime dependencies, zero hot-path crate changes, zero allocation/locking on the DNS query path, and N−1 safe cluster rollout.
+
+REQ: API-912, API-906, API-004, API-901, CLU-010.
+
 ## ADR-1161 — Active DNS checks of the network's DNS servers (`[probe.network_dns]`, `dns_down`, `dns_slow`, `dns_local`) (Proposed 2026-12-24; OBS-020, API-901, CLU-010; GitHub issue 259; M47, T47.1; design `docs/design/network-topology.md` §6 D, §8; follows ADR-107 and ADR-1131 point 13)
 
 **Context.** `docs/design/network-topology.md` §6 D and `ADR-1131` point 13 schedule DNS checks of the network's own DNS servers (milestone M47, task T47.1): each DNS server the routers hand out, and the gateway, receive a timed external query and a local-name query each round, feeding the alert rules `dns_down`, `dns_slow` (over 500 ms twice), and `dns_local`. Unlike OBS-020's existing listener probes (ADR-107), these queries are sent to DNS servers that are not WrenDNS's own, so §8 requires a record before code.
@@ -8675,6 +8695,25 @@ REQ: DSC-926, ADR-1118, ADR-1131.
 
 REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
+## ADR-1187 — CMDB companion OpenAPI, Streamable HTTP MCP, SQLite plan queue, and strict client-policy proxy (Accepted 2026-12-26, on merge after review; DSC-907; M31, T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1121 point 12)
+
+**Context.** `T31.16` delivers the CMDB companion's OpenAPI 3.1 contract, Streamable HTTP MCP server (`15` tools), plan-only agent write queue, effective DNS policy panel for joined CIs, offline read resilience, and `spec/13` updates (`ADR-1185` is reserved by open PR #503). Six implementation choices needed recording for owner review.
+
+**Decision (Proposed).**
+1. **Committed OpenAPI & MCP snapshots with ADR-168 runtime serving.** `GET /api/v1/openapi.json` serves the committed `docs/api/cmdb-openapi.json` (`47` paths, `54` operations) via `include_str!` with no runtime schema builder, paired with `docs/api/cmdb-mcp-tools.json` (`15` tools). Drift tests (`dsc_907_openapi_snapshot_and_examples_valid`, `dsc_907_mcp_snapshot_and_catalog`) keep both snapshots synced; Spectral lint runs in `pr.yml` and `main.yml`; `deploy/release/bump.sh` keeps `info.version` aligned.
+2. **SQLite `agent_plan` queue (Migration `#6`, excluded from backups).** Plans (`link`, `unlink`, `value`, `review_resolution`) persist in `agent_plan` (`TTL = 600 s`, `KEEP = 24 h`, cap `500`), wiped on restore and omitted from backups. `apply_plan` is strictly human-only (`403 agent_not_allowed` for any agent token); agents list and discard only their own plans. `plan_cmdb_review_resolution` matches `review::resolve_review`'s closed action set (`link`, `create_ci`, `merge`, `split`, `not_a_device`, `dismiss`).
+   - *Size and rate.* A field over 255 bytes, more than 64 records, or a payload over 16 KiB is refused with `422`, never cut. One agent token may have 10 pending plans and make 20 an hour (`429` with `Retry-After`; discarded plans count). A full table drops finished plans only, never another caller's pending plan, and then answers `429`. The store's upkeep expires and prunes the table, so plans cannot fill the disk cap and push out observation history.
+   - *Preview.* A plan shows the resolved CIs with names, every record with the CI it is on now, and the current value, manual value and pin. A merge plan may only join two candidates of its review item. `members` must be open members of the item; this holds for a person's direct resolve too.
+   - *Apply rechecks (AGT-007).* Apply, dry run included, makes the preview again and answers `409` when a UID, link, record list or current value differs. CI names are not compared, because they drift with each pull. `rebuild` drops all plans, because review IDs are given out again.
+3. **Human-only `post_conflict_macd` (non-dry).** Raising a MACD directly from a conflict row (`POST /api/v1/conflicts/{uid}/{attr}/macd`) requires a human when `dry_run` is false so agents cannot bypass `POST /api/v1/macd`'s `50`-open / `10`-per-hour rate cap (`ADR-1005 §3/§10`).
+4. **Strict registry-ID policy proxy rule on the node.** `companion_allows` permits `companion:cmdb` holding `cmdb:observe` to `GET /api/v1/clients/{id}/policy` strictly when `{id}` matches `^(ci|dev)_[0-9a-f]{32}$`. IP literals, hostnames, malformed IDs, non-GET methods, other companions, and tokens lacking `cmdb:observe` continue receiving `403 companion_token_refused`.
+5. **Offline read resilience and sign-in wait banner.** When the WrenDNS node is unreachable (`signin.failing`, `keys == 0`, `pairing_needed`, or `pull.error`), already-signed-in companion pages keep reading from SQLite and show a warning banner explaining that new sign-ins, agent token checks, and live DNS policy reads wait until a node answers.
+6. **MCP answers fit 32 KiB as whole JSON (AGT-009).** The text is compact JSON. A list page keeps the items that fit and its `next_cursor` follows them; REST pages keep the 256 KiB cap. A single large answer, such as a CI with many sources, has its longest arrays cut and named under `truncated` (`{pointer: {shown, total}}`), the merged attributes last. The OpenAPI document is not an MCP resource (about 180 KB): `initialize` names `GET /api/v1/openapi.json`.
+
+**Consequences.** Zero new `Cargo.toml` / `Cargo.lock` dependencies, zero hot-path crate edits, zero node OpenAPI/MCP changes, and zero alert-destination routes in the companion (`DSC-926`).
+
+REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC-926, ADR-1005, ADR-1118.
+
 ## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 
 **Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.
@@ -8859,7 +8898,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
    | Relay | a relayed stream never comes this way: it has its own entry and stays marked as relayed, whatever its address says | `a_relayed_stream_is_never_a_lan_one` |
    | PROXY header | refused in the configuration (point 5) | `the_setting_is_refused_where_the_address_is_not_the_clients` |
 
-7. **HTTP/3.** The UI has none. DoH answers carry `Alt-Svc`; the UI's never do. A DoH3 listener refuses a connection for a UI name in the handshake, and the names have no HTTPS record at home (point 8). A browser that tries QUIC on 443 for a UI name falls back to TCP. Tests: `the_ui_offers_no_http3`, `doh3_refuses_a_ui_name`.
+7. **HTTP/3.** The UI has none. DoH answers carry `Alt-Svc`; the UI's never do. A DoH3 listener refuses a connection for a UI name in the handshake, and the names have no HTTPS record at home (point 8). DoH3 checks the server name only: no UI is behind it, so a UI name as `:authority` there gets a DNS answer, not the `421` of point 6. A browser that tries QUIC on 443 for a UI name falls back to TCP. Tests: `the_ui_offers_no_http3`, `doh3_refuses_a_ui_name`.
 8. **Local answers.** As for the DNS site (ADR-1180 point 8): A and AAAA, 60 s, no data for other types, before the block lists, never to a relayed query. They start when the node has had the certificate **and** has a listener of point 5 on port 443, and they stop when either is gone. While the cluster is linked they go on after the certificate ran out, as for the DNS site. Only a client in the networks of point 5 gets them.
    - `<slug>.<suffix>`: `[cloud] home_addresses`, else the node's own address on the client's network.
    - `<label>.<slug>.<suffix>`: only this node's own label, always with its own address and never with the shared one. Another member's label gets the public answer and so works through the relay.
@@ -8869,6 +8908,14 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
    - Every member that can hold the address needs the setting of point 5. One that lacks it, while another member has it, is a health warning (`hosted_ui_not_served`), since the UI would be gone at home after a failover.
 10. **Off in the cloud until the CT watch runs.** Several defences of hosted.md count on the watch to notice a certificate for a UI name that nobody here asked for. So the cloud lists the group for no tenant until the watch (ADR-1183) has shipped, and then only for the tenants it is told. **Until then an owner sees** what there is today: away, the UI behind the browser's warning; at home, the usual address. The status says "not offered yet" for the certificate, with no health reason, and the Listeners page says that `ui` has no effect yet. ADR-1183 needs no change: a member's key is known to the primary before the member asks (its point 8), and any other certificate for a UI name is an alarm.
 11. **After an unlink** the certificate is served, and the names are answered at home, until it ends. The unlink question then also says that bookmarks to the name stop working, and that a passkey made under the name cannot be used under another one. There is no list of people, unlike the devices of the DNS site: a browser is not set up for the name. When the slug moves to another cluster, the certificate is deleted and the answers stop at once.
+
+**As built (2026-12-26).** Six details that the points above leave open:
+- **A container's or a pod's network is not the home** (point 5), though the node has an interface in it: a published port can make every client, from the internet too, look like the bridge. In a pod (`KUBERNETES_SERVICE_HOST`), or in a container (a marker file) without `WRENDNS_HOST_NETWORK`, no interface network counts, IPv4 or IPv6, and only `[cloud] lan_networks` does. Elsewhere bridge and cluster interfaces and ranges are left out.
+- **A port other than 443** takes `ui` with a warning: the node does not answer the name at home there.
+- **A wildcard address** can come to face the internet when the host's own addresses change. `ui = true` there is a warning and has no effect while the device key is on, not a configuration error, because an error would stop a start and DNS with it. The other cases of point 5 are errors.
+- **A value set in the web UI later** that ends what `ui` needs (a device key, the UI back on loopback) turns `ui` off and is never refused because of it.
+- **Turning `ui` on** counts as a weakening change of the Listeners page, so it needs a recent sign-in.
+- **A DoH listener on a public address** counts as a public listener for the UI too, so what an admin may do only from the local network is refused there.
 
 **What a stolen cloud key gives.** Whoever can order for the suffix could already have a certificate made for a UI name; this decision adds a regular way to ask, for a node's own key, and no new power. A broker that is taken over cannot use it, because it never has the key, and the certificate helper takes the slug and the label from its own records and not from the broker.
 
@@ -8969,7 +9016,7 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** After the update the list fills from then on. A blocked row of a device that is known as one computer grows by a few bytes before compression; no other row does. The administrator's pages still name lists and groups of old rows by the places of now.
 
-## ADR-1193 — What a sealed batch of roaming events may hold, and how the shared verdict cases are written (Proposed 2026-12-26; completes ADR-1178 and ADR-1173; CLD-925, CLD-922; T36.12a)
+## ADR-1193 — What a sealed batch of roaming events may hold, and how the shared verdict cases are written (Accepted 2026-12-26, owner decision; completes ADR-1178 and ADR-1173; CLD-925, CLD-922; T36.12a)
 
 **Context.** `spec/14` §14.10 asks for `roaming_events.json` and `verdict.json`, so that both sides can check sealing, opening and verdicts. Neither was written. The field tables of Appendix A leave open what the node does with a value outside them inside a sealed batch, and the form of the verdict cases is not fixed.
 

@@ -3422,7 +3422,7 @@
       "summary": "Registers companion tools (such as CMDB or WrenHub) in cluster-wide shared configuration so they appear in the WrenDNS shell under their own trusted HTTPS hostname, with optional WrenDNS-managed local A/AAAA DNS records and background health checks.",
       "when": "You want another home-network service to open inside WrenDNS's navigation with managed local DNS and shared sign-in, without ever touching the DNS query path.",
       "example": "Register https://xdr.home.example.net at 192.0.2.20: WrenDNS creates the managed A record, probes health off the DNS path, and refuses edits to that name on the Names page.",
-      "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling. The CMDB companion (registry entry cmdb, the CMDB preset) owns the CMDB while it is registered and enabled: its entry takes the built-in CMDB place in the menu, old CMDB links forward to it, and the node refuses manual CMDB changes with 409 companion_owns_cmdb.",
+      "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes (including block:write) requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling. The CMDB companion (registry entry cmdb, the CMDB preset) owns the CMDB while it is registered and enabled: its entry takes the built-in CMDB place in the menu, old CMDB links forward to it, and the node refuses manual CMDB changes with 409 companion_owns_cmdb.",
       "docs": "running"
     },
     {
@@ -3433,6 +3433,16 @@
       "when": "A companion's card line says the cluster is not linked, holds no entitlement for the product, is in a grace period, or has ended, and you want to know what that means for the companion.",
       "example": "A licence line reading 'licensed (12 d left)' means the entitlement is current for 12 more days; 'no entitlement for xdr on this cluster' means the cluster has none, so the companion cannot be enabled.",
       "caution": "A licence that has ended, or was revoked past its billing grace, stops the companion's entry (state licence_ended) and refuses its tickets and API access. An unlinked cluster cannot enable a licensed companion. Companions without a product ID, such as the CMDB, need no licence and work on an unlinked cluster.",
+      "docs": "companions"
+    },
+    {
+      "id": "companion-blocks",
+      "title": "Blocks added by a companion",
+      "term": "Companion blocks",
+      "summary": "A companion granted the block:write scope can add and remove time-limited DNS block rules immediately without waiting for approval. Every entry is an ordinary quick rule carrying the companion ID, a required reason, and an expiry timestamp.",
+      "when": "You want a security companion (such as WrenXDR) to contain suspicious domains immediately, or you need to inspect or clear entries a companion added.",
+      "example": "Grant block:write during guarded registration; while the companion has active entries its row shows a banner with View blocks and Remove all, and Explain names the companion, reason, and expiry.",
+      "caution": "block:write is never granted by default and widening to it requires the guarded confirmation phrase. Entries are block-only (never allow), capped at 500 per companion, expire in 1 minute to 30 days (default 24 hours), refuse the root, public suffixes, localhost, wrendns.internal, node, cluster, cloud and API certificate names, take at most 32 devices and groups each, and are removed automatically if you remove the companion. Every add, removal, and expiry is written to the audit log.",
       "docs": "companions"
     },
     {
@@ -3573,6 +3583,36 @@
       "when": "Checking whether overdue MACD changes or a full review queue are reaching WrenDNS alert channels, or why delivery is suppressed.",
       "example": "If the node's privacy level is 2 or higher, alerts return suppressed (privacy_level) and stay visible inside the companion.",
       "caution": "Alert payloads scrub URLs and email addresses from summaries before sending, and automatically re-fire after primary failover or feed epoch changes.",
+      "docs": "the-cmdb-companions-pages-and-matching"
+    },
+    {
+      "id": "cmdb-companion-ci-policy",
+      "title": "Effective DNS policy",
+      "term": "CI policy proxy",
+      "summary": "Displays the effective WrenDNS filtering and routing policy for a configuration item joined to a WrenDNS registry device, fetched live from the paired node's GET /api/v1/clients/{id}/policy endpoint using the companion's cmdb:observe scope.",
+      "when": "Verifying which group, block lists, blocked services, SafeSearch settings, rewrites, schedules, quick rules, and upstream group apply to a discovered device.",
+      "example": "A laptop linked to dev_0123456789abcdef0123456789abcdef shows its matched group, match key, and active sections directly on its CI page without duplicating policy logic in the companion.",
+      "caution": "Shown only for CIs joined to a canonical WrenDNS registry device ID. If the WrenDNS node is unreachable, the rest of the CI page still loads from the local store and this card reports why policy could not be fetched.",
+      "docs": "the-cmdb-companions-pages-and-matching"
+    },
+    {
+      "id": "cmdb-companion-plans",
+      "title": "Pending agent plans",
+      "term": "Plan-only agent writes",
+      "summary": "Lists short-lived (10-minute) change proposals created by agents through POST /api/v1/plans or the CMDB MCP tools (plan_cmdb_link, plan_cmdb_unlink, plan_cmdb_value, plan_cmdb_review_resolution). Every plan names the CIs and records it changes, the values it replaces, and a reason.",
+      "when": "Reviewing changes suggested by an AI agent or automation token before applying or discarding them.",
+      "example": "An agent calls plan_cmdb_value to propose renaming a printer; read the preview on Changes -> Pending agent plans and choose Apply or Discard.",
+      "caution": "Applying a plan is strictly human-only (Operator or Admin session; agent tokens receive 403 agent_not_allowed). Apply is refused when the CMDB changed after the plan was made: discard the plan and ask for a new one. Plans expire after 10 minutes and are not in backups. An agent token may have 10 pending plans and make 20 an hour.",
+      "docs": "the-cmdb-companions-pages-and-matching"
+    },
+    {
+      "id": "cmdb-companion-api-mcp",
+      "title": "CMDB API & MCP",
+      "term": "Companion API and MCP",
+      "summary": "Documents the companion's OpenAPI 3.1 specification (/api/v1/openapi.json) and Streamable HTTP MCP server (/mcp) exposing 15 tools: 8 read tools, 4 plan-only write tools, request_cmdb_macd (capped at 50 open and 10/hour per agent token), human-only apply_plan, and discard_plan.",
+      "when": "Connecting automation scripts or AI agents to query CMDB inventory, conflicts, review items, or MACDs, and propose changes for human review.",
+      "example": "Point an MCP client at POST /mcp with a WrenDNS token scoped to companion:cmdb:operator. Device-supplied fields are marked as untrusted data (DSC-015).",
+      "caution": "No MCP tool or agent REST call can approve, merge, split, clear an unexpected-change flag, edit precedence, toggle protected flags, or configure alert destinations (alerts are configured on the WrenDNS node Alerts page).",
       "docs": "the-cmdb-companions-pages-and-matching"
     }
   ]

@@ -131,6 +131,7 @@
             s.hostedUiCertificate.notAfter != null
               ? `certificate until ${dateTime(s.hostedUiCertificate.notAfter)}`
               : s.hostedUiCertificate.state === 'unsupported' ? 'no certificate: not offered yet' : 'waiting for a certificate',
+            s.members.length > 1 && 'each node accepts only the passkeys made on it',
           ]),
           'cloud-ui-names',
           M,

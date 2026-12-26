@@ -759,6 +759,44 @@ fn format_origin_with_scheme(scheme: &str, host: &str, port: u16) -> Option<Stri
     }
 }
 
+/// The non-wildcard names of the API certificate; empty without `[api.tls]`.
+fn api_cert_names(cfg: &wrendns_config::Config) -> Vec<String> {
+    let Some(tls) = &cfg.api.tls else {
+        return Vec::new();
+    };
+    let cert_path = tls.cert.as_ref().map_or_else(
+        || crate::api_tls::self_signed_paths(std::path::Path::new(cfg.node.data_dir.as_str())).0,
+        |p| std::path::PathBuf::from(p.as_str()),
+    );
+    cert_sans_and_spki_pin(&cert_path).names
+}
+
+/// REQ: API-912 (ADR-1160 point 5) — the names this node's UI is served under that a block must
+/// not cover: the cloud names (shared, node, DNS site) and the API certificate's names.
+pub(crate) fn ui_names_of(src: &Sources) -> Vec<String> {
+    use crate::cloud::hosted_cert::{own_ui_site, site_of, ui_site_of};
+    use crate::cloud::runtime::decode_hex_8;
+    let cfg = src.config.load();
+    let mut names = api_cert_names(&cfg);
+    if let Some((_, slug, suffix)) = cloud_binding_of(src) {
+        names.push(format!("{slug}.{suffix}"));
+        names.push(format!("{}.{slug}.{suffix}", node_name_of(src)));
+        names.push(site_of(&slug, &suffix));
+        let data_dir = std::path::Path::new(cfg.node.data_dir.as_str());
+        names.extend(own_ui_site(data_dir, &slug, &suffix));
+        if let Some(c) = src.cluster.as_deref()
+            && let Some(cluster) = decode_hex_8(&c.identity.meta.cluster_id)
+        {
+            for member in c.identity.registry() {
+                if let Some(node) = decode_hex_8(&member.node_id) {
+                    names.push(ui_site_of(&slug, &suffix, cluster, node));
+                }
+            }
+        }
+    }
+    names
+}
+
 /// REQ: API-906 (T31.27, §8.6, §8.10) — collects this node's verified shell origins for `Host`
 /// checking on `/c/`, `frame-ancestors`, and `/assets/` CSP narrowing.
 pub(crate) fn shell_origins_of(src: &Sources, https: bool, relayed: bool) -> Vec<String> {
@@ -788,17 +826,9 @@ pub(crate) fn shell_origins_of(src: &Sources, https: bool, relayed: bool) -> Vec
     {
         set.insert(parsed.origin());
     }
-    if https && let Some(tls) = &cfg.api.tls {
-        let cert_path = tls.cert.as_ref().map_or_else(
-            || {
-                crate::api_tls::self_signed_paths(std::path::Path::new(cfg.node.data_dir.as_str()))
-                    .0
-            },
-            |p| std::path::PathBuf::from(p.as_str()),
-        );
+    if https {
         // Wildcard names are for API-call origins only (issue 310): never a shell origin.
-        let sans = cert_sans_and_spki_pin(&cert_path).names;
-        for name in sans {
+        for name in api_cert_names(&cfg) {
             if let Some(o) = format_https_origin(&name, port) {
                 set.insert(o);
             }

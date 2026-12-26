@@ -1452,15 +1452,24 @@ async fn agt_901_concurrency_cap_disconnect_cancel_signout_and_kill_switch() {
     // Sign-out mid-turn stops before running the returned tool call.
     let signout_sess = make_session(&h, h.admin_id);
     let c_so = create_conv(&h, &signout_sess).await;
-    let so_req = req_with_sess(
-        &signout_sess,
-        "POST",
-        &format!("/api/v1/assistant/conversations/{c_so}/messages"),
-        Some(&json!({ "text": "check before signout" })),
-    );
     let so_hash = signout_sess.id_hash.clone();
     let so_state = std::sync::Arc::clone(h.auth.state());
-    let mut so_resp = h.app.clone().oneshot(so_req).await.unwrap();
+    // A dropped turn gives its reservation back just before its slot, so the slot can still be taken.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut so_resp = loop {
+        let so_req = req_with_sess(
+            &signout_sess,
+            "POST",
+            &format!("/api/v1/assistant/conversations/{c_so}/messages"),
+            Some(&json!({ "text": "check before signout" })),
+        );
+        let resp = h.app.clone().oneshot(so_req).await.unwrap();
+        if resp.status() != StatusCode::TOO_MANY_REQUESTS || tokio::time::Instant::now() >= deadline
+        {
+            break resp;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
     assert_eq!(so_resp.status(), StatusCode::OK);
     // Wait until the model request has been received, then delete the session.
     let t0 = tokio::time::Instant::now();

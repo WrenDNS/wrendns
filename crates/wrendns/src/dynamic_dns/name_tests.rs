@@ -719,8 +719,10 @@ fn dsc_917_every_writer_of_stored_entries_is_known() {
         ("cloud/api.rs", 1),
         // `cloud_settings` only, and never for a token.
         ("cloud/sync_ops.rs", 1),
+        // `rule` rows only, which hold no published name.
+        ("companion_blocks.rs", 4),
         ("companion_keys.rs", 1),
-        ("companions.rs", 4),
+        ("companions.rs", 5),
         ("device_keys.rs", 4),
         ("dns_provider/ledger.rs", 1),
         ("guarded/store.rs", 1),
