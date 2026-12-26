@@ -8653,6 +8653,36 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 
 **Consequences.** There are about 1.9 MiB of room on amd64 with T36.10d. The download is a little larger for a user only as features use the room. Rejected: holding the change back until the space is found, since `main` alone left 0.08 MiB and any feature would meet the gate next. On an upstream sync, keep `LIMIT` at 27 MiB.
 
+**Measured 2026-12-26, and left as it is (owner decision, 2026-12-26).** Three ways to a smaller image were measured. None is taken now; the owner looks again when the image gets close to 27 MiB. All figures are for x86-64, at commit 4482201a unless they say otherwise. The program is a native build (glibc, fat LTO, stripped), not the image's own.
+
+1. **What fills it.** 24.8 MiB compressed, of which 20.4 MiB is code: the crate `wrendns` 6.05, Rust's `core`, `alloc` and `std` as copied into their callers 3.8, `wrendns-api` 1.6, `tokio` 1.0, `serde_json` 0.7, `wrendns-config` 0.65, `serde_path_to_error` 0.5. The unwind tables are 0.86, the web UI 0.57, the vendor list 0.36 and the OpenAPI document 0.26.
+2. **zstd layers.** BuildKit 0.17.3 packs the program's layer in 25.54 MiB with gzip (its default), 25.48 with gzip level 9, 24.42 with zstd at its default level and 21.51 with zstd level 19 (which BuildKit maps to about level 11). BuildKit keeps a layer it has already packed when only the level changes, so a level is compared with an empty cache.
+
+   | Engine | zstd layer | Known from |
+   |---|---|---|
+   | Docker 20.10.3, 20.10.24 (overlay2) | refused | pulled |
+   | Docker 23.0.0, 24.0.2 (overlay2) | works | pulled |
+   | Docker 29.10.2 (overlay2, and the containerd store) | works | pulled |
+   | containerd 1.4.13 | refused | pulled |
+   | containerd 1.5.0 | works | pulled |
+   | k3s from v1.22.2+k3s1; Podman from 1.6.2; skopeo from 0.1.40; CRI-O from 1.16.0 | should work | their `go.mod` |
+   | balenaEngine; OpenWrt 22.03 (Docker 20.10.22) | should be refused | their source |
+   | Synology Container Manager with Docker 24.0.2 | should work | a search summary |
+   | Synology DSM 7.1 and older, Debian 11 and 12 `docker.io` (all Docker 20.10) | should be refused | a search summary |
+   | QNAP Container Station | not known | |
+
+   The refusal is `archive/tar: invalid tar header`, after the download. On Docker 20.10 the tag then still names the old image, which still runs; a new installation gets nothing. An index with both layers, gzip first, works on the old engines, but Docker 24 and 29 take gzip too, so it gains nothing; with zstd first the old engines are refused. A test has to start from an empty store: both images have the same content, so an engine that holds the gzip one does not unpack the zstd one.
+3. **The crate `wrendns` at `opt-level = "s"`,** with packed relative relocations (`-z pack-relative-relocs`, about 0.14 MiB of it): 3.54 MiB less. It costs the query path (`scripts/callgrind-per-query.sh`, median of 3 runs, `bench-fast` test builds at 663e1fe9, because the release test build needs more than 15 GiB of memory):
+
+   | Instructions for one query | speed | size | |
+   |---|---|---|---|
+   | cache hit | 4,519 | 4,912 | +8.7 % |
+   | cache hit, a filter loaded | 6,482 | 6,886 | +6.2 % |
+   | cache miss | 132,047 | 135,218 | +2.4 % |
+
+   Six pairs of the smoke benchmark did not show it: they vary by far more. Moving the query path into a crate of its own, so that only the rest is built for size, was not tried.
+4. **Not worth it.** 39 more crates off the DNS path at `"s"`: 0.07 MiB. `ring` beside `aws-lc-rs`: about 0.05 MiB. `-C force-unwind-tables=no`: nothing, and the watchdog's stacks (ADR-163) need the tables.
+
 ## ADR-1181 — T31.14 CMDB definitive sources, precedence, silence, conflicts, and RBAC test seam (Proposed 2026-12-25; DSC-904; M31, T31.14; ADR-1004 §§5–6, ADR-1118)
 
 **Context.** `T31.14` implements `T31.3` steps 1–5 & 7 and ACs 1–9 & 11 inside `wrendns-cmdb` and `ui/src/cmdb/` (with step 6 / AC 10 conditional on `T25.18`, which is not built yet). Six implementation details were not fixed verbatim by `ADR-1004` or `docs/design/cmdb.md`; this record documents the conservative choices for owner confirmation.
