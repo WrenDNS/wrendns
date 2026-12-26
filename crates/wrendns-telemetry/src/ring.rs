@@ -55,6 +55,8 @@ pub struct Hub {
     /// and how many so far.
     log_rules: Mutex<Arc<crate::exclude::LogRules>>,
     log_excluded: AtomicU64,
+    /// REQ: OBS-008 (ADR-1206) — the analytics' groups, for whoever names the group of an event.
+    groups: Mutex<Arc<crate::groups::Groups>>,
     /// REQ: FLT-017 — pod address → workload analytics key, read once per drain.
     workload_keys: Mutex<Option<Arc<crate::workload::Keys>>>,
     /// REQ: OBS-901 (ADR-958) — the live map's sampler; `None` while the map is off. Locked by
@@ -110,6 +112,7 @@ impl Hub {
             excluded: AtomicU64::new(0),
             log_rules: Mutex::default(),
             log_excluded: AtomicU64::new(0),
+            groups: Mutex::default(),
             workload_keys: Mutex::new(None),
             map: Mutex::new(None),
         })
@@ -264,7 +267,14 @@ impl Hub {
             m.set_privacy(level);
             m.freeze(now_s)
         };
-        Some(frozen.window())
+        let mut w = frozen.window();
+        // REQ: OBS-901 (ADR-1206) — a reader knows the groups by their place in the configuration of
+        // now; one that is gone has none.
+        let groups = self.groups();
+        for e in &mut w.entries {
+            e.group = groups.place(e.group).unwrap_or(u16::MAX);
+        }
+        Some(w)
     }
 
     /// Events every ring has dropped so far (a plain sum of the rings' counters).
@@ -407,6 +417,28 @@ impl Hub {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// REQ: OBS-004, OBS-008 (ADR-1206) — the groups of configuration `number`, by place. Called
+    /// before the first event can carry the number.
+    pub fn put_groups(&self, number: u16, groups: &[&str]) {
+        let mut agg = self.aggregates();
+        let given_up = agg.put_groups(number, groups);
+        if let Some(m) = self
+            .map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            m.give_up_groups(&given_up);
+        }
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(agg.groups());
+    }
+
+    /// REQ: OBS-008 (ADR-1206) — the groups events name by their place. A sink on the aggregator
+    /// thread may read it, unlike [`Self::aggregates`], which that thread holds.
+    pub fn groups(&self) -> Arc<crate::groups::Groups> {
+        Arc::clone(&self.groups.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Starts the aggregator thread (`spec/06` §2): drains every ring each `period`, folds
     /// the events into [`Hub::aggregates`], and passes each to `sink` (the query log). Stops
     /// when the handle is dropped; the sink is dropped on the thread after a final drain.
@@ -444,7 +476,7 @@ impl Hub {
                                          k: &Record| {
                             agg.record_private(k, level);
                             if let Some(m) = map.as_mut() {
-                                m.offer_record(k);
+                                m.offer_record(k, agg.groups());
                             }
                             if let Some(s) = sink.as_mut() {
                                 s.record_analytics(k);
@@ -524,7 +556,7 @@ impl Hub {
                 let r = keyed.as_ref().unwrap_or(&r);
                 agg.record_private(r, level);
                 if let Some(m) = map.as_mut() {
-                    m.offer_record(r);
+                    m.offer_record(r, agg.groups());
                 }
             }
         });

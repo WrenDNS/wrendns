@@ -7732,6 +7732,212 @@
         }
       }
     },
+    "/api/v1/cloud/sync": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Read what WrenDNS Cloud is told about the filtering policy.",
+        "description": "Whether the policy sync is on, which of the policy's lists go to the cloud and which stay home,\nand what is left out, counted and with the groups it touches. Never returns a device's name, an\naddress or a key. Readable by viewers and by agents with the `cloud:read` scope (MCP\n`cloud_sync_status`).",
+        "operationId": "cloud_sync_status",
+        "responses": {
+          "200": {
+            "description": "The policy sync of this cluster.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Turn the policy sync on or off, and tick the lists that may go.",
+        "description": "Stored for the cluster as `[cloud.sync]`, behind an upgrade gate; a key that a configuration\nfile sets is refused. A change that lets more leave the house needs a sign-in within the last\nminutes and the `fingerprint` of a preview that is still what would be sent. Turning it off, or\ntaking a list back, needs neither. Admin interactive LAN session only; refused for agent tokens\n(`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`).",
+        "operationId": "cloud_sync_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The policy sync after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An invalid list name, or a preview is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The policy changed since the preview (`preview_stale`), a file sets the key, the cluster is not linked, this node is not the primary, or a member does not know the setting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/sync/preview": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Show exactly what the policy sync would send.",
+        "description": "Makes the view from the policy in force, with the lists of the request ticked, and returns it\nwhole. It changes nothing and sends nothing. The `fingerprint` in the answer is what\n`PUT /api/v1/cloud/sync` asks for. Admin session only; refused for agent tokens.",
+        "operationId": "cloud_sync_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSyncPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The view that would be sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin session (`agent_not_allowed` or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This node cannot make a view, for example because its time zone has no name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/sync/send": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Send the policy copy again, or start again from this cluster's policy.",
+        "description": "Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this\ncluster's policy and device keys replace whatever the cloud holds, also something later: for a\ncluster that was restored from a backup. That is never automatic, needs a sign-in within the last\nminutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.\nAdmin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over\nthe cloud relay (`403 remote_not_allowed`).",
+        "operationId": "cloud_sync_send",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSyncSendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The policy sync; the copy goes in the background.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The preview is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cloud/unlink": {
       "post": {
         "tags": [
@@ -31832,6 +32038,554 @@
           "tunnelUp": {
             "type": "boolean",
             "description": "True while the outbound tunnel is up and heartbeating."
+          }
+        }
+      },
+      "CloudSyncDevice": {
+        "type": "object",
+        "description": "One device that has a key: an opaque ID, never a name or an address.",
+        "required": [
+          "deviceId",
+          "groups",
+          "dotLabels",
+          "dohKeys"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "dohKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many DoH keys go. Only the SHA-256 of each is sent.",
+            "minimum": 0
+          },
+          "dotLabels": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many DoT labels go. They are sent as they are.",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CloudSyncEntry": {
+        "type": "object",
+        "description": "One entry of the policy as the cloud would get it.",
+        "required": [
+          "kind",
+          "name",
+          "origin",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "object",
+            "description": "Every field that is sent, and nothing else of the entry."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`filter`, `group`, `rule`, `schedule` or `special`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "description": "`api` or `file`."
+          }
+        }
+      },
+      "CloudSyncList": {
+        "type": "object",
+        "description": "A list that the policy uses, and whether it goes to the cloud.",
+        "required": [
+          "name",
+          "state"
+        ],
+        "properties": {
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size of its text in bytes, when it goes.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),\n`private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of\nit)."
+          }
+        }
+      },
+      "CloudSyncLocal": {
+        "type": "object",
+        "description": "What helps an admin to read the preview, and never leaves the node.",
+        "required": [
+          "deviceNames",
+          "listSources"
+        ],
+        "properties": {
+          "deviceNames": {
+            "type": "object",
+            "description": "The devices of the preview by ID, with the names that they have here.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "listSources": {
+            "type": "object",
+            "description": "The allowed lists of the request by name, with the fingerprint of the source of each: what\n`[cloud.sync] lists` holds.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CloudSyncOmitted": {
+        "type": "object",
+        "description": "What the cloud is not told, counted. It never says the name or address itself.",
+        "required": [
+          "kind",
+          "code",
+          "count",
+          "groups"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or\n`client_name_rule` (that list goes, and the cloud ignores its rules for a device's name)."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The groups it touches: their devices are protected less away from home than at home."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`group`, `rule`, `rewrite`, `schedule` or `list`."
+          }
+        }
+      },
+      "CloudSyncPreview": {
+        "type": "object",
+        "description": "The view that would be sent, whole.",
+        "required": [
+          "fingerprint",
+          "bytes",
+          "listBytes",
+          "nodeVersion",
+          "timezone",
+          "privacyLevel",
+          "entries",
+          "lists",
+          "devices",
+          "safeSearch",
+          "omitted",
+          "staysHome"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size of the view in bytes, without the lists' texts.",
+            "minimum": 0
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncDevice"
+            }
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncEntry"
+            }
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "The fingerprint of what is shown here. `PUT /api/v1/cloud/sync` takes it."
+          },
+          "listBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lists' texts together, in bytes, before compression.",
+            "minimum": 0
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncPreviewList"
+            }
+          },
+          "nodeVersion": {
+            "type": "string",
+            "description": "The node's version, which is in the view."
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncOmitted"
+            }
+          },
+          "privacyLevel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The privacy level that the cloud applies to what it reports back.",
+            "minimum": 0
+          },
+          "safeSearch": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The safe search engines whose table is in the view."
+          },
+          "staysHome": {
+            "$ref": "#/components/schemas/CloudSyncLocal",
+            "description": "For this page only: nothing of it is sent."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "The time zone of schedules that name none."
+          }
+        }
+      },
+      "CloudSyncPreviewList": {
+        "type": "object",
+        "description": "One list as the cloud would get it: its text goes with it, word for word.",
+        "required": [
+          "name",
+          "kind",
+          "match",
+          "format",
+          "mode",
+          "sha256",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 of its text."
+          }
+        }
+      },
+      "CloudSyncPreviewRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/sync/preview`.",
+        "properties": {
+          "lists": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The lists to tick. Omit for the ones that are ticked now."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSyncProgress": {
+        "type": "object",
+        "description": "REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "actualValue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "answered": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the cloud last said something new about it (Unix seconds).",
+            "minimum": 0
+          },
+          "canStartAgain": {
+            "type": "boolean",
+            "description": "The cloud holds something later than this cluster, the copy or the device keys: an admin can\nstart again from this cluster's policy."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry and field, or the list, that the reason is about."
+          },
+          "judgedAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.",
+            "minimum": 0
+          },
+          "judgedLater": {
+            "type": "boolean",
+            "description": "The same, more than 24 hours ahead: only that it is later."
+          },
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `view_limit`: which limit, its value, and the copy's."
+          },
+          "limitValue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "newest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncVersion",
+                "description": "The newest copy that this cluster made."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was refused, as the cloud's code. A code that this build does not know is still a refusal."
+          },
+          "served": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncVersion",
+                "description": "The copy that roaming devices are filtered by. Absent: none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),\n`checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a\nrestore), `unsupported` (the cloud does not know something in it) or `refused`."
+          },
+          "waitingFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The nodes that have not the version of the newest copy yet, by name."
+          }
+        }
+      },
+      "CloudSyncRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/sync`.",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the policy is sent. Omit to leave unchanged."
+          },
+          "lists": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave\nunchanged."
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `fingerprint` of the preview that the admin saw, for a change that lets more leave the\nhouse: turning it on, or ticking another list."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSyncSendRequest": {
+        "type": "object",
+        "description": "Sending the newest copy again.",
+        "properties": {
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw."
+          },
+          "startAgain": {
+            "type": "boolean",
+            "description": "Start again from this cluster's policy and device keys: they replace whatever the cloud\nholds, also when that is later. Without it, only a refused copy is offered again."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSyncStatus": {
+        "type": "object",
+        "description": "`[cloud.sync]` and what it means for the policy in force.",
+        "required": [
+          "linked",
+          "enabled",
+          "enabledByFile",
+          "listsByFile",
+          "ticked",
+          "lists",
+          "omitted"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the filtering policy is sent to the cloud. Off by default."
+          },
+          "enabledByFile": {
+            "type": "boolean",
+            "description": "A configuration file sets the switch, and wins."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "Whether the cluster is linked to WrenDNS Cloud."
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncList"
+            },
+            "description": "The lists that the policy uses."
+          },
+          "listsByFile": {
+            "type": "boolean",
+            "description": "A configuration file sets the ticked lists, and wins."
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudSyncOmitted"
+            }
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no view can be made on this node, in words."
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncProgress",
+                "description": "Where the newest copy is. Absent while the cluster is not linked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ticked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The lists that an admin allowed and that still have the source they were allowed for."
+          }
+        }
+      },
+      "CloudSyncVersion": {
+        "type": "object",
+        "description": "A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds).",
+        "required": [
+          "generation",
+          "epoch",
+          "seq"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The epoch and number of the cluster's version that it is of.",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "made": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Absent for a copy that this cluster does not know (after a restore).",
+            "minimum": 0
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

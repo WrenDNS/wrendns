@@ -703,11 +703,13 @@ impl EventSinks {
             ts_unix_micros: ev.ts_us,
             client: wrendns_telemetry::agg::client_text(ev.client_ip),
             client_name,
-            group: policy
-                .clients
+            // REQ: OBS-010 (ADR-1206) — the group of the query's own configuration.
+            group: self
+                .pipeline
+                .telemetry
                 .groups()
-                .get(usize::from(ev.group))
-                .map(|g| g.name.to_string()),
+                .name_of(ev.numbered, ev.group)
+                .map(ToString::to_string),
             name,
             qtype: crate::api_backend::qtype_name(ev.qtype),
             status: ev.status.label().to_owned(),

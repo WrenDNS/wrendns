@@ -348,7 +348,7 @@ pub(crate) fn wants_openmetrics(accept: Option<&str>) -> bool {
 pub(crate) struct Names<'a> {
     pub(crate) node: &'a str,
     pub(crate) upstreams: &'a [(u16, String)],
-    pub(crate) groups: &'a [String],
+    pub(crate) groups: &'a wrendns_telemetry::groups::Groups,
 }
 
 fn attr(k: &str, v: impl Into<String>) -> Value {
@@ -403,8 +403,8 @@ fn spans(t: &Traced, n: &Names<'_>) -> Vec<Value> {
             wrendns_telemetry::agg::client_text(e.client_ip),
         ));
     }
-    if let Some(g) = n.groups.get(usize::from(e.group)) {
-        attributes.push(attr("wrendns.group", g.clone()));
+    if let Some(g) = n.groups.name_of(e.numbered, e.group) {
+        attributes.push(attr("wrendns.group", &**g));
     }
     attributes.push(attr_int("wrendns.answers", u64::from(e.answers)));
     let failed = e.status == Status::ServFail || e.rcode == Some(2);
@@ -496,13 +496,8 @@ pub(crate) async fn run(
             .iter()
             .map(|u| (u.id, u.name.clone()))
             .collect();
-        let groups: Vec<String> = state
-            .policy
-            .clients
-            .groups()
-            .iter()
-            .map(|g| g.name.to_string())
-            .collect();
+        // REQ: OBS-902 (ADR-1206) — a query is named by the groups of its own configuration.
+        let groups = sources.pipeline.telemetry.groups();
         let names = Names {
             node: &node,
             upstreams: &upstreams,
@@ -561,6 +556,12 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lab() -> wrendns_telemetry::groups::Groups {
+        let mut g = wrendns_telemetry::groups::Groups::default();
+        g.put(0, &["lab"]);
+        g
+    }
     use wrendns_telemetry::Proto;
 
     fn ev(ts_us: u64, total_us: u32, upstream_us: u32, status: Status) -> QueryEvent {
@@ -831,7 +832,7 @@ mod tests {
             let names = Names {
                 node: "pi-a",
                 upstreams: &[(1, "quad9".to_owned())],
-                groups: &["lab".to_owned()],
+                groups: &lab(),
             };
             let doc = traces_body(&[traced], &names, &crate::otlp::resource("pi-a"));
             let url = format!("{}/v1/traces", crate::otlp::endpoint(&cfg).unwrap());
@@ -876,7 +877,7 @@ mod tests {
         let names = Names {
             node: "pi-a",
             upstreams: &[(1, "quad9".to_owned())],
-            groups: &["lab".to_owned()],
+            groups: &lab(),
         };
         let doc = traces_body(&[traced], &names, &crate::otlp::resource("pi-a"));
         let url = format!("{}/v1/traces", crate::otlp::endpoint(&cfg).unwrap());
@@ -923,7 +924,7 @@ mod tests {
         let names = Names {
             node: "pi-a",
             upstreams: &[(1, "quad9".to_owned())],
-            groups: &["lab".to_owned()],
+            groups: &lab(),
         };
         let doc = traces_body(&[traced], &names, &crate::otlp::resource("pi-a"));
         let url = crate::otlp::signal_url(
@@ -986,7 +987,7 @@ mod tests {
         let names = Names {
             node: "pi",
             upstreams: &[(1, "quad9".to_owned())],
-            groups: &["lab".to_owned()],
+            groups: &lab(),
         };
         let body = traces_body(&[traced], &names, &crate::otlp::resource("pi"));
         let spans = &body["resourceSpans"][0]["scopeSpans"][0]["spans"];

@@ -39,7 +39,7 @@
   const split = (l: string) => [l.slice(0, l.indexOf('://')), l.slice(l.indexOf('://') + 3)];
   const mk = (l: S['ListenerAccess']): D => {
     const [proto, addr] = split(l.listener);
-    return { id: seq++, proto, addr, cert: l.tlsCert ?? '', tkey: l.tlsKey ?? '', path: l.path ?? '', max: String(l.maxConnections ?? ''), per: String(l.maxConnectionsPerAddress ?? ''), ui: l.ui, gone: false, fresh: false, edit: false, from: l };
+    return { id: seq++, proto, addr, cert: l.tlsCert ?? '', tkey: l.tlsKey ?? '', path: l.path ?? '', max: String(l.maxConnections ?? ''), per: String(l.maxConnectionsPerAddress ?? ''), ui: !!l.ui, gone: false, fresh: false, edit: false, from: l };
   };
   let draft = $state<D[]>([]);
   let keepOld = $state(true);
@@ -60,7 +60,8 @@
     path: http(d.proto) && d.path.trim() ? d.path.trim() : null,
     maxConnections: d.proto === 'udp' ? null : num(d.max),
     maxConnectionsPerAddress: d.proto === 'udp' ? null : num(d.per),
-    ui: d.proto === 'doh' && d.ui,
+    // Only when it is on: a member with an older version refuses a field it doesn't know.
+    ...(d.proto === 'doh' && d.ui ? { ui: true } : {}),
   });
   const baseline = $derived(JSON.stringify(rows.map((l) => entry(mk(l)))));
   const addsAndRemoves = $derived(draft.some((d) => d.gone) && draft.some((d) => !d.gone && (d.fresh || d.edit)));

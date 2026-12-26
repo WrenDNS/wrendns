@@ -76,6 +76,7 @@ fn enrol(n: &NodeHarness, broker_ca: &TestCa, now: u64) -> proto::CertIds {
         key_statements: Vec::new(),
         cluster_key: None,
         device_keys: None,
+        view: None,
     };
     id.save_binding(&BindingFile::new(1, 1, state)).unwrap();
     ids
@@ -672,6 +673,22 @@ fn asks_for(ask: &CertRequest, name: &str) -> bool {
     holds(&ask.csr, &san)
 }
 
+/// The requests for the DNS site and for the web UI's names, in whichever order they come.
+async fn both_asks(ctrl: &mut Control, now: u64) -> (CertRequest, CertRequest) {
+    let (mut dns, mut ui) = (None, None);
+    loop {
+        let ask = next_ask(ctrl, now).await;
+        if asks_for(&ask, SITE) {
+            dns = Some(ask);
+        } else {
+            ui = Some(ask);
+        }
+        if let (Some(dns), Some(ui)) = (&dns, &ui) {
+            return (dns.clone(), ui.clone());
+        }
+    }
+}
+
 /// One request to the web UI on `tls`: the head of the answer.
 async fn ui_head(tls: &mut Relayed, host: &str) -> String {
     let req = format!("GET /api/v1/version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
@@ -734,17 +751,14 @@ async fn cld_930_a_node_gets_a_certificate_for_the_web_uis_names_beside_the_othe
 
     // One that lists both gets both requests, with two keys; the UI's comes while the other still waits.
     let both = [HOSTED_CERTS_V1, HOSTED_UI_CERTS_V1];
+    let (conn, mut ctrl) = accept(&mut broker, &both, now).await;
+    let first = both_asks(&mut ctrl, now).await;
+    assert_eq!(first.0, dns, "the open request goes on, on the next tunnel");
+    drop((conn, ctrl));
+    // On another tunnel both are sent again as they were: the same requests, not two more orders.
     let (mut conn, mut ctrl) = accept(&mut broker, &both, now).await;
-    let (mut dns, mut for_ui) = (None, None);
-    while dns.is_none() || for_ui.is_none() {
-        let ask = next_ask(&mut ctrl, now).await;
-        if asks_for(&ask, SITE) {
-            dns = Some(ask);
-        } else {
-            for_ui = Some(ask);
-        }
-    }
-    let (dns, for_ui) = (dns.unwrap(), for_ui.unwrap());
+    let (dns, for_ui) = both_asks(&mut ctrl, now).await;
+    assert_eq!((&dns, &for_ui), (&first.0, &first.1));
     assert!(asks_for(&for_ui, ui) && asks_for(&for_ui, &own));
     assert!(
         !holds(&for_ui.csr, b"pi-a"),

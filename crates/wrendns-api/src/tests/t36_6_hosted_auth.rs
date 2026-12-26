@@ -1959,7 +1959,8 @@ async fn api_016_t36_6_hosted_routes_refuse_agents_and_zero_mcp_tools() {
         );
     }
 
-    // Zero new cloud/hosted MCP tools added (only `cloud_status` exists).
+    // Zero new cloud/hosted MCP tools added: the two that exist only read (`cloud_sync_status` came with
+    // T36.16b).
     let catalog = crate::mcp::catalog();
     let cloud_tools: Vec<String> = catalog
         .as_array()
@@ -1969,7 +1970,7 @@ async fn api_016_t36_6_hosted_routes_refuse_agents_and_zero_mcp_tools() {
         .filter(|name| name.contains("cloud") || name.contains("hosted"))
         .map(str::to_owned)
         .collect();
-    assert_eq!(cloud_tools, vec!["cloud_status".to_owned()]);
+    assert_eq!(cloud_tools, ["cloud_status", "cloud_sync_status"]);
     assert!(
         FACTOR_COOKIE == "wrendns_factor",
         "factor cookie constant matches spec"

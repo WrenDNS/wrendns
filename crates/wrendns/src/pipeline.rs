@@ -403,6 +403,13 @@ fn bogus_text(code: u16) -> &'static str {
     }
 }
 
+/// REQ: OBS-004 (ADR-1206) — the analytics know the groups of `policy` before an event carries its
+/// `number`.
+fn put_groups(telemetry: &Hub, number: u16, policy: &Policy) {
+    let groups: Vec<&str> = policy.clients.groups().iter().map(|g| &*g.name).collect();
+    telemetry.put_groups(number, &groups);
+}
+
 impl Pipeline {
     pub(crate) fn new(
         settings: Settings,
@@ -411,10 +418,12 @@ impl Pipeline {
         policy: Policy,
     ) -> Arc<Self> {
         policy.warn_passed_over();
+        let telemetry = Hub::new(settings.ring_bytes);
+        put_groups(&telemetry, 0, &policy);
         Arc::new(Self {
             inflight: Arc::new(Semaphore::new(settings.max_inflight.max(1))),
             metrics: Arc::new(Metrics::new(wrendns_net::default_workers() * 2 + 4)),
-            telemetry: Hub::new(settings.ring_bytes),
+            telemetry,
             settings,
             cache,
             state: ArcSwap::from_pointee(Dynamic {
@@ -623,6 +632,7 @@ impl Pipeline {
     pub(crate) fn reload(&self, router: Arc<Router>, policy: Policy) {
         policy.warn_passed_over();
         let number = self.next_number();
+        put_groups(&self.telemetry, number, &policy);
         retire(self.state.swap(Arc::new(Dynamic {
             router,
             policy,

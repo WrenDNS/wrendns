@@ -194,8 +194,8 @@ fn cld_927_the_site_comes_from_the_certificate_file() {
         .install(&chain, SITE, hosted_cert::tests::NOW, asked)
         .unwrap();
     assert_eq!(
-        current(&c).0.dns.unwrap().names,
-        Names::Below(NameBuf::from_presentation(SITE).unwrap())
+        current(&c).0.dns.unwrap().names.main,
+        NameBuf::from_presentation(SITE).unwrap()
     );
     files.keep_for(None);
     assert!(current(&c).0.dns.is_none());
@@ -213,7 +213,7 @@ fn ui(more: &str, ifaces: &[IfAddr]) -> Option<Site> {
         addr: "0.0.0.0:443".parse().unwrap(),
         ..doh
     };
-    Site::build_ui(UI, vec![&on_443], &c, ifaces, false)
+    Site::build_ui(UI, &[&on_443], &c, ifaces, false)
 }
 
 const UI: &str = "n-yl4ylhz6.example.wrendns.net";
@@ -271,7 +271,7 @@ fn cld_931_the_ui_names_are_answered_at_home() {
     }
     // No listener that passes the UI on: the public answer.
     let c = cfg("0.0.0.0:853", with);
-    assert!(Site::build_ui(UI, vec![], &c, &ifaces, false).is_none());
+    assert!(Site::build_ui(UI, &[], &c, &ifaces, false).is_none());
 }
 
 // REQ: CLD-931 — both sites are answered side by side, and each stops with its own certificate.
@@ -294,4 +294,29 @@ fn cld_931_the_two_sites_stand_beside_each_other() {
     assert!(covers(SITE) && covers(SHARED));
     assert!(names.set(Sites { ui: None, ..both }));
     assert!(covers(SITE) && !covers(SHARED));
+}
+
+// REQ: CLD-931 (ADR-1185 point 5) — the bridge that a published port can hide everybody behind is not the home.
+#[test]
+fn cld_931_a_containers_network_is_not_the_home() {
+    let c = cfg(
+        "0.0.0.0:853",
+        "[cloud]\nlan_networks = [\"198.51.100.0/24\"]\n",
+    );
+    let ifaces = [
+        iface("eth0", "172.17.0.2", 16),
+        iface("eth1", "192.0.2.5", 24),
+        iface("docker0", "203.0.113.1", 24),
+    ];
+    let lets_in = |contained: bool, peer: &str| {
+        let peer = peer.parse().unwrap();
+        ui_networks(&c, &ifaces, contained)
+            .iter()
+            .any(|n| n.contains(peer))
+    };
+    for contained in [true, false] {
+        assert!(lets_in(contained, "192.0.2.77") && lets_in(contained, "198.51.100.7"));
+        assert!(!lets_in(contained, "203.0.113.9"));
+    }
+    assert!(!lets_in(true, "172.17.0.1"), "Docker's gateway");
 }

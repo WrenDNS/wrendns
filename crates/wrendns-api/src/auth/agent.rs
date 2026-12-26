@@ -549,12 +549,14 @@ pub fn required(method: &Method, path: &str) -> Need {
                 return Need::Scope("config:read");
             }
             // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1) — WrenDNS Cloud status read
-            // and the devices that use the hosted names (MCP `cloud_status`). Every other
-            // `/api/v1/cloud/*` route is refused (`never_for_agents`).
+            // (MCP `cloud_status`), the devices that use the hosted names, the certificates, and the policy sync (MCP
+            // `cloud_sync_status`). Every other `/api/v1/cloud/*` route is refused
+            // (`never_for_agents`).
             "/api/v1/cloud/status"
             | "/api/v1/cloud/hosted-devices"
             | "/api/v1/cloud/certificates"
-            | "/api/v1/cloud/ct-watch" => {
+            | "/api/v1/cloud/ct-watch"
+            | "/api/v1/cloud/sync" => {
                 return Need::Scope("cloud:read");
             }
             // REQ: DSC-918 (T31.9b, T38.11, ADR-1118) - the observation feed (no default or wildcard grant).
@@ -799,7 +801,8 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: CLD-901, CLD-902 (T36.5; ADR-1048 point 5, `spec/13` §3.2) — WrenDNS Cloud Link,
     // Unlink, Make a new cloud key, MoveSlugConfirm, Retry, and `[cloud]` guarded settings are
     // admin-only, LAN-only, and never for agent tokens whatever their scopes; only
-    // `GET /api/v1/cloud/status`, `/hosted-devices`, `/certificates` and `/ct-watch` are readable with `cloud:read`.
+    // `GET /api/v1/cloud/status`, `/hosted-devices`, `/certificates`, `/ct-watch` and (CLD-922) `/sync`
+    // are readable with `cloud:read`.
     let cloud_non_status = p == "/api/v1/cloud"
         || (p.starts_with("/api/v1/cloud/")
             && !(matches!(
@@ -808,6 +811,7 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
                     | "/api/v1/cloud/hosted-devices"
                     | "/api/v1/cloud/certificates"
                     | "/api/v1/cloud/ct-watch"
+                    | "/api/v1/cloud/sync"
             ) && (*method == Method::GET || *method == Method::HEAD)))
         || p.starts_with("/api/v1/auth/hosted/");
     // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions

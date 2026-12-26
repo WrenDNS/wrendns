@@ -39,11 +39,12 @@ struct Own {
 
 /// Which names a [`Site`] answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Names {
-    /// This one and every name below it.
-    Below(NameBuf),
-    /// The web UI's: the one that all members share, and this node's own.
-    Ui { shared: NameBuf, own: NameBuf },
+struct Names {
+    /// The name that all members share.
+    main: NameBuf,
+    /// The web UI's site: this node's own name, and nothing else beside `main`. `None`: the DNS site, `main` and
+    /// every name below it.
+    ui: Option<NameBuf>,
 }
 
 /// What is answered, and to whom.
@@ -62,31 +63,35 @@ impl Site {
     /// answered, because no DoT or DoH listener can be reached, or no address is known. `contained`: the
     /// node runs in a container, where an address of a bridge network is one that no phone reaches.
     fn build(name: &str, cfg: &Config, ifaces: &[IfAddr], contained: bool) -> Option<Self> {
-        let names = Names::Below(NameBuf::from_presentation(name).ok()?);
+        let names = Names {
+            main: NameBuf::from_presentation(name).ok()?,
+            ui: None,
+        };
         let phones = |p: ListenProto| matches!(p, ListenProto::Dot | ListenProto::Doh);
-        let listens = cfg.listen.iter().filter(|l| phones(l.proto)).collect();
-        Self::of(names, listens, cfg, ifaces, contained)
+        let listens = cfg.listen.iter().filter(|l| phones(l.proto));
+        let listens: Vec<_> = listens.collect();
+        Self::of(names, &listens, cfg, ifaces, contained)
     }
 
     /// REQ: CLD-931 — the same for the web UI, whose site is this node's own name `<label>.<slug>.<suffix>`,
     /// where one of `listens` serves it.
     fn build_ui(
         own: &str,
-        listens: Vec<&Listener>,
+        listens: &[&Listener],
         cfg: &Config,
         ifaces: &[IfAddr],
         contained: bool,
     ) -> Option<Self> {
-        let names = Names::Ui {
-            shared: NameBuf::from_presentation(Kind::Ui.main(own)).ok()?,
-            own: NameBuf::from_presentation(own).ok()?,
+        let names = Names {
+            main: NameBuf::from_presentation(Kind::Ui.main(own)).ok()?,
+            ui: Some(NameBuf::from_presentation(own).ok()?),
         };
         Self::of(names, listens, cfg, ifaces, contained)
     }
 
     fn of(
         names: Names,
-        listens: Vec<&Listener>,
+        listens: &[&Listener],
         cfg: &Config,
         ifaces: &[IfAddr],
         contained: bool,
@@ -97,14 +102,7 @@ impl Site {
         let usable: Vec<&IfAddr> = ifaces.iter().filter(|a| a.up && routable(a.ip)).collect();
         let own: Vec<Own> = usable
             .iter()
-            .filter(|a| !crate::discovery::sources::is_container_or_overlay(&a.iface))
-            .filter(|a| match a.ip {
-                IpAddr::V4(ip) => {
-                    let bridge = ip.octets()[0] == 172 && ip.octets()[1] & 0xf0 == 16;
-                    !(in_container_range(a.ip) || contained && bridge)
-                }
-                IpAddr::V6(_) => true,
-            })
+            .filter(|a| !of_containers(a, contained))
             // On its usual port and at this address, or a phone that is sent here finds nothing.
             .filter(|a| {
                 listens.iter().any(|l| {
@@ -140,7 +138,12 @@ impl Site {
         if fixed.is_none() && own.is_empty() {
             return None;
         }
-        let home = home_networks(cfg, ifaces);
+        let home = if names.ui.is_some() {
+            // As who is let in there.
+            ui_networks(cfg, ifaces, contained)
+        } else {
+            home_networks(cfg, ifaces, |_| true)
+        };
         Some(Self {
             names,
             fixed,
@@ -158,13 +161,15 @@ impl Site {
         peer: IpAddr,
         gated: bool,
     ) -> Option<(Option<Ipv4Addr>, Option<Ipv6Addr>)> {
-        let (home_only, shared) = match &self.names {
-            Names::Below(apex) => (gated, name.is_subdomain_of(apex)),
-            // The UI lets nobody else in, so nobody else is sent there.
-            Names::Ui { shared, .. } => (true, name == shared),
+        let Names { main, ui } = &self.names;
+        let shared = if ui.is_some() {
+            name == main
+        } else {
+            name.is_subdomain_of(main)
         };
-        let mine = shared || matches!(&self.names, Names::Ui { own, .. } if name == own);
-        if !mine || home_only && !self.home.iter().any(|n| n.contains(peer)) {
+        let mine = shared || ui.as_ref() == Some(name);
+        // The UI lets nobody else in, so nobody else is sent there.
+        if !mine || (gated || ui.is_some()) && !self.home.iter().any(|n| n.contains(peer)) {
             return None;
         }
         // The home address can be another member's at the moment, and a node's own name is only its own.
@@ -248,12 +253,32 @@ fn net_of(a: &IfAddr) -> Cidr {
     }
 }
 
-/// The networks whose clients are at home: those of this node's own interfaces and `[cloud] lan_networks`.
-fn home_networks(cfg: &Config, ifaces: &[IfAddr]) -> Vec<Cidr> {
-    let own = ifaces.iter().filter(|a| a.up && routable(a.ip)).map(net_of);
+/// The networks whose clients are at home: those of this node's own interfaces that `own` takes, and `[cloud]
+/// lan_networks`.
+fn home_networks(cfg: &Config, ifaces: &[IfAddr], own: impl Fn(&IfAddr) -> bool) -> Vec<Cidr> {
+    let up = ifaces.iter().filter(|a| a.up && routable(a.ip) && own(a));
     let lans = cfg.cloud.lan_networks.iter();
-    own.chain(lans.filter_map(|n| Cidr::parse(n).ok()))
+    up.map(net_of)
+        .chain(lans.filter_map(|n| Cidr::parse(n).ok()))
         .collect()
+}
+
+/// REQ: CLD-931 (ADR-1185 point 5) — the networks whose clients may open the web UI at home. Not a container's or
+/// a pod's: where a published port hides the client's address, everybody comes from the bridge.
+fn ui_networks(cfg: &Config, ifaces: &[IfAddr], contained: bool) -> Vec<Cidr> {
+    home_networks(cfg, ifaces, |a| !of_containers(a, contained))
+}
+
+/// Whether `a` is an address among containers or pods and not in the home. `contained`: this node runs in one.
+fn of_containers(a: &IfAddr, contained: bool) -> bool {
+    crate::discovery::sources::is_container_or_overlay(&a.iface)
+        || match a.ip {
+            IpAddr::V4(ip) => {
+                let bridge = ip.octets()[0] == 172 && ip.octets()[1] & 0xf0 == 16;
+                in_container_range(a.ip) || contained && bridge
+            }
+            IpAddr::V6(_) => false,
+        }
 }
 
 /// Whether `ip` is in a usual container or cluster network (ADR-907): a pod or a bridge, not the home.
@@ -344,10 +369,10 @@ fn current(cfg: &Config) -> (Sites, Vec<Cidr>) {
         dns: dns.and_then(|n| Site::build(&n, cfg, &ifaces, contained)),
         ui: ui.and_then(|n| {
             let listens = super::ui_at_home::listeners(cfg);
-            Site::build_ui(&n, listens, cfg, &ifaces, contained)
+            Site::build_ui(&n, &listens, cfg, &ifaces, contained)
         }),
     };
-    (sites, home_networks(cfg, &ifaces))
+    (sites, ui_networks(cfg, &ifaces, contained))
 }
 
 /// Keeps the answers up to date until `stop`: a first certificate, a move, a reload, a new address.

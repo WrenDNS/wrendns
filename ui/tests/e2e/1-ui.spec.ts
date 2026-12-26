@@ -1009,6 +1009,30 @@ test('api_902 listener change rolls back without confirmation', async () => {
   }
 });
 
+// REQ: CLD-931 (ADR-1185 point 5) — the web UI is turned on for a DoH listener, and no other line says a word of it.
+test('cld_931 a DoH listener opens the web UI at home when an admin says so', async () => {
+  const phase = { v: 'idle' as 'idle' | 'pending' | 'rolled_back' | 'confirmed' };
+  const seen: { preview?: { value?: { listeners?: Array<Record<string, unknown>> } } } = {};
+  await stubListeners(phase, { v: [] }, seen);
+  try {
+    await page.goto('/#/settings?tab=system');
+    await page.reload();
+    const box = page.getByTestId('listeners-card');
+    await box.getByTestId('listeners-add').click();
+    const row = box.getByTestId('listeners-row').last();
+    await expect(row.getByTestId('listeners-ui')).toHaveCount(0);
+    await row.getByTestId('listeners-proto').selectOption('doh');
+    await row.getByTestId('listeners-ui').check();
+    await box.getByTestId('guarded-start-listen').click();
+    await expect(box.getByTestId('guarded-preview')).toBeVisible();
+    const sent = seen.preview?.value?.listeners ?? [];
+    expect(sent.map((l) => l.ui)).toEqual([undefined, undefined, true]);
+    expect(sent.slice(0, 2).some((l) => 'ui' in l)).toBe(false);
+  } finally {
+    await unstubListeners();
+  }
+});
+
 test("api_902 listener add confirmed with the node's probe", async () => {
   const phase = { v: 'idle' as 'idle' | 'pending' | 'rolled_back' | 'confirmed' };
   const probes = { v: [{ listener: 'tcp://192.168.1.2:5300', state: 'waiting', otherHosts: 0 }] };
@@ -6460,6 +6484,9 @@ test('obs_033 change markers', async () => {
   await expect(list).not.toHaveAttribute('open', '');
   await list.locator('summary').click();
   await expect(list).toHaveAttribute('open', '');
+  // The browser opens the list at once, and the page keeps that when its `toggle` event comes, a
+  // moment later. A reload in between would lose it.
+  await page.waitForFunction(() => localStorage.getItem('wrendns.settings.changesOpen') === '1');
   await page.reload();
   await expect(list).toHaveAttribute('open', '');
   await expect(list).toContainText(applied);

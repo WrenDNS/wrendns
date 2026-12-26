@@ -249,11 +249,12 @@ fn cld_931_only_an_open_listener_on_443_passes_the_ui_on() {
     let mut gated = on.clone();
     gated.listen[0].require_client_id = Some(true);
     wrendns_config::settle_listener_ui(&mut gated);
-    assert!(!gated.listen[0].ui && listeners(&gated).is_empty());
+    assert!(!gated.listen[0].ui);
+    assert_eq!(listeners(&gated).len(), 0);
     let other_port = config(&doh("192.168.1.5:8443", "ui = true\n"));
-    assert!(listeners(&other_port).is_empty());
+    assert_eq!(listeners(&other_port).len(), 0);
     let off = config(&doh("192.168.1.5:443", ""));
-    assert!(listeners(&off).is_empty());
+    assert_eq!(listeners(&off).len(), 0);
 }
 
 // ADR-1185 point 9: a member without the setting, while another one has it.

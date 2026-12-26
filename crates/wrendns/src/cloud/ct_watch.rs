@@ -81,10 +81,10 @@ pub(crate) struct Home<'a> {
     pub resolver: bool,
 }
 
-/// REQ: CLD-924 — whether this home sends its policy to the cloud resolver. The node has no such sync in
-/// this version, so the resolver has no reason to hold a certificate for the home's DNS site.
-fn policy_sync_on(_state: &CloudState) -> bool {
-    false
+/// REQ: CLD-922, CLD-929 — whether the cloud has this home's policy, so that its resolver can answer for the
+/// home and hold a certificate for the DNS site.
+fn policy_sync_on(state: &CloudState) -> bool {
+    super::view_sync::in_the_cloud(state.view.as_ref())
 }
 
 fn path(data_dir: &Path) -> PathBuf {

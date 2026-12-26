@@ -2838,6 +2838,84 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloud/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what WrenDNS Cloud is told about the filtering policy.
+         * @description Whether the policy sync is on, which of the policy's lists go to the cloud and which stay home,
+         *     and what is left out, counted and with the groups it touches. Never returns a device's name, an
+         *     address or a key. Readable by viewers and by agents with the `cloud:read` scope (MCP
+         *     `cloud_sync_status`).
+         */
+        get: operations["cloud_sync_status"];
+        /**
+         * Turn the policy sync on or off, and tick the lists that may go.
+         * @description Stored for the cluster as `[cloud.sync]`, behind an upgrade gate; a key that a configuration
+         *     file sets is refused. A change that lets more leave the house needs a sign-in within the last
+         *     minutes and the `fingerprint` of a preview that is still what would be sent. Turning it off, or
+         *     taking a list back, needs neither. Admin interactive LAN session only; refused for agent tokens
+         *     (`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`).
+         */
+        put: operations["cloud_sync_update"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Show exactly what the policy sync would send.
+         * @description Makes the view from the policy in force, with the lists of the request ticked, and returns it
+         *     whole. It changes nothing and sends nothing. The `fingerprint` in the answer is what
+         *     `PUT /api/v1/cloud/sync` asks for. Admin session only; refused for agent tokens.
+         */
+        post: operations["cloud_sync_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/sync/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send the policy copy again, or start again from this cluster's policy.
+         * @description Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this
+         *     cluster's policy and device keys replace whatever the cloud holds, also something later: for a
+         *     cluster that was restored from a backup. That is never automatic, needs a sign-in within the last
+         *     minutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.
+         *     Admin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over
+         *     the cloud relay (`403 remote_not_allowed`).
+         */
+        post: operations["cloud_sync_send"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloud/unlink": {
         parameters: {
             query?: never;
@@ -10799,6 +10877,224 @@ export interface components {
             /** @description True while the outbound tunnel is up and heartbeating. */
             tunnelUp: boolean;
         };
+        /** @description One device that has a key: an opaque ID, never a name or an address. */
+        CloudSyncDevice: {
+            deviceId: string;
+            /**
+             * Format: int32
+             * @description How many DoH keys go. Only the SHA-256 of each is sent.
+             */
+            dohKeys: number;
+            /**
+             * Format: int32
+             * @description How many DoT labels go. They are sent as they are.
+             */
+            dotLabels: number;
+            groups: string[];
+        };
+        /** @description One entry of the policy as the cloud would get it. */
+        CloudSyncEntry: {
+            /** @description Every field that is sent, and nothing else of the entry. */
+            body: Record<string, never>;
+            /** @description `filter`, `group`, `rule`, `schedule` or `special`. */
+            kind: string;
+            name: string;
+            /** @description `api` or `file`. */
+            origin: string;
+        };
+        /** @description A list that the policy uses, and whether it goes to the cloud. */
+        CloudSyncList: {
+            /**
+             * Format: int64
+             * @description The size of its text in bytes, when it goes.
+             */
+            bytes?: number | null;
+            name: string;
+            /**
+             * @description `public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),
+             *     `private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of
+             *     it).
+             */
+            state: string;
+        };
+        /** @description What helps an admin to read the preview, and never leaves the node. */
+        CloudSyncLocal: {
+            /** @description The devices of the preview by ID, with the names that they have here. */
+            deviceNames: {
+                [key: string]: string;
+            };
+            /**
+             * @description The allowed lists of the request by name, with the fingerprint of the source of each: what
+             *     `[cloud.sync] lists` holds.
+             */
+            listSources: {
+                [key: string]: string;
+            };
+        };
+        /** @description What the cloud is not told, counted. It never says the name or address itself. */
+        CloudSyncOmitted: {
+            /**
+             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or
+             *     `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
+             */
+            code: string;
+            /** Format: int32 */
+            count: number;
+            /** @description The groups it touches: their devices are protected less away from home than at home. */
+            groups: string[];
+            /** @description `group`, `rule`, `rewrite`, `schedule` or `list`. */
+            kind: string;
+        };
+        /** @description The view that would be sent, whole. */
+        CloudSyncPreview: {
+            /**
+             * Format: int64
+             * @description The size of the view in bytes, without the lists' texts.
+             */
+            bytes: number;
+            devices: components["schemas"]["CloudSyncDevice"][];
+            entries: components["schemas"]["CloudSyncEntry"][];
+            /** @description The fingerprint of what is shown here. `PUT /api/v1/cloud/sync` takes it. */
+            fingerprint: string;
+            /**
+             * Format: int64
+             * @description The lists' texts together, in bytes, before compression.
+             */
+            listBytes: number;
+            lists: components["schemas"]["CloudSyncPreviewList"][];
+            /** @description The node's version, which is in the view. */
+            nodeVersion: string;
+            omitted: components["schemas"]["CloudSyncOmitted"][];
+            /**
+             * Format: int32
+             * @description The privacy level that the cloud applies to what it reports back.
+             */
+            privacyLevel: number;
+            /** @description The safe search engines whose table is in the view. */
+            safeSearch: string[];
+            /** @description For this page only: nothing of it is sent. */
+            staysHome: components["schemas"]["CloudSyncLocal"];
+            /** @description The time zone of schedules that name none. */
+            timezone: string;
+        };
+        /** @description One list as the cloud would get it: its text goes with it, word for word. */
+        CloudSyncPreviewList: {
+            /** Format: int64 */
+            bytes: number;
+            format: string;
+            kind: string;
+            match: string;
+            mode: string;
+            name: string;
+            /** @description The SHA-256 of its text. */
+            sha256: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/sync/preview`. */
+        CloudSyncPreviewRequest: {
+            /** @description The lists to tick. Omit for the ones that are ticked now. */
+            lists?: string[] | null;
+        };
+        /** @description REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves. */
+        CloudSyncProgress: {
+            /** Format: int64 */
+            actualValue?: number | null;
+            /**
+             * Format: int64
+             * @description When the cloud last said something new about it (Unix seconds).
+             */
+            answered?: number | null;
+            /**
+             * @description The cloud holds something later than this cluster, the copy or the device keys: an admin can
+             *     start again from this cluster's policy.
+             */
+            canStartAgain?: boolean;
+            /** @description The entry and field, or the list, that the reason is about. */
+            detail?: string | null;
+            /**
+             * Format: int64
+             * @description The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.
+             */
+            judgedAfter?: number | null;
+            /** @description The same, more than 24 hours ahead: only that it is later. */
+            judgedLater?: boolean;
+            /** @description With `view_limit`: which limit, its value, and the copy's. */
+            limit?: string | null;
+            /** Format: int64 */
+            limitValue?: number | null;
+            newest?: components["schemas"]["CloudSyncVersion"] | null;
+            /** @description Why it was refused, as the cloud's code. A code that this build does not know is still a refusal. */
+            reason?: string | null;
+            served?: components["schemas"]["CloudSyncVersion"] | null;
+            /**
+             * @description `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
+             *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+             *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
+             */
+            state: string;
+            /** @description The nodes that have not the version of the newest copy yet, by name. */
+            waitingFor?: string[];
+        };
+        /** @description Request body for `PUT /api/v1/cloud/sync`. */
+        CloudSyncRequest: {
+            /** @description Whether the policy is sent. Omit to leave unchanged. */
+            enabled?: boolean | null;
+            /**
+             * @description The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave
+             *     unchanged.
+             */
+            lists?: string[] | null;
+            /**
+             * @description The `fingerprint` of the preview that the admin saw, for a change that lets more leave the
+             *     house: turning it on, or ticking another list.
+             */
+            preview?: string | null;
+        };
+        /** @description Sending the newest copy again. */
+        CloudSyncSendRequest: {
+            /** @description With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw. */
+            preview?: string | null;
+            /**
+             * @description Start again from this cluster's policy and device keys: they replace whatever the cloud
+             *     holds, also when that is later. Without it, only a refused copy is offered again.
+             */
+            startAgain?: boolean;
+        };
+        /** @description `[cloud.sync]` and what it means for the policy in force. */
+        CloudSyncStatus: {
+            /** @description Whether the filtering policy is sent to the cloud. Off by default. */
+            enabled: boolean;
+            /** @description A configuration file sets the switch, and wins. */
+            enabledByFile: boolean;
+            /** @description Whether the cluster is linked to WrenDNS Cloud. */
+            linked: boolean;
+            /** @description The lists that the policy uses. */
+            lists: components["schemas"]["CloudSyncList"][];
+            /** @description A configuration file sets the ticked lists, and wins. */
+            listsByFile: boolean;
+            omitted: components["schemas"]["CloudSyncOmitted"][];
+            /** @description Why no view can be made on this node, in words. */
+            problem?: string | null;
+            progress?: components["schemas"]["CloudSyncProgress"] | null;
+            /** @description The lists that an admin allowed and that still have the source they were allowed for. */
+            ticked: string[];
+        };
+        /** @description A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds). */
+        CloudSyncVersion: {
+            /**
+             * Format: int64
+             * @description The epoch and number of the cluster's version that it is of.
+             */
+            epoch: number;
+            /** Format: int64 */
+            generation: number;
+            /**
+             * Format: int64
+             * @description Absent for a copy that this cluster does not know (after a restore).
+             */
+            made?: number | null;
+            /** Format: int64 */
+            seq: number;
+        };
         /** @description Response body for `POST /api/v1/cloud/unlink`. */
         CloudUnlinkResponse: {
             /** @description True while this node waits for the broker to confirm `Disconnect` before deleting its key. */
@@ -15399,7 +15695,7 @@ export interface components {
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
              *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
              *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
-             *     `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+             *     `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
              *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
@@ -17467,6 +17763,12 @@ export interface components {
             /** @description `udp`, `tcp`, `dot`, `doh`, `doh3` or `doq`. */
             proto: string;
             tls?: components["schemas"]["ListenTls"] | null;
+            /**
+             * @description Only for `doh`: also open the web UI at home by its hosted names (`<slug>.<suffix>`), for clients in
+             *     the home's own networks. It needs HTTPS on a web UI that is on the network, and is not for a
+             *     listener with a device key. Left out: off.
+             */
+            ui?: boolean | null;
         };
         /** @description The certificate and key paths of a [`ListenEntry`]. */
         ListenTls: {
@@ -17543,6 +17845,8 @@ export interface components {
              */
             tlsCertName?: string | null;
             tlsKey?: string | null;
+            /** @description REQ: CLD-931 — a `doh` listener that also opens the web UI at home by its hosted names (`ui`). */
+            ui?: boolean;
             /** @description Bound to every address (`0.0.0.0`, `::` or `::ffff:0.0.0.0`). */
             wildcardBind: boolean;
         };
@@ -28051,6 +28355,179 @@ export interface operations {
             };
             /** @description Agent token lacks the `cloud:read` scope. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policy sync of this cluster. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy sync after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description An invalid list name, or a preview is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy changed since the preview (`preview_stale`), a file sets the key, the cluster is not linked, this node is not the primary, or a member does not know the setting. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description The view that would be sent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncPreview"];
+                };
+            };
+            /** @description Not an admin session (`agent_not_allowed` or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node cannot make a view, for example because its time zone has no name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_send: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncSendRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy sync; the copy goes in the background. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description The preview is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

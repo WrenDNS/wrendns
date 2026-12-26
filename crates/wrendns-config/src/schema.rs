@@ -4262,7 +4262,7 @@ pub enum UserRole {
 pub const MAX_CLOUD_LAN_NETWORKS: usize = 64;
 
 /// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay
-/// configuration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's
+/// configuration (`[cloud]`): shared across the cluster. The cluster's
 /// cloud binding is cluster state replicated outside the configuration manifest, and the relay
 /// opt-ins stay node-local guarded settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -4278,6 +4278,46 @@ pub struct CloudConfig {
     /// its own networks with its own address there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub home_addresses: Vec<String>,
+    /// REQ: CLD-922 (T36.16b, `spec/14` §6.4) — what the cloud is told about the filtering policy. Off
+    /// by default.
+    #[serde(default, skip_serializing_if = "CloudSync::is_default")]
+    pub sync: CloudSync,
+}
+
+/// Most entries `[cloud.sync] lists` may hold: as many as a view may (`spec/14` Appendix A).
+pub const MAX_CLOUD_SYNC_LISTS: usize = 1024;
+
+/// REQ: CLD-922 (T36.16b, `spec/14` §6.4, ADR-1176) — `[cloud.sync]`: whether the cluster tells WrenDNS
+/// Cloud its filtering policy, so that roaming devices get the same answers while home is
+/// unreachable. DNS at home never depends on it (CLU-004).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudSync {
+    /// Whether the policy is sent. An admin turns it on, on the LAN.
+    pub enabled: bool,
+    /// The lists that may be sent although they are not public (typed in, from a file, or from an
+    /// address with a token). Their text goes word for word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<CloudSyncTick>,
+}
+
+/// REQ: CLD-922 (ADR-1191 point 10) — one list that an admin allowed, and what it was allowed for: a name
+/// alone would let whoever may change lists put another text behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloudSyncTick {
+    /// The list's name.
+    pub name: SafeString,
+    /// The SHA-256 of the list's source, in hexadecimal: its address, its file, or its typed rules.
+    /// The policy sync page shows it. When the list has another source, it stays home again.
+    pub source: SafeString,
+}
+
+impl CloudSync {
+    /// True when the section is left at its defaults (it is then not serialized, CLU-010).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl CloudConfig {

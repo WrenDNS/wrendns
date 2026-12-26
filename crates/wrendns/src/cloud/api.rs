@@ -504,6 +504,8 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
     };
     let ([hosted, hosted_ui], why) = hosted;
     health_reasons.extend(why.into_iter().map(|r| r.code));
+    let view = super::view_sync::state_word(state.view.as_ref(), cfg.cloud.sync.enabled);
+    health_reasons.extend(super::view_sync::health_code(view).map(str::to_owned));
 
     Ok(CloudStatus {
         linked: true,
