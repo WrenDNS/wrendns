@@ -127,6 +127,17 @@ impl Entry {
         (self.kind(), self.common().id.to_owned(), rtype)
     }
 
+    /// The router and WAN interface it names, when what it follows is a WAN address: a location's
+    /// dynamic DNS, or a published name for one (REQ: DSC-917, ADR-1231 point 12).
+    fn wan(&self) -> Option<(Option<&str>, Option<&str>)> {
+        let (router, wan) = match self {
+            Self::Wan(d) => (&d.router, &d.wan),
+            Self::Name(d) if d.location.is_some() => (&d.router, &d.wan),
+            Self::Name(_) => return None,
+        };
+        Some((router.as_deref(), wan.as_deref()))
+    }
+
     /// What it is called in the audit log and in messages.
     fn what(&self) -> String {
         match self {
@@ -405,14 +416,14 @@ pub(crate) fn writer(src: &Sources, kind: Kind) -> Result<(), String> {
 /// The router an entry reads: the one it names, or the only one that can report a WAN address.
 fn router_of<'a>(
     cfg: &'a Config,
-    d: &DynamicDnsConfig,
+    name: Option<&str>,
 ) -> Result<&'a wrendns_config::RouterConfig, String> {
     let mut able = cfg
         .router
         .iter()
         .filter(|r| matches!(r.kind, RouterKind::Unifi | RouterKind::Opnsense));
-    if let Some(name) = &d.router {
-        return able.find(|r| r.name == *name).ok_or_else(|| {
+    if let Some(name) = name {
+        return able.find(|r| r.name.as_str() == name).ok_or_else(|| {
             format!(
                 "no UniFi or OPNsense router is named `{name}`, so there is no address to publish"
             )
@@ -433,13 +444,12 @@ fn router_of<'a>(
 /// REQ: DSC-915 - the routers whose WAN address this node needs: none unless an entry is on and this
 /// node is the writer, so nobody pays for a read that no one uses.
 pub(crate) fn routers_needed(src: &Sources, cfg: &Config) -> HashSet<String> {
-    if cfg.dynamic_dns.iter().all(|d| !d.enabled) || writer(src, Kind::Wan).is_err() {
-        return HashSet::new();
-    }
-    cfg.dynamic_dns
-        .iter()
-        .filter(|d| d.enabled)
-        .filter_map(|d| router_of(cfg, d).ok())
+    let on: Vec<Entry> = Entry::all(cfg)
+        .filter(|d| d.common().enabled && d.wan().is_some())
+        .collect();
+    on.iter()
+        .filter(|d| writer(src, d.kind()).is_ok())
+        .filter_map(|d| router_of(cfg, d.wan()?.0).ok())
         .map(|r| r.name.to_string())
         .collect()
 }
@@ -453,11 +463,13 @@ fn wanted_now(
     rtype: RecordType,
     keep: Option<IpAddr>,
 ) -> Wanted {
-    let d = match d {
-        Entry::Wan(d) => d,
-        Entry::Name(d) => return source::address(src, cfg, d, rtype == RecordType::Aaaa),
+    let Some((router, link)) = d.wan() else {
+        let Entry::Name(d) = d else {
+            return Wanted::None("the entry names no address".to_owned());
+        };
+        return source::address(src, cfg, d, rtype == RecordType::Aaaa);
     };
-    let router = match router_of(cfg, d) {
+    let router = match router_of(cfg, router) {
         Ok(r) => r,
         Err(why) => return Wanted::None(why),
     };
@@ -465,7 +477,7 @@ fn wanted_now(
         .get(router.name.as_str())
         .map(|(r, _)| r.clone());
     match read {
-        Some(read) => wan::wanted(&read, d.wan.as_deref(), rtype == RecordType::Aaaa, keep),
+        Some(read) => wan::wanted(&read, link, rtype == RecordType::Aaaa, keep),
         None => Wanted::None("the router has not been read yet".to_owned()),
     }
 }

@@ -6452,8 +6452,10 @@ export interface paths {
          * Publish a local name in a public zone, or change how it is published.
          * @description DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
          *     up. The body has the fields of `[[public_name]]` (the public name comes from the path):
-         *     `provider`, one of `device` (a configured device, whose address the routers report) and `record`
-         *     (a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+         *     `provider`, one of `device` (a configured device, whose address the routers report), `record`
+         *     (a configured A or AAAA record) and `location` (that location's router's WAN address, for port
+         *     forwarding, with `router` and `wan` as in `[[dynamic_dns]]`; only from a signed-in session, API
+         *     tokens and Basic credentials get 403), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
          *     `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
          *     `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
          *     are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
@@ -6495,7 +6497,8 @@ export interface paths {
          *     carrier-grade NAT, link-local or reserved address and anything of a private location is refused, so
          *     is a device or record that changed since an admin confirmed it, and a record this node did not
          *     make is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says
-         *     what would change (audited as a dry run). Admin only, never for agents.
+         *     what would change (audited as a dry run). Admin only, never for agents; for a name that
+         *     stands for a location's WAN address, only from a signed-in session.
          */
         post: operations["update_public_name"];
         delete?: never;
