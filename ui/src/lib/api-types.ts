@@ -2348,6 +2348,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloud/ct-watch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the certificate watch: what exists for this home's cloud names, and who asked for it.
+         * @description While an admin's own API key for the search is stored (the secret `cloud.ct_search_key`), the primary
+         *     asks a public search of the Certificate Transparency logs once an hour for this home's names, and
+         *     compares each certificate with the home's own record (`GET /api/v1/cloud/certificates`). Without a key
+         *     `state` is `off` and nobody is asked. An `alarm` blocks remote sign-in on every member; DNS is never
+         *     affected. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_ct_watch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/ct-watch/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge certificates that the watch found.
+         * @description Exactly the certificates named are acknowledged; one that shows up later is not. An acknowledged alarm
+         *     stops blocking remote sign-in on every member within a minute or two. Only an admin signed in on the
+         *     local network may do it, whatever the relay settings: never through the cloud, never an agent. A member
+         *     sends it to the primary.
+         */
+        post: operations["cloud_ct_watch_ack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloud/hosted": {
         parameters: {
             query?: never;
@@ -8558,7 +8605,8 @@ export interface components {
             /**
              * @description `config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,
              *     `maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,
-             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or
+             *     `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),
+             *     `cloud.certificate` (CLD-929), or
              *     `note`.
              * @example config.applied
              */
@@ -10172,6 +10220,144 @@ export interface components {
             certificates: components["schemas"]["CloudCertificate"][];
             /** @description Members that did not answer, so that their newest keys can be missing. */
             missingNodes?: string[];
+        };
+        /**
+         * @description REQ: CLD-929 (T36.7, ADR-1183) — a certificate that the search found for this home's names, and what the
+         *     watch makes of it.
+         */
+        CloudCtCertificate: {
+            /**
+             * Format: int64
+             * @description When an admin acknowledged it, Unix seconds.
+             * @default null
+             */
+            acknowledgedAt: number | null;
+            /**
+             * @description Who did.
+             * @default null
+             */
+            acknowledgedBy: string | null;
+            /**
+             * @description The level that it had then; at a higher one it needs a new acknowledgement.
+             * @default null
+             */
+            acknowledgedLevel: string | null;
+            /**
+             * @description It began before this home kept a record of what it asked for, so an unexplained one may be its own.
+             * @default false
+             */
+            beforeRecord: boolean;
+            /**
+             * @description The SHA-256 of the certificate as the search gave it.
+             * @default
+             */
+            certificateSha256: string;
+            /**
+             * Format: int64
+             * @description When the watch found it, Unix seconds.
+             * @default 0
+             */
+            firstSeen: number;
+            /**
+             * @description Names this certificate in an acknowledgement: a hash of its issuer and serial number, which stays
+             *     the same when a log shows the certificate in another form.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Who issued it.
+             * @default
+             */
+            issuer: string;
+            /**
+             * @description The SHA-256 of its public key, to compare with `GET /api/v1/cloud/certificates`.
+             * @default
+             */
+            keySha256: string;
+            /**
+             * @description `known`; `waiting` (a member that may have asked for it can't be reached); `warning`; `severe`; or
+             *     `alarm`, which blocks remote sign-in until an admin acknowledges it on the local network.
+             * @default
+             */
+            level: string;
+            /**
+             * @description The names that it is good for.
+             * @default []
+             */
+            names: string[];
+            /**
+             * @description The node that asked for it, or the members that can't be reached.
+             * @default null
+             */
+            node: string | null;
+            /**
+             * Format: int64
+             * @description The last moment that it is good, Unix seconds.
+             * @default 0
+             */
+            notAfter: number;
+            /**
+             * Format: int64
+             * @description The first moment that it is good, Unix seconds.
+             * @default 0
+             */
+            notBefore: number;
+            /**
+             * @description Why: `member` or `removed_node` (this home asked for it), `member_away`, `before_link` (from before
+             *     this home was linked), `resolver_expected` (probably the cloud resolver's), `unexplained` (for the
+             *     DNS site, and nobody here asked for it), `ui_name` (for the web UI's name) or `other_names` (it is
+             *     good for names that are not this home's too).
+             * @default
+             */
+            reason: string;
+        };
+        /** @description The certificate watch (`GET /api/v1/cloud/ct-watch`). */
+        CloudCtWatch: {
+            /**
+             * @description Those that need an admin first. A certificate stays for a week after its end.
+             * @default []
+             */
+            certificates: components["schemas"]["CloudCtCertificate"][];
+            /**
+             * @description The home that it is about, `<slug>.<suffix>`.
+             * @default
+             */
+            home: string;
+            /**
+             * Format: int64
+             * @description When the search last answered in full, Unix seconds.
+             * @default null
+             */
+            lastAnswer: number | null;
+            /**
+             * @description Why the last question got no good answer.
+             * @default null
+             */
+            lastError: string | null;
+            /**
+             * Format: int64
+             * @description When it was last asked, Unix seconds.
+             * @default null
+             */
+            lastTry: number | null;
+            /**
+             * Format: int64
+             * @description Since when it asks, Unix seconds.
+             * @default null
+             */
+            since: number | null;
+            /**
+             * @description `off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no
+             *     good answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or
+             *     empty while the cluster is not linked.
+             * @default
+             */
+            state: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/ct-watch/ack`. */
+        CloudCtWatchAckRequest: {
+            /** @description The `id` of each certificate to acknowledge; no other one is. */
+            ids: string[];
         };
         /**
          * @description The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
@@ -14400,8 +14586,8 @@ export interface components {
             /**
              * @description REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:
              *     `private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,
-             *     `chaos`, or `localhost`. A rule's name, not a field of `[special]`: the UI maps it to the
-             *     switch that controls it.
+             *     `chaos`, `localhost`, or `onion` (REQ: DNS-910, which has no switch). A rule's name, not a
+             *     field of `[special]`: the UI maps it to the switch that controls it.
              */
             special?: string | null;
             /** @description One sentence for people. */
@@ -15252,7 +15438,8 @@ export interface components {
              *     `discovery_agent_failing`,
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
              *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
-             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,
+             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+             *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
              */
@@ -26953,6 +27140,95 @@ export interface operations {
             };
         };
     };
+    cloud_ct_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The watch and what it found. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCtWatch"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_ct_watch_ack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudCtWatchAckRequest"];
+            };
+        };
+        responses: {
+            /** @description The watch after it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCtWatch"];
+                };
+            };
+            /** @description No certificate, more than 100, or one that the watch doesn't have. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an admin's session on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_hosted_state: {
         parameters: {
             query?: never;
@@ -27045,6 +27321,15 @@ export interface operations {
             };
             /** @description Requires a LAN interactive admin session. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The certificate watch raised it: acknowledge the certificate itself. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

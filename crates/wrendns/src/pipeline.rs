@@ -1417,9 +1417,10 @@ impl Pipeline {
         let orig = req.to_vec();
         let target = *target;
         let transport = meta.transport;
-        // A private reverse name stays local (RFC 6303), as when asked directly (T9.10).
+        // A private reverse name stays local (RFC 6303), as when asked directly (T9.10);
+        // REQ: DNS-910 — so does an `onion` name.
         let special = wrendns_policy::classify(&tq, &self.state.load().policy.special)
-            .filter(|s| *s == Special::PrivatePtr);
+            .filter(|s| matches!(s, Special::PrivatePtr | Special::Onion));
         match self.resolve_or_defer(&treq, &tq, special, groups, who, meta, out, start, oc) {
             Response::Ready(n) => {
                 oc.answer_at = 0;
@@ -1613,10 +1614,17 @@ impl Pipeline {
         // REQ: FLT-005, UPS-007 — routes can match the client's groups.
         let selection = st.router.select(&question, groups);
         // Private reverse lookups stay local unless a route explicitly forwards them (RFC 6303);
-        // REQ: DNS-019 (ADR-904) — so do single-label names with domain-needed on.
-        if matches!(special, Some(Special::PrivatePtr | Special::SingleLabel))
-            && (public_only(meta) || !selection.is_some_and(|s| s.routed))
-        {
+        // REQ: DNS-019 (ADR-904) — so do single-label names with domain-needed on;
+        // REQ: DNS-910 — and `onion` names, unless a route names them (RFC 7686): one that sends
+        // all queries of a group somewhere must not take them along.
+        let stays = match special {
+            Some(Special::PrivatePtr | Special::SingleLabel) => {
+                !selection.is_some_and(|s| s.routed)
+            }
+            Some(Special::Onion) => !selection.is_some_and(|s| s.named),
+            _ => false,
+        };
+        if stays || (special.is_some() && public_only(meta)) {
             return self.simple(&q, out, rcode::NXDOMAIN, None, meta);
         }
         // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear gets public answers only, and a
@@ -4383,21 +4391,25 @@ groups = ["kids"]
         );
         let r = ask_from(&p, "10.0.0.5", "v4ex.example", rtype::AAAA);
         assert_eq!(summarize(&r).unwrap().answers, 0);
-        // Reverse: 64:ff9b::192.0.2.33 → 33.2.0.192.in-addr.arpa's PTR.
+        // Reverse: 64:ff9b::192.0.0.170 → 170.0.0.192.in-addr.arpa's PTR (RFC 7050's address: a
+        // documentation address would stay local, DNS-910).
         let host = NameBuf::from_presentation("host.example").unwrap();
         cache_records(
             &p,
-            "33.2.0.192.in-addr.arpa",
+            "170.0.0.192.in-addr.arpa",
             rtype::PTR,
             &[(rtype::PTR, host.as_wire().to_vec())],
         );
-        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c000:221"), rtype::PTR);
+        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c000:aa"), rtype::PTR);
         let sr = summarize(&r).unwrap();
         assert_eq!((sr.rcode, sr.answers), (rcode::NOERROR, 2), "CNAME + PTR");
         assert!(contains(&r, host.as_wire()));
-        // An embedded private address stays local (RFC 6303).
-        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c0a8:105"), rtype::PTR);
-        assert_eq!(summarize(&r).unwrap().rcode, rcode::NXDOMAIN);
+        // An embedded private address stays local (RFC 6303); REQ: DNS-910 — a documentation
+        // address too.
+        for stays in ["64:ff9b::c0a8:105", "64:ff9b::c000:221"] {
+            let r = ask_from(&p, "10.0.0.5", &rev6(stays), rtype::PTR);
+            assert_eq!(summarize(&r).unwrap().rcode, rcode::NXDOMAIN, "{stays}");
+        }
         // Outside the prefix: not ours.
         let other = NameBuf::from_presentation(&rev6("2001:db8::c000:221")).unwrap();
         assert!(

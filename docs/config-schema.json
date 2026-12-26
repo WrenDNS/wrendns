@@ -6591,7 +6591,7 @@
           "default": true
         },
         "private_ptr_nxdomain": {
-          "description": "Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,\nunless a local record or route covers them (Pi-hole \"bogus-priv\").",
+          "description": "Reverse lookups for private addresses → NXDOMAIN instead of asking public upstreams,\nunless a local record or route covers them (Pi-hole \"bogus-priv\"). Also for the addresses\nno computer has: the documentation networks, `255.255.255.255` and `::` (RFC 6303).",
           "type": "boolean",
           "default": true
         },

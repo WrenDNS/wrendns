@@ -6485,6 +6485,110 @@
         }
       }
     },
+    "/api/v1/cloud/ct-watch": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Read the certificate watch: what exists for this home's cloud names, and who asked for it.",
+        "description": "While an admin's own API key for the search is stored (the secret `cloud.ct_search_key`), the primary\nasks a public search of the Certificate Transparency logs once an hour for this home's names, and\ncompares each certificate with the home's own record (`GET /api/v1/cloud/certificates`). Without a key\n`state` is `off` and nobody is asked. An `alarm` blocks remote sign-in on every member; DNS is never\naffected. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).",
+        "operationId": "cloud_ct_watch",
+        "responses": {
+          "200": {
+            "description": "The watch and what it found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudCtWatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/ct-watch/ack": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Acknowledge certificates that the watch found.",
+        "description": "Exactly the certificates named are acknowledged; one that shows up later is not. An acknowledged alarm\nstops blocking remote sign-in on every member within a minute or two. Only an admin signed in on the\nlocal network may do it, whatever the relay settings: never through the cloud, never an agent. A member\nsends it to the primary.",
+        "operationId": "cloud_ct_watch_ack",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudCtWatchAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The watch after it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudCtWatch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No certificate, more than 100, or one that the watch doesn't have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin's session on the local network.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cloud/hosted": {
       "get": {
         "tags": [
@@ -6597,6 +6701,16 @@
           },
           "403": {
             "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The certificate watch raised it: acknowledge the certificate itself.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26652,7 +26766,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,\n`maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,\n`cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or\n`note`.",
+            "description": "`config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,\n`maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,\n`cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),\n`cloud.certificate` (CLD-929), or\n`note`.",
             "example": "config.applied"
           },
           "lists": {
@@ -30579,6 +30693,189 @@
             "description": "Members that did not answer, so that their newest keys can be missing."
           }
         }
+      },
+      "CloudCtCertificate": {
+        "type": "object",
+        "description": "REQ: CLD-929 (T36.7, ADR-1183) — a certificate that the search found for this home's names, and what the\nwatch makes of it.",
+        "properties": {
+          "acknowledgedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When an admin acknowledged it, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "acknowledgedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who did.",
+            "default": null
+          },
+          "acknowledgedLevel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The level that it had then; at a higher one it needs a new acknowledgement.",
+            "default": null
+          },
+          "beforeRecord": {
+            "type": "boolean",
+            "description": "It began before this home kept a record of what it asked for, so an unexplained one may be its own.",
+            "default": false
+          },
+          "certificateSha256": {
+            "type": "string",
+            "description": "The SHA-256 of the certificate as the search gave it.",
+            "default": ""
+          },
+          "firstSeen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the watch found it, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "Names this certificate in an acknowledgement: a hash of its issuer and serial number, which stays\nthe same when a log shows the certificate in another form.",
+            "default": ""
+          },
+          "issuer": {
+            "type": "string",
+            "description": "Who issued it.",
+            "default": ""
+          },
+          "keySha256": {
+            "type": "string",
+            "description": "The SHA-256 of its public key, to compare with `GET /api/v1/cloud/certificates`.",
+            "default": ""
+          },
+          "level": {
+            "type": "string",
+            "description": "`known`; `waiting` (a member that may have asked for it can't be reached); `warning`; `severe`; or\n`alarm`, which blocks remote sign-in until an admin acknowledges it on the local network.",
+            "default": ""
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names that it is good for.",
+            "default": []
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node that asked for it, or the members that can't be reached.",
+            "default": null
+          },
+          "notAfter": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last moment that it is good, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "notBefore": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first moment that it is good, Unix seconds.",
+            "default": 0,
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why: `member` or `removed_node` (this home asked for it), `member_away`, `before_link` (from before\nthis home was linked), `resolver_expected` (probably the cloud resolver's), `unexplained` (for the\nDNS site, and nobody here asked for it), `ui_name` (for the web UI's name) or `other_names` (it is\ngood for names that are not this home's too).",
+            "default": ""
+          }
+        }
+      },
+      "CloudCtWatch": {
+        "type": "object",
+        "description": "The certificate watch (`GET /api/v1/cloud/ct-watch`).",
+        "properties": {
+          "certificates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudCtCertificate"
+            },
+            "description": "Those that need an admin first. A certificate stays for a week after its end.",
+            "default": []
+          },
+          "home": {
+            "type": "string",
+            "description": "The home that it is about, `<slug>.<suffix>`.",
+            "default": ""
+          },
+          "lastAnswer": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the search last answered in full, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last question got no good answer.",
+            "default": null
+          },
+          "lastTry": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last asked, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "since": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Since when it asks, Unix seconds.",
+            "default": null,
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`off` (no API key is stored), `waiting` (no answer yet), `on`, `failing` (the last question got no\ngood answer), `unreadable` (this node can't read its own files, and changes nothing until it can), or\nempty while the cluster is not linked.",
+            "default": ""
+          }
+        }
+      },
+      "CloudCtWatchAckRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/ct-watch/ack`.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `id` of each certificate to acknowledge; no other one is."
+          }
+        },
+        "additionalProperties": false
       },
       "CloudHostedCertificate": {
         "type": "object",
@@ -40912,7 +41209,7 @@
               "string",
               "null"
             ],
-            "description": "REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:\n`private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,\n`chaos`, or `localhost`. A rule's name, not a field of `[special]`: the UI maps it to the\nswitch that controls it."
+            "description": "REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:\n`private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,\n`chaos`, `localhost`, or `onion` (REQ: DNS-910, which has no switch). A rule's name, not a\nfield of `[special]`: the UI maps it to the switch that controls it."
           },
           "summary": {
             "type": "string",
@@ -42722,7 +43019,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,\n`locations_held`.",
+            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
             "example": "upstream_down"
           },
           "level": {

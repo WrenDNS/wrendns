@@ -263,3 +263,22 @@ fn cld_929_nodes_that_left_push_out_no_own_key_and_no_member() {
     let rows = list(dir.path(), ME, None, &ids(&[ME, PEER]), NOW);
     assert_eq!(rows.iter().filter(|c| c.node_id == ME).count(), 2);
 }
+
+// The record says when it began, and that stays when its first key is long gone.
+#[test]
+fn cld_929_the_record_knows_when_it_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path());
+    assert_eq!(since(dir.path()), None);
+    note(&file, SITE, b"first", None, NOW);
+    note(&file, SITE, b"second", None, NOW + 101 * DAY);
+    assert_eq!(mine(dir.path(), NOW + 101 * DAY).len(), 1);
+    assert_eq!(since(dir.path()), Some(NOW));
+    // A file of a version that did not say it: from its first own key on.
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("since");
+    std::fs::write(&file, old.to_string()).unwrap();
+    note(&file, SITE, b"third", None, NOW + 102 * DAY);
+    assert_eq!(since(dir.path()), Some(NOW + 101 * DAY));
+}

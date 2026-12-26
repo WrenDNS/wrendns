@@ -558,7 +558,7 @@ pub(crate) fn run_unlink(cfg: &Config, out: &mut dyn Write) -> Result<(), String
         let day = wrendns_api::time::format_us(until.saturating_mul(1_000_000));
         writeln!(
             out,
-            "Phones and laptops set to {site} have no DNS away from home from now on, and none at home from {day}. GET /api/v1/cloud/hosted-devices lists them: move each to another DNS setting."
+            "Phones and laptops set to {site} have no DNS away from home from now on, and none at home from {day}. The certificate is not taken back and stays good until then. GET /api/v1/cloud/hosted-devices lists them: move each to another DNS setting."
         )
         .map_err(|e| e.to_string())?;
     }
