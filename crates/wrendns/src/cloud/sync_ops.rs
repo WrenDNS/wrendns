@@ -254,6 +254,18 @@ fn offered(src: &Sources) -> Option<bool> {
     (s.state == State::Up).then(|| s.broker_features.iter().any(|f| f == CLOUD_VIEW_V1))
 }
 
+/// Refuses to turn the sync on where the cloud does not offer it: a switch that does nothing would mislead.
+/// Turning it off is always possible.
+fn not_in_vain(src: &Sources, enabled: Option<bool>) -> Result<(), Problem> {
+    if enabled == Some(true) && offered(src) == Some(false) {
+        return Err(Problem::new(
+            Code::Conflict,
+            "WrenDNS Cloud does not offer the policy sync yet; nothing was changed",
+        ));
+    }
+    Ok(())
+}
+
 fn status_now(src: &Sources) -> CloudSyncStatus {
     let (cfg, file) = (src.config.load_full(), src.file_config.load_full());
     let state = cloud_state(src);
@@ -509,13 +521,7 @@ pub(crate) async fn update(
                     "link the cluster to WrenDNS Cloud first",
                 ));
             }
-            // A switch that does nothing would mislead. Turning it off is always possible.
-            if req.enabled == Some(true) && offered(&s) == Some(false) {
-                return Err(Problem::new(
-                    Code::Conflict,
-                    "WrenDNS Cloud does not offer the policy sync yet; nothing was changed",
-                ));
-            }
+            not_in_vain(&s, req.enabled)?;
             // Under the lock, with the policy that is in force now.
             if req.widens(&status_now(&s)) {
                 let Some(seen) = &req.preview else {
