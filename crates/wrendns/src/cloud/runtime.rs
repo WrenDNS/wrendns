@@ -801,7 +801,7 @@ impl CloudRuntime {
         ));
         let hosted_ui = Arc::new(HostedLoop::new(
             ui_files,
-            hosted_cert::ui_site_of(&bound.slug, &bound.suffix, &cluster_id, &node_id),
+            hosted_cert::ui_site_of(&bound.slug, &bound.suffix, cluster_id, node_id),
         ));
         let acceptor = Arc::new(build_relay_acceptor(
             sources,

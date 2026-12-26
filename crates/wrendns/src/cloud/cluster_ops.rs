@@ -901,13 +901,16 @@ pub(crate) async fn handle_binding_applied(
             src.cloud.stop().await;
             // REQ: CLD-926, CLD-930 — the names are the other cluster's now, and the certificates go.
             let dir = src.config.load().node.data_dir.as_str().to_owned();
-            let _ = tokio::task::spawn_blocking(move || match hosted {
-                Some(both) => both.iter().for_each(|h| h.files().keep_for(None)),
-                None => {
-                    let dir = Path::new(&dir);
-                    for f in HostedFiles::both(dir) {
-                        f.settle(dir, crate::pipeline::unix_now());
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(both) = hosted {
+                    for h in &both {
+                        h.files().keep_for(None);
                     }
+                    return;
+                }
+                let dir = Path::new(&dir);
+                for f in HostedFiles::both(dir) {
+                    f.settle(dir, crate::pipeline::unix_now());
                 }
             })
             .await;

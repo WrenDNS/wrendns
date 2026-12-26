@@ -448,7 +448,7 @@ fn cld_930_the_request_names_the_ui_and_this_nodes_label() {
         [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef],
         [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10],
     );
-    let site = ui_site_of("Example", "wrendns.net", &cluster, &node);
+    let site = ui_site_of("Example", "wrendns.net", cluster, node);
     assert_eq!(site, UI_SITE);
     assert_eq!(Kind::Ui.main(&site), "example.wrendns.net");
     let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();

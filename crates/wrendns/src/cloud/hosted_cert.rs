@@ -179,8 +179,8 @@ pub(crate) fn site_of(slug: &str, suffix: &str) -> String {
 }
 
 /// `<label>.<slug>.<suffix>` for the node with these IDs.
-pub(crate) fn ui_site_of(slug: &str, suffix: &str, cluster: &[u8; 8], node: &[u8; 8]) -> String {
-    let label = wrendns_tunnel::hosted::node_label(cluster, node);
+pub(crate) fn ui_site_of(slug: &str, suffix: &str, cluster: [u8; 8], node: [u8; 8]) -> String {
+    let label = wrendns_tunnel::hosted::node_label(&cluster, &node);
     format!("{label}.{slug}.{suffix}").to_ascii_lowercase()
 }
 
@@ -191,7 +191,7 @@ pub(crate) fn own_ui_site(data_dir: &Path, slug: &str, suffix: &str) -> Option<S
         .flatten()?;
     let id = super::runtime::decode_hex_8;
     let (cluster, node) = (id(&me.meta.cluster_id)?, id(&me.meta.node_id)?);
-    Some(ui_site_of(slug, suffix, &cluster, &node))
+    Some(ui_site_of(slug, suffix, cluster, node))
 }
 
 /// The PKCS#10 request for `site` with `key`, DER, in the one form of spec/14 §4.7 and §4.8: no
@@ -301,9 +301,10 @@ impl HostedFiles {
                     Kind::Dns => Some(site_of(slug, suffix)),
                     Kind::Ui => own_ui_site(data_dir, slug, suffix),
                 };
-                match site {
-                    Some(site) => self.keep_for(Some(&site)),
-                    None => warn!("{} is kept: this node's ID can't be read", self.kind.what()),
+                if site.is_some() {
+                    self.keep_for(site.as_deref());
+                } else {
+                    warn!("{} is kept: this node's ID can't be read", self.kind.what());
                 }
             }
             None if self
