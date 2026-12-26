@@ -696,9 +696,11 @@ test('dns_007 cache page: percent legend from counts, no negative time left in t
   const on404 = (r: Response) => {
     if (r.status() === 404) notFound.push(new URL(r.url()).pathname);
   };
+  // One load only, from an empty page: a page that is reloaded can lose the console line of a 404 whose
+  // response was seen, and the two counts below then differ for good.
+  await page.goto('about:blank');
   page.on('response', on404);
   await page.goto('/#/cache');
-  await page.reload();
   // 6 points x 100 lookups at 50% = 300 hits of 600; node-b 80% of 300 each = 1440 of 1800.
   const legend = page.locator('section.chart', { hasText: 'Answered from the cache' }).locator('.u-legend .u-value');
   await expect(legend.nth(0)).toHaveText('last hour');
