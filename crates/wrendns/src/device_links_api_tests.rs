@@ -663,7 +663,10 @@ async fn api_908_self_answer_and_short_answer() {
     let (s, v) = r.me(&token, PC_IP).await;
     assert_eq!((s, keys(&v)), (200, SELF_KEYS.to_vec()), "{v}");
     assert_eq!(v["device"], json!({ "id": PC, "name": "Sam's pc" }));
-    assert_eq!(v["contracts"], json!({ "blocked": [1], "link": [1] }));
+    assert_eq!(
+        v["contracts"],
+        json!({ "blocked": [1], "link": [1], "report": [1] })
+    );
     assert_eq!(v["apiAddresses"], json!(["https://dns.example"]));
     assert_eq!(
         v["attribution"],
@@ -1128,3 +1131,6 @@ async fn api_908_names_switch() {
     assert_eq!((s, &v["field"]), (400, &json!("showNames")));
     assert_eq!(ours(&r.links().await, &id)["showNames"], json!(false));
 }
+
+#[path = "device_report_tests.rs"]
+mod report_tests;
