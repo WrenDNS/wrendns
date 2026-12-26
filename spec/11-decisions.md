@@ -8914,11 +8914,11 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Tests** (in the service's repository, with a fake authority): each row of point 1; a removal after a renewal revokes both certificates; one that an order brings after the removal; an authority that is away, that refuses, and that says it was revoked already; a crash between the removal and the request; the key of a revoked certificate is refused after Undo removal. In this one: `cld_926_a_refusal_waits_and_keeps_the_certificate` has the node's side of point 4.
 
-## ADR-1225 — Whose a blocked row is: a mark in the query log, and the read of a linked computer (Proposed 2026-12-26; T42.6, API-908; completes ADR-1123 point 10)
+## ADR-1225 — Whose a blocked row is: a mark in the query log, and the read of a linked computer (Accepted 2026-12-26, owner decision; T42.6, API-908; completes ADR-1123 point 10)
 
 **Context.** `GET /api/v1/self/blocked` reads the query log. A row names its client and its list by their places in the configuration that answered the query. Its readers look these places up in the configuration of now, which is a wrong label on an administrator's page after a device was added or moved. Here it would show one person the names that another person's computer asked for. The client's address does not help: it may have been another computer's then. ADR-1205 keeps the events in memory apart; the rows on disk don't hold the configuration's number.
 
-**Decision (Proposed).**
+**Decision.**
 1. **A blocked row has a mark:** 55 bits of a hash of the device's registry ID and of the one matcher that recognised the computer (its client IDs, that MAC, that fixed address), and 20 bits of why it was blocked. It is made when the row is logged, by the rule that `usage` counts by. A query that may be another computer's gets none, and neither does one that began before the last change of the devices.
 2. **Only rows with a mark of the matchers that the device has now are given out.** So another order of the devices changes nothing, a matcher that is taken away takes its rows with it, and one that is added keeps the others. A row without a mark is nobody's: rows from before this version are not shown.
 3. **The format keeps its version.** The mark is in the high bits of the columns `Qclass` and `RuleList`. An earlier build cuts them off when it reads a row, and no filter compares either column, so it finds and shows the rows as before, after a rollback too. `ClientRef` was considered and not taken: a filter by client compares its whole value, so an earlier build would leave out every row with a mark. A block's filter knows the marks in it, so a read passes over the blocks without this device.
@@ -8934,11 +8934,11 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** After the update the list fills from then on. A blocked row of a device that is known as one computer grows by a few bytes before compression; no other row does. The administrator's pages still name lists and groups of old rows by the places of now.
 
-## ADR-1226 — The report of a linked computer: where it is kept, what every node knows of it, and what a conflict is (Proposed 2026-12-26; T42.7, DSC-922; completes ADR-1123 point 9)
+## ADR-1226 — The report of a linked computer: where it is kept, what every node knows of it, and what a conflict is (Accepted 2026-12-26, owner decision; T42.7, DSC-922; completes ADR-1123 point 9)
 
 **Context.** The contract (`docs/design/device-link.md` §2) says what a report holds, how each value is cleaned and when it is refused. It leaves open where the last report is kept, who shows it, and what counts as the same MAC or serial. The document with the links is at most 900 KiB and goes whole to every member at every change (ADR-1220). Reports of up to 16 KiB do not fit there.
 
-**Decision (Proposed).**
+**Decision.**
 1. **The text of the report stays on the primary,** in `state.db` beside the links, one entry for each link. Another member reads it from the primary when an administrator or operator opens it. After a change of the primary there is none until the computer sends the next one, within 6 hours; a report that an earlier primary kept is not shown as the last one.
 2. **The link's row holds what every member needs:** when the last report came, its MACs, a digest of its serial, and what it shares with another device. So the time, the finding and the pace of one report a minute survive a change of the primary, and the serial, the host name and the servers are in no replicated document.
 3. **A link that ends takes its report with it,** the addresses included.
