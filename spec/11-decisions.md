@@ -8037,7 +8037,7 @@ REQ: CLU-001, CLU-005, CLU-006.
 
 REQ: OBS-905, OBS-906, CLU-010.
 
-## ADR-1160 — Companion block hook implementation details, `Feature::CompanionBlocks`, anti-prefix-collision ownership, and rate limiting (Proposed 2026-12-22; API-912, API-906, API-004, API-901, CLU-010; implements ADR-1139 points 1–6 and 12; T55.2; GitHub issue #319)
+## ADR-1160 — Companion block hook implementation details, `Feature::CompanionBlocks`, anti-prefix-collision ownership, and rate limiting (Accepted 2026-12-26, on merge after review; API-912, API-906, API-004, API-901, CLU-010; implements ADR-1139 points 1–6 and 12; T55.2; GitHub issue #319)
 
 **Context.** ADR-1139 settled the policy for companion blocks (`block:write` scope, immediate effect, 500-entry cap, 1–200 char reason, 1 min–30 day expiry defaulting to 24 h, quick rules with `created_by = companion:<id>` and ID `c-<id>-<entry>`, refused names, Explain, audit, and cleanup on companion removal). Six implementation choices were left to the build.
 
