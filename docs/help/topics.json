@@ -2246,7 +2246,7 @@
       "id": "special-names",
       "title": "Names with a special meaning",
       "term": "Special names",
-      "summary": "Names that have a standard meaning are answered here, not on the internet: iCloud Private Relay's names, Firefox's DoH canary, localhost, CHAOS queries, reverse lookups of private addresses, and one-label names like nas.",
+      "summary": "Names that have a standard meaning are answered here, not on the internet: iCloud Private Relay's names, Firefox's DoH canary, localhost, Tor's onion names, CHAOS queries, reverse lookups of private addresses, and one-label names like nas.",
       "when": "Apple devices bypass your filters because Private Relay is on, a bare name like nas goes out to the internet, or a browser setting skips this resolver.",
       "example": "Leave Private Relay names blocked: an iPhone on your Wi-Fi then uses this resolver and its filters. It shows Private Relay as off for this network, which is what Apple expects.",
       "caution": "Turning a switch off sends its names to the internet again, at once and on every node. The DDR name is one name for the whole cluster, and it must be on every encrypted listener's certificate: only an admin sets it.",

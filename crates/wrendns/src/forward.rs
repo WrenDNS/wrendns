@@ -122,6 +122,9 @@ pub(crate) enum Write {
     /// REQ: CLU-901 (T42.2, ADR-1123 point 4) - a write on device links, by an administrator, a linked
     /// computer (`device:<deviceId>/<linkId>`) or a member. It holds no token and no code.
     DeviceLink(wrendns_api::device_link::ops::LinkWrite),
+    /// REQ: CLD-929 (T36.7, ADR-1183) - certificates of the watch acknowledged by an admin on the entry
+    /// node's network. An older primary refuses the unknown write (the replica says 503).
+    CtWatchAck(wrendns_api::cloud_api::CtWatchAck),
 }
 
 /// REQ: API-014 (ADR-903 §4) — what forward logging shows of a write: everything but a
@@ -201,6 +204,7 @@ impl std::fmt::Debug for Write {
             // The hint's own fields are not logged.
             Self::DeviceKey(a) => f.debug_tuple("DeviceKey").field(a).finish(),
             Self::DeviceLink(a) => f.debug_tuple("DeviceLink").field(a).finish(),
+            Self::CtWatchAck(a) => f.debug_tuple("CtWatchAck").field(a).finish(),
             Self::CmdbHint(a) => f
                 .debug_struct("CmdbHint")
                 .field("id", &a.id)
@@ -483,6 +487,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 Err(p) => Answer::Err(p.into()),
             };
         }
+        Write::CtWatchAck(w) => return apply_ct_watch_ack(src, local, peer, via, w).await,
         Write::DynamicDns(mut w) => {
             w.by = format!("{} via {via}", w.by);
             w.remote = Some(format!("node {peer}"));
@@ -651,6 +656,40 @@ async fn apply_snmp_test(
     }
     match r {
         Ok(res) => Answer::Ok(serde_json::to_value(res).unwrap_or_default()),
+        Err(p) => Answer::Err(p.into()),
+    }
+}
+
+/// REQ: CLD-929 (T36.7, ADR-1183) - a forwarded acknowledgement, taken here and audited with the admin and
+/// the entry node, which has checked the session.
+async fn apply_ct_watch_ack(
+    src: &Sources,
+    local: &Shared,
+    peer: &str,
+    via: &str,
+    mut w: wrendns_api::cloud_api::CtWatchAck,
+) -> Answer {
+    w.by = format!("{} via {via}", w.by);
+    let (by, ids) = (w.by.clone(), w.ids.clone());
+    match local.ct_watch_ack(w).await {
+        Ok(v) => {
+            if let Some(auth) = src.auth.get() {
+                let actor = Actor {
+                    name: by,
+                    kind: "cluster",
+                    remote: Some(format!("node {peer}")),
+                    reason: None,
+                    relay: None,
+                };
+                auth.record(
+                    &actor,
+                    "cloud.ct_watch.ack",
+                    "cloud",
+                    &serde_json::json!({ "ids": ids }),
+                );
+            }
+            Answer::Ok(serde_json::to_value(v).unwrap_or_default())
+        }
         Err(p) => Answer::Err(p.into()),
     }
 }
@@ -1084,6 +1123,15 @@ pub(crate) async fn snmp_test(
     w: SnmpTestWrite,
 ) -> Result<wrendns_api::model::SnmpTestResult, Problem> {
     send(&cluster, primary, Write::SnmpTest(w)).await
+}
+
+/// REQ: CLD-929 (T36.7, ADR-1183) - forwards an acknowledgement to the primary.
+pub(crate) async fn ct_watch_ack(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    w: wrendns_api::cloud_api::CtWatchAck,
+) -> Result<wrendns_api::cloud_api::CloudCtWatch, Problem> {
+    send(&cluster, primary, Write::CtWatchAck(w)).await
 }
 
 /// REQ: CLD-904, CLD-919 - forwards a DNS-provider test, record read or adopt to the primary, after

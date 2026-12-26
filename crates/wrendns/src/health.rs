@@ -483,7 +483,7 @@ pub(crate) fn cloud_ct_alert_reason(detail: Option<&str>) -> HealthReason {
     reason(SEVERE, "cloud_ct_alert", summary, "#/settings?tab=cloud")
 }
 
-fn reason(level: &str, code: &str, summary: String, link: &str) -> HealthReason {
+pub(crate) fn reason(level: &str, code: &str, summary: String, link: &str) -> HealthReason {
     HealthReason {
         level: level.to_owned(),
         code: code.to_owned(),

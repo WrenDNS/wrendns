@@ -118,6 +118,15 @@ impl Backend for Fake {
     fn hosted_use(&self) -> crate::cloud_api::HostedUse {
         self.hosted_use.lock().unwrap().0.clone()
     }
+    fn ct_watch_ack(
+        &self,
+        w: crate::cloud_api::CtWatchAck,
+    ) -> crate::BoxFuture<Result<crate::cloud_api::CloudCtWatch, Problem>> {
+        (self.cloud_calls.lock().unwrap()).push(format!("ct.ack {}", w.ids.join(",")));
+        Box::pin(std::future::ready(Ok(
+            crate::cloud_api::CloudCtWatch::default(),
+        )))
+    }
     fn own_certificates(&self) -> Vec<crate::cloud_api::CloudCertificate> {
         vec![crate::cloud_api::CloudCertificate {
             node_id: "00000000000000aa".into(),

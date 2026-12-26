@@ -17,6 +17,7 @@ mod cluster_key_tests;
 pub(crate) mod cluster_ops;
 #[cfg(test)]
 mod cluster_ops_tests;
+pub(crate) mod ct_watch;
 pub(crate) mod device_key_sync;
 #[cfg(test)]
 mod device_key_sync_tests;

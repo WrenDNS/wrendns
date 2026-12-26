@@ -44,6 +44,9 @@ struct Stored {
     /// This node's own records have no node ID here, so that they stay its own when it joins anew. In
     /// the others `removed` is as it was at the last gathering, for [`prune`].
     certificates: Vec<CloudCertificate>,
+    /// When this node began to write down, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
 }
 
 pub(crate) fn path(data_dir: &Path) -> PathBuf {
@@ -55,19 +58,19 @@ pub(crate) fn sha256(der: &[u8]) -> String {
     hex_bytes(ring::digest::digest(&ring::digest::SHA256, der).as_ref())
 }
 
-fn read(path: &Path) -> io::Result<Vec<CloudCertificate>> {
+fn read(path: &Path) -> io::Result<Stored> {
     let text = match std::fs::read(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Stored::default()),
         Err(e) => return Err(e),
     };
     match serde_json::from_slice::<Stored>(&text) {
-        Ok(s) => Ok(s.certificates),
+        Ok(s) => Ok(s),
         // Put aside and not overwritten: it may be the only record of a key.
         Err(e) => {
             warn!("the record of this home's certificates can't be read and begins anew: {e}");
             std::fs::rename(path, path.with_extension("unreadable.json"))?;
-            Ok(Vec::new())
+            Ok(Stored::default())
         }
     }
 }
@@ -81,7 +84,10 @@ fn edit(
     // One file for the whole process: the request loop and the gathering both write it.
     static WRITING: Mutex<()> = Mutex::new(());
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut all = read(path)?;
+    let Stored {
+        certificates: mut all,
+        since,
+    } = read(path)?;
     let had = all.len();
     let changed = f(&mut all);
     prune(&mut all, now);
@@ -91,7 +97,16 @@ fn edit(
     if let Some(dir) = path.parent() {
         super::identity::create_dir(dir)?;
     }
-    let text = serde_json::to_vec(&Stored { certificates: all })?;
+    // A file from before this was written down began with its first key.
+    let first = all
+        .iter()
+        .filter(|c| c.node_id.is_empty())
+        .map(|c| c.asked_at);
+    let since = since.or_else(|| first.min()).or(Some(now));
+    let text = serde_json::to_vec(&Stored {
+        certificates: all,
+        since,
+    })?;
     super::identity::write_atomic(path, &text)
 }
 
@@ -198,6 +213,16 @@ pub(crate) fn present(cluster: &Cluster) -> HashSet<String> {
         .collect()
 }
 
+/// Whether the record can be read; [`list`] answers an empty one when it can't.
+pub(crate) fn readable(data_dir: &Path) -> io::Result<()> {
+    read(&path(data_dir)).map(|_| ())
+}
+
+/// When the record began: what the home asked for before then is not in it.
+pub(crate) fn since(data_dir: &Path) -> Option<u64> {
+    read(&path(data_dir)).ok()?.since
+}
+
 /// The record as this node has it, the newest first, with who is in the cluster still.
 pub(crate) fn list(
     data_dir: &Path,
@@ -206,10 +231,13 @@ pub(crate) fn list(
     present: &HashSet<String>,
     now: u64,
 ) -> Vec<CloudCertificate> {
-    let mut all = read(&path(data_dir)).unwrap_or_else(|e| {
-        warn!("the record of this home's certificates can't be read: {e}");
-        Vec::new()
-    });
+    let mut all = read(&path(data_dir)).map_or_else(
+        |e| {
+            warn!("the record of this home's certificates can't be read: {e}");
+            Vec::new()
+        },
+        |s| s.certificates,
+    );
     prune(&mut all, now);
     for c in &mut all {
         if c.node_id.is_empty() {
@@ -254,8 +282,9 @@ fn note_present(data_dir: &Path, now: u64) {
     }
 }
 
-/// Asks every member that can be reached for its records, and keeps them.
-pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
+/// Asks every member that can be reached for its records, and keeps them. Returns the members whose newest
+/// keys are not known now, by their names.
+pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) -> Vec<String> {
     let primary = cluster.reachable_primary();
     let mut told = Vec::new();
     for peer in cluster.reachable_peers() {
@@ -269,6 +298,14 @@ pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
         let dir = Path::new(dir.as_str());
         note_present(dir, now);
         let present = present(&cluster);
+        let me = &cluster.identity.meta.node_id;
+        let members = cluster.members();
+        let away = (present.iter())
+            .filter(|id| *id != me && !told.iter().any(|(_, peer, _)| peer == *id))
+            // Resolver pods and witnesses ask for no certificate.
+            .filter(|id| super::sync::is_full_member(&cluster, id))
+            .map(|id| crate::federated::label_in(&members, id))
+            .collect();
         let new: Vec<_> = told
             .into_iter()
             .flat_map(|(is_primary, peer, rows)| admissible(rows, &peer, is_primary, &present))
@@ -293,8 +330,9 @@ pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
         if let Err(e) = kept {
             warn!("the certificates of the other members can't be written down: {e}");
         }
+        away
     });
-    let _ = done.await;
+    done.await.unwrap_or_default()
 }
 
 /// Gathers every 10 minutes until `stop`, on a node of a cluster.
