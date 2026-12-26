@@ -33,6 +33,17 @@ pub const TTL_MS: i64 = 600_000;
 pub const KEEP_MS: i64 = 24 * 3_600_000;
 /// Maximum plans retained in `agent_plan`.
 pub const MAX_PLANS: usize = 500;
+/// Open plans one agent token may have.
+pub const MAX_AGENT_OPEN: i64 = 10;
+/// Plans one agent token may make in an hour (a day of them stays under [`MAX_PLANS`]).
+pub const MAX_AGENT_PER_HOUR: i64 = 20;
+const HOUR_MS: i64 = 3_600_000;
+/// Maximum bytes of one plan field. A longer field is refused, never cut.
+pub const MAX_FIELD_BYTES: usize = 255;
+/// Maximum source records one review plan may change, so that a person can read them all.
+pub const MAX_MEMBERS: usize = 64;
+/// Maximum bytes of a stored plan payload.
+pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 /// Maximum bytes of a cleaned plan reason.
 pub const MAX_REASON_BYTES: usize = 256;
 
@@ -43,6 +54,7 @@ pub struct PlanError {
     pub code: Code,
     pub detail: String,
     pub hint: Option<String>,
+    pub retry_after: Option<u64>,
 }
 
 impl PlanError {
@@ -52,7 +64,28 @@ impl PlanError {
             code,
             detail: detail.into(),
             hint: None,
+            retry_after: None,
         }
+    }
+
+    fn invalid(detail: impl Into<String>) -> Self {
+        Self::new(422, Code::InvalidParameter, detail)
+    }
+
+    fn rate_limited(detail: impl Into<String>, wait_ms: i64) -> Self {
+        let mut e = Self::new(429, Code::RateLimited, detail);
+        e.retry_after = Some(u64::try_from((wait_ms / 1_000).clamp(1, 3_600)).unwrap_or(60));
+        e
+    }
+
+    /// REQ: AGT-007 - the state behind the preview changed, so the plan no longer applies.
+    fn stale(id: &str, detail: &str) -> Self {
+        Self::new(
+            409,
+            Code::Conflict,
+            format!("the CMDB changed since plan `{id}` was made: {detail}"),
+        )
+        .with_hint("Discard this plan, look at the item again and create a new plan.")
     }
 
     fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -71,7 +104,10 @@ impl PlanError {
     }
 
     pub fn into_problem(self) -> Problem {
-        let p = Problem::new(self.status, self.code, self.detail);
+        let mut p = Problem::new(self.status, self.code, self.detail);
+        if let Some(secs) = self.retry_after {
+            p = p.retry_after(secs);
+        }
         match self.hint {
             Some(h) => p.hint(h),
             None => p,
@@ -256,35 +292,38 @@ impl StoredPlan {
     }
 }
 
+const PLAN_COLS: &str = "id, tool, summary, action, target_uid, payload_json, preview_json,
+    reason, requested_by, owner_key, created_at, expires_at, state, decided_by, decided_at,
+    result_json";
+
+fn plan_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredPlan> {
+    Ok(StoredPlan {
+        id: r.get(0)?,
+        tool: r.get(1)?,
+        summary: r.get(2)?,
+        action: r.get(3)?,
+        target_uid: r.get(4)?,
+        payload_json: r.get(5)?,
+        preview_json: r.get(6)?,
+        reason: r.get(7)?,
+        requested_by: r.get(8)?,
+        owner_key: r.get(9)?,
+        created_at: r.get(10)?,
+        expires_at: r.get(11)?,
+        state: r.get(12)?,
+        decided_by: r.get(13)?,
+        decided_at: r.get(14)?,
+        result_json: r.get(15)?,
+    })
+}
+
 fn load_plan(tx: &Tx<'_>, id: &str) -> Result<Option<StoredPlan>> {
     Ok(tx
         .c
         .query_row(
-            "SELECT id, tool, summary, action, target_uid, payload_json, preview_json,
-                    reason, requested_by, owner_key, created_at, expires_at, state,
-                    decided_by, decided_at, result_json
-             FROM agent_plan WHERE id = ?1",
+            &format!("SELECT {PLAN_COLS} FROM agent_plan WHERE id = ?1"),
             [id],
-            |r| {
-                Ok(StoredPlan {
-                    id: r.get(0)?,
-                    tool: r.get(1)?,
-                    summary: r.get(2)?,
-                    action: r.get(3)?,
-                    target_uid: r.get(4)?,
-                    payload_json: r.get(5)?,
-                    preview_json: r.get(6)?,
-                    reason: r.get(7)?,
-                    requested_by: r.get(8)?,
-                    owner_key: r.get(9)?,
-                    created_at: r.get(10)?,
-                    expires_at: r.get(11)?,
-                    state: r.get(12)?,
-                    decided_by: r.get(13)?,
-                    decided_at: r.get(14)?,
-                    result_json: r.get(15)?,
-                })
-            },
+            plan_row,
         )
         .optional()?)
 }
@@ -302,31 +341,170 @@ fn mint_plan_id() -> std::result::Result<String, PlanError> {
     Ok(out)
 }
 
-fn expire_and_prune(tx: &Tx<'_>, now_ms: i64) -> Result<()> {
+/// Marks overdue plans as expired and drops finished ones after [`KEEP_MS`]. Also part of the
+/// store's upkeep.
+pub fn prune(tx: &Tx<'_>, now_ms: i64) -> Result<()> {
     tx.c.execute(
         "UPDATE agent_plan SET state = 'expired' WHERE state = 'pending' AND expires_at < ?1",
         [now_ms],
     )?;
-    let cutoff = now_ms.saturating_sub(KEEP_MS);
     tx.c.execute(
         "DELETE FROM agent_plan WHERE state <> 'pending' AND expires_at < ?1",
-        [cutoff],
+        [now_ms.saturating_sub(KEEP_MS)],
     )?;
-    let count: usize = tx.c.query_row("SELECT COUNT(*) FROM agent_plan", [], |r| {
-        Ok(usize::try_from(r.get::<_, i64>(0)?).unwrap_or(0))
-    })?;
-    if count >= MAX_PLANS {
-        let drop_n = i64::try_from(count - MAX_PLANS + 1).unwrap_or(1);
-        tx.c.execute(
-            "DELETE FROM agent_plan WHERE id IN (
-                SELECT id FROM agent_plan
-                ORDER BY CASE WHEN state = 'pending' THEN 1 ELSE 0 END ASC, created_at ASC, id ASC
-                LIMIT ?1
-            )",
-            [drop_n],
-        )?;
-    }
     Ok(())
+}
+
+/// Makes room for one plan. Only finished plans are dropped: a pending plan never makes way for
+/// another caller's plan.
+fn make_room(tx: &Tx<'_>, now_ms: i64) -> Result<std::result::Result<(), PlanError>> {
+    let count = || -> Result<i64> {
+        Ok(tx
+            .c
+            .query_row("SELECT COUNT(*) FROM agent_plan", [], |r| r.get(0))?)
+    };
+    let cap = i64::try_from(MAX_PLANS).unwrap_or(i64::MAX);
+    let over = count()? - cap + 1;
+    if over <= 0 {
+        return Ok(Ok(()));
+    }
+    tx.c.execute(
+        "DELETE FROM agent_plan WHERE id IN (
+            SELECT id FROM agent_plan WHERE state <> 'pending'
+            ORDER BY created_at ASC, id ASC LIMIT ?1
+        )",
+        [over],
+    )?;
+    if count()? < cap {
+        return Ok(Ok(()));
+    }
+    let first: i64 = tx.c.query_row(
+        "SELECT COALESCE(MIN(expires_at), 0) FROM agent_plan WHERE state = 'pending'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(Err(PlanError::rate_limited(
+        format!("{MAX_PLANS} plans are waiting for a person"),
+        first - now_ms,
+    )))
+}
+
+/// REQ: DSC-907 - the open and hourly caps of one agent token.
+fn check_agent_caps(
+    tx: &Tx<'_>,
+    owner: &str,
+    now_ms: i64,
+) -> Result<std::result::Result<(), PlanError>> {
+    let (open, first): (i64, Option<i64>) = tx.c.query_row(
+        "SELECT COUNT(*), MIN(expires_at) FROM agent_plan WHERE owner_key = ?1 AND state = 'pending'",
+        [owner],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if open >= MAX_AGENT_OPEN {
+        return Ok(Err(PlanError::rate_limited(
+            format!("agent token has {open} pending plans (cap {MAX_AGENT_OPEN})"),
+            first.map_or(TTL_MS, |t| t - now_ms),
+        )));
+    }
+    let (hour, oldest): (i64, Option<i64>) = tx.c.query_row(
+        "SELECT COUNT(*), MIN(created_at) FROM agent_plan WHERE owner_key = ?1 AND created_at > ?2",
+        params![owner, now_ms.saturating_sub(HOUR_MS)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if hour >= MAX_AGENT_PER_HOUR {
+        return Ok(Err(PlanError::rate_limited(
+            format!("agent token made {hour} plans in the last hour (cap {MAX_AGENT_PER_HOUR})"),
+            oldest.map_or(HOUR_MS, |o| o.saturating_add(HOUR_MS) - now_ms),
+        )));
+    }
+    Ok(Ok(()))
+}
+
+/// Refuses an oversized plan and returns the payload to store.
+fn checked_payload(action: &PlanAction) -> std::result::Result<String, PlanError> {
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    match action {
+        PlanAction::Link {
+            uid,
+            source_system,
+            source_instance,
+            source_record_id,
+        }
+        | PlanAction::Unlink {
+            uid,
+            source_system,
+            source_instance,
+            source_record_id,
+        } => fields.extend([
+            ("uid", uid.as_str()),
+            ("source_system", source_system),
+            ("source_instance", source_instance),
+            ("source_record_id", source_record_id),
+        ]),
+        PlanAction::Value {
+            uid,
+            attribute,
+            manual_value,
+            pin_source,
+            ..
+        } => fields.extend([
+            ("uid", uid.as_str()),
+            ("attribute", attribute),
+            ("manual_value", manual_value.as_deref().unwrap_or("")),
+            ("pin_source", pin_source.as_deref().unwrap_or("")),
+        ]),
+        PlanAction::ReviewResolution { resolution: r, .. } => {
+            if r.members.len() > MAX_MEMBERS {
+                return Err(PlanError::invalid(format!(
+                    "a plan may name at most {MAX_MEMBERS} members"
+                )));
+            }
+            fields.extend([
+                ("action", r.action.as_str()),
+                ("target_uid", r.target_uid.as_deref().unwrap_or("")),
+                ("secondary_uid", r.secondary_uid.as_deref().unwrap_or("")),
+            ]);
+            for m in &r.members {
+                fields.extend([
+                    ("source_system", m.source_system.as_str()),
+                    ("source_instance", &m.source_instance),
+                    ("source_record_id", &m.source_record_id),
+                ]);
+            }
+        }
+    }
+    if let Some((name, _)) = fields.iter().find(|(_, v)| v.len() > MAX_FIELD_BYTES) {
+        return Err(PlanError::invalid(format!(
+            "`{name}` is longer than {MAX_FIELD_BYTES} bytes"
+        )));
+    }
+    let payload = serde_json::to_string(action)
+        .map_err(|e| PlanError::new(500, Code::Internal, format!("plan payload: {e}")))?;
+    if payload.len() > MAX_PAYLOAD_BYTES {
+        return Err(PlanError::invalid(format!(
+            "the plan is larger than {MAX_PAYLOAD_BYTES} bytes; name fewer members"
+        )));
+    }
+    Ok(payload)
+}
+
+/// The crosswalk row of a source record: its CI, that CI's name, and the row's state.
+fn record_link(
+    tx: &Tx<'_>,
+    system: &str,
+    instance: &str,
+    record: &str,
+) -> Result<Option<(String, Option<String>, String)>> {
+    Ok(tx
+        .c
+        .query_row(
+            "SELECT x.uid, COALESCE(c.confirmed_name, c.name), x.state
+             FROM xwalk x LEFT JOIN ci c ON c.uid = x.uid
+             WHERE x.source_system = ?1 AND x.source_instance = ?2 AND x.source_record_id = ?3",
+            params![system, instance, record],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
 }
 
 fn ci_exists_and_name(tx: &Tx<'_>, uid_or_alias: &str) -> Result<Option<(String, String, bool)>> {
@@ -415,14 +593,7 @@ fn preview_link(
             format!("no CI `{uid}`"),
         )));
     };
-    let previous_uid: Option<String> =
-        tx.c.query_row(
-            "SELECT uid FROM xwalk
-             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3",
-            params![source_system, source_instance, source_record_id],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let previous = record_link(tx, source_system, source_instance, source_record_id)?;
     let summary = format!(
         "Link {source_system}:{source_instance}/{source_record_id} to {ci_name} ({target})"
     );
@@ -433,7 +604,9 @@ fn preview_link(
         "source_system": source_system,
         "source_instance": source_instance,
         "source_record_id": source_record_id,
-        "previous_uid": previous_uid,
+        "previous_uid": previous.as_ref().map(|p| &p.0),
+        "previous_name": previous.as_ref().map(|p| &p.1),
+        "previous_state": previous.as_ref().map(|p| &p.2),
     });
     Ok(Ok((Some(target), summary, preview)))
 }
@@ -462,15 +635,9 @@ fn preview_unlink(
             format!("no CI `{uid}`"),
         )));
     };
-    let linked: Option<String> =
-        tx.c.query_row(
-            "SELECT uid FROM xwalk
-             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3",
-            params![source_system, source_instance, source_record_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if linked.as_deref() != Some(target.as_str()) {
+    let linked = record_link(tx, source_system, source_instance, source_record_id)?
+        .filter(|(uid, _, state)| *uid == target && state != "unlinked");
+    let Some((_, _, record_state)) = linked else {
         return Ok(Err(PlanError::new(
             404,
             Code::NotFound,
@@ -478,7 +645,7 @@ fn preview_unlink(
                 "source record {source_system}:{source_instance}/{source_record_id} is not linked to `{target}`"
             ),
         )));
-    }
+    };
     let summary = format!(
         "Unlink {source_system}:{source_instance}/{source_record_id} from {ci_name} ({target})"
     );
@@ -489,6 +656,7 @@ fn preview_unlink(
         "source_system": source_system,
         "source_instance": source_instance,
         "source_record_id": source_record_id,
+        "record_state": record_state,
     });
     Ok(Ok((Some(target), summary, preview)))
 }
@@ -550,7 +718,26 @@ fn preview_value(
     };
     let is_admin = human && who.role == Role::Admin;
     match resolve::put_ci_attribute(tx, &target, attr, &attr_input, is_admin, actor, now_ms)? {
-        Ok(preview) => {
+        Ok(mut preview) => {
+            // The person sees what the plan replaces, and whether it clears something.
+            let now = resolve::resolve_ci(tx, &target, now_ms)?
+                .and_then(|r| r.attributes.into_iter().find(|a| a.name == attr));
+            preview["ci_name"] = json!(ci_name);
+            preview["manual_value"] = json!(
+                args.manual_value
+                    .map(|v| wrendns_observation::clean_text(v, MAX_FIELD_BYTES))
+            );
+            preview["clear_manual"] = json!(args.clear_manual);
+            preview["clear_pin"] = json!(args.clear_pin);
+            preview["current"] = json!({
+                "value": now.as_ref().and_then(|a| {
+                    a.value
+                        .clone()
+                        .or_else(|| (!a.values.is_empty()).then(|| a.values.join(", ")))
+                }),
+                "manual_value": now.as_ref().and_then(|a| a.manual_value.clone()),
+                "pin_source": now.as_ref().and_then(|a| a.pin_source.clone()),
+            });
             let summary = format!("Update attribute `{attr}` on {ci_name} ({target})");
             Ok(Ok((Some(target), summary, preview)))
         }
@@ -575,21 +762,114 @@ fn preview_review_resolution(
         dry_run: true,
         members: resolution.members.clone(),
     };
-    match review::resolve_review(tx, review_id, &r_in, actor, now_ms)? {
-        Ok(preview) => {
-            let target = resolution
-                .target_uid
-                .as_deref()
-                .map(|u| identity::resolve(tx, u))
-                .transpose()?;
-            let summary = format!(
-                "Resolve review item #{review_id} with action `{}`",
-                resolution.action
-            );
-            Ok(Ok((target, summary, preview)))
-        }
-        Err((s, msg)) => Ok(Err(PlanError::from_pair(s, msg))),
+    let dry = match review::resolve_review(tx, review_id, &r_in, actor, now_ms)? {
+        Ok(v) => v,
+        Err((s, msg)) => return Ok(Err(PlanError::from_pair(s, msg))),
+    };
+    let records: Vec<MemberRef> =
+        serde_json::from_value(dry["records"].clone()).unwrap_or_default();
+    if records.len() > MAX_MEMBERS {
+        return Ok(Err(PlanError::invalid(format!(
+            "review item #{review_id} has {} open records and a plan may change at most {MAX_MEMBERS}",
+            records.len()
+        ))
+        .with_hint("Name the records of this plan in `members`.")));
     }
+    let mut preview = json!({
+        "action": resolution.action,
+        "review_id": review_id,
+        "kind": dry["kind"],
+        "affected_records": dry["affected_records"],
+    });
+    let mut listed = Vec::with_capacity(records.len());
+    for m in &records {
+        let link = record_link(
+            tx,
+            &m.source_system,
+            &m.source_instance,
+            &m.source_record_id,
+        )?;
+        listed.push(json!({
+            "source_system": m.source_system,
+            "source_instance": m.source_instance,
+            "source_record_id": m.source_record_id,
+            "current_uid": link.as_ref().map(|l| &l.0),
+            "current_name": link.as_ref().map(|l| &l.1),
+            "current_state": link.as_ref().map(|l| &l.2),
+        }));
+    }
+    preview["records"] = json!(listed);
+
+    // Only these actions use the CIs, so only they name them.
+    let mut named = Vec::new();
+    for key in ["target", "secondary"] {
+        let used = match resolution.action.as_str() {
+            "merge" => true,
+            "link" | "split" => key == "target",
+            _ => false,
+        };
+        let Some(uid) = dry[format!("{key}_uid")].as_str().filter(|_| used) else {
+            continue;
+        };
+        let Some((uid, name, _)) = ci_exists_and_name(tx, uid)? else {
+            return Ok(Err(PlanError::new(
+                404,
+                Code::NotFound,
+                format!("no CI `{uid}`"),
+            )));
+        };
+        preview[format!("{key}_uid")] = json!(uid);
+        preview[format!("{key}_name")] = json!(name);
+        named.push((uid, name));
+    }
+    let what = match (resolution.action.as_str(), named.as_slice()) {
+        ("merge", [(into, into_name), (from, from_name)]) => {
+            if into == from {
+                return Ok(Err(PlanError::invalid("a CI cannot be merged with itself")));
+            }
+            let mut cands = Vec::new();
+            for c in dry["candidates"].as_array().into_iter().flatten() {
+                cands.push(identity::resolve(tx, c.as_str().unwrap_or_default())?);
+            }
+            // REQ: AGT-002 - an agent may not use an item to merge CIs the item is not about.
+            if !cands.contains(into) || !cands.contains(from) {
+                return Ok(Err(PlanError::invalid(format!(
+                    "a merge plan may only join candidates of review item #{review_id}"
+                ))));
+            }
+            format!("merge {from_name} ({from}) into {into_name} ({into})")
+        }
+        ("link", [(uid, name)]) => format!("link {} record(s) to {name} ({uid})", records.len()),
+        ("split", [(uid, name)]) => {
+            format!("split {} record(s) from {name} ({uid})", records.len())
+        }
+        (other, _) => format!("action `{other}` on {} record(s)", records.len()),
+    };
+    let target = named.first().map(|(uid, _)| uid.clone());
+    Ok(Ok((
+        target,
+        format!("Resolve review item #{review_id}: {what}"),
+        preview,
+    )))
+}
+
+/// The parts of a preview that must still hold at apply. A CI's label may drift with each pull,
+/// so names are left out; the UIDs are compared.
+fn compared(mut preview: Value) -> Value {
+    if let Some(o) = preview.as_object_mut() {
+        o.retain(|k, _| !k.ends_with("_name"));
+        for r in o
+            .get_mut("records")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(r) = r.as_object_mut() {
+                r.retain(|k, _| !k.ends_with("_name"));
+            }
+        }
+    }
+    preview
 }
 
 fn build_preview(
@@ -668,22 +948,33 @@ pub fn create_plan(
             "Provide a short explanation of why this change is proposed.",
         )));
     }
-    expire_and_prune(tx, now_ms)?;
+    let payload_json = match checked_payload(&input.action) {
+        Ok(p) => p,
+        Err(e) => return Ok(Err(e)),
+    };
+    prune(tx, now_ms)?;
+    let owner = owner_key(who);
+    if !is_human(who)
+        && let Err(e) = check_agent_caps(tx, &owner, now_ms)?
+    {
+        return Ok(Err(e));
+    }
     let (target_uid, summary, preview) =
         match build_preview(tx, &input.action, who, &reason, now_ms)? {
             Ok(v) => v,
             Err(e) => return Ok(Err(e)),
         };
+    if let Err(e) = make_room(tx, now_ms)? {
+        return Ok(Err(e));
+    }
     let id = match mint_plan_id() {
         Ok(id) => id,
         Err(e) => return Ok(Err(e)),
     };
     let tool = input.action.tool_name();
     let action_name = input.action.action_name();
-    let payload_json = serde_json::to_string(&input.action).unwrap_or_else(|_| "{}".into());
     let preview_json = serde_json::to_string(&preview).unwrap_or_else(|_| "{}".into());
     let requested_by = requested_by_label(who, mcp_client);
-    let owner = owner_key(who);
     let expires_at = now_ms.saturating_add(TTL_MS);
 
     tx.c.execute(
@@ -727,76 +1018,53 @@ pub fn pending_count(tx: &Tx<'_>, now_ms: i64) -> Result<i64> {
 
 /// Lists plans visible to `who` (agents see only their own plans; humans see all).
 pub fn list_plans(tx: &Tx<'_>, filter: &PlanFilter, who: &Principal, now_ms: i64) -> Result<Value> {
-    let human = is_human(who);
-    let my_owner = owner_key(who);
-    let mut st = tx.c.prepare(
-        "SELECT id, tool, summary, action, target_uid, payload_json, preview_json,
-                reason, requested_by, owner_key, created_at, expires_at, state,
-                decided_by, decided_at, result_json
-         FROM agent_plan
-         ORDER BY created_at DESC, id DESC",
+    let trimmed = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let owner = (!is_human(who)).then(|| owner_key(who));
+    let state = trimmed(&filter.state).unwrap_or_else(|| "pending".into());
+    let tool = trimmed(&filter.tool);
+    let matching = "FROM agent_plan
+         WHERE (?1 IS NULL OR owner_key = ?1) AND (?2 IS NULL OR tool = ?2)
+           AND (?3 = 'all' OR ?3 = CASE WHEN state = 'pending' AND expires_at < ?4
+                                        THEN 'expired' ELSE state END)";
+    let total: usize = tx.c.query_row(
+        &format!("SELECT COUNT(*) {matching}"),
+        params![owner, tool, state, now_ms],
+        |r| Ok(usize::try_from(r.get::<_, i64>(0)?).unwrap_or(0)),
     )?;
-    let rows: Vec<StoredPlan> = st
-        .query_map([], |r| {
-            Ok(StoredPlan {
-                id: r.get(0)?,
-                tool: r.get(1)?,
-                summary: r.get(2)?,
-                action: r.get(3)?,
-                target_uid: r.get(4)?,
-                payload_json: r.get(5)?,
-                preview_json: r.get(6)?,
-                reason: r.get(7)?,
-                requested_by: r.get(8)?,
-                owner_key: r.get(9)?,
-                created_at: r.get(10)?,
-                expires_at: r.get(11)?,
-                state: r.get(12)?,
-                decided_by: r.get(13)?,
-                decided_at: r.get(14)?,
-                result_json: r.get(15)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
-    let state_f = filter
-        .state
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("pending");
-    let tool_f = filter
-        .tool
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mut matched = Vec::new();
-    let mut pending = 0i64;
-    for row in rows {
-        if !human && row.owner_key != my_owner {
-            continue;
-        }
-        let eff = row.effective_state(now_ms);
-        if eff == "pending" {
-            pending += 1;
-        }
-        if state_f != "all" && eff != state_f {
-            continue;
-        }
-        if let Some(tf) = tool_f
-            && row.tool != tf
-        {
-            continue;
-        }
-        matched.push(row.to_json(now_ms));
-    }
-    let total = matched.len();
-    let cursor = filter.cursor.unwrap_or(0);
+    let pending: i64 = tx.c.query_row(
+        "SELECT COUNT(*) FROM agent_plan
+         WHERE (?1 IS NULL OR owner_key = ?1) AND state = 'pending' AND expires_at >= ?2",
+        params![owner, now_ms],
+        |r| r.get(0),
+    )?;
+    let cursor = filter.cursor.unwrap_or(0).min(total);
     let limit = filter.limit.unwrap_or(50).clamp(1, 200);
-    let (items, next_cursor) = paginate_values(&matched, cursor, limit);
+    let mut st = tx.c.prepare(&format!(
+        "SELECT {PLAN_COLS} {matching} ORDER BY created_at DESC, id DESC LIMIT ?5 OFFSET ?6"
+    ))?;
+    let rows: Vec<Value> = st
+        .query_map(
+            params![
+                owner,
+                tool,
+                state,
+                now_ms,
+                i64::try_from(limit).unwrap_or(i64::MAX),
+                i64::try_from(cursor).unwrap_or(i64::MAX)
+            ],
+            |r| Ok(plan_row(r)?.to_json(now_ms)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let (items, _) = paginate_values(&rows, 0, limit);
+    let next = cursor + items.len();
     Ok(json!({
         "items": items,
-        "next_cursor": next_cursor,
+        "next_cursor": (next < total).then_some(next),
         "total": total,
         "pending_count": pending,
     }))
@@ -811,6 +1079,94 @@ pub fn get_plan(tx: &Tx<'_>, id: &str, who: &Principal, now_ms: i64) -> Result<O
         return Ok(None);
     }
     Ok(Some(row.to_json(now_ms)))
+}
+
+/// Runs a checked plan's action.
+fn execute(
+    tx: &Tx<'_>,
+    action: PlanAction,
+    actor: &str,
+    reason: &str,
+    is_admin: bool,
+    now_ms: i64,
+) -> Result<std::result::Result<Value, PlanError>> {
+    let done = match action {
+        PlanAction::Link {
+            uid,
+            source_system,
+            source_instance,
+            source_record_id,
+        } => {
+            let target = identity::resolve(tx, &uid)?;
+            identity::manual_link(
+                tx,
+                &target,
+                &source_system,
+                &source_instance,
+                &source_record_id,
+                "manual",
+                actor,
+                reason,
+                now_ms,
+            )?;
+            Ok(json!({ "dry_run": false, "uid": target, "linked": true }))
+        }
+        PlanAction::Unlink {
+            uid,
+            source_system,
+            source_instance,
+            source_record_id,
+        } => {
+            let target = identity::resolve(tx, &uid)?;
+            identity::unlink(
+                tx,
+                &target,
+                &source_system,
+                &source_instance,
+                &source_record_id,
+                actor,
+                reason,
+                now_ms,
+            )?;
+            Ok(json!({ "dry_run": false, "uid": target, "unlinked": true }))
+        }
+        PlanAction::Value {
+            uid,
+            attribute,
+            manual_value,
+            clear_manual,
+            pin_source,
+            clear_pin,
+        } => {
+            let edit = match build_attr_input(
+                manual_value.as_ref(),
+                clear_manual,
+                pin_source.as_ref(),
+                clear_pin,
+                reason,
+                false,
+            ) {
+                Ok(v) => v,
+                Err(e) => return Ok(Err(e)),
+            };
+            resolve::put_ci_attribute(tx, &uid, attribute.trim(), &edit, is_admin, actor, now_ms)?
+        }
+        PlanAction::ReviewResolution {
+            review_id,
+            resolution,
+        } => {
+            let r_in = ResolveReviewInput {
+                action: resolution.action,
+                target_uid: resolution.target_uid,
+                secondary_uid: resolution.secondary_uid,
+                reason: Some(reason.to_owned()),
+                dry_run: false,
+                members: resolution.members,
+            };
+            review::resolve_review(tx, review_id, &r_in, actor, now_ms)?
+        }
+    };
+    Ok(done.map_err(|(s, msg)| PlanError::from_pair(s, msg)))
 }
 
 /// Applies (or previews) a pending plan. Strictly human-only (`403 agent_not_allowed` for agents).
@@ -880,6 +1236,24 @@ pub fn apply_plan(
             )));
         }
     };
+    // REQ: AGT-007 - apply only what the person was shown: the same preview, made again, must
+    // still say the same.
+    let (target, preview) = match build_preview(tx, &action, who, &row.reason, now_ms)? {
+        Ok((target, _, preview)) => (target, preview),
+        Err(e) if e.status == 403 => return Ok(Err(e)),
+        Err(e) => return Ok(Err(PlanError::stale(id, &e.detail))),
+    };
+    let shown: Value = serde_json::from_str(&row.preview_json).unwrap_or_default();
+    if target != row.target_uid || compared(preview.clone()) != compared(shown) {
+        return Ok(Err(PlanError::stale(id, "the preview no longer matches")));
+    }
+    if dry_run {
+        let mut view = row.to_json(now_ms);
+        view["dry_run"] = json!(true);
+        view["result"] = preview;
+        view["result"]["dry_run"] = json!(true);
+        return Ok(Ok(view));
+    }
     let actor = wrendns_observation::clean_text(
         &format!("{} (for plan {id} by {})", who.name, row.requested_by),
         200,
@@ -887,145 +1261,10 @@ pub fn apply_plan(
     let reason = format!("{} [plan {id}]", row.reason);
     let is_admin = who.role == Role::Admin;
 
-    let exec_result: std::result::Result<Value, PlanError> = match action {
-        PlanAction::Link {
-            uid,
-            source_system,
-            source_instance,
-            source_record_id,
-        } => {
-            let Some((target, ci_name, _)) = ci_exists_and_name(tx, &uid)? else {
-                return Ok(Err(PlanError::new(
-                    404,
-                    Code::NotFound,
-                    format!("no CI `{uid}`"),
-                )));
-            };
-            if dry_run {
-                Ok(json!({
-                    "dry_run": true,
-                    "action": "link",
-                    "uid": target,
-                    "ci_name": ci_name,
-                    "source_system": source_system,
-                    "source_instance": source_instance,
-                    "source_record_id": source_record_id,
-                }))
-            } else {
-                identity::manual_link(
-                    tx,
-                    &target,
-                    &source_system,
-                    &source_instance,
-                    &source_record_id,
-                    "manual",
-                    &actor,
-                    &reason,
-                    now_ms,
-                )?;
-                Ok(json!({
-                    "dry_run": false,
-                    "uid": target,
-                    "linked": true,
-                }))
-            }
-        }
-        PlanAction::Unlink {
-            uid,
-            source_system,
-            source_instance,
-            source_record_id,
-        } => {
-            let target = identity::resolve(tx, &uid)?;
-            if dry_run {
-                Ok(json!({
-                    "dry_run": true,
-                    "action": "unlink",
-                    "uid": target,
-                    "source_system": source_system,
-                    "source_instance": source_instance,
-                    "source_record_id": source_record_id,
-                }))
-            } else {
-                identity::unlink(
-                    tx,
-                    &target,
-                    &source_system,
-                    &source_instance,
-                    &source_record_id,
-                    &actor,
-                    &reason,
-                    now_ms,
-                )?;
-                Ok(json!({
-                    "dry_run": false,
-                    "uid": target,
-                    "unlinked": true,
-                }))
-            }
-        }
-        PlanAction::Value {
-            uid,
-            attribute,
-            manual_value,
-            clear_manual,
-            pin_source,
-            clear_pin,
-        } => {
-            let attr = attribute.trim();
-            if attr == "protected" {
-                return Ok(Err(PlanError::new(
-                    403,
-                    Code::AgentNotAllowed,
-                    "`protected` is admin-only and cannot be applied via plan",
-                )));
-            }
-            let attr_input = match build_attr_input(
-                manual_value.as_ref(),
-                clear_manual,
-                pin_source.as_ref(),
-                clear_pin,
-                &reason,
-                dry_run,
-            ) {
-                Ok(v) => v,
-                Err(e) => return Ok(Err(e)),
-            };
-            match resolve::put_ci_attribute(tx, &uid, attr, &attr_input, is_admin, &actor, now_ms)?
-            {
-                Ok(v) => Ok(v),
-                Err((s, msg)) => Err(PlanError::from_pair(s, msg)),
-            }
-        }
-        PlanAction::ReviewResolution {
-            review_id,
-            resolution,
-        } => {
-            let r_in = ResolveReviewInput {
-                action: resolution.action,
-                target_uid: resolution.target_uid,
-                secondary_uid: resolution.secondary_uid,
-                reason: Some(reason),
-                dry_run,
-                members: resolution.members,
-            };
-            match review::resolve_review(tx, review_id, &r_in, &actor, now_ms)? {
-                Ok(v) => Ok(v),
-                Err((s, msg)) => Err(PlanError::from_pair(s, msg)),
-            }
-        }
-    };
-
-    let result_val = match exec_result {
+    let result_val = match execute(tx, action, &actor, &reason, is_admin, now_ms)? {
         Ok(v) => v,
         Err(e) => return Ok(Err(e)),
     };
-    if dry_run {
-        let mut view = row.to_json(now_ms);
-        view["dry_run"] = json!(true);
-        view["result"] = result_val;
-        return Ok(Ok(view));
-    }
     let result_json = serde_json::to_string(&result_val).unwrap_or_else(|_| "{}".into());
     tx.c.execute(
         "UPDATE agent_plan
@@ -1093,7 +1332,7 @@ pub fn discard_plan(
     }
     tx.c.execute(
         "UPDATE agent_plan SET state = 'discarded', decided_by = ?2, decided_at = ?3 WHERE id = ?1",
-        params![id, who.name, now_ms],
+        params![id, requested_by_label(who, None), now_ms],
     )?;
     let Some(updated) = load_plan(tx, id)? else {
         return Ok(Err(PlanError::new(

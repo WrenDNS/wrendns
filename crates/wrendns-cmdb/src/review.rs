@@ -465,7 +465,8 @@ pub fn resolve_review(
         if input.members.is_empty() {
             let mut st = tx.c.prepare(
                 "SELECT source_system, source_instance, source_record_id
-                 FROM review_member WHERE review_id = ?1 AND state = 'open'",
+                 FROM review_member WHERE review_id = ?1 AND state = 'open'
+                 ORDER BY source_system, source_instance, source_record_id",
             )?;
             st.query_map([id], |r| {
                 Ok(MemberRef {
@@ -476,6 +477,28 @@ pub fn resolve_review(
             })?
             .collect::<rusqlite::Result<_>>()?
         } else {
+            // REQ: DSC-907 - an item resolves its own open records only.
+            for m in &input.members {
+                let open: bool = tx
+                    .c
+                    .query_row(
+                        "SELECT 1 FROM review_member WHERE review_id = ?1 AND state = 'open'
+                           AND source_system = ?2 AND source_instance = ?3 AND source_record_id = ?4",
+                        params![id, m.source_system, m.source_instance, m.source_record_id],
+                        |_| Ok(true),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                if !open {
+                    return Ok(Err((
+                        422,
+                        format!(
+                            "{}:{}/{} is not an open member of review item {id}",
+                            m.source_system, m.source_instance, m.source_record_id
+                        ),
+                    )));
+                }
+            }
             input.members.clone()
         }
     } else {
@@ -520,6 +543,13 @@ pub fn resolve_review(
             "kind": kind,
             "affected_records": affected,
             "target_uid": target_uid,
+            "secondary_uid": if action == "merge" {
+                input.secondary_uid.as_ref().or_else(|| cands.get(1))
+            } else {
+                None
+            },
+            "candidates": cands,
+            "records": targets,
             "reason": why,
         })));
     }

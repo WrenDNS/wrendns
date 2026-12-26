@@ -801,6 +801,7 @@ pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintaine
     let secs = now_ms / 1000;
     crate::review::expire(tx, now_ms)?;
     crate::macd::tick(tx, now_ms)?;
+    crate::plans::prune(tx, now_ms)?;
     tx.c.execute(
         "DELETE FROM conflict_mute WHERE expires_at IS NOT NULL AND expires_at <= ?1",
         [now_ms],
