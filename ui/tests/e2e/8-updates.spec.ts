@@ -867,6 +867,48 @@ test('api_910 the update dialog is a lazy chunk and passes the WCAG checks', asy
   await page.context().close();
 });
 
+// A part that loads on demand has its build in its file name, so a page from before a version change
+// asks for a file that the node has no more.
+for (const [name, upgraded] of [['another version', true], ['the same version', false]] as const) {
+  test(`api_005 a part of the UI that is gone offers a reload, ${name}`, async ({ browser }) => {
+    const { page } = await open(browser, 'admin');
+    const gone = /\/assets\/(UpdateFlow|Map|World)-[^/]*\.js/;
+    await page.route(gone, (route) => route.fulfill({ status: 404 }));
+    const root = (u: URL) => u.pathname === '/';
+    await page.route(root, async (route) => {
+      if (route.request().resourceType() !== 'fetch') return route.fallback();
+      const html = await (await route.fetch()).text();
+      expect(html, 'the entry file is found by this name').toMatch(/\/assets\/index-[\w-]+\.js/);
+      await route.fulfill({ contentType: 'text/html', body: upgraded ? html.replace(/index-[\w-]+\.js/, 'index-0therBld.js') : html });
+    });
+    const says = async (box: ReturnType<Page['locator']>, what: string) => {
+      if (upgraded) {
+        await expect(box).toContainText('WrenDNS now runs a different version');
+        await expect(box).not.toContainText('Error');
+      } else {
+        await expect(box).toContainText(`${what} didn't load.`);
+        await expect(box).not.toContainText('different version');
+      }
+      await expect(box.getByRole('button', { name: 'Reload the page' })).toBeVisible();
+    };
+    for (const [path, what] of [['/#/map', 'The Network map page'], ['/#/world', 'The World view page']]) {
+      await page.goto(path);
+      await says(page.getByRole('main').getByRole('alert'), what);
+    }
+    await page.goto('/#/settings?tab=system');
+    await page.getByTestId('update-open').click();
+    await says(page.getByTestId('update-load-failed'), 'The update view');
+    // After the reload the page and its parts are of one build again.
+    await page.unroute(gone);
+    await page.unroute(root);
+    const loaded = page.waitForEvent('load');
+    await page.getByTestId('load-failed-reload').click();
+    await loaded;
+    await dialogFromSettings(page);
+    await page.context().close();
+  });
+}
+
 // ---- Issue #323: the primary is the source, the by-hand command waits, the check interval is a setting.
 
 test('ops_903 with the helper present the by-hand command waits under Update by hand instead', async ({ browser }) => {

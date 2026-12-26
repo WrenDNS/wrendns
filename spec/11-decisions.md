@@ -8516,11 +8516,11 @@ The other half is there: `raise_ct_alert` blocks relayed sign-in and ends relaye
 
 **Consequences.** Two version gates for the new configuration fields. Networks that need boot answers beside another DHCP server, or prefixes for devices, are not served. Rejected: raw option bytes (they could replace the mask, the DNS servers or the lease time), an entry that applies to every client, a built-in TFTP server (an unauthenticated service on the DNS host), and one server identifier shared by the cluster (it changes who answers a renewal, which the simulator has not covered).
 
-## ADR-1211 — Details of the DHCPv6 answers that the design left open (Proposed 2026-12-25; OPS-908, OPS-905, CLU-903, CLU-010; M52, T52.5; completes ADR-1210)
+## ADR-1211 — Details of the DHCPv6 answers that the design left open (Accepted 2026-12-25, owner decision; OPS-908, OPS-905, CLU-903, CLU-010; M52, T52.5; completes ADR-1210)
 
 **Context.** Building T52.5 met points that `docs/design/dhcp-options-and-v6.md` section 5.1 does not settle. Each was decided the conservative way and is listed here for the owner.
 
-**Decision.**
+**Decision (owner, 2026-12-25: points 2 and 3, each accepted by name as built; the other five are details of the build and were not put to the owner one by one).**
 1. **A cluster member's server identifier is computed** from the cluster's ID and the node's ID, both made once and kept. A node without a cluster makes a UUID once and keeps it in its data directory, as the design says. Every member can then tell the others from a foreign server; with a random identifier per node, a member's "Check now" would report the active node.
 2. **An own address is given only when this node's DNS answers there:** a `udp` listener on port 53 covers it and `[access] allowed_networks` contains it. The default list has no global IPv6 network, so without this rule a node with only a global address would send devices to a server that refuses them.
 3. **After the answers began, another server raises the alert and does not stop them,** as for DHCPv4. Otherwise one forged message on the network would silence the node for a day. Every start, and every switch-on, is checked in full.
@@ -8820,3 +8820,18 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 10. **The read limit keeps the last 12 calls of each token.** A refused call counts too, so a computer that goes on asking stays refused, and one that waits as long as `Retry-After` says is served.
 
 **Consequences.** A device that is known by an address alone, linked or not, needs the mark before its computer shows data. The device's page says so and has the mark. Measured on the change with the counted gate of ADR-1122: a cache hit costs 4,485 instructions (4,478 before), with 17.0 simulated mispredicted branches (13.0 before); a miss costs 131,910 (132,000 before). An idle node uses 21.1 MiB (21.0 before). The kept API key, the pin announced ahead and their card are the second part of T42.5.
+
+## ADR-1224 — The key of the API certificate over renewals: kept, announced 30 days ahead, and a warning when it was not (Proposed 2026-12-25; T42.5, API-908; completes ADR-1123 point 14)
+
+**Context.** ADR-1123 says that the node keeps its API key over renewals, announces a next pin 30 days ahead, and warns when an administrator installs a key that was not announced. The certificate a node makes does not run out (its end is in the year 4096), so nothing renews it on a schedule, and nothing said how a key is announced or who starts it.
+
+**Decision (Proposed).**
+1. **The key decides.** When the certificate file is missing or is not of the key, the node makes the certificate again from the key. Before, a missing certificate made a new key as well, which would cut off every linked computer without a word. A key file that does not read is an error at start, and is not replaced.
+2. **An administrator starts a change of the key;** the node never does. The new key is made and announced at once, and the node changes to it by itself.
+3. **The 30 days are days of being readable.** They begin when the pin is in the rows from which `GET /api/v1/self` answers, and begin again if it was missing from them. With no link in the cluster they begin at once. The node adds up the time in which it was running and saw the pin there, by the clock that nobody sets, with at most 5 minutes from one look to the next. So neither a wall clock that jumps (a machine without a battery clock) nor weeks of being off shorten the 30 days. The sum is written down once an hour, so a restart loses at most an hour. The date that the page shows is an estimate from what is left.
+4. **An administrator's own key is announced as a pin or as the certificate,** at most two at a time. The pin of an own certificate is told only when it was announced; otherwise the node tells none, and the certificate is checked by its chain. The rule that one such member makes the whole cluster tell no pins stays (ADR-1222 point 4).
+5. **The warning** is raised when the key in use changes, linked computers were told the one before, and the new one was not announced. It is on the card and in the log. It goes when the earlier key is back or an administrator clears it. Announcing the key afterwards does not clear it: the computers of before were not told.
+6. **The state is `api-tls/pins.json`** beside the key files, on each node by itself. It is written whole or not at all, and one that does not read stops every change.
+7. **The routes** `/api/v1/api-key` and those under it are an administrator's. Changes need a signed-in session on the local network, and are audited.
+
+**Consequences.** A node that never runs for an hour at a time never changes its key. The date from which an administrator can install a key of their own is by the wall clock, and is only advice. A cluster in which one member serves an administrator's certificate without an announced key tells new links no pins, as before.

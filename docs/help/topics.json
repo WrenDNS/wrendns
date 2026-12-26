@@ -287,6 +287,16 @@
       "docs": "device-keys"
     },
     {
+      "id": "api-key",
+      "title": "The key that linked computers know",
+      "term": "API key pin",
+      "summary": "A computer linked to WrenDNS knows each node by the key of its API certificate, not by its name. The node keeps that key when it makes its certificate again. A new key must be announced first: linked computers learn it the next time they connect, and the node changes to it by itself 30 days later.",
+      "when": "You want to change the key, or you will install a certificate of your own on a node that computers are linked with.",
+      "example": "You will put a certificate of your own on the node. Paste it here today, install it in 30 days, and every computer that connected in between goes on working.",
+      "caution": "A key that was not announced cuts off every computer linked with that node until you put the earlier certificate back or make new links. When you renew a certificate of your own, keep its key.",
+      "docs": "the-key-that-linked-computers-know"
+    },
+    {
       "id": "device-links",
       "title": "Linking a computer",
       "term": "Device link",

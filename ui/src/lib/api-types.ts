@@ -687,6 +687,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/api-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The keys of this node's API certificate (admin).
+         * @description API-908. Linked computers accept the keys they were told of. Here is the one in use, the one this node
+         *     serves next, those an administrator announced, and a warning when a key came without being announced.
+         */
+        get: operations["get_api_key"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/announced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Announce the key of your own certificate (admin).
+         * @description API-908. Do this 30 days before you install the certificate, and use the same key for its renewals: linked
+         *     computers then follow. Needs a signed-in admin session. Audited as `api_key.announce`.
+         */
+        put: operations["announce_api_keys"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make this node's next key (admin).
+         * @description API-908. The node makes a new key and tells linked computers its pin at once. It goes on using the key it has
+         *     for 30 days after they could read the new one, and then changes by itself. Needs a signed-in admin
+         *     session. Audited as `api_key.next.create`.
+         */
+        post: operations["make_next_api_key"];
+        /**
+         * Take the next key back (admin).
+         * @description API-908. The key in use stays. Needs a signed-in admin session. Audited as `api_key.next.cancel`.
+         */
+        delete: operations["cancel_next_api_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/api-key/unannounced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Clear the warning about a key that was not announced (admin).
+         * @description API-908. Nothing else changes: a computer that knew the earlier key only needs a new link. Needs a signed-in
+         *     admin session. Audited as `api_key.warning.dismiss`.
+         */
+        delete: operations["dismiss_api_key_warning"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assistant/conversations": {
         parameters: {
             query?: never;
@@ -8714,6 +8803,54 @@ export interface components {
             scheme: string;
             /** @description `[api] trusted_proxies`, as in force now: each address or network. */
             trustedProxies: string[];
+        };
+        /** @description The keys of this node's API certificate. */
+        ApiKey: {
+            announced: components["schemas"]["ApiKeyAnnounced"][];
+            next?: components["schemas"]["ApiKeyNext"] | null;
+            /** @description This node. Each node has its own keys. */
+            node: string;
+            /** @description `sha256/` and the base64 of the SHA-256 of the public key in use. */
+            pin?: string | null;
+            /**
+             * @description Who made the key in use: `node`, `own` (an administrator's certificate) or `none` (the API is not
+             *     served over TLS by the node itself).
+             * @example node
+             */
+            source: string;
+            /**
+             * @description Linked computers are told this key. False for an administrator's certificate whose key was not
+             *     announced: they check it by its chain.
+             */
+            told: boolean;
+            unannounced?: components["schemas"]["ApiKeyUnannounced"] | null;
+        };
+        /** @description `PUT /api/v1/api-key/announced`. */
+        ApiKeyAnnounce: {
+            /** @description At most 2, each a pin (`sha256/…`) or a certificate as PEM. They replace those announced before. */
+            keys: string[];
+        };
+        /** @description A key that an administrator will bring. */
+        ApiKeyAnnounced: {
+            announcedAt: string;
+            pin: string;
+            /** @description 30 days later by this node's clock: a certificate with this key can be installed. */
+            readyAt: string;
+        };
+        /** @description The key that this node serves next. */
+        ApiKeyNext: {
+            madeAt: string;
+            pin: string;
+            /**
+             * @description When the node serves it, as an estimate: when linked computers could read it for 30 days in which this
+             *     node was running. Null while they can't.
+             */
+            servedFrom?: string | null;
+        };
+        /** @description A key in use that linked computers were never told of. */
+        ApiKeyUnannounced: {
+            pin: string;
+            since: string;
         };
         /** @description Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`. */
         ApprovePendingRequest: {
@@ -23488,6 +23625,182 @@ export interface operations {
                 };
             };
             /** @description Nothing was changed through the API: the file's settings are in effect already. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description This node's keys, public parts only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+        };
+    };
+    announce_api_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiKeyAnnounce"];
+            };
+        };
+        responses: {
+            /** @description The keys as announced now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description `field: keys`: not a pin or a certificate, or more than 2. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    make_next_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, with the next one. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description One is announced already, or this node does not serve its API with a key it made. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancel_next_api_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, without a next one. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No next key is announced. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismiss_api_key_warning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys, without the warning. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description Not a signed-in administrator. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such warning. */
             404: {
                 headers: {
                     [name: string]: unknown;

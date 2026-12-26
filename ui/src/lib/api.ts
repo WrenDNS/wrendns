@@ -947,6 +947,12 @@ export const api = {
   removeDeviceLink: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/remove`),
   revokeDeviceLink: (id: string, link: string) => call<S['DeviceLinkInfo']>('DELETE', `/clients/${enc(id)}/links/${enc(link)}`),
   clearDeviceLinkInstalls: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/clear-installs`),
+  // REQ: API-908 (T42.5) — the keys of this node's API certificate.
+  apiKey: () => get<S['ApiKey']>('/api-key'),
+  makeNextApiKey: () => post<S['ApiKey']>('/api-key/next'),
+  cancelNextApiKey: () => del<S['ApiKey']>('/api-key/next'),
+  announceApiKeys: (keys: string[]) => call<S['ApiKey']>('PUT', '/api-key/announced', { body: { keys } }),
+  dismissApiKeyWarning: () => del<S['ApiKey']>('/api-key/unannounced'),
   settleDeviceLink: (id: string, link: string, body: S['DeviceLinkConflictInput']) =>
     post<void>(`/clients/${enc(id)}/links/${enc(link)}/conflict`, body),
 };

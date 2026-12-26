@@ -212,9 +212,11 @@ Not checked:
 - real PXE, UEFI HTTP boot or UniFi hardware;
 - the text of RFC 4578, RFC 7943 and RFC 9915 and the IANA architecture table, beyond search results:
   T52.2 and T52.4 begin by checking the clauses this note uses;
-- what the kernel's link dump says on a host with IPv6 (T52.4 reads it without a privilege and shows
-  "unknown" when no advertisement was taken; the machine it was built on has no IPv6);
-- joining `ff02::1:2` under the systemd unit and in the Compose bundle with their capabilities.
+- DHCPv6 on a physical network with a real router.
+
+Checked since, in a virtual machine with IPv6 and a real client (dhcpcd): the router's flag as the kernel
+reports it, and listening and answering under the shipped systemd unit and with the Compose bundle's
+capabilities (`NET_BIND_SERVICE` only).
 
 **Found on the way.** A pool's `t1_secs` and `t2_secs` never reach clients: `ReplyConfig` has no field
 for them, and the builder always sends one half and seven eighths of the lease. The stored potential

@@ -11,7 +11,7 @@ p50/p99 stay within tolerance under the DHCP flood.
 
 Usage:
   python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --rounds 4 --duration 10
-  python3 bench/dhcp_flood.py --v6 --rounds 4 --duration 10   (DHCPv6 on [::1]:547, OPS-908)
+  python3 bench/dhcp_flood.py --v6 --rounds 4 --duration 10   (DHCPv6, needs --v6-iface, OPS-908)
   python3 bench/dhcp_flood.py --target 127.0.0.1:5300 --dhcp-target 127.0.0.1:67 --rounds 4
 """
 
@@ -175,6 +175,9 @@ class Flooder:
                 pass
         family = socket.AF_INET6 if ":" in self.target[0] else socket.AF_INET
         sock = socket.socket(family, socket.SOCK_DGRAM)
+        if family == socket.AF_INET6:
+            # The node is on this host: its own multicast must come back to it.
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_LOOP, 1)
         frames = self.frames
         n = len(frames)
         target = self.target
@@ -210,17 +213,49 @@ class Flooder:
         return sum(self._counts)
 
 
-def check_v6_heard() -> None:
-    """The flood counts only when the listener read it."""
+def v6_config(text: str) -> str:
+    """The node answers DHCPv6 too, so the flood takes the longest path."""
+    head, sep, rest = text.partition("[node]\n")
+    if not sep:
+        raise SystemExit("the bench configuration has no [node] section")
+    v6 = '\n[dhcp.v6]\nenabled = true\ndns = ["fd00::53"]\n'
+    return head + sep + "dhcp_v6_serve = true\n" + rest + v6
+
+
+def v6_metrics() -> dict[str, float]:
+    """The node's DHCPv6 metrics: `name{labels}` to value."""
     url = f"http://127.0.0.1:{bench.METRICS_PORT}/metrics"
     with urllib.request.urlopen(url, timeout=5) as r:
         lines = r.read().decode().splitlines()
-    heard = sum(
-        float(ln.rsplit(" ", 1)[1]) for ln in lines if ln.startswith("wrendns_dhcp6_messages_total{")
+    pairs = (ln.rsplit(" ", 1) for ln in lines if ln.startswith("wrendns_dhcp6_"))
+    return {name: float(value) for name, value in pairs}
+
+
+def wait_v6_answers() -> None:
+    """Until the node listens for DHCPv6 and its checks passed."""
+    for _ in range(100):
+        m = v6_metrics()
+        if m.get("wrendns_dhcp6_listening") == 1 and m.get("wrendns_dhcp6_held_back") == 0:
+            return
+        time.sleep(0.5)
+    raise SystemExit(
+        "FAIL: the node does not answer DHCPv6: the interface has no link-local address, port 547 "
+        "is not allowed, or the binary has no `e2e` feature"
     )
-    print(f"DHCPv6 messages read by the node: {heard:,.0f}", file=sys.stderr)
-    if heard == 0:
-        raise SystemExit("FAIL: the node read no DHCPv6 message, so the flood proves nothing")
+
+
+def check_v6_heard() -> None:
+    """The flood counts only when the node read messages and answered some."""
+    m = v6_metrics()
+    read = sum(
+        v
+        for k, v in m.items()
+        if k.startswith("wrendns_dhcp6_messages_total{") and "not_local" not in k
+    )
+    answered = m.get("wrendns_dhcp6_answers_total", 0)
+    print(f"DHCPv6 messages read by the node: {read:,.0f}, answered: {answered:,.0f}", file=sys.stderr)
+    if read == 0 or answered == 0:
+        raise SystemExit("FAIL: the node read or answered no DHCPv6 message, so the flood proves nothing")
 
 
 def dhcp_server_config(
@@ -637,6 +672,11 @@ def main() -> int:
         help="3-node auto-failover DHCP flood bench verifying 0 election lease lapses and elect.ask RTT (T51.6 AC5)",
     )
     ap.add_argument("--v6", action="store_true", help="flood DHCPv6 instead (T52.5 AC6)")
+    ap.add_argument(
+        "--v6-iface",
+        default="v6flood",
+        help="interface with a link-local address for --v6; a dummy one keeps the flood on this host",
+    )
     ap.add_argument("--out", default=str(HERE / "results"))
     args = ap.parse_args()
 
@@ -651,8 +691,10 @@ def main() -> int:
     dhcp_target = (dh_host, int(dh_port_s))
     frames = prebuild_frames()
     if args.v6:
-        dhcp_target = ("::1", 547)
-        args.dhcp_target = "[::1]:547"
+        # As a device on the LAN does: from a link-local address to the servers' multicast group. The
+        # node drops anything else before it reads it, so a flood from [::1] would prove little.
+        dhcp_target = ("ff02::1:2", 547, 0, socket.if_nametoindex(args.v6_iface))
+        args.dhcp_target = f"[ff02::1:2%{args.v6_iface}]:547"
         frames = prebuild_frames_v6()
 
     stub = None
@@ -667,7 +709,7 @@ def main() -> int:
     else:
         cfg = d / "wrendns.toml"
         text = dhcp_server_config(args.workers, d, f"udp://127.0.0.1:{bench.STUB_PORT}")
-        cfg.write_text(text + ("\n[dhcp.v6]\nenabled = true\n" if args.v6 else ""))
+        cfg.write_text(v6_config(text) if args.v6 else text)
         stub = subprocess.Popen(
             pin_cmd(
                 [sys.executable, str(HERE / "stub_upstream.py"), "--port", str(bench.STUB_PORT)],
@@ -682,9 +724,16 @@ def main() -> int:
             pin_cmd([args.bin, "run", "-c", str(cfg)], args.server_cpus),
             stdout=log,
             stderr=subprocess.STDOUT,
-            env=dict(os.environ, RUST_LOG="warn"),
+            env=dict(
+                os.environ,
+                RUST_LOG="warn",
+                # An `e2e` build then answers after two seconds of listening, not ten minutes.
+                **({"WRENDNS_E2E_DHCP_LISTEN_MIN_SECS": "2"} if args.v6 else {}),
+            ),
         )
         bench.wait_ready(f"http://127.0.0.1:{bench.METRICS_PORT}/readyz", server)
+        if args.v6:
+            wait_v6_answers()
         if args.settle > 0:
             time.sleep(args.settle)
         dns_target = ("127.0.0.1", bench.DNS_PORT)
