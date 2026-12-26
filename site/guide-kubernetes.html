@@ -48,9 +48,9 @@
   <h2>Install</h2>
   <ol class="steps">
     <li class="step"><b>Get the chart's values</b>, every option commented. Keep only what you change in your own file. The chart's schema rejects a mistyped value with its path.
-<pre><code>helm show values oci://ghcr.io/nbacheller/charts/wrendns --version &lt;version&gt; &gt; values.yaml</code></pre></li>
+<pre><code>helm show values oci://ghcr.io/wrendns/charts/wrendns --version &lt;version&gt; &gt; values.yaml</code></pre></li>
     <li class="step"><b>Install it</b> with your file (give the DNS Service a fixed address in it: <a href="#clients">below</a>):
-<pre><code>helm install wrendns oci://ghcr.io/nbacheller/charts/wrendns --version &lt;version&gt; \
+<pre><code>helm install wrendns oci://ghcr.io/wrendns/charts/wrendns --version &lt;version&gt; \
   -n wrendns --create-namespace -f my-values.yaml
 kubectl -n wrendns get svc wrendns-dns     # EXTERNAL-IP: hand this out in DHCP</code></pre></li>
     <li class="step"><b>Create your admin</b>: open the web UI and use the setup token from the install notes, or create the first admin from a Secret with <code>auth.bootstrapAdmin.existingSecret</code> (keys <code>username</code>, and <code>password</code> or <code>password-hash</code>).</li>

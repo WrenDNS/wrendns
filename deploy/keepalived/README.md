@@ -43,7 +43,7 @@ host port and doesn't touch the LAN or any other compose project. The subnet is 
 ## Use the example by hand
 
 ```sh
-export WRENDNS_IMAGE=ghcr.io/nbacheller/wrendns:latest
+export WRENDNS_IMAGE=ghcr.io/wrendns/wrendns:latest
 docker compose -f deploy/keepalived/compose.yaml up -d
 # Node a creates the cluster on its first start. Node b and the witness join it with tokens:
 docker compose -f deploy/keepalived/compose.yaml exec wrendns-a wrendns cluster token create --ttl 30m --eligible -c /etc/wrendns/wrendns.toml

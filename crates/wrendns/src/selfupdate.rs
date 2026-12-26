@@ -115,7 +115,7 @@ fn in_container() -> bool {
 pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     if o.exe.is_none() && in_container() {
         return Err("running in a container: update by pulling a newer image \
-                    (ghcr.io/nbacheller/wrendns) instead"
+                    (ghcr.io/wrendns/wrendns) instead"
             .into());
     }
     let asset = asset_name().ok_or("no release binaries for this architecture")?;

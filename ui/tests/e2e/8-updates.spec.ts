@@ -654,7 +654,7 @@ test('api_910 locked off by root is said so', async ({ browser }) => {
 test('api_910 container and helm keep their steps', async ({ browser }) => {
   const { page } = await open(browser, 'admin', manualPlan({ reason: 'helm', installType: 'helm', channel: 'edge' }));
   const dialog = await dialogFromSettings(page);
-  await expect(dialog.getByTestId('update-skip-how')).toContainText('Upgrade the chart: helm upgrade <release> oci://ghcr.io/nbacheller/charts/wrendns --devel');
+  await expect(dialog.getByTestId('update-skip-how')).toContainText('Upgrade the chart: helm upgrade <release> oci://ghcr.io/wrendns/charts/wrendns --devel');
   await page.keyboard.press('Escape');
   // The container's step (and this node's own step, with its command in a copy box on the panel).
   const { page: p2 } = await open(browser, 'admin', {

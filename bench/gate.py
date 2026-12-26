@@ -527,7 +527,7 @@ def main():
     ap.add_argument("--clients", type=int, default=8)
     ap.add_argument("--outstanding", type=int, default=200)
     ap.add_argument("--duration", type=int, default=20, help="seconds per measured run")
-    ap.add_argument("--image", default="ghcr.io/nbacheller/wrendns:latest")
+    ap.add_argument("--image", default="ghcr.io/wrendns/wrendns:latest")
     ap.add_argument("--out", default=str(HERE / "results"))
     ap.add_argument("--dhcp-only", action="store_true", help="run only the dhcp_18_leased RSS/fsync/rewrite gate")
     args = ap.parse_args()
