@@ -3365,7 +3365,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "allocation-counter",
  "arc-swap",
@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-api"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -3461,7 +3461,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-cache"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "allocation-counter",
  "criterion",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-cluster"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -3500,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-cmdb"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "argon2",
  "axum",
@@ -3535,7 +3535,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-config"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "jiff",
  "regex-automata",
@@ -3553,11 +3553,11 @@ dependencies = [
 
 [[package]]
 name = "wrendns-dhcp"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "wrendns-dhcp-sim"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "wrendns-dhcp",
  "wrendns-dhcp-sim",
@@ -3565,7 +3565,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-filter"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "allocation-counter",
  "blake3",
@@ -3599,7 +3599,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-flows"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "blake3",
  "rusqlite",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-git"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "miniz_oxide",
@@ -3622,7 +3622,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-net"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "h3",
@@ -3647,7 +3647,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-observation"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "icu_normalizer",
  "idna",
@@ -3659,7 +3659,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-platform"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "ring",
@@ -3670,7 +3670,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-policy"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "allocation-counter",
  "arc-swap",
@@ -3683,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-proto"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "criterion",
  "hickory-proto",
@@ -3694,7 +3694,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-recursor"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "parking_lot 0.13.0",
  "rand",
@@ -3706,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-snmp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aes",
  "libc",
@@ -3716,7 +3716,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-sqlite"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -3725,7 +3725,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-store"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "blake3",
  "memchr",
@@ -3745,7 +3745,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-support"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "blake3",
  "miniz_oxide",
@@ -3758,7 +3758,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-telemetry"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "allocation-counter",
  "blake3",
@@ -3770,7 +3770,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-tunnel"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "bytes",
@@ -3801,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-upstream"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "crypto_secretbox",
@@ -3839,7 +3839,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-verdict"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "allocation-counter",
  "arc-swap",

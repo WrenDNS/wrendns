@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 # REQ: CLU-903 (T51.7) - the simulator drives the real product pure rule functions directly.
-wrendns-dhcp = { version = "1.1.0", path = "../wrendns-dhcp" }
+wrendns-dhcp = { version = "1.1.1", path = "../wrendns-dhcp" }
 
 [features]
 # REQ: CLU-903 (T51.7) - turns on rule-mutation switches in `wrendns-dhcp` for simulator test runs
