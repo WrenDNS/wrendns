@@ -333,6 +333,9 @@ struct CloudStatusJson {
     /// REQ: CLD-926 — the certificate of the DNS site, as the files say.
     #[serde(skip_serializing_if = "Option::is_none")]
     hosted_certificate: Option<wrendns_api::cloud_api::CloudHostedCertificate>,
+    /// REQ: CLD-930 — that of the web UI's names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hosted_ui_certificate: Option<wrendns_api::cloud_api::CloudHostedCertificate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unlink_reason: Option<String>,
     disconnect_pending: bool,
@@ -378,6 +381,7 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
                 cert_not_after: None,
                 renewal: "no_certificate",
                 hosted_certificate: None,
+                hosted_ui_certificate: None,
                 unlink_reason: None,
                 disconnect_pending: false,
             };
@@ -416,8 +420,8 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
     let signing_state = signer.map(|k| super::cluster_key::state_word(&file.state, k));
 
     let bound = &file.state.binding;
-    let site = super::hosted_cert::site_of(&bound.slug, &bound.suffix);
-    let hosted = super::hosted_loop::report_from_disk(data_dir, &site);
+    let [hosted, hosted_ui] =
+        super::hosted_loop::reports_from_disk(data_dir, &bound.slug, &bound.suffix);
 
     if json {
         let s = CloudStatusJson {
@@ -436,7 +440,8 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
             cert_not_before: validity.as_ref().map(|v| v.not_before),
             cert_not_after: validity.as_ref().map(|v| v.not_after),
             renewal,
-            hosted_certificate: Some(hosted),
+            hosted_certificate: hosted,
+            hosted_ui_certificate: hosted_ui,
             unlink_reason,
             disconnect_pending,
         };
@@ -466,11 +471,18 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
                 .map_err(|e| e.to_string())?;
         }
         writeln!(out, "Certificate: {renewal}").map_err(|e| e.to_string())?;
-        let until = hosted.not_after.map(utc_day);
-        let until = until.map_or("no certificate yet".to_owned(), |d| {
-            format!("certificate until {d}")
-        });
-        writeln!(out, "DNS site:    {} ({until})", hosted.site).map_err(|e| e.to_string())?;
+        for (what, c) in [("DNS site:   ", hosted), ("Web UI:     ", hosted_ui)] {
+            let Some(c) = c else {
+                continue;
+            };
+            let until = c.not_after.map(utc_day);
+            let until = until.map_or("no certificate yet".to_owned(), |d| {
+                format!("certificate until {d}")
+            });
+            let own = c.node_site.map(|n| format!(", this node {n}"));
+            let own = own.unwrap_or_default();
+            writeln!(out, "{what} {}{own} ({until})", c.site).map_err(|e| e.to_string())?;
+        }
         if let Some(u) = unlink_reason {
             writeln!(out, "Unlink:      {u}").map_err(|e| e.to_string())?;
         }
@@ -562,5 +574,11 @@ pub(crate) fn run_unlink(cfg: &Config, out: &mut dyn Write) -> Result<(), String
         )
         .map_err(|e| e.to_string())?;
     }
-    Ok(())
+    // REQ: CLD-930 (ADR-1185 point 11).
+    writeln!(
+        out,
+        "Bookmarks to {}.{} stop working too, and a passkey made there works under no other name.",
+        cur.state.binding.slug, cur.state.binding.suffix
+    )
+    .map_err(|e| e.to_string())
 }

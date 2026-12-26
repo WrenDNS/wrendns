@@ -96,12 +96,16 @@ pub struct CloudMemberStatus {
 }
 
 /// The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
-/// §4.7). The private key never leaves the node.
+/// §4.7), or for the web UI's names (§4.8). The private key never leaves the node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudHostedCertificate {
-    /// The DNS site's name.
+    /// The name that all nodes of the cluster share: the DNS site's, or the web UI's.
     pub site: String,
+    /// Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never
+    /// shows the node's configured name, because certificates are public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_site: Option<String>,
     /// `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet).
     pub state: String,
     /// `notBefore` of the certificate in use, Unix seconds.
@@ -228,8 +232,8 @@ pub struct CloudStatus {
     pub clock_offset_secs: Option<i64>,
     /// True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1).
     pub renew_only: bool,
-    /// Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
-    /// severe; plain DNS is not affected.
+    /// Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and
+    /// `hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected.
     pub health_reasons: Vec<String>,
     /// SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +266,10 @@ pub struct CloudStatus {
     /// The certificate for this node's DNS site, when linked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_certificate: Option<CloudHostedCertificate>,
+    /// The certificate for the web UI's names, when linked. `unsupported`: this cloud does not offer
+    /// it yet, and browsers warn at the names away from home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_ui_certificate: Option<CloudHostedCertificate>,
     /// Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_status: Option<String>,
@@ -323,6 +331,7 @@ impl CloudStatus {
             cert_not_after: None,
             renew_at: None,
             hosted_certificate: None,
+            hosted_ui_certificate: None,
             lease_status: None,
             pending_disconnect: false,
             pending_move_slug: None,

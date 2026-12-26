@@ -4700,7 +4700,8 @@ pub struct HealthReason {
     /// `discovery_agent_failing`,
     /// `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
     /// `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
-    /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+    /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
+    /// `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
     /// `cloud_certificate_unknown`, `upgrade_gate_holding`,
     /// `locations_held`.
     #[schema(example = "upstream_down")]

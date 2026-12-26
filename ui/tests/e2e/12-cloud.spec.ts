@@ -191,6 +191,8 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     signingKeyState: 'pending',
     deviceKeysState: 'stale',
     certNotBefore: now - 86_400 * 20,
+    // REQ: CLD-930 — the web UI's names, before the cloud offers their certificate.
+    hostedUiCertificate: { site: 'home-lab.wrendns.net', nodeSite: 'n-yl4ylhz6.home-lab.wrendns.net', state: 'unsupported' },
     certNotAfter: now + 86_400 * 10,
     renewAt: now + 86_400 * 2,
     leaseStatus: 'ok',
@@ -349,6 +351,9 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     const unlinkBox = card().getByTestId('cloud-unlink-confirm-box');
     await expect(unlinkBox).toContainText('Disconnect');
     const moving = unlinkBox.getByTestId('cloud-hosted-devices');
+    // REQ: CLD-930 (ADR-1185 point 11) — bookmarks and passkeys of the hosted name end with the link.
+    await expect(unlinkBox).toContainText('Bookmarks to home-lab.wrendns.net stop working');
+    await expect(card().getByTestId('cloud-ui-names')).toContainText('this node: n-yl4ylhz6.home-lab.wrendns.net · no certificate: not offered yet');
     // REQ: CLD-926 (ADR-1188) — an unlink takes no certificate back.
     await expect(moving).toContainText('The certificate stays good until then.');
     await expect(moving).toContainText('example-dns.wrendns.net');
