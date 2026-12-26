@@ -284,6 +284,68 @@ max_ttl = 10
     }
 }
 
+/// REQ: CLD-931 (ADR-1185 points 5 and 6) — `ui` only on a `doh` listener that doesn't face the internet and sees
+/// the client's own address, of a node whose web UI is on the network with HTTPS.
+#[test]
+fn cld_931_the_setting_is_refused_where_the_address_is_not_the_clients() {
+    const API: &str = "[api]\nlisten = \"0.0.0.0:8053\"\n[api.tls]\nself_signed = true\n";
+    let load = |proto: &str, addr: &str, more: &str, api: &str| {
+        let toml =
+            format!("[[listen]]\nproto = \"{proto}\"\naddr = \"{addr}\"\nui = true\n{more}\n{api}");
+        let l = Loader::new().toml_str("t.toml", toml);
+        l.env(Vec::<(String, String)>::new()).load()
+    };
+    let lan = "192.168.1.2:443";
+    let ok = load("doh", lan, "", API).unwrap();
+    assert!(ok.config.listen[0].ui);
+    for (proto, addr, more, api, why) in [
+        ("dot", "192.168.1.2:853", "", API, "only valid for doh"),
+        ("doh3", lan, "", API, "only valid for doh"),
+        ("doh", lan, "proxy_protocol = true", API, "proxy_protocol"),
+        ("doh", lan, "require_client_id = true", API, "device key"),
+        ("doh", "203.0.113.5:443", "", API, "device key"),
+        (
+            "doh",
+            lan,
+            "",
+            "[api]\nlisten = \"127.0.0.1:8053\"\n",
+            "loopback",
+        ),
+        (
+            "doh",
+            lan,
+            "",
+            "[api]\nlisten = \"0.0.0.0:8053\"\n",
+            "[api] tls",
+        ),
+        (
+            "doh",
+            lan,
+            "",
+            "[api]\nenabled = false\nlisten = \"0.0.0.0:8053\"\n[api.tls]\nself_signed = true\n",
+            "the API is off",
+        ),
+    ] {
+        let errs = load(proto, addr, more, api).unwrap_err();
+        let found = errs.iter().find(|e| e.path == "listen[0].ui");
+        let e = found.unwrap_or_else(|| panic!("{proto} {addr} {more}: {errs:?}"));
+        assert!(
+            e.message.contains(why),
+            "{proto} {addr} {more}: {}",
+            e.message
+        );
+    }
+    // An open listener on a public address is the admin's word that the network keeps others out.
+    assert!(load("doh", "203.0.113.5:443", "require_client_id = false", API).is_ok());
+    // What a wildcard faces can change with the host's addresses: that must not stop a start.
+    let wild = load("doh", "0.0.0.0:443", "", API).unwrap();
+    assert!(
+        wild.warnings
+            .iter()
+            .any(|w| w.contains("listen[0].ui has no effect"))
+    );
+}
+
 // REQ: CLD-927 (ADR-1180 point 7) — an encrypted listener without files is good, and a warning says
 // which certificate it uses; files on a plain one are still an error.
 #[test]

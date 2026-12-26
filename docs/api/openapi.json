@@ -43791,7 +43791,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,\n`hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
+            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,\n`hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
             "example": "upstream_down"
           },
           "level": {
@@ -48895,6 +48895,13 @@
                 "type": "null"
               }
             ]
+          },
+          "ui": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only for `doh`: also open the web UI at home by its hosted names (`<slug>.<suffix>`), for clients in\nthe home's own networks. It needs HTTPS on a web UI that is on the network, and is not for a\nlistener with a device key. Left out: off."
           }
         }
       },
@@ -49031,6 +49038,10 @@
               "string",
               "null"
             ]
+          },
+          "ui": {
+            "type": "boolean",
+            "description": "REQ: CLD-931 — a `doh` listener that also opens the web UI at home by its hosted names (`ui`)."
           },
           "wildcardBind": {
             "type": "boolean",

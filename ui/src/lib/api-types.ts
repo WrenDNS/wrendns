@@ -15741,7 +15741,7 @@ export interface components {
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
              *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
              *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
-             *     `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+             *     `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
              *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
@@ -17809,6 +17809,12 @@ export interface components {
             /** @description `udp`, `tcp`, `dot`, `doh`, `doh3` or `doq`. */
             proto: string;
             tls?: components["schemas"]["ListenTls"] | null;
+            /**
+             * @description Only for `doh`: also open the web UI at home by its hosted names (`<slug>.<suffix>`), for clients in
+             *     the home's own networks. It needs HTTPS on a web UI that is on the network, and is not for a
+             *     listener with a device key. Left out: off.
+             */
+            ui?: boolean | null;
         };
         /** @description The certificate and key paths of a [`ListenEntry`]. */
         ListenTls: {
@@ -17885,6 +17891,8 @@ export interface components {
              */
             tlsCertName?: string | null;
             tlsKey?: string | null;
+            /** @description REQ: CLD-931 — a `doh` listener that also opens the web UI at home by its hosted names (`ui`). */
+            ui?: boolean;
             /** @description Bound to every address (`0.0.0.0`, `::` or `::ffff:0.0.0.0`). */
             wildcardBind: boolean;
         };

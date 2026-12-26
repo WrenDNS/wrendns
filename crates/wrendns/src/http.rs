@@ -320,10 +320,10 @@ async fn serve_plain_inner(
                     hyper_util::rt::TokioIo::new(tcp),
                     peer,
                     app,
-                    false,
-                    false,
-                    false,
-                    comp,
+                    crate::api_tls::Door {
+                        companions: comp,
+                        ..Default::default()
+                    },
                     stop,
                 )
                 .await;
@@ -2508,6 +2508,17 @@ fn write_doh_metrics(w: &mut PromWriter, src: &Sources) {
             "wrendns_doh_retries_total",
             "DoH over HTTP/3: connections from an address not yet validated that were answered with a QUIC Retry (while at least half of the pending handshake places were in use).",
             dsum(|s| s.retries.load(Relaxed)),
+        ),
+        // REQ: CLD-931 — the web UI behind a DoH listener.
+        (
+            "wrendns_doh_ui_connections_total",
+            "Connections for the web UI's hosted names that a DoH listener passed to the web UI.",
+            dsum(|s| s.ui_connections.load(Relaxed)),
+        ),
+        (
+            "wrendns_doh_ui_refused_total",
+            "Connections for the web UI's hosted names that a DoH listener closed without a certificate: from outside the home's networks, over the web UI's own limits, or while it is not up.",
+            dsum(|s| s.ui_refused.load(Relaxed)),
         ),
     ] {
         w.family(name, "counter", help).sample(name, &[], v);

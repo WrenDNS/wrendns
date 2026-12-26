@@ -586,7 +586,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
-        let hosted = self.hosted_names.site();
+        let hosted = self.hosted_names.sites();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -610,7 +610,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
-        let hosted = self.hosted_names.site();
+        let hosted = self.hosted_names.sites();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -7495,7 +7495,8 @@ mod key_gate_tests {
             panic!("blocked at once");
         };
         assert!(!addressed(&out[..n]));
-        p.hosted_names.set(None);
+        p.hosted_names
+            .set(crate::cloud::hosted_names::Sites::default());
         assert!(!ask(&plain));
     }
 

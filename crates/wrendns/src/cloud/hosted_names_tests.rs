@@ -4,14 +4,18 @@
 
 use wrendns_proto::{build_query, parse_query, summarize};
 
+use super::super::hosted_cert;
 use super::*;
 
 const SITE: &str = "example-dns.wrendns.net";
 
 /// A site with the setting `home`, for a node whose own network is `net`.
-pub(crate) fn fixed(home: &str, net: &str) -> Option<Site> {
+pub(crate) fn fixed(home: &str, net: &str) -> Sites {
     let toml = format!("[cloud]\nhome_addresses = [\"{home}\"]\nlan_networks = [\"{net}\"]\n");
-    Site::build(SITE, &cfg("0.0.0.0:853", &toml), &[], false)
+    Sites {
+        dns: Site::build(SITE, &cfg("0.0.0.0:853", &toml), &[], false),
+        ui: None,
+    }
 }
 
 fn cfg(dot: &str, more: &str) -> Config {
@@ -134,7 +138,7 @@ fn cld_927_the_setting_is_the_address_for_everyone_at_home() {
 // Every name below the site; nothing beside it; no data for every other type.
 #[test]
 fn cld_927_the_names_and_the_types() {
-    let site = fixed("192.0.2.10", "192.0.2.0/24").unwrap();
+    let site = fixed("192.0.2.10", "192.0.2.0/24").dns.unwrap();
     let covered = |name: &str| ask(&site, name, rtype::A, "192.0.2.77", false).is_some();
     let client = "192.0.2.77".parse().unwrap();
     for (name, yes) in [
@@ -163,12 +167,12 @@ fn cld_927_the_names_and_the_types() {
 #[test]
 fn cld_927_a_site_is_swapped_in_and_out() {
     let names = HostedNames::default();
-    assert!(!names.set(None));
+    assert!(!names.set(Sites::default()));
     assert!(names.set(fixed("192.0.2.10", "192.0.2.0/24")));
     assert!(!names.set(fixed("192.0.2.10", "192.0.2.0/24")));
-    assert!(names.on.load(Ordering::Relaxed) && names.site().is_some());
-    assert!(names.set(None));
-    assert!(!names.on.load(Ordering::Relaxed) && names.site().is_none());
+    assert!(names.on.load(Ordering::Relaxed) && names.sites().is_some());
+    assert!(names.set(Sites::default()));
+    assert!(!names.on.load(Ordering::Relaxed) && names.sites().is_none());
 }
 
 // From the first certificate on, and as long as its file is there: also after its end.
@@ -180,7 +184,7 @@ fn cld_927_the_site_comes_from_the_certificate_file() {
         "[cloud]\nhome_addresses = [\"192.0.2.10\"]\n",
     );
     c.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
-    assert!(current(&c).is_none());
+    assert!(current(&c).0.dns.is_none());
     let ca = hosted_cert::tests::ca();
     let files = HostedFiles::with_roots(dir.path(), Arc::default(), ca.roots());
     let key = files.next_key(SITE).unwrap();
@@ -190,9 +194,129 @@ fn cld_927_the_site_comes_from_the_certificate_file() {
         .install(&chain, SITE, hosted_cert::tests::NOW, asked)
         .unwrap();
     assert_eq!(
-        current(&c).unwrap().apex,
+        current(&c).0.dns.unwrap().names.main,
         NameBuf::from_presentation(SITE).unwrap()
     );
     files.keep_for(None);
-    assert!(current(&c).is_none());
+    assert!(current(&c).0.dns.is_none());
+}
+
+/// The web UI's names for the node `UI`, with this configuration and these interfaces.
+fn ui(more: &str, ifaces: &[IfAddr]) -> Option<Site> {
+    let c = cfg("0.0.0.0:853", more);
+    let doh = Listener {
+        proto: ListenProto::Doh,
+        ui: true,
+        ..c.listen[0].clone()
+    };
+    let on_443 = Listener {
+        addr: "0.0.0.0:443".parse().unwrap(),
+        ..doh
+    };
+    Site::build_ui(UI, &[&on_443], &c, ifaces, false)
+}
+
+const UI: &str = "n-yl4ylhz6.example.wrendns.net";
+const SHARED: &str = "example.wrendns.net";
+
+// REQ: CLD-931 (ADR-1185 point 8) — the shared name has the home address, this node's label its own; both only
+// for a client at home, and nothing beside them is answered.
+#[test]
+fn cld_931_the_ui_names_are_answered_at_home() {
+    let ifaces = [
+        iface("eth0", "192.0.2.5", 24),
+        iface("eth0", "2001:db8:1::5", 64),
+    ];
+    let a = |site: &Site, name: &str, peer: &str| {
+        let out = ask(site, name, rtype::A, peer, false)?;
+        let last: [u8; 4] = out[out.len() - 4..].try_into().unwrap();
+        Some(IpAddr::from(last).to_string())
+    };
+    let home = "192.0.2.77";
+    let plain = ui("", &ifaces).unwrap();
+    assert_eq!(a(&plain, SHARED, home).as_deref(), Some("192.0.2.5"));
+    assert_eq!(a(&plain, UI, home).as_deref(), Some("192.0.2.5"));
+    let with = "[cloud]\nhome_addresses = [\"192.0.2.10\"]\nlan_networks = [\"198.51.100.0/24\"]\n";
+    let vip = ui(with, &ifaces).unwrap();
+    assert_eq!(
+        a(&vip, "EXAMPLE.wrendns.net", home).as_deref(),
+        Some("192.0.2.10")
+    );
+    assert_eq!(
+        a(&vip, UI, home).as_deref(),
+        Some("192.0.2.5"),
+        "never the shared one"
+    );
+    // A routed network of the home reaches the home address; which of the node's own it reaches is not known.
+    assert_eq!(
+        a(&vip, SHARED, "198.51.100.7").as_deref(),
+        Some("192.0.2.10")
+    );
+    assert_eq!(a(&vip, UI, "198.51.100.7"), None);
+    for site in [&plain, &vip] {
+        assert_eq!(a(site, SHARED, "203.0.113.9"), None, "not at home");
+        for other in [
+            "n-tubjoxxv.example.wrendns.net",
+            "pi-a.example.wrendns.net",
+            "www.n-yl4ylhz6.example.wrendns.net",
+            "example-dns.wrendns.net",
+            "wrendns.net",
+        ] {
+            assert_eq!(a(site, other, home), None, "{other}");
+        }
+        for qtype in [rtype::HTTPS, rtype::SVCB, rtype::TXT] {
+            let out = ask(site, SHARED, qtype, home, false).unwrap();
+            assert_eq!(summarize(&out).unwrap().answers, 0);
+        }
+    }
+    // No listener that passes the UI on: the public answer.
+    let c = cfg("0.0.0.0:853", with);
+    assert!(Site::build_ui(UI, &[], &c, &ifaces, false).is_none());
+}
+
+// REQ: CLD-931 — both sites are answered side by side, and each stops with its own certificate.
+#[test]
+fn cld_931_the_two_sites_stand_beside_each_other() {
+    let names = HostedNames::default();
+    let both = Sites {
+        dns: fixed("192.0.2.10", "192.0.2.0/24").dns,
+        ui: ui(
+            "[cloud]\nhome_addresses = [\"192.0.2.10\"]\nlan_networks = [\"192.0.2.0/24\"]\n",
+            &[],
+        ),
+    };
+    let covers = |name: &str| {
+        let n = NameBuf::from_presentation(name).unwrap();
+        let sites = names.sites();
+        sites.is_some_and(|s| s.covers(&n, "192.0.2.77".parse().unwrap()))
+    };
+    assert!(both.ui.is_some() && names.set(both.clone()));
+    assert!(covers(SITE) && covers(SHARED));
+    assert!(names.set(Sites { ui: None, ..both }));
+    assert!(covers(SITE) && !covers(SHARED));
+}
+
+// REQ: CLD-931 (ADR-1185 point 5) — the bridge that a published port can hide everybody behind is not the home.
+#[test]
+fn cld_931_a_containers_network_is_not_the_home() {
+    let c = cfg(
+        "0.0.0.0:853",
+        "[cloud]\nlan_networks = [\"198.51.100.0/24\"]\n",
+    );
+    let ifaces = [
+        iface("eth0", "172.17.0.2", 16),
+        iface("eth1", "192.0.2.5", 24),
+        iface("docker0", "203.0.113.1", 24),
+    ];
+    let lets_in = |contained: bool, peer: &str| {
+        let peer = peer.parse().unwrap();
+        ui_networks(&c, &ifaces, contained)
+            .iter()
+            .any(|n| n.contains(peer))
+    };
+    for contained in [true, false] {
+        assert!(lets_in(contained, "192.0.2.77") && lets_in(contained, "198.51.100.7"));
+        assert!(!lets_in(contained, "203.0.113.9"));
+    }
+    assert!(!lets_in(true, "172.17.0.1"), "Docker's gateway");
 }

@@ -736,6 +736,10 @@ pub trait Backend: Send + Sync + 'static {
     fn device_last_seen(&self) -> Vec<model::DeviceLastSeenRecord> {
         Vec::new()
     }
+    /// REQ: CLD-931 (T36.7, ADR-1185 point 9) — whether this node passes the web UI on behind a DoH listener.
+    fn serves_ui_at_home(&self) -> bool {
+        false
+    }
     /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the names of the DNS site (this node's on
     /// `ApiBackend`; the cluster's on `Federated`).
     fn hosted_use(&self) -> cloud_api::HostedUse {

@@ -172,7 +172,8 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
                 | "tls"
                 | "path"
                 | "maxConnections"
-                | "maxConnectionsPerAddress" => {}
+                | "maxConnectionsPerAddress"
+                | "ui" => {}
                 "proxyProtocol" | "proxy_protocol" => {
                     return Err(bad(
                         "`proxyProtocol` is set in the configuration file only: a PROXY listener trusts the address in each connection's header, so turning it on here would let any client choose its own address",
@@ -243,6 +244,12 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
         };
         let (max_connections, max_connections_per_address) =
             (limit("maxConnections")?, limit("maxConnectionsPerAddress")?);
+        // REQ: CLD-931 — whether the node can do it is judged with its configuration ([`evaluate`]).
+        let ui = match o.get("ui") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(bad(format!("{who}: `ui` must be true or false"))),
+        };
         if !proto.needs_tls() && tls.is_some() {
             return Err(bad(format!(
                 "{who}: `tls` is only for dot, doh, doh3 and doq"
@@ -276,6 +283,7 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
             max_connections,
             max_connections_per_address,
             require_client_id: None,
+            ui,
         });
     }
     Ok(out)
@@ -298,6 +306,9 @@ pub(crate) fn to_value(list: &[Listener]) -> Value {
         }
         if let Some(n) = l.max_connections_per_address {
             o.insert("maxConnectionsPerAddress".into(), json!(n));
+        }
+        if l.ui {
+            o.insert("ui".into(), json!(true));
         }
         Value::Object(o)
     }).collect::<Vec<_>>()})
@@ -360,6 +371,7 @@ fn same_settings(a: &Listener, b: &Listener) -> bool {
         && served_path(a) == served_path(b)
         && a.max_connections == b.max_connections
         && a.max_connections_per_address == b.max_connections_per_address
+        && a.ui == b.ui
 }
 
 // ---- certificates -------------------------------------------------------------------------
@@ -489,6 +501,18 @@ pub(crate) fn weakening_reason(
             ));
         }
     }
+    // REQ: CLD-931 (ADR-1185 point 5) — the web UI on one more port.
+    let had_ui = |l: &Listener| {
+        running
+            .iter()
+            .any(|x| x.proto == l.proto && x.addr == l.addr && x.ui)
+    };
+    if let Some(n) = new.iter().find(|n| n.ui && !had_ui(n)) {
+        return Some(format!(
+            "opens the web UI on {} too, by its hosted name, for clients in this home's networks",
+            n.addr
+        ));
+    }
     // (c) added, reachable from the internet, no device key.
     for n in new.iter().filter(|n| !has(running, n)) {
         if reachable_from_internet(n, host) && !n.gated(host) {
@@ -604,6 +628,12 @@ pub(crate) fn evaluate(
                     name(b)
                 )));
             }
+        }
+    }
+    // REQ: CLD-931 (ADR-1185 point 5) — the web UI behind a DoH listener.
+    for l in new.iter().filter(|l| l.ui) {
+        if let Some(why) = wrendns_config::listener_ui_refused(cfg, l) {
+            return Err(bad(format!("{}: `ui`: {why}", name(l))));
         }
     }
     // The ports of the node's other servers, for what the change adds or changes.
@@ -727,6 +757,25 @@ pub(crate) fn evaluate(
             adds.push(format!("{} on {}", proto_label(l.proto), l.addr));
         } else if st == "kept" {
             keeps += 1;
+        }
+        let had_ui = running
+            .iter()
+            .any(|r| r.proto == l.proto && r.addr == l.addr && r.ui);
+        if l.ui && l.gated(host) {
+            warnings.push(format!(
+                "{} doesn't open the web UI while it answers only a known device key.",
+                name(l)
+            ));
+        } else if l.ui && !crate::cloud::hosted_cert::shared_ui().is_loaded() {
+            warnings.push(format!(
+                "{} opens the web UI only once this node has the certificate for its hosted names, which it gets from WrenDNS Cloud.",
+                name(l)
+            ));
+        } else if had_ui && !l.ui {
+            warnings.push(format!(
+                "{} no longer opens the web UI by its hosted name: at home the name goes through WrenDNS Cloud then.",
+                name(l)
+            ));
         }
         let explain = if st == "added" {
             running

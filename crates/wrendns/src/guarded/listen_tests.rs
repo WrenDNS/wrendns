@@ -734,6 +734,80 @@ fn cld_927_a_listener_without_files_is_refused_until_there_is_a_certificate() {
     hosted.clear();
 }
 
+// REQ: CLD-931 (ADR-1185 point 5) — an admin turns the web UI on for a DoH listener here, as a weakening change,
+// and only where the configuration allows it.
+#[test]
+fn cld_931_the_web_ui_is_turned_on_for_a_doh_listener() {
+    let _one = crate::gate_host::isolate();
+    let pki = Pki::new();
+    let (c, k) = pki.pair("fine", &["dns.example"]);
+    let doh = |ui: Value| {
+        let tls = json!({"cert": c, "key": k});
+        json!({"proto": "doh", "addr": "192.168.1.2:443", "tls": tls, "ui": ui})
+    };
+    let mut cfg = Config::default();
+    cfg.api.listen = "127.0.0.1:8053".parse().unwrap();
+    let d = err(&cfg, &with(vec![doh(json!(true))]));
+    assert!(d.contains("`ui`: needs the web UI on the network"), "{d}");
+    let d = err(&cfg, &with(vec![doh(json!("yes"))]));
+    assert!(d.contains("`ui` must be true or false"), "{d}");
+    let mut cfg = Config::default();
+    cfg.api.listen = "0.0.0.0:8053".parse().unwrap();
+    cfg.api.tls = Some(wrendns_config::ApiTls {
+        self_signed: true,
+        ..Default::default()
+    });
+    let mut dot = dot("192.168.1.2:853", &c, &k);
+    dot["ui"] = json!(true);
+    assert!(err(&cfg, &with(vec![dot])).contains("only valid for doh"));
+
+    let on = with(vec![doh(json!(true))]);
+    let got = run(&cfg, &on, PRIVATE4).unwrap();
+    assert!(got.weakening, "{:?}", got.warnings);
+    let said = |c: &Checked, what: &str| c.warnings.iter().any(|w| w.contains(what));
+    assert!(said(&got, "opens the web UI on 192.168.1.2:443 too"));
+    assert!(said(&got, "only once this node has the certificate"));
+    // It is kept as it is by the next change, and turning it off is said and weakens nothing.
+    cfg.listen = parse(&on).unwrap();
+    assert_eq!(super::listen::to_value(&cfg.listen), on);
+    let same = run(&cfg, &on, PRIVATE4).unwrap();
+    assert!(!same.weakening && same.listeners.iter().all(|l| l.change == "kept"));
+    for off in [json!(false), Value::Null] {
+        let got = run(&cfg, &with(vec![doh(off)]), PRIVATE4).unwrap();
+        assert!(!got.weakening && said(&got, "no longer opens the web UI"));
+        assert!(got.listeners.iter().any(|l| l.change == "changed"));
+    }
+}
+
+// REQ: CLD-931 — a device key that is turned on later, or a web UI that goes back to loopback, ends it, and is
+// not held up by it.
+#[test]
+fn cld_931_a_stored_value_that_takes_the_ui_away_wins() {
+    let mut cfg = Config::default();
+    cfg.api.listen = "0.0.0.0:8053".parse().unwrap();
+    cfg.api.tls = Some(wrendns_config::ApiTls {
+        self_signed: true,
+        ..Default::default()
+    });
+    cfg.listen = parse(&value(&[
+        json!({"proto": "doh", "addr": "192.168.1.2:443", "ui": true}),
+    ]))
+    .unwrap();
+    let mut same = cfg.clone();
+    wrendns_config::settle_listener_ui(&mut same);
+    assert!(same.listen[0].ui);
+    let mut gated = cfg.clone();
+    gated.listen[0].require_client_id = Some(true);
+    let mut local = cfg;
+    local.api.listen = "127.0.0.1:8053".parse().unwrap();
+    for mut c in [gated, local] {
+        assert!(wrendns_config::validate_config(&c).is_err());
+        wrendns_config::settle_listener_ui(&mut c);
+        assert!(!c.listen[0].ui);
+        assert!(wrendns_config::validate_config(&c).is_ok());
+    }
+}
+
 #[test]
 fn api_902_listen_certificate_expiry_warnings() {
     let pki = Pki::new();

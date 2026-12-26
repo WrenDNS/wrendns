@@ -140,6 +140,16 @@ pub(crate) async fn own_certificates_of(
     serde_json::from_slice(&reply).ok()
 }
 
+/// REQ: CLD-931 (T36.7, ADR-1185 point 9) — whether `peer` serves the web UI at home by its hosted names; not
+/// when it does not answer or has an older build.
+pub(crate) async fn serves_ui_at_home(cluster: &Cluster, peer: &str) -> bool {
+    let Ok(body) = serde_json::to_vec(&Read::UiAtHome) else {
+        return false;
+    };
+    let reply = cluster.call(peer, KIND, body, DEADLINE).await;
+    reply.is_ok_and(|r| serde_json::from_slice(&r).unwrap_or(false))
+}
+
 /// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch of `primary`; `None` as above.
 pub(crate) async fn ct_watch_of(
     cluster: &Cluster,
@@ -395,6 +405,8 @@ enum Read {
     DeviceLastSeen,
     /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the DNS site's names at the peer.
     HostedUse,
+    /// REQ: CLD-931 (T36.7, ADR-1185 point 9) — whether the peer serves the web UI at home.
+    UiAtHome,
     /// REQ: CLD-929 (T36.7, ADR-1183) — the certificates of the home as the peer knows them.
     OwnCertificates,
     /// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch as the peer has it; the primary's counts.
@@ -651,6 +663,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         // REQ: DSC-919 (T31.10b, ADR-1118 point 2) - this node's own device last-seen snapshot.
         Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
         Read::HostedUse => serde_json::to_vec(&b.hosted_use()),
+        Read::UiAtHome => serde_json::to_vec(&b.serves_ui_at_home()),
         Read::OwnCertificates => serde_json::to_vec(&b.own_certificates()),
         Read::CtWatch => serde_json::to_vec(&b.ct_watch()),
         // REQ: DSC-919 (T46.1, ADR-1131 point 11) - this node's privacy-filtered inventory alerts.
@@ -4050,6 +4063,10 @@ impl Backend for Federated {
             }));
         }
         rows
+    }
+    // REQ: CLD-931 (T36.7, ADR-1185 point 9) — each member speaks for itself.
+    fn serves_ui_at_home(&self) -> bool {
+        self.local.serves_ui_at_home()
     }
     // REQ: CLD-903 (T36.7, ADR-1186) — a phone uses whichever member holds the address, so every one is
     // asked. A member with an older build does not know the question and is named as missing.

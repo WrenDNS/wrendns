@@ -20,6 +20,7 @@ fn udp(addr: SocketAddr) -> Listener {
         max_connections: None,
         max_connections_per_address: None,
         require_client_id: None,
+        ui: false,
     }
 }
 
