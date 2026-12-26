@@ -4056,6 +4056,10 @@ impl Backend for Federated {
         }
         rows
     }
+    // REQ: CLD-931 (T36.7, ADR-1185 point 9) — each member speaks for itself.
+    fn serves_ui_at_home(&self) -> bool {
+        self.local.serves_ui_at_home()
+    }
     // REQ: CLD-903 (T36.7, ADR-1186) — a phone uses whichever member holds the address, so every one is
     // asked. A member with an older build does not know the question and is named as missing.
     fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
