@@ -107,6 +107,8 @@ jobs:
                   "crates/wrendns/src/dhcp/**",
                   "crates/wrendns/src/dhcp6*",
                   "crates/wrendns/src/guarded/dhcp*",
+                  # The records of leased names: most of the memory that the /18 gate measures.
+                  "crates/wrendns-policy/src/local.rs",
                   "Cargo.lock",
                   "bench/dhcp_flood.py",
                   "deploy/dhcp/**",

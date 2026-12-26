@@ -8,6 +8,7 @@
 //! path (CLU-004), and nothing here reads or changes the configuration.
 
 pub mod api;
+pub mod blocked;
 pub mod gate;
 pub mod keys;
 pub mod ops;

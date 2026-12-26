@@ -1396,7 +1396,7 @@ fn clu_002_obs_003_forward_queries_ignores_peer_with_invalid_cursor() {
             cfg.telemetry.qlog.enabled = true;
             let mut src = crate::http::tests::sources();
             src.config.store(Arc::new(cfg.clone()));
-            let (qlog_sink, qlog_stats) = crate::server::query_log(&cfg);
+            let (qlog_sink, qlog_stats) = crate::server::query_log(&cfg, None);
             src.qlog = qlog_stats;
             src.cluster = Some(Arc::clone(&replica));
             let src = Arc::new(src);
