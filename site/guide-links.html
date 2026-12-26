@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link a computer — WrenDNS</title>
+<meta name="description" content="Let the Wren app on a computer show what WrenDNS blocked for it, and nothing else: make a link, confirm it with a fingerprint, and end it at any time.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="guide-links">
+<!-- @header -->
+<main id="main">
+<div class="wrap">
+
+<section>
+  <p class="eyebrow">Guide</p>
+  <h1>Link a computer</h1>
+  <p class="lede">A device link lets the Wren app on one computer show what WrenDNS blocked for that computer. The person there needs no account, and can change nothing. <span class="pill planned">Coming in 1.1</span></p>
+  <ul class="onpage">
+    <li><a href="#can">What a link can do</a></li>
+    <li><a href="#make">Make and confirm a link</a></li>
+    <li><a href="#shared">Shared computers and children</a></li>
+    <li><a href="#own">One computer, or many?</a></li>
+    <li><a href="#report">What the app reports</a></li>
+    <li><a href="#end">End a link</a></li>
+  </ul>
+</section>
+
+<section id="can">
+  <h2>What a link can do</h2>
+  <ul>
+    <li><b>Read</b> its own state, and which of its own queries were blocked: how often, when, and by what kind of rule.</li>
+    <li><b>Report</b> what the computer's network side looks like. <span class="pill planned">Coming in 1.2</span></li>
+    <li><b>Nothing else.</b> It allows no name, pauses nothing, changes no setting, and sees no other device.</li>
+  </ul>
+  <p>Links are off until an administrator makes one. Only an administrator who is signed in on the local network can: API tokens and agents are refused.</p>
+</section>
+
+<section id="make">
+  <h2>Make and confirm a link</h2>
+  <ol class="guide">
+    <li>Turn on HTTPS for the web UI and API: <code>[api] tls</code>, or a TLS proxy named in <code>public_url</code> and listed in <code>trusted_proxies</code>. The app talks over HTTPS only.</li>
+    <li>Name the computer under <b>Clients</b>, then open <b>Links</b> at it and choose <b>Link a profile</b>. Answer the questions about who uses it.</li>
+    <li>Send the line that starts with <code>wrendns-link:1:</code> to the computer, and paste it into the Wren app. It is shown once and works for 15 minutes.</li>
+    <li>Go to the computer, read the 8-character fingerprint from its screen, and type it into the page.</li>
+  </ol>
+  <div class="callout"><p><b>If the app shows no fingerprint, someone else used the code.</b> Revoke the link. The page never shows the fingerprint of a link that waits, so that nobody confirms a stranger by mistake.</p></div>
+</section>
+
+<section id="shared">
+  <h2>Shared computers and children</h2>
+  <ul>
+    <li><b>Several people use the computer:</b> the app shows categories, counts and whole hours, and no name. WrenDNS sees queries by computer, not by person, so a name could be another person's. You can show the names on one profile.</li>
+    <li><b>A child uses it:</b> its links are managed. The computer cannot end them, and you decide whether the person may stop the app's DNS part.</li>
+  </ul>
+</section>
+
+<section id="own">
+  <h2>One computer, or many?</h2>
+  <p>The app shows a computer its own data only when WrenDNS can tell it from others: by a MAC address, a client ID, a device key, or an address that you marked as fixed to it. A network is never enough.</p>
+  <ul>
+    <li><b>Forwarders:</b> if the computer asks a router that forwards to WrenDNS, its queries count as the router's, and the app can say that it saw none.</li>
+    <li><b>IPv6:</b> a MAC address covers all of the computer's addresses. A fixed address covers only itself.</li>
+  </ul>
+</section>
+
+<section id="report">
+  <h2>What the app reports <span class="pill planned">Coming in 1.2</span></h2>
+  <p>The app tells WrenDNS the computer's adapters, addresses, DNS servers, encrypted DNS and serial number. That helps you see whether a computer uses another DNS server or a VPN.</p>
+  <p><b>A report is a claim.</b> WrenDNS checks none of it, and never uses it to recognise a device, to choose a group or to answer a query. It stays on your nodes, never goes to the cloud, and is not in a support package.</p>
+</section>
+
+<section id="end">
+  <h2>End a link</h2>
+  <ul>
+    <li><b>Remove</b> is the normal way: the app deletes what it holds and says so.</li>
+    <li><b>Revoke</b> is for a lost or stolen computer. It works within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.</li>
+  </ul>
+  <div class="callout"><p><b>After you restore a backup, look at the links of each device.</b> A backup that is older than a revoke brings the link back.</p></div>
+</section>
+
+<section>
+  <h2>Next steps</h2>
+  <div class="cta">
+    <a class="btn" href="guide-devices.html">← Groups, devices, and VLANs</a>
+    <a class="btn primary" href="https://github.com/nbacheller/wrendns/blob/main/docs/device-link.md">Every setting, finding and route</a>
+    <a class="btn" href="agents.html">AI agents and MCP</a>
+  </div>
+</section>
+
+</div>
+</main>
+<!-- @footer -->
+</body>
+</html>

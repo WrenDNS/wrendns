@@ -33,6 +33,14 @@ for (const t of topics) {
   if (!t.general && !used.has(t.id)) errors.push(`topic "${t.id}" isn't used in the UI (use it, or mark it general)`);
   for (const k of ['id', 'title', 'term', 'summary']) if (!t[k]) errors.push(`topic "${t.id}" has no ${k}`);
 }
+// REQ: DOC-006 (T42.9) — a topic that names a page of its own (`file.md#heading`) names a heading that is there.
+for (const t of topics) {
+  const [file, anchor] = (t.docs ?? '').split('#');
+  if (!anchor) continue;
+  const heads = [...readFileSync(resolve(here, '../../docs', file), 'utf8').matchAll(/^#+ (.+)$/gm)];
+  const slug = (h) => h.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/ /g, '-');
+  if (!heads.some((m) => slug(m[1]) === anchor)) errors.push(`topic "${t.id}": docs/${file} has no heading for #${anchor}`);
+}
 const dupes = topics.map((t) => t.id).filter((id, i, a) => a.indexOf(id) !== i);
 for (const d of dupes) errors.push(`topic "${d}" is defined twice`);
 if (errors.length) {

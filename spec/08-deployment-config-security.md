@@ -103,6 +103,7 @@ services:
      - **HTTP Basic** (`Authorization: Basic`) on `/api/*` and `/metrics` is opt-in per user (`allow_basic_api = true`). It is intended for Prometheus scrapes, Homepage/Homarr widgets, and scripts, and is refused over plaintext HTTP unless `auth.allow_insecure_basic = true`. Verified credentials are cached for 60 s (keyed by a hash) so scrapes don't pay Argon2 cost each time.
      - API tokens are random 256-bit, stored hashed, scoped (`read`, `write`, `admin`, plus an optional group scope), with expiry.
      - TOTP 2FA with recovery codes (enforceable per role). Login rate limiting + lockout.
+     - **Link tokens** (scope `device`, API-907, CLU-901; `docs/design/device-link.md`): the credential of one profile on one linked computer. It opens only the linked computer's own routes, and every other path answers 403. **No user owns it:** it belongs to its link, so it ends with the link or with the device, and not when the administrator who made the link is disabled or removed. That administrator's links are then listed for the others to review. It is stored hashed, works over HTTPS only with no loopback exemption, and ends when it is seen over plain HTTP. An older member that does not know the scope allows nothing.
   2. **OIDC (P0):**
      - Authorization Code + PKCE, with discovery via `.well-known`, multiple providers, and a configurable claim for groups (`groups`, `roles`, or custom) → role mapping rules.
      - JIT provisioning, optional `require_verified_email`, and back-channel/RP-initiated logout.

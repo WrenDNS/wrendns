@@ -29,7 +29,7 @@ import brand  # noqa: E402  (the brand's tokens, fonts and logos, from brand/: c
 PAGES = ["index.html", "start.html", "download.html", "support.html", "thanks.html", "privacy.html", "terms.html", "faq.html", "kubernetes.html","install.html", "how-it-works.html", "groups.html", "assistant.html", "agents.html", "monitoring.html", "map.html", "kubernetes-workloads.html", "failover-drills.html", "tour.html",
          # ADR-122 — the Guides menu.
          "guides.html", "guide-settings.html", "guide-cluster.html", "guide-kubernetes.html", "guide-upgrades.html",
-         "guide-blocking.html", "guide-devices.html", "guide-dhcp.html", "guide-encrypted.html", "guide-changes.html", "guide-monitoring.html",
+         "guide-blocking.html", "guide-devices.html", "guide-links.html", "guide-dhcp.html", "guide-encrypted.html", "guide-changes.html", "guide-monitoring.html",
          "guide-users.html",
          "config.html", "helm-values.html", "glossary.html", "performance.html", "standards.html", "decisions.html", "nerds.html",
          # The Developers section (Reference menu): how to work on and extend WrenDNS.
@@ -1093,7 +1093,7 @@ def render_glossary(page):
     out = []
     for t in sorted(data["topics"], key=lambda t: t["title"].lower()):
         docs = (
-            ' <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#{}">Docs</a>'.format(t["docs"])
+            ' <a href="https://github.com/nbacheller/wrendns/blob/main/docs/{}{}">Docs</a>'.format("" if "#" in t["docs"] else "running.md#", t["docs"])
             if t.get("docs") else ""
         )
         path = ' <span class="pill supported">{}</span>'.format(FLOW_TEXT[t["diagram"]]) if t.get("diagram") else ""

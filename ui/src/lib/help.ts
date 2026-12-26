@@ -58,7 +58,7 @@ export function topic(all: Map<string, Topic> | undefined, id: string): Topic | 
   return all?.get(id);
 }
 
-/** Where a topic's full documentation lives. */
+/** Where a topic's full documentation lives: a heading of docs/running.md, or `file.md#heading`. */
 export function docsUrl(t: Topic): string | undefined {
-  return t.docs ? `https://github.com/nbacheller/wrendns/blob/main/docs/running.md#${t.docs}` : undefined;
+  return t.docs ? `https://github.com/nbacheller/wrendns/blob/main/docs/${t.docs.includes('#') ? '' : 'running.md#'}${t.docs}` : undefined;
 }

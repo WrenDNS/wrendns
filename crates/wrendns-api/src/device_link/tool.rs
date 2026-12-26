@@ -74,6 +74,64 @@ fn one(l: &Value) -> Value {
 mod tests {
     use super::*;
 
+    // REQ: DOC-006 (T42.9 AC 1) - the administrator's page names every route, finding and setting of device links, so
+    // one that is added is written about too.
+    #[test]
+    fn doc_006_the_link_page_names_every_route_and_finding() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        let page = std::fs::read_to_string(root.join("device-link.md")).unwrap();
+        let api = std::fs::read_to_string(root.join("api/openapi.json")).unwrap();
+        let api: Value = serde_json::from_str(&api).unwrap();
+        let ours = |p: &str| {
+            let of = |x: &str| {
+                p.strip_prefix(x)
+                    .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+            };
+            of("/api/v1/clients/{id}/links") || of("/api/v1/self") || of("/api/v1/auth/link")
+        };
+        let mut seen = 0;
+        for (path, methods) in api["paths"].as_object().unwrap() {
+            if path.starts_with("/api/v1/api-key") {
+                assert!(page.contains(&format!("`{path}`")), "{path}");
+            }
+            for m in methods.as_object().unwrap().keys().filter(|_| ours(path)) {
+                let named = format!("| `{} {path}` |", m.to_uppercase());
+                assert!(page.contains(&named), "{named}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 15);
+        let findings = &api["components"]["schemas"]["DeviceLinkFinding"];
+        let words = findings["enum"].as_array().into_iter().flatten().chain(
+            findings["oneOf"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|x| x["enum"].as_array().into_iter().flatten()),
+        );
+        let words: Vec<&str> = words.filter_map(Value::as_str).collect();
+        assert_eq!(words.len(), 9, "{findings}");
+        for f in words {
+            assert!(page.contains(&format!("| `{f}` |")), "{f}");
+        }
+        for setting in [
+            "[api] tls",
+            "public_url",
+            "trusted_proxies",
+            "`resolvers`",
+            "`display_name`",
+            "`fixed`",
+            "`showNames`",
+            "`userMayStopDns`",
+            "`sharedUse`",
+            "`childUse`",
+            "`list_device_links`",
+            "wrendns_device_app_requests_total",
+        ] {
+            assert!(page.contains(setting), "{setting}");
+        }
+    }
+
     // REQ: API-909, AGT-001 (AC 1, 2) - exactly the fields that are named, whatever the list holds.
     #[test]
     fn api_909_only_the_named_fields_leave() {

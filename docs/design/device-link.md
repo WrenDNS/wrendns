@@ -1,6 +1,6 @@
 # The device link: what the Wren desktop app reads from and reports to a WrenDNS node — design
 
-Status: design only, Proposed 2026-11-29 (ADR-1123). **Nothing on this page is built.** Requirements API-907, API-908, API-909, CLU-901 and DSC-922; tasks T42.1 to T42.9 (M42 in `spec/10`). Where this page says "new", the node has no such thing today. This page is Part P1 of the contract between the node and the Wren desktop app: section 0 (the rules common to every contract) and contracts 1 to 3. Its text was agreed with the client's maintainers on 2026-11-29. Later parts (an allow request, a timed pause, device enrolment) will be added to this page when they are agreed; they only add to the objects defined here, and a Part P1 client ignores every addition under the add-only rule of section 0.
+Status: **built** (M42, tasks T42.1 to T42.9 in `spec/10`), except the device report passed to the CMDB companion, which waits for the companion's feed (T31.9). Proposed 2026-11-29 (ADR-1123). Requirements API-907, API-908, API-909, CLU-901 and DSC-922. This page is the contract with the client. What the text leaves open is decided in ADR-1220 to ADR-1226, and `docs/device-link.md` is the page for administrators. Where this page says "new", the node had no such thing when the page was written. This page is Part P1 of the contract between the node and the Wren desktop app: section 0 (the rules common to every contract) and contracts 1 to 3. Its text was agreed with the client's maintainers on 2026-11-29. Later parts (an allow request, a timed pause, device enrolment) will be added to this page when they are agreed; they only add to the objects defined here, and a Part P1 client ignores every addition under the add-only rule of section 0.
 
 **What the desktop app is.** Wren is an open-source desktop app for Windows, macOS and Linux, built in its own repository, that runs unelevated in each signed-in OS profile (owner decision, 2026-11-29; GitHub issue 164). For WrenDNS it shows the person at the computer the names the node blocked recently for that computer, with their category, and tells the node what the computer's network side looks like; it talks to the node only through the node's HTTPS API, after an administrator links that OS profile to a device on the node.
 
@@ -235,7 +235,7 @@ While `link.state` is `pending` or `removing`, the answer holds only `link`, `de
 
 **Older node.** As in section 0. With no `blocked` in `contracts`, the client hides the list. `GET /api/v1/self` stays served.
 
-**State.** Designed, not built (Proposed, ADR-1123). Depends on the new opaque `id` on `[[client]]`. New: `usage` with `recentQuery` in 5-minute steps over every member that answers DNS and the reason `incomplete`; the sightings of client IDs (section 0); the `resolvers` setting; the `group` display-name setting; the `read.names` switch and the hidden read in whole hours, with its order inside an hour and the hourly row-key key published with the link rows; `link.managedReason`; the `apiPins` member-information field and the kept API key pair; the forwarder line on the device page; the metric `wrendns_device_app_requests_total{op}`.
+**State.** Built (T42.5, T42.6; ADR-1223 to ADR-1225). Depends on the new opaque `id` on `[[client]]`. New: `usage` with `recentQuery` in 5-minute steps over every member that answers DNS and the reason `incomplete`; the sightings of client IDs (section 0); the `resolvers` setting; the `group` display-name setting; the `read.names` switch and the hidden read in whole hours, with its order inside an hour and the hourly row-key key published with the link rows; `link.managedReason`; the `apiPins` member-information field and the kept API key pair; the forwarder line on the device page; the metric `wrendns_device_app_requests_total{op}`.
 
 ---
 
@@ -303,7 +303,7 @@ Every `since` below is the client's clock at the moment it first saw the current
 
 **Older node.** Only a missing `report` in `contracts` of a fresh `GET /api/v1/self` answer means "not wanted". The client then stops sending until a fresh `GET /api/v1/self` lists `report` again. A 404 on `PUT /api/v1/self/report` is handled by the rule of section 0 (an older member): the client keeps the unsent report, tries the next address and retries on its normal schedule. A 404 never turns the report off. This is the rule of section 0, When a feature is off.
 
-**State.** Designed, not built (Proposed, ADR-1123). New: the operation, its forwarding to the primary with the primary's re-check of the link, and its GitOps exemption, `truncated` and the resolver-index rule of the cutting order, the host-only rule for encrypted-DNS servers with parsing of the authority and null for an unparseable host, the absent-and-null rule, the stripping of one pair of brackets from a bare address on receipt, and the cleaning of claimed values on receipt (strings, arrays, indexes, times and prefixes).
+**State.** Built (T42.7; ADR-1226), with one route more: `GET /api/v1/clients/{id}/links/{linkId}/report`. New: the operation, its forwarding to the primary with the primary's re-check of the link, and its GitOps exemption, `truncated` and the resolver-index rule of the cutting order, the host-only rule for encrypted-DNS servers with parsing of the authority and null for an unparseable host, the absent-and-null rule, the stripping of one pair of brackets from a bare address on receipt, and the cleaning of claimed values on receipt (strings, arrays, indexes, times and prefixes).
 
 ---
 
@@ -418,7 +418,7 @@ Response (`200`):
 
 **Older node.** `POST /api/v1/auth/link` answers 404, and the client says linking needs a newer node. In a mixed-version cluster an older member does not know `/api/v1/self` either, so it also answers 404. The client treats a 404 from an address that served it before as "older member" and tries the next address (section 0).
 
-**State.** Designed, not built (Proposed, ADR-1123). It reuses the token store, the replication of tokens and the pseudo-scope pattern of ADR-140. New:
+**State.** Built (T42.2 to T42.4; ADR-1220 to ADR-1222), with three routes more: the answers, `clear-installs` and `conflict`. It reuses the token store, the replication of tokens and the pseudo-scope pattern of ADR-140. New:
 - the `device` scope and its Bearer branch, and link rows with no user owner;
 - the device answers `sharedUse` and `childUse`, and the confirmation step with its offered matcher and its wording, the install fingerprint typed by the administrator and the optional `fingerprint` of the confirm call, the confirm-page warning and the set-apart display of claimed values;
 - the `removing` state, the exchange operation and its failure count with the rule that a valid code passes a limited source, the 1-a-second cap on a limited source and the refusal of a malformed code on the receiving member;

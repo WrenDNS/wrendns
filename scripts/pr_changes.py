@@ -51,6 +51,7 @@ CODE_RULES = (
     "docs/api/",  # openapi.json include_str! in wrendns-api; mcp-tools.json read by its tests
     "docs/config-schema.json",  # wrendns-config guarded.rs include_str!, tests/config.rs
     "docs/recovery.md",  # wrendns-config guarded.rs include_str!
+    "docs/device-link.md",  # wrendns-api device_link/tool.rs reads it in a test
     "docs/examples/",  # wrendns-config tests/config.rs include_str! of wrendns.toml
     "scripts/pr_changes.py",  # the classification itself: a change to it changes what is tested
     "scripts/pr_ok.py",  # the pr-ok verdict, likewise
