@@ -250,7 +250,7 @@ async fn dsc_922_report_never_becomes_a_matcher() {
 }
 
 // REQ: DSC-922 (AC 6) - a viewer sees when a report came and nothing of it, not even that it conflicts; an
-// operator reads it; an agent, whatever its scope, does not.
+// operator reads it.
 #[tokio::test]
 async fn dsc_922_a_viewer_sees_only_the_time() {
     let r = rig();
@@ -325,4 +325,94 @@ async fn dsc_922_the_reported_mac_beside_the_offered_matcher() {
     assert_eq!(r.report(token, &body(TV_MAC)).await.0, 204);
     let (f, m) = look().await;
     assert_eq!((f, m), (json!(["other_mac"]), None));
+}
+
+// REQ: DSC-922, API-007 (ADR-1226 point 4) - no agent reads a report, whatever its scopes, and nobody reads one
+// through the cloud, an administrator included. An administrator's own token on the local network does.
+#[tokio::test]
+async fn dsc_922_no_agent_and_no_cloud_relay_reads_a_report() {
+    let r = rig();
+    let (id, token) = r.linked(false, true).await;
+    assert_eq!(r.report(&token, &body(MAC)).await.0, 204);
+    let path = format!("/api/v1/clients/{PC}/links/{id}/report");
+    let (s, v) = r.send(r.h.request("GET", &path, None)).await;
+    assert_eq!(s, 200, "{v}");
+
+    let state = r.h.auth.state();
+    let (tid, secret) = (crypto::random_id(), crypto::random_secret());
+    let hash = crypto::secret_hash(&secret);
+    let made = wrendns_verdict::unix_now();
+    state
+        .create_token(&tid, r.h.admin_id, "bot", &hash, "admin", None, made)
+        .unwrap();
+    state
+        .set_token_agent(&tid, "config:read analytics:read", None, Some(600))
+        .unwrap();
+    let bearer = |path: &str| {
+        let mut q = r.h.request("GET", path, None);
+        let v = format!("Bearer tt_{tid}_{secret}").parse().unwrap();
+        q.headers_mut().insert("authorization", v);
+        q
+    };
+    let list = format!("/api/v1/clients/{PC}/links");
+    let (s, v) = r.send(bearer(&list)).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(
+        !v.to_string().contains("sams-pc") && !v.to_string().contains("PLANTED"),
+        "{v}"
+    );
+    let (s, v) = r.send(bearer(&path)).await;
+    assert_eq!(s, 403, "{v}");
+
+    // Signed in through the cloud, with all that this needs: the list of links is answered, a report is not.
+    let sub = "sub-1";
+    state
+        .upsert_hosted_subject(
+            sub,
+            "https://id.example",
+            "operator",
+            None,
+            false,
+            "root",
+            made,
+        )
+        .unwrap();
+    state
+        .set_hosted_totp(sub, Some(b"a secret of the test"), true, made)
+        .unwrap();
+    let user = state.user_by_name("root").unwrap().unwrap();
+    let meta = wrendns_store::state::SessionMeta {
+        origin: "relayed",
+        auth_kind: "hosted_oidc",
+        host_class: "hosted",
+        node_factor_verified: true,
+        made_on_lan: false,
+        hosted_subject: Some(sub),
+    };
+    let from = [198, 51, 100, 42].into();
+    let session = r.h.auth.start_session_with_meta(&user, from, made, meta);
+    let cookie = format!("{HOST_COOKIE}={}", session.unwrap().cookie);
+    let relayed = async |path: &str| {
+        let mut q = r.h.request("GET", path, None);
+        q.headers_mut().remove("authorization");
+        q.headers_mut().insert("cookie", cookie.parse().unwrap());
+        q.extensions_mut().insert(TlsConnection);
+        q.extensions_mut().insert(wrendns_api::auth::RelayContext {
+            reported_ip: from,
+            correlation_id: None,
+            from_tunnel_address: false,
+        });
+        // The router as the tunnel reaches it.
+        let app = crate::http::relayed_api_router(Arc::clone(&r.h.src), Arc::clone(&r.h.auth));
+        let answer = tower::ServiceExt::oneshot(app, q).await.unwrap();
+        let status = answer.status().as_u16();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
+        let v: Value = serde_json::from_slice(&bytes.unwrap()).unwrap_or_default();
+        (status, v)
+    };
+    let (s, v) = relayed(&list).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(!v.to_string().contains("PLANTED"), "{v}");
+    let (s, v) = relayed(&path).await;
+    assert_eq!((s, &v["code"]), (403, &json!("remote_not_allowed")), "{v}");
 }
