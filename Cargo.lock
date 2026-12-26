@@ -3633,6 +3633,7 @@ dependencies = [
  "libc",
  "libmimalloc-sys",
  "quinn",
+ "rcgen",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",

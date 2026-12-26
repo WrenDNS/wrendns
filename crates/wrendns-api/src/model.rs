@@ -61,6 +61,9 @@ pub struct ListenerAccess {
     /// above are admin only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_cert_name: Option<String>,
+    /// REQ: CLD-931 — a `doh` listener that also opens the web UI at home by its hosted names (`ui`).
+    #[serde(default)]
+    pub ui: bool,
 }
 
 impl ListenerAccess {
@@ -4701,7 +4704,7 @@ pub struct HealthReason {
     /// `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
     /// `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
     /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
-    /// `hosted_ui_certificate_expiring`, `ct_watch_off`, `ct_watch_failing`,
+    /// `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
     /// `cloud_certificate_unknown`, `upgrade_gate_holding`,
     /// `locations_held`.
     #[schema(example = "upstream_down")]

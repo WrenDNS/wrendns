@@ -27,6 +27,8 @@ sed -i -E "s/^version: .*/version: $new/" deploy/helm/wrendns/Chart.yaml
 # code's, api_001_committed_openapi). It's the document's first "version" key.
 sed -i "0,/^    \"version\": \"$old\"/s//    \"version\": \"$new\"/" docs/api/openapi.json
 grep -q "^    \"version\": \"$new\"" docs/api/openapi.json || { echo "bump.sh: openapi.json info.version not updated" >&2; exit 1; }
+sed -i "0,/^    \"version\": \"$old\"/s//    \"version\": \"$new\"/" docs/api/cmdb-openapi.json
+grep -q "^    \"version\": \"$new\"" docs/api/cmdb-openapi.json || { echo "bump.sh: cmdb-openapi.json info.version not updated" >&2; exit 1; }
 # Workspace members only; nothing else in the lock file changes.
 cargo update --workspace --offline 2>/dev/null || cargo update --workspace
 

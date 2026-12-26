@@ -64,6 +64,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route(HEALTH_PATH, get(health))
+        .route("/api/v1/openapi.json", get(crate::openapi::get_openapi))
         .route("/api/v1/status", get(status))
         .route("/api/v1/observations", post(post_observations))
         .route("/api/v1/import", post(post_import))
@@ -76,14 +77,15 @@ pub fn router(app: App) -> Router {
         .merge(crate::signin::routes::router())
         .merge(crate::signin::routes::open_router())
         .fallback(crate::ui::fallback)
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(app.clone())
+        .merge(crate::mcp::router(app.clone()))
         // REQ: DSC-918, API-906 (T31.24 review, item 5) - every contract path but `manifest`,
         // `health` and `revoke` answers 404 on plain HTTP, the fallback's included.
         .layer(axum::middleware::from_fn_with_state(
-            app.clone(),
+            app,
             crate::transport::contract_gate,
         ))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
-        .with_state(app)
 }
 
 /// The node's health probe (contract v1 section 8.8).
@@ -353,19 +355,20 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-/// `GET /api/v1/status`: what the companion holds and how the pull stands.
-async fn status(State(app): State<App>, h: HeaderMap) -> Response {
-    let who = match signed_in(&app, &h, Role::Viewer, false).await {
-        Ok(p) => p,
-        Err(p) => return p.into_response(),
-    };
+/// Builds the `GET /api/v1/status` JSON payload for `who` (shared with MCP `get_cmdb_status` and
+/// resource `wrendns-cmdb://status`).
+pub async fn status_value(app: &App, who: &Principal) -> Result<Value, Problem> {
     let signin = app.signin.as_ref().map_or_else(
         || json!({ "paired": false }),
         |s| s.status(crate::signin::now_secs()),
     );
-    let https = https_view(&app, crate::signin::now_secs());
+    let https = https_view(app, crate::signin::now_secs());
     let db = app.db.clone();
-    let r = blocking(move || {
+    let max_disk_mib = app.max_disk_mib;
+    let dev_signin = app.dev_token.is_some();
+    let settings = app.settings.clone();
+    let who = who.clone();
+    blocking(move || {
         db.read(|tx| {
             let n = |sql: &str| -> rusqlite::Result<i64> { tx.c.query_row(sql, [], |r| r.get(0)) };
             let now_ms = crate::now_ms();
@@ -390,6 +393,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
             let macd_learning_until_ms = crate::macd::learning_until_ms(tx, now_ms)?;
             let macd_settings = crate::macd::MacdSettings::load(tx)?;
             let alerts = crate::alerts::status_view(tx)?;
+            let plans_pending = crate::plans::pending_count(tx, now_ms)?;
             Ok(json!({
                 "schemas_read": [wrendns_observation::SCHEMA],
                 "source_records": n("SELECT COUNT(*) FROM source_record")?,
@@ -414,12 +418,13 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                 "macd_in_learning": macd_in_learning,
                 "macd_learning_until_ms": macd_learning_until_ms,
                 "macd_settings": macd_settings,
+                "plans_pending": plans_pending,
                 "alerts": alerts,
                 "precedence_rules": n("SELECT COUNT(*) FROM precedence")?,
                 "matching": crate::matching::MatchingSettings::load(tx)?,
                 "outbound_capped": tx.meta("outbound_capped")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
                 "used_bytes": tx.used_bytes()?,
-                "max_disk_mib": app.max_disk_mib,
+                "max_disk_mib": max_disk_mib,
                 "pull": {
                     "cursor": tx.meta("pull.cursor")?,
                     "epoch": tx.meta("pull.epoch")?,
@@ -428,7 +433,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                     "error": tx.meta("pull.error")?.filter(|e| !e.is_empty()),
                     "snapshots": tx.meta("pull.snapshots")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
                     // REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the kind, never the value.
-                    "credential": app.settings.pull_credential,
+                    "credential": settings.pull_credential,
                 },
                 // REQ: DSC-920 (T31.11b review, item 1) - why the pull has not started.
                 "node_import": {
@@ -440,9 +445,9 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                         "reason": if state == "refused" { REASON_IMPORT_REFUSED } else { REASON_IMPORT_WAITING },
                     })),
                 },
-                "dev_signin": app.dev_token.is_some(),
+                "dev_signin": dev_signin,
                 // REQ: DSC-918 (T31.11c) - the settings page reads these.
-                "settings": &*app.settings,
+                "settings": &*settings,
                 "ui": crate::ui::built(),
                 "signin": signin,
                 "https": https,
@@ -450,8 +455,16 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
             }))
         })
     })
-    .await;
-    match r {
+    .await
+}
+
+/// `GET /api/v1/status`: what the companion holds and how the pull stands.
+async fn status(State(app): State<App>, h: HeaderMap) -> Response {
+    let who = match signed_in(&app, &h, Role::Viewer, false).await {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    match status_value(&app, &who).await {
         Ok(v) => Json(v).into_response(),
         Err(p) => p.into_response(),
     }
@@ -502,7 +515,7 @@ async fn take(app: &App, values: Vec<Value>, duplicate_ids: Vec<String>) -> Resp
 /// external system (`external_<name>`) or an import. A record that carries `outbound` or `echo_of`
 /// is refused (design section 3.5).
 async fn post_observations(State(app): State<App>, req: Request) -> Response {
-    let (_, body) = match signed_in_body(&app, req).await {
+    let (_, _, body) = match signed_in_body(&app, req).await {
         Ok(b) => b,
         Err(p) => return p.into_response(),
     };
@@ -514,9 +527,12 @@ async fn post_observations(State(app): State<App>, req: Request) -> Response {
 
 /// Checks the sign-in on the request's headers, and only then reads its body (at most
 /// [`MAX_BODY`]): an unauthenticated caller never makes the companion buffer 8 MiB.
-async fn signed_in_body(app: &App, req: Request) -> Result<(axum::http::Uri, Bytes), Problem> {
+async fn signed_in_body(
+    app: &App,
+    req: Request,
+) -> Result<(Principal, axum::http::Uri, Bytes), Problem> {
     let (parts, body) = req.into_parts();
-    signed_in(app, &parts.headers, Role::Operator, true).await?;
+    let who = signed_in(app, &parts.headers, Role::Operator, true).await?;
     let bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| {
         Problem::new(
             413,
@@ -524,13 +540,13 @@ async fn signed_in_body(app: &App, req: Request) -> Result<(axum::http::Uri, Byt
             format!("the body is more than {MAX_BODY} bytes"),
         )
     })?;
-    Ok((parts.uri, bytes))
+    Ok((who, parts.uri, bytes))
 }
 
 /// REQ: DSC-920, DSC-918 (T31.11c; the T31.11b review's item 1) - `POST
 /// /api/v1/node-import/skip` with `{"undo": bool}` (an empty body is `{}`): the settings page's
-/// form of `wrendns-cmdb skip-node-import [--undo]`. Operator. A waiting first start sees it within
-/// 5 s.
+/// form of `wrendns-cmdb skip-node-import [--undo]`. Operator (human-only). A waiting first start
+/// sees it within 5 s.
 async fn post_node_import_skip(State(app): State<App>, req: Request) -> Response {
     #[derive(serde::Deserialize, Default)]
     #[serde(deny_unknown_fields)]
@@ -538,10 +554,15 @@ async fn post_node_import_skip(State(app): State<App>, req: Request) -> Response
         #[serde(default)]
         undo: bool,
     }
-    let (_, body) = match signed_in_body(&app, req).await {
+    let (who, _, body) = match signed_in_body(&app, req).await {
         Ok(b) => b,
         Err(p) => return p.into_response(),
     };
+    if !crate::plans::is_human(&who) {
+        return Problem::agent_not_allowed("skipping the node import is human-only")
+            .hint("Use Settings in the CMDB UI with a signed-in session.")
+            .into_response();
+    }
     let skip = if body.iter().all(u8::is_ascii_whitespace) {
         Skip::default()
     } else {
@@ -572,7 +593,7 @@ async fn post_node_import_skip(State(app): State<App>, req: Request) -> Response
 /// `POST /api/v1/import?format=jsonl|csv&source=<external_name|import>&instance=<name>`, with
 /// `map=field:column,...` for a CSV: the file import (design section 3.5).
 async fn post_import(State(app): State<App>, req: Request) -> Response {
-    let (uri, body) = match signed_in_body(&app, req).await {
+    let (_, uri, body) = match signed_in_body(&app, req).await {
         Ok(b) => b,
         Err(p) => return p.into_response(),
     };

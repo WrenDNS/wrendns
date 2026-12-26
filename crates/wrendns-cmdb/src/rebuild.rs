@@ -42,7 +42,9 @@ pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
             .collect::<rusqlite::Result<_>>()?
     };
     tx.c.execute_batch(
-        "DELETE FROM review_member;
+        // Review ids are given out again, so a pending plan could name another item.
+        "DELETE FROM agent_plan;
+         DELETE FROM review_member;
          DELETE FROM review;
          DELETE FROM quarantine;
          DELETE FROM ci_reject;

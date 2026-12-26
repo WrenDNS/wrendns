@@ -1380,6 +1380,7 @@ pub(crate) fn listener_access(
                 max_connections: l.max_connections,
                 max_connections_per_address: l.max_connections_per_address,
                 proxy_protocol: Some(l.proxy_protocol),
+                ui: l.ui,
                 tls_cert_name: l.tls.as_ref().and_then(|t| {
                     t.cert
                         .as_str()
@@ -2949,6 +2950,10 @@ impl Backend for ApiBackend {
     }
 
     // REQ: CLD-903 (T36.7, ADR-1186)
+    fn serves_ui_at_home(&self) -> bool {
+        !crate::cloud::ui_at_home::listeners(&self.src.config.load()).is_empty()
+    }
+
     fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
         self.src.cloud.hosted_use.read(&self.src)
     }
@@ -3944,6 +3949,8 @@ impl Backend for ApiBackend {
         reasons.extend(self.src.cloud.hosted_health(std::path::Path::new(
             self.src.config.load().node.data_dir.as_str(),
         )));
+        // REQ: CLD-931 (ADR-1185 point 9) — the web UI at home would be gone after a failover.
+        reasons.extend(crate::cloud::ui_at_home::shared().health(&self.src.config.load()));
         // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
         // empty when unlinked.
         reasons.extend(self.src.cloud.health_reasons());

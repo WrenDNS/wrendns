@@ -179,4 +179,45 @@ test.describe('conflicts workflow', () => {
     await expect(page.getByTestId('cmdb-conflict-msg')).toContainText('Pinned');
     await expect(page.getByTestId('cmdb-conflicts-empty')).toBeVisible();
   });
+
+  test('dsc_904 every conflict past the first page can be reached', async ({ page, request }) => {
+    const nowMs = Date.now();
+    const total = 105;
+    const items = Array.from({ length: total }, (_, i) =>
+      ['external_cmms', 'external_inv'].map((sys, s) => ({
+        schema: 'wrendns.observation/1',
+        source_system: sys,
+        source_instance: 'bulk',
+        collector: 'e2e',
+        source_record_id: `bulk-${i}`,
+        observed_at: nowMs + s,
+        window: Math.floor(nowMs / 3600000) * 3600,
+        kind: 'full',
+        ci_category: 'device',
+        ci_class: 'computer',
+        name: `bulk-host-${i}`,
+        macs: [`00:53:00:00:03:${i.toString(16).padStart(2, '0')}`],
+        model: `M-${s}`,
+      })),
+    ).flat();
+    const seed = await request.post('/api/v1/observations', { data: { items } });
+    expect(seed.status(), await seed.text()).toBe(200);
+
+    await page.goto('/#/conflicts');
+    await page.reload();
+    const rows = page.getByTestId('cmdb-conflict-item');
+    const shown = page.getByTestId('cmdb-conflicts-shown');
+    await expect(shown).toHaveText(`Showing 100 of ${total}`);
+    await page.getByTestId('cmdb-conflicts-more').click();
+    await expect(shown).toHaveText(`Showing ${total} of ${total}`);
+    await expect(rows).toHaveCount(total);
+    await expect(page.getByTestId('cmdb-conflicts-more')).toHaveCount(0);
+
+    // An action keeps the list as far open as it was; a filter change starts again.
+    await rows.last().getByTestId('cmdb-conflict-keep').click();
+    await expect(page.getByTestId('cmdb-conflict-msg')).toContainText('Muted');
+    await expect(shown).toHaveText(`Showing ${total - 1} of ${total - 1}`);
+    await page.getByTestId('cmdb-conflict-state').selectOption('all');
+    await expect(shown).toHaveText(/^Showing 100 of /);
+  });
 });
