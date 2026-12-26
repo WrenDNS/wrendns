@@ -50,7 +50,12 @@ fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
 // but the licence and the README.
 #[test]
 fn cld_901_vector_files_are_what_the_generator_builds() {
-    let mut names = vec!["LICENSE".to_owned(), "README.md".to_owned()];
+    let mut names = vec![
+        "LICENSE".to_owned(),
+        "README.md".to_owned(),
+        // Built and checked where the policy is: `wrendns`, `cloud::verdict_vectors`.
+        "verdict.json".to_owned(),
+    ];
     for (name, v) in all_files() {
         assert_eq!(
             read_file(name),
@@ -106,6 +111,10 @@ fn cld_901_vector_files_read_back() {
                 "(object)" if v["object"] == "NodeLabel" => {
                     let got = crate::vector_files::hosted::judge_label(v);
                     assert_eq!(got, str_of(v, "expect"), "{id}");
+                }
+                // REQ: CLD-925 — a sealed batch of roaming events.
+                "(object)" if v["object"] == "RoamingEvents" => {
+                    crate::vector_files::roaming_tests::check(v);
                 }
                 "(object)" => {
                     let (got, step) = crate::vector_files::cloud::judge_object(v);

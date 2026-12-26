@@ -50,6 +50,8 @@
   }
 
   let loadSeq = 0;
+  // A filter changed, and its first page is not here yet: the rows on the page are another filter's.
+  let fresh = false;
 
   // Adds the next page. A row can move between two reads, so a row already shown is not repeated.
   async function nextPage(d: ConflictsResponse): Promise<ConflictsResponse> {
@@ -64,7 +66,10 @@
     err = '';
     try {
       const d = await fetcher();
-      if (seq === loadSeq) data = d;
+      if (seq === loadSeq) {
+        data = d;
+        fresh = false;
+      }
     } catch (e) {
       if (seq === loadSeq) err = e instanceof ApiError ? e.message : String(e);
     } finally {
@@ -73,6 +78,7 @@
   }
 
   function load() {
+    fresh = true;
     return run(() => getJson<ConflictsResponse>(buildUrl(0)));
   }
 
@@ -83,7 +89,7 @@
 
   // After an action: read again, as far down as the list was open.
   function reload() {
-    const want = data?.items.length ?? 0;
+    const want = fresh ? 0 : (data?.items.length ?? 0);
     return run(async () => {
       let d = await getJson<ConflictsResponse>(buildUrl(0));
       while (d.next_cursor !== null && d.items.length < want) d = await nextPage(d);

@@ -1,0 +1,2150 @@
+{
+  "description": "The blob roaming_events (spec/14 6.7): batches sealed with HPKE to a fixed recipient key, with a fixed ephemeral key.",
+  "format": 1,
+  "frame": "RoamingEvents",
+  "keys": {
+    "aead_id": 3,
+    "cluster_id": "0123456789abcdef",
+    "ephemeral_private_hex": "5252525252525252525252525252525252525252525252525252525252525252",
+    "ephemeral_public_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+    "kdf_id": 1,
+    "kem_id": 32,
+    "key_id": "e5e5e5e5e5e5e5e5",
+    "recipient_private_hex": "5151515151515151515151515151515151515151515151515151515151515151",
+    "recipient_public_hex": "ad908a8a708aca07588cda7c4ed3e44d4966a80a9abb2f1e4bbac53c67414e34",
+    "suite": "DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305",
+    "tenant_id": "101112131415161718191a1b1c1d1e1f"
+  },
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Privacy level 0: every field. One query that a list blocked, over DoT, and one that an upstream answered, over DoH.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/level_0",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072aa8010ddff621f83c78cf10e191941482e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306a6ae306f799366091b09ff2266675666364f138151b4cbedcf0b06c3ca7a8392b7d2a019fceedc1dbcadc8811e59053387a3aeb66c946e0f66824466cc9cd3b626b0a09314b33c7b94afac7047ea73a87f887be5c4e0ec9ad23e",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Level 1: no name.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941482e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306a6ae306f799366091b09ff2266675666364f138151b4cbedcf0b06c3ca7a8392b7d2a019fceedc1dbcadc8811e59053387a3aeb66c946e0f66824466cc9cd3b626b0a09314b33c7b94afac7047ea73a87f887be5c4e0ec9ad23e",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/level_1",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941482e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306a6ae306f799366091b09ff2266675666364f138151b4cbedcf0b06c3ca7a8392b7d2a019fceedc1dbcadc8811e59053387a3aeb66c946e0f66824466cc9cd3b626b0a09314b33c7b94afac7047ea73a87f887be5c4e0ec9ad23e",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722400880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b401223808e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b60128023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072a84010ddff621f83c78cf10e1919414ece6ed8b905c51173c601ee3b054c792df9e2b11a844c85e485b7fe1dee0859f896c5384b48f4d3042c3b32c50625b79b1203a759b5a413ce0d894cc3c98a4de61ebe44feca206c1dc679b4b251dc3a5c1cbc0d4c14e1f48435225092a0aebab82564958bd22a810dff619613af8c3a8a7540a4d7905be",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "",
+            "qname": "",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "",
+            "qname": "",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Level 2: no name and no key ID.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e1919414ece6ed8b905c51173c601ee3b054c792df9e2b11a844c85e485b7fe1dee0859f896c5384b48f4d3042c3b32c50625b79b1203a759b5a413ce0d894cc3c98a4de61ebe44feca206c1dc679b4b251dc3a5c1cbc0d4c14e1f48435225092a0aebab82564958bd22a810dff619613af8c3a8a7540a4d7905be",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/level_2",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e1919414ece6ed8b905c51173c601ee3b054c792df9e2b11a844c85e485b7fe1dee0859f896c5384b48f4d3042c3b32c50625b79b1203a759b5a413ce0d894cc3c98a4de61ebe44feca206c1dc679b4b251dc3a5c1cbc0d4c14e1f48435225092a0aebab82564958bd22a810dff619613af8c3a8a7540a4d7905be",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f11007222e0880a0f1c2b134180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b401222608e2a9f1c2b1341802201c28033209666f727761726465644880a4a7da065003582960e8b60128023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072a2c0ddff621f83c78cf10e191941ecedeed8b905c51171c83971340e2917263942ac14ffe9e96fd00790f407135",
+      "body": {
+        "answered": 12,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Level 3: no event. How many queries were answered, and when the first and the last of them, is in every batch.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941ecedeed8b905c51171c83971340e2917263942ac14ffe9e96fd00790f407135",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/level_3",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941ecedeed8b905c51171c83971340e2917263942ac14ffe9e96fd00790f407135",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f11007280c3080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ad0010ddff621f83c78cf10e191942eeacc3823e13e11e195552cf222f2075d1458e6d364d764918b9bb027a8a3a6ffdf1879687f4bfc5376faed615fbb3b32f96adbbd0eebb8885c7d6ed64498cefe673097529ea410c5db447e9daca6a186ecf691d544887205632bad4b7239982e8ea6f009de313f0fd9686e054cfc720d39f30ae6b714a126e4e28a0a0b8e6b12358064f0e376be6a6323cb0d9892494546043277c62de5cfe19b30321d3684f8e1f98a742b3aca11b20559267109fda04e00d47557614ea10a5a95f869bd188e190a53",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 40,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "The resolver dropped 40 events since its last batch.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191942eeacc3823e13e11e195552cf222f2075d1458e6d364d764918b9bb027a8a3a6ffdf1879687f4bfc5376faed615fbb3b32f96adbbd0eebb8885c7d6ed64498cefe673097529ea410c5db447e9daca6a186ecf691d544887205632bad4b7239982e8ea6f009de313f0fd9686e054cfc720d39f30ae6b714a126e4e28a0a0b8e6b12358064f0e376be6a6323cb0d9892494546043277c62de5cfe19b30321d3684f8e1f98a742b3aca11b20559267109fda04e00d47557614ea10a5a95f869bd188e190a53",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/dropped",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191942eeacc3823e13e11e195552cf222f2075d1458e6d364d764918b9bb027a8a3a6ffdf1879687f4bfc5376faed615fbb3b32f96adbbd0eebb8885c7d6ed64498cefe673097529ea410c5db447e9daca6a186ecf691d544887205632bad4b7239982e8ea6f009de313f0fd9686e054cfc720d39f30ae6b714a126e4e28a0a0b8e6b12358064f0e376be6a6323cb0d9892494546043277c62de5cfe19b30321d3684f8e1f98a742b3aca11b20559267109fda04e00d47557614ea10a5a95f869bd188e190a53",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f11007182822550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ad5010ddff621f83c78cf10e19194149ee6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34c181657871416b89db0d6a5d23c6f9de3a4ae90b0bd88d05ad67b18200fd5c5beea1397581d116bcea78ebbdc6f6b0e41f37f063cf40f55199913a1ffd2a3704cff2e7a218b73e3ca847ea8dd6d1baa67612ffdf35d711859ec938b8b942628433f99b7efe68b39076925dc6bc5d892e91a96e0b88902183c999430707ce0d75207165586d45d32d43bed63",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": "9007203549708291",
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "The seq of the view that answered is an unsigned 64-bit number: every bit counts.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e19194149ee6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34c181657871416b89db0d6a5d23c6f9de3a4ae90b0bd88d05ad67b18200fd5c5beea1397581d116bcea78ebbdc6f6b0e41f37f063cf40f55199913a1ffd2a3704cff2e7a218b73e3ca847ea8dd6d1baa67612ffdf35d711859ec938b8b942628433f99b7efe68b39076925dc6bc5d892e91a96e0b88902183c999430707ce0d75207165586d45d32d43bed63",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/seq_above_2_53",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e19194149ee6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34c181657871416b89db0d6a5d23c6f9de3a4ae90b0bd88d05ad67b18200fd5c5beea1397581d116bcea78ebbdc6f6b0e41f37f063cf40f55199913a1ffd2a3704cff2e7a218b73e3ca847ea8dd6d1baa67612ffdf35d711859ec938b8b942628433f99b7efe68b39076925dc6bc5d892e91a96e0b88902183c999430707ce0d75207165586d45d32d43bed63",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f11007225c0880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da06500358838080809080801060b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072acb010ddff621f83c78cf10e191941490e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4fb817e6f616212925a73b48e7772d53b3fe4605878cd42f658fb829db0a09afcc473f6f75be6b5108ad94b68c1e7bfa498b2ff8c9660f0fcc9b0a0149dc9d8fa3e1817440cd9343402d66565004bf9c1a3b4418dfd873ddb6195a7e21e0099783bc740a64eada61995904573b8c1d126da8772761dc93bff91e8867f3c0237c9d4b21647adebbb7e89a16e19d0f8df5a2d0ecc2020f940f1222a75728ea7ac",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "later",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "later",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "A status and a rule_kind that the node does not know: taken, and shown as unknown.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941490e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4fb817e6f616212925a73b48e7772d53b3fe4605878cd42f658fb829db0a09afcc473f6f75be6b5108ad94b68c1e7bfa498b2ff8c9660f0fcc9b0a0149dc9d8fa3e1817440cd9343402d66565004bf9c1a3b4418dfd873ddb6195a7e21e0099783bc740a64eada61995904573b8c1d126da8772761dc93bff91e8867f3c0237c9d4b21647adebbb7e89a16e19d0f8df5a2d0ecc2020f940f1222a75728ea7ac",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/unknown_words",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941490e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4fb817e6f616212925a73b48e7772d53b3fe4605878cd42f658fb829db0a09afcc473f6f75be6b5108ad94b68c1e7bfa498b2ff8c9660f0fcc9b0a0149dc9d8fa3e1817440cd9343402d66565004bf9c1a3b4418dfd873ddb6195a7e21e0099783bc740a64eada61995904573b8c1d126da8772761dc93bff91e8867f3c0237c9d4b21647adebbb7e89a16e19d0f8df5a2d0ecc2020f940f1222a75728ea7ac",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722520880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1801200132056c617465723a056c6174657242036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072aba050ddff621f83c78cf10e191941402ea65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d5a8daae18ea827a8aa8c6a266e9e4a575f6e44affa210d6ca5d699df0b5b787b0e19bc65b8a6c123310d7dba9ba28edc8c692db0de1eed90ebcbbdf9724abd3e62fd78cc746cf7c95a2f11e168e6e01359673e6d98468bfcb57e97cb2c95bdf82772a0ac328e093f691232d1f2893a4f0e4952e5b7838c331b59a603b992623fec392c3bf2957762bc1a09ab717df3fabbc4807d064b8ef36c16980f4c6a712fc41fab8c0e9cc6751440725f25b2938b53921bf6aa1c4cc5550fb5795a6e9e2cf32ac4686df3e8c534bbd7b4ca3b7b2b335eb9061e9484ed64f84a55bc3ffaa7d86950e3457ae59f4ac4d4d72a64610dec18923d3f20170985f55c87be6a7debab9797eaa1584d20940c360e0b88202d063d36e66ab426a63839c1fd618f6eb52632fd1cfd90434e34807d28235a5e6f33454dab91284f6cc9fbeac4f16228e18b39e256457a7b863397bb5ad8b9deba3ffef40da1bb32e8c73195bfc621f3b3baa9aaf1342214e38376d0ce56ef54db0609bba3d1cb5a6c8ed334dc0149d478939fb3f9b13d88d85a83badb1f57eda7edf3ca1f030f2281a2fb84627300edb36ca2c7efccc2858b6a24802051bba76a57c8de531a0e97890a38508c061799fcb0b8f724ec6247d307b9764f5387808797e9145c3e9b6e6d9dff5ee3894695c33437d8394024388ae1e5f658508ef4ed3084647c85937382e28f1df7e38ca10264576f976f32010bea6bd285c11d4d41955f6c06bd82d6b615e0de30aead48542097e566d106e34ff48563a28fada793708214a0fb69f4532845b97f6da416c4807027a80b7194c50910371631819cee2e1f1b3829fe6b1280163217fa225fcb0117b4cfe59991b25db3a287049b5c13320cf2408c1c968eb9c3e451a",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "A rule_ref of 256 bytes, and a name of 255: the longest.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941402ea65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d5a8daae18ea827a8aa8c6a266e9e4a575f6e44affa210d6ca5d699df0b5b787b0e19bc65b8a6c123310d7dba9ba28edc8c692db0de1eed90ebcbbdf9724abd3e62fd78cc746cf7c95a2f11e168e6e01359673e6d98468bfcb57e97cb2c95bdf82772a0ac328e093f691232d1f2893a4f0e4952e5b7838c331b59a603b992623fec392c3bf2957762bc1a09ab717df3fabbc4807d064b8ef36c16980f4c6a712fc41fab8c0e9cc6751440725f25b2938b53921bf6aa1c4cc5550fb5795a6e9e2cf32ac4686df3e8c534bbd7b4ca3b7b2b335eb9061e9484ed64f84a55bc3ffaa7d86950e3457ae59f4ac4d4d72a64610dec18923d3f20170985f55c87be6a7debab9797eaa1584d20940c360e0b88202d063d36e66ab426a63839c1fd618f6eb52632fd1cfd90434e34807d28235a5e6f33454dab91284f6cc9fbeac4f16228e18b39e256457a7b863397bb5ad8b9deba3ffef40da1bb32e8c73195bfc621f3b3baa9aaf1342214e38376d0ce56ef54db0609bba3d1cb5a6c8ed334dc0149d478939fb3f9b13d88d85a83badb1f57eda7edf3ca1f030f2281a2fb84627300edb36ca2c7efccc2858b6a24802051bba76a57c8de531a0e97890a38508c061799fcb0b8f724ec6247d307b9764f5387808797e9145c3e9b6e6d9dff5ee3894695c33437d8394024388ae1e5f658508ef4ed3084647c85937382e28f1df7e38ca10264576f976f32010bea6bd285c11d4d41955f6c06bd82d6b615e0de30aead48542097e566d106e34ff48563a28fada793708214a0fb69f4532845b97f6da416c4807027a80b7194c50910371631819cee2e1f1b3829fe6b1280163217fa225fcb0117b4cfe59991b25db3a287049b5c13320cf2408c1c968eb9c3e451a",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/rule_ref_256",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941402ea65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d5a8daae18ea827a8aa8c6a266e9e4a575f6e44affa210d6ca5d699df0b5b787b0e19bc65b8a6c123310d7dba9ba28edc8c692db0de1eed90ebcbbdf9724abd3e62fd78cc746cf7c95a2f11e168e6e01359673e6d98468bfcb57e97cb2c95bdf82772a0ac328e093f691232d1f2893a4f0e4952e5b7838c331b59a603b992623fec392c3bf2957762bc1a09ab717df3fabbc4807d064b8ef36c16980f4c6a712fc41fab8c0e9cc6751440725f25b2938b53921bf6aa1c4cc5550fb5795a6e9e2cf32ac4686df3e8c534bbd7b4ca3b7b2b335eb9061e9484ed64f84a55bc3ffaa7d86950e3457ae59f4ac4d4d72a64610dec18923d3f20170985f55c87be6a7debab9797eaa1584d20940c360e0b88202d063d36e66ab426a63839c1fd618f6eb52632fd1cfd90434e34807d28235a5e6f33454dab91284f6cc9fbeac4f16228e18b39e256457a7b863397bb5ad8b9deba3ffef40da1bb32e8c73195bfc621f3b3baa9aaf1342214e38376d0ce56ef54db0609bba3d1cb5a6c8ed334dc0149d478939fb3f9b13d88d85a83badb1f57eda7edf3ca1f030f2281a2fb84627300edb36ca2c7efccc2858b6a24802051bba76a57c8de531a0e97890a38508c061799fcb0b8f724ec6247d307b9764f5387808797e9145c3e9b6e6d9dff5ee3894695c33437d8394024388ae1e5f658508ef4ed3084647c85937382e28f1df7e38ca10264576f976f32010bea6bd285c11d4d41955f6c06bd82d6b615e0de30aead48542097e566d106e34ff48563a28fada793708214a0fb69f4532845b97f6da416c4807027a80b7194c50910371631819cee2e1f1b3829fe6b1280163217fa225fcb0117b4cfe59991b25db3a287049b5c13320cf2408c1c968eb9c3e451a",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722c0040880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e428002727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272724880a4a7da065003582960b4016aff01717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf9a0603010203",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An unknown field number appended to the blob is skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/unknown_field_appended",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ad4010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b82be6b2cc5926b18abc453f4f779795343e3800d39044",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An unknown field number inside the sealed batch is skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b82be6b2cc5926b18abc453f4f779795343e3800d39044",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/unknown_field_in_the_body",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b82be6b2cc5926b18abc453f4f779795343e3800d39044",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b1349a0603010203",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ad401258c0f50a93c4b8fd502913397604dc98ec739488a8eca924f2cfcbdff90fc7273ae12a1594c537ab2b6c6e9938c7675461349f3455a404fa2ead00a58cf01b8686bf2e37c8abbd7bb71e9b8b663f7b85df5b10fd4d44a81e981c6c7f6c89b1845d809ef91b093b5aef981527d134522184b818c0bdd6c6a0940f07e093df70e52189a1216e5f09f4467ce1515289676f5d9927fa9f1a53fa91abd79aea82c3890075bf8eef3942671082280bbf2fa82724a65279941f768b2b829e565b45349400fea11c7ca8bdd682e8946e6cfb6d9d72460dc",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An unknown field number inside an event is skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "258c0f50a93c4b8fd502913397604dc98ec739488a8eca924f2cfcbdff90fc7273ae12a1594c537ab2b6c6e9938c7675461349f3455a404fa2ead00a58cf01b8686bf2e37c8abbd7bb71e9b8b663f7b85df5b10fd4d44a81e981c6c7f6c89b1845d809ef91b093b5aef981527d134522184b818c0bdd6c6a0940f07e093df70e52189a1216e5f09f4467ce1515289676f5d9927fa9f1a53fa91abd79aea82c3890075bf8eef3942671082280bbf2fa82724a65279941f768b2b829e565b45349400fea11c7ca8bdd682e8946e6cfb6d9d72460dc",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/unknown_field_in_an_event",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "258c0f50a93c4b8fd502913397604dc98ec739488a8eca924f2cfcbdff90fc7273ae12a1594c537ab2b6c6e9938c7675461349f3455a404fa2ead00a58cf01b8686bf2e37c8abbd7bb71e9b8b663f7b85df5b10fd4d44a81e981c6c7f6c89b1845d809ef91b093b5aef981527d134522184b818c0bdd6c6a0940f07e093df70e52189a1216e5f09f4467ce1515289676f5d9927fa9f1a53fa91abd79aea82c3890075bf8eef3942671082280bbf2fa82724a65279941f768b2b829e565b45349400fea11c7ca8bdd682e8946e6cfb6d9d72460dc",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "225b0880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c659a06030102030a08f1f1f1f1f1f1f1f11007224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08021210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Another format.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 2,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/format_2",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "blob"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210000000000000000000000000000000001a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "batch_id is 16 bytes and not all zero.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "00000000000000000000000000000000",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/batch_id_zero",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "blob"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "0801120fc0c1c2c3c4c5c6c7c8c9cacbcccdce1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "batch_id of 15 bytes.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdce",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/batch_id_15_bytes",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "blob"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a07e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "key_id of 7 bytes.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/key_id_7_bytes",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "blob"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e5221ff68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa2ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "enc of 31 bytes.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/enc_31_bytes",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "blob"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072a0f0ddff621f83c78cf10e191941497e6",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "A ciphertext that is shorter than its tag.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/ciphertext_15_bytes",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "blob"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e6e6e6e6e6e6e6e62220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Sealed to a key that the cluster does not have.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e6e6e6e6e6e6e6e6"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/unknown_key",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "key"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace01218c43c6f948c25bc849e1847433d913156122c60e916f3da84ebb42b0808e4ea3858899725a76d629e270473dcc4abae36af9889efaf734cc2a226e630086ba43624f8501ed73fa4117c803971e2c2bc9c92e2c14b9047f70c6551080e4b6765149a2b4016a154dfaf9d4e48b08c3510f026576c6e7fb14aa8e07d489e656714eae2b7be58a585135151b943577914a49945f019da009f60b76ffa0dd360a8f7c2ef3adb4c718d6d3af6a327bc8810fd3a3e200e31e1d6f2e2b484ee08496a0fc20a3d7a19bf69e1bc819bfd661",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Sealed for another tenant: the tenant is in HPKE's info.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "218c43c6f948c25bc849e1847433d913156122c60e916f3da84ebb42b0808e4ea3858899725a76d629e270473dcc4abae36af9889efaf734cc2a226e630086ba43624f8501ed73fa4117c803971e2c2bc9c92e2c14b9047f70c6551080e4b6765149a2b4016a154dfaf9d4e48b08c3510f026576c6e7fb14aa8e07d489e656714eae2b7be58a585135151b943577914a49945f019da009f60b76ffa0dd360a8f7c2ef3adb4c718d6d3af6a327bc8810fd3a3e200e31e1d6f2e2b484ee08496a0fc20a3d7a19bf69e1bc819bfd661",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/another_tenant",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "db0dcdcf338223567dfd1edf",
+        "ciphertext_hex": "218c43c6f948c25bc849e1847433d913156122c60e916f3da84ebb42b0808e4ea3858899725a76d629e270473dcc4abae36af9889efaf734cc2a226e630086ba43624f8501ed73fa4117c803971e2c2bc9c92e2c14b9047f70c6551080e4b6765149a2b4016a154dfaf9d4e48b08c3510f026576c6e7fb14aa8e07d489e656714eae2b7be58a585135151b943577914a49945f019da009f60b76ffa0dd360a8f7c2ef3adb4c718d6d3af6a327bc8810fd3a3e200e31e1d6f2e2b484ee08496a0fc20a3d7a19bf69e1bc819bfd661",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1e0123456789abcdef",
+        "key_hex": "d6767975f1e292e1038fa14ffa5c90b2ba724a096791b1a48f7a4fac414c2cec",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "open"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace01dd98bb7508644926c428154fb512c603f3753c7812bf18ed0a49fe2fc22512cc123fa112396b01cb4829c34393b6918cff960bc23069bba036681c30af50195f7c72f7ffd909facfb0375caff65dc2031169a7c68c6c5133118b99fc983d3de83a72429a3901dbc16612651aac505bd29c9e76d40c459551d2d5c579729dbbdfcc9f6de59b1ac39494a9988c7f50d5c48451fc5158435e0f860bddb6aa544ad27ce144113e7dee4da42add08889ec7a2900120286bd620006a54acc277b253e71b88bfde692b9352692ed663fee8",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Sealed for another cluster of the tenant.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "dd98bb7508644926c428154fb512c603f3753c7812bf18ed0a49fe2fc22512cc123fa112396b01cb4829c34393b6918cff960bc23069bba036681c30af50195f7c72f7ffd909facfb0375caff65dc2031169a7c68c6c5133118b99fc983d3de83a72429a3901dbc16612651aac505bd29c9e76d40c459551d2d5c579729dbbdfcc9f6de59b1ac39494a9988c7f50d5c48451fc5158435e0f860bddb6aa544ad27ce144113e7dee4da42add08889ec7a2900120286bd620006a54acc277b253e71b88bfde692b9352692ed663fee8",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/another_cluster",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "65c6572d4b9709c3a08d5158",
+        "ciphertext_hex": "dd98bb7508644926c428154fb512c603f3753c7812bf18ed0a49fe2fc22512cc123fa112396b01cb4829c34393b6918cff960bc23069bba036681c30af50195f7c72f7ffd909facfb0375caff65dc2031169a7c68c6c5133118b99fc983d3de83a72429a3901dbc16612651aac505bd29c9e76d40c459551d2d5c579729dbbdfcc9f6de59b1ac39494a9988c7f50d5c48451fc5158435e0f860bddb6aa544ad27ce144113e7dee4da42add08889ec7a2900120286bd620006a54acc277b253e71b88bfde692b9352692ed663fee8",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdee",
+        "key_hex": "70c14005c8c6948653be04afe5e30479320afd5a9043da2433da325934c19ab1",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "open"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcece1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "batch_id changed after sealing: it is in the associated data.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcece",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/another_batch_id",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "open"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010cdff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "One bit of the ciphertext changed.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0cdff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/ciphertext_changed",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "open"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffde",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "One bit of the tag changed.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffde",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/tag_changed",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "open"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f78b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "Another ephemeral key.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "f78b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/enc_changed",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "open"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e5222000000000000000000000000000000000000000000000000000000000000000002ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An ephemeral key of small order, whose shared secret is zero: RFC 9180 refuses it.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc": "0000000000000000000000000000000000000000000000000000000000000000",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/enc_zero",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068990a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b8de938beedcc3e8a11e7c795bebd0ffdf",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "open"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072a130ddf06236f3b5a34c4fd24c23d9608a9007e3c",
+      "body": null,
+      "description": "It opens, and what is inside is no message.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddf06236f3b5a34c4fd24c23d9608a9007e3c",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/body_not_a_message",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddf06236f3b5a34c4fd24c23d9608a9007e3c",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a0801",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "body"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072acd010dd0f621f83c78cf100086b163ca6ecddaa32fd43134c19f4021f700581755e9de67d26394882e1fa8b190819c8170786f754cad3076af866459b81858f64cab94ea3c57d2fe8ab7883dfb22d66d97e24aecb309c1ca017a8bf1e9a08da3fe99d84cda5768a3cb546b6afc488f1a15420adb363a0cd467630649fb770e8c5f85e29d378f0781bff11b058e781623ac81300c2c1c9dba7db26e280d28c7ff722f0f9f3fea80e9933d3a43398ebbaa94d7dc89fb880077ff0abbb829e5659a1205600422a0288eec6eafed29c431",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1"
+      },
+      "description": "resolver_instance is 8 bytes.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0dd0f621f83c78cf100086b163ca6ecddaa32fd43134c19f4021f700581755e9de67d26394882e1fa8b190819c8170786f754cad3076af866459b81858f64cab94ea3c57d2fe8ab7883dfb22d66d97e24aecb309c1ca017a8bf1e9a08da3fe99d84cda5768a3cb546b6afc488f1a15420adb363a0cd467630649fb770e8c5f85e29d378f0781bff11b058e781623ac81300c2c1c9dba7db26e280d28c7ff722f0f9f3fea80e9933d3a43398ebbaa94d7dc89fb880077ff0abbb829e5659a1205600422a0288eec6eafed29c431",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/resolver_instance_7_bytes",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0dd0f621f83c78cf100086b163ca6ecddaa32fd43134c19f4021f700581755e9de67d26394882e1fa8b190819c8170786f754cad3076af866459b81858f64cab94ea3c57d2fe8ab7883dfb22d66d97e24aecb309c1ca017a8bf1e9a08da3fe99d84cda5768a3cb546b6afc488f1a15420adb363a0cd467630649fb770e8c5f85e29d378f0781bff11b058e781623ac81300c2c1c9dba7db26e280d28c7ff722f0f9f3fea80e9933d3a43398ebbaa94d7dc89fb880077ff0abbb829e5659a1205600422a0288eec6eafed29c431",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a07f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "body"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072acc010ddff621f83c78cf10e1a3c63e424e9ce9d0aaf23384c09c4126f603591854eadf60d360953f373e8982a5e492827c7061741291527dad8a6c5e94593af35b905cce3f2a0ea8d9ecf9742f97bd14f0e459eebb07d6964e7f9caca2bd94afe385d10bb11682e8936718efda4a3f1b16430dda353b03d564620148f876b9967db9d6b606b46888a2f40d169879170f64a53371f04acee10cfbe676ba43a287722f56d422f38cf48f34710e358cfe80a667fcd8c8fb857b2541e38b5a601f982635634430d25c8b0e5dc2682e67",
+      "body": {
+        "answered": 2,
+        "batch_seq": 0,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "batch_seq is at least 1.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e1a3c63e424e9ce9d0aaf23384c09c4126f603591854eadf60d360953f373e8982a5e492827c7061741291527dad8a6c5e94593af35b905cce3f2a0ea8d9ecf9742f97bd14f0e459eebb07d6964e7f9caca2bd94afe385d10bb11682e8936718efda4a3f1b16430dda353b03d564620148f876b9967db9d6b606b46888a2f40d169879170f64a53371f04acee10cfbe676ba43a287722f56d422f38cf48f34710e358cfe80a667fcd8c8fb857b2541e38b5a601f982635634430d25c8b0e5dc2682e67",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/batch_seq_zero",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e1a3c63e424e9ce9d0aaf23384c09c4126f603591854eadf60d360953f373e8982a5e492827c7061741291527dad8a6c5e94593af35b905cce3f2a0ea8d9ecf9742f97bd14f0e459eebb07d6964e7f9caca2bd94afe385d10bb11682e8936718efda4a3f1b16430dda353b03d564620148f876b9967db9d6b606b46888a2f40d169879170f64a53371f04acee10cfbe676ba43a287722f56d422f38cf48f34710e358cfe80a667fcd8c8fb857b2541e38b5a601f982635634430d25c8b0e5dc2682e67",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f122550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "body"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072acd010ddff621f83c78cf10e191941496e6ed8b905c5117366e9e4320f0015b165ae8dd66d56297892e1fa8b190819c8170786f754cad3076af866459b81858f64cab94ea3c57d2fe8ab7883dfb22d66d97e24aecb309c1ca017a8bf1e9a08da3fe99d84cda5768a3cb546b6afc488f1a15420adb363a0cd467630649fb770e8c5f85e29d378f0781bff11b058e781623ac81300c2c1c9dba7db26e280d28c7ff722f0f9f3fea80e9933d3a43398ebbaa94d7dc89fb880077ff0abbb829e5654c8fce55c24e926b9b704ece8ee59f6c",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadae",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An event's key_id is 16 bytes, or empty.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941496e6ed8b905c5117366e9e4320f0015b165ae8dd66d56297892e1fa8b190819c8170786f754cad3076af866459b81858f64cab94ea3c57d2fe8ab7883dfb22d66d97e24aecb309c1ca017a8bf1e9a08da3fe99d84cda5768a3cb546b6afc488f1a15420adb363a0cd467630649fb770e8c5f85e29d378f0781bff11b058e781623ac81300c2c1c9dba7db26e280d28c7ff722f0f9f3fea80e9933d3a43398ebbaa94d7dc89fb880077ff0abbb829e5654c8fce55c24e926b9b704ece8ee59f6c",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/event_key_id_15_bytes",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941496e6ed8b905c5117366e9e4320f0015b165ae8dd66d56297892e1fa8b190819c8170786f754cad3076af866459b81858f64cab94ea3c57d2fe8ab7883dfb22d66d97e24aecb309c1ca017a8bf1e9a08da3fe99d84cda5768a3cb546b6afc488f1a15420adb363a0cd467630649fb770e8c5f85e29d378f0781bff11b058e781623ac81300c2c1c9dba7db26e280d28c7ff722f0f9f3fea80e9933d3a43398ebbaa94d7dc89fb880077ff0abbb829e5654c8fce55c24e926b9b704ece8ee59f6c",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722540880a0f1c2b134120fa0a1a2a3a4a5a6a7a8a9aaabacadae180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "body"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace010ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068b90a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b82c39c262ad391bc09f6268a562856d15",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 3
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An event's transport is 0, 1 or 2.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068b90a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b82c39c262ad391bc09f6268a562856d15",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/event_transport_3",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941497e6ed8b905c511736719e4320f0015b165ae8dd66d562978999068b90a3b4f98f7374677b4df30c14a4846851bf34199449bcaf221854af22dce4d34cb2f66306ee854cffb101cfdd5d358ee6b4eb90baf284c4459d3c2949800c5819796e8daa14410bdc37390ddb6660074efa740f3b45a7dea91cbe3ceeb6ec1e139d6e17228049140f51c0cbe926c327a0539fac9a0a2f0fc674f799e58e2133087482b9efbee56ca9aabb73f2f3d0f0e01a96e0b82c39c262ad391bc09f6268a562856d15",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722550880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180320013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "body"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072ace030ddff621f83c78cf10e191941416ec65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d5a9daae18ea827a8aa8c6a266e9e4a575f6e44affa210d6ca5d699df0b5b787b0e19bc65b8a6c123310d7dba9ba28edc8c692db0de1eed90ebcbbdf9724abd3e62fd78cc746cf7c95a2f11e168e6e01359673e6d98468bfcb57e97cb2c95bdf82772a0ac328e093f691232d1f2893a4f0e4952e5b7838c331b59a603b992623fec392c3bf2957762bc1a09ab717df3fabbc4807d064b8ef36c16980f4c6a712fc41fab8c0e9cc6751440725f25b2938b53921bf6aa1c4cc5550fb5795a6e9e2cf32ac4686df3e8c534bbd7b4ca3b7b2b335eb9061e9484ed64f84a55bc3ffaa7d86950e3457ae59f4ac4d4d72a64610dec18923d3f20170985f55c87be6a7debab97944623187afd516903b91f156b7bbf6c16b65bb50707780c30fc31aa9ff5b7333d0d2cd570c9adbdf5231f5e08592e584096bc750211a46667795cbfe51c6daed74090ed5fb1b2e65b6ab9b9efeb7ead6b10fcd1859ad013003edfbd84b20d49ca9151d3547282b6c11f131e753ac39e8fbcccd351508a87ade18942e87cce4223549acdab8b237275de0f8f15bbc",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "tracker.ads.example",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An event's rule_ref is at most 256 bytes.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941416ec65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d5a9daae18ea827a8aa8c6a266e9e4a575f6e44affa210d6ca5d699df0b5b787b0e19bc65b8a6c123310d7dba9ba28edc8c692db0de1eed90ebcbbdf9724abd3e62fd78cc746cf7c95a2f11e168e6e01359673e6d98468bfcb57e97cb2c95bdf82772a0ac328e093f691232d1f2893a4f0e4952e5b7838c331b59a603b992623fec392c3bf2957762bc1a09ab717df3fabbc4807d064b8ef36c16980f4c6a712fc41fab8c0e9cc6751440725f25b2938b53921bf6aa1c4cc5550fb5795a6e9e2cf32ac4686df3e8c534bbd7b4ca3b7b2b335eb9061e9484ed64f84a55bc3ffaa7d86950e3457ae59f4ac4d4d72a64610dec18923d3f20170985f55c87be6a7debab97944623187afd516903b91f156b7bbf6c16b65bb50707780c30fc31aa9ff5b7333d0d2cd570c9adbdf5231f5e08592e584096bc750211a46667795cbfe51c6daed74090ed5fb1b2e65b6ab9b9efeb7ead6b10fcd1859ad013003edfbd84b20d49ca9151d3547282b6c11f131e753ac39e8fbcccd351508a87ade18942e87cce4223549acdab8b237275de0f8f15bbc",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/event_rule_ref_257",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941416ec65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d5a9daae18ea827a8aa8c6a266e9e4a575f6e44affa210d6ca5d699df0b5b787b0e19bc65b8a6c123310d7dba9ba28edc8c692db0de1eed90ebcbbdf9724abd3e62fd78cc746cf7c95a2f11e168e6e01359673e6d98468bfcb57e97cb2c95bdf82772a0ac328e093f691232d1f2893a4f0e4952e5b7838c331b59a603b992623fec392c3bf2957762bc1a09ab717df3fabbc4807d064b8ef36c16980f4c6a712fc41fab8c0e9cc6751440725f25b2938b53921bf6aa1c4cc5550fb5795a6e9e2cf32ac4686df3e8c534bbd7b4ca3b7b2b335eb9061e9484ed64f84a55bc3ffaa7d86950e3457ae59f4ac4d4d72a64610dec18923d3f20170985f55c87be6a7debab97944623187afd516903b91f156b7bbf6c16b65bb50707780c30fc31aa9ff5b7333d0d2cd570c9adbdf5231f5e08592e584096bc750211a46667795cbfe51c6daed74090ed5fb1b2e65b6ab9b9efeb7ead6b10fcd1859ad013003edfbd84b20d49ca9151d3547282b6c11f131e753ac39e8fbcccd351508a87ade18942e87cce4223549acdab8b237275de0f8f15bbc",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722d4020880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42810272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272724880a4a7da065003582960b4016a13747261636b65722e6164732e6578616d706c65224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "body"
+    },
+    {
+      "adr": "ADR-1178",
+      "blob_hex": "08011210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf1a08e5e5e5e5e5e5e5e52220f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa072abd030ddff621f83c78cf10e191941401ec65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d52bb9b819d070ac5f00b28017c3bfb7b385fcb88fa113d5c95e6a9ef3b6b484b3e298c558896f113013d4d8aab92beecbc591d80ee2edda0dbfb8dc9427a8d0e52cd48fc445cc7f96a1f21d158d6d02369570e5da876bbcc854ea7fb1ca58dc81742909c02be390f592202e1c2b90a7f3e7962d587b3bc032b69963389a2520fdc091c0bc2a547528c2a399b414dc3ca8bf4b04d367bbec35c26a83f7c5a411ff42f9bbc3eacf6452470426f1582a3bb63a22bc69a2c7cf5653f85496a5eae1cc31af4585dc3d8f5048be784fa0b4b1b036e89362ea4b4dd54c87a658c0fca97e85960d3754ad5af7af4e4e71a54513ddc28a20d0f102739b5c56cb78e5a4ddb9ba7a475bc052797e61b149b8a94772cbeda36e66f87a13f05b1cac165d958a83b3fc031a0dd3e23a90dc085fe97a389a4705b7e060c78edb81bdaa5f15379a0d8a6ff0b2fcd099111023a4344cedf0ddf9e946850fba3e9072044fa370012762d9db5ec2c2928e7d7efed465dd35081d20e19ea33dd09d9bec35ef713c5f78",
+      "body": {
+        "answered": 2,
+        "batch_seq": 7,
+        "dropped": 0,
+        "events": [
+          {
+            "duration_us": 180,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+            "qtype": 1,
+            "rcode": 0,
+            "rule_kind": "domain",
+            "rule_ref": "ads",
+            "seq": 41,
+            "status": "blocked",
+            "time_ms": 1800000000000,
+            "transport": 1
+          },
+          {
+            "duration_us": 23400,
+            "epoch": 3,
+            "generation": 1800000000,
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+            "qname": "www.example.com",
+            "qtype": 28,
+            "rcode": 3,
+            "rule_kind": "",
+            "rule_ref": "",
+            "seq": 41,
+            "status": "forwarded",
+            "time_ms": 1800000001250,
+            "transport": 2
+          }
+        ],
+        "first_ms": 1800000000000,
+        "last_ms": 1800000001250,
+        "resolver_instance": "f1f1f1f1f1f1f1f1"
+      },
+      "description": "An event's qname is at most 255 bytes.",
+      "direction": "down",
+      "expect": "blob_invalid",
+      "fields": {
+        "batch_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "ciphertext": "0ddff621f83c78cf10e191941401ec65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d52bb9b819d070ac5f00b28017c3bfb7b385fcb88fa113d5c95e6a9ef3b6b484b3e298c558896f113013d4d8aab92beecbc591d80ee2edda0dbfb8dc9427a8d0e52cd48fc445cc7f96a1f21d158d6d02369570e5da876bbcc854ea7fb1ca58dc81742909c02be390f592202e1c2b90a7f3e7962d587b3bc032b69963389a2520fdc091c0bc2a547528c2a399b414dc3ca8bf4b04d367bbec35c26a83f7c5a411ff42f9bbc3eacf6452470426f1582a3bb63a22bc69a2c7cf5653f85496a5eae1cc31af4585dc3d8f5048be784fa0b4b1b036e89362ea4b4dd54c87a658c0fca97e85960d3754ad5af7af4e4e71a54513ddc28a20d0f102739b5c56cb78e5a4ddb9ba7a475bc052797e61b149b8a94772cbeda36e66f87a13f05b1cac165d958a83b3fc031a0dd3e23a90dc085fe97a389a4705b7e060c78edb81bdaa5f15379a0d8a6ff0b2fcd099111023a4344cedf0ddf9e946850fba3e9072044fa370012762d9db5ec2c2928e7d7efed465dd35081d20e19ea33dd09d9bec35ef713c5f78",
+        "enc": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "format": 1,
+        "key_id": "e5e5e5e5e5e5e5e5"
+      },
+      "frame": "(object)",
+      "id": "roaming_events/event_qname_256",
+      "object": "RoamingEvents",
+      "sealing": {
+        "aad_hex": "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecfe5e5e5e5e5e5e5e5",
+        "base_nonce_hex": "986dae01864cae273327a953",
+        "ciphertext_hex": "0ddff621f83c78cf10e191941401ec65abc16f229210732e4223f1065a155be7dc65d465968a98b190b18287ccea7d776b7343f25228c68f6a5db73335d52bb9b819d070ac5f00b28017c3bfb7b385fcb88fa113d5c95e6a9ef3b6b484b3e298c558896f113013d4d8aab92beecbc591d80ee2edda0dbfb8dc9427a8d0e52cd48fc445cc7f96a1f21d158d6d02369570e5da876bbcc854ea7fb1ca58dc81742909c02be390f592202e1c2b90a7f3e7962d587b3bc032b69963389a2520fdc091c0bc2a547528c2a399b414dc3ca8bf4b04d367bbec35c26a83f7c5a411ff42f9bbc3eacf6452470426f1582a3bb63a22bc69a2c7cf5653f85496a5eae1cc31af4585dc3d8f5048be784fa0b4b1b036e89362ea4b4dd54c87a658c0fca97e85960d3754ad5af7af4e4e71a54513ddc28a20d0f102739b5c56cb78e5a4ddb9ba7a475bc052797e61b149b8a94772cbeda36e66f87a13f05b1cac165d958a83b3fc031a0dd3e23a90dc085fe97a389a4705b7e060c78edb81bdaa5f15379a0d8a6ff0b2fcd099111023a4344cedf0ddf9e946850fba3e9072044fa370012762d9db5ec2c2928e7d7efed465dd35081d20e19ea33dd09d9bec35ef713c5f78",
+        "enc_hex": "f68b05ba03f7185e1ba88878682f8dd0b15158f6050889c9481d79c2d7d2fa07",
+        "info_hex": "7772656e646e732d726f616d696e672d6576656e74732d763100101112131415161718191a1b1c1d1e1f0123456789abcdef",
+        "key_hex": "5b81332d1a3a8fcf27ffc6950cd3621aad7c2f783abbc8e27100dbda31412524",
+        "plaintext_hex": "0a08f1f1f1f1f1f1f1f1100722c3020880a0f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf180120013207626c6f636b65643a06646f6d61696e42036164734880a4a7da065003582960b4016a800271717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171224908e2a9f1c2b1341210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf1802201c28033209666f727761726465644880a4a7da065003582960e8b6016a0f7777772e6578616d706c652e636f6d28023080a0f1c2b13438e2a9f1c2b134",
+        "shared_secret_hex": "4d2c290fc39fcbb6e2b726ed9889b6de24ef590e3502916bb692cec9a795bb3b"
+      },
+      "spec": "6.7",
+      "step": "body"
+    }
+  ]
+}

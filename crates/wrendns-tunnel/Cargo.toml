@@ -56,3 +56,6 @@ time = "0.3.55"
 rcgen = { version = "0.14.10", features = ["x509-parser"] }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-util"] }
+# REQ: CLD-925 — the vectors of `roaming_events` are sealed with a fixed ephemeral key, which rustls's
+# HPKE does not take: the generator's own sealing, and the node's opening checks it.
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
