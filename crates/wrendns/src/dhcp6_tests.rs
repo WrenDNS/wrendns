@@ -477,3 +477,32 @@ fn clu_004_the_dhcpv6_thread_runs_only_when_a_core_is_free() {
     rt.stop();
     assert!(idle);
 }
+
+/// REQ: CLU-004, OPS-908 - a flood is not read message by message, and a device is answered again
+/// right after it.
+#[test]
+fn clu_004_a_flood_does_not_keep_the_dhcpv6_thread_busy() {
+    let mut n = Node::new(0);
+    n.apply();
+    wait(&n.rt, "the checks", |s| s.started);
+    let flood = loopback();
+    let solicit = message(1, &[(1, &[0, 3, 1])]);
+    let start = Instant::now();
+    let mut sent = 0u64;
+    while start.elapsed() < Duration::from_millis(1500) {
+        if flood.send_to(&solicit, n.wire.addr).is_ok() {
+            sent += 1;
+        }
+    }
+    let windows = u64::try_from(start.elapsed().as_millis() / BURST_WINDOW.as_millis()).unwrap();
+    let read: u64 = n.rt.snap.load().messages.values().sum();
+    let most = (windows + 2) * u64::from(BURST);
+    assert!(sent > 2 * most, "the flood was too slow to tell: {sent}");
+    assert!(
+        read > 0 && read <= most,
+        "{read} of {sent} read, at most {most}"
+    );
+    let answered = (0..5).any(|_| n.ask(&message(11, &QUESTION)).is_some());
+    n.rt.stop();
+    assert!(answered);
+}

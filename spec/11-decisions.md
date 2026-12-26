@@ -8515,6 +8515,8 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 16. **"Start again" covers the device keys too,** with one action, one new generation each and one audit entry. While the sync is off it is offered when the keys alone are stale, needs a recent sign-in, and names no preview, because only the labels go.
 17. **With the sync off, no ID of a DoH key is told,** from the moment that it is switched off and not only from the cloud's answer: its copy is no longer used by then, and §6.6 names labels only.
 18. **The number of the tunnel** tells what was said on this one. The count of reconnects leaves out the first loss, so on the second tunnel the device keys did not go again.
+19. **An open set of device keys goes again on the same tunnel** only when the lease was lost and came back, after the wait, or when a member joins. An answer counts only for the set that it was given for, by its `generation` and `seq`: a late `keys_stale` says nothing about the set after "Start again".
+20. **A stored text counts only for the source that it came from.** A private list that gets a public address needs no tick, but still has its private text until the next download. Until then the list is left out as `list_unavailable`, so not even the hash and the size of the private text are told.
 
 **Consequences.** The view is one pure function of the configuration in force, so two members make the same bytes. Rejected: a list of forbidden fields, which a new field would pass unseen.
 
@@ -8803,6 +8805,20 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 **Decision.** The gate is **27 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). It stays hard, and every task still reports its delta. The condition of ADR-1085 point 2 is read against this gate. The companion's 12 MiB and the memory gates of ADR-1031 do not change.
 
 **Consequences.** There are about 1.8 MiB of room on amd64. The download is a little larger for a user only as features use the room. Rejected: holding features back until the space is found, since `main` was over the gate already. On an upstream sync, keep `LIMIT` at 27 MiB.
+
+## ADR-1209 — An upstream group keeps its cache view by its name (Accepted 2026-12-26, owner decision; DNS-006, UPS-007, DNS-009, OPS-009)
+
+**Context.** The cache keeps the answers of different upstream groups apart by a view in the key (`spec/03` section 4), so that children behind a filtering upstream and adults do not share answers. The view was the group's place in the configuration, and a reload keeps the cache. After a reload that added, removed or moved an `[[upstream_group]]`, the clients of one group got the cached answers of another, for as long as an answer lives (its TTL, and longer as a stale answer): names that the filtering upstream blocks, or the answers of an internal server. A query that was waiting for an upstream at that moment could be sent to the group that took the place. The dump that a restart reads was guarded against another configuration, but it was written with the same places after such a reload.
+
+**Decision.**
+1. **A group's view follows its name.** At a reload the new router takes the views of the old one over (`Router::keep_views`), before a query can be routed by it. A new group gets a view that was never given out before in this process, and so does one that was gone and comes back: the group of the old name may have been another.
+2. **A resolution finds its group by the view.** When the group is gone, the query is answered as one that no upstream answered.
+3. **When the 65,535 views have run out,** the numbers start again and the cache is emptied.
+4. **The dump** has each group's place in the configuration it is of, as before, and leaves out the answers of groups that are gone. Its format does not change.
+
+**Alternatives rejected.** Emptying the cache at a reload that changes the groups: queries that are under way would still store answers under an old place, and warm answers are lost at each new group. A hash of the name as the view: two names can have the same 16 bits, and a longer key costs memory in each entry.
+
+**Consequences.** Nothing on the path of a query but one relaxed load in place of a conversion. **Unchanged:** a group whose members or URLs change keeps its answers until they expire, as `docs/running.md` says of the cache; empty the cache to see a change of the upstream at once.
 
 ## ADR-1185 — The web UI's names: a second certificate with two plain names, a neutral label for each node, and the UI on port 443 at home behind the DoH listener (Accepted 2026-12-25, owner decision; amends ADR-1050 points 1 and 2, ADR-1051 point 1 and ADR-1117 point 61; CLD-930, CLD-931, CLD-903, CLU-004; T36.7)
 
