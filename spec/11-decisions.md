@@ -8513,6 +8513,8 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 16. **"Start again" covers the device keys too,** with one action, one new generation each and one audit entry. While the sync is off it is offered when the keys alone are stale, needs a recent sign-in, and names no preview, because only the labels go.
 17. **With the sync off, no ID of a DoH key is told,** from the moment that it is switched off and not only from the cloud's answer: its copy is no longer used by then, and §6.6 names labels only.
 18. **The number of the tunnel** tells what was said on this one. The count of reconnects leaves out the first loss, so on the second tunnel the device keys did not go again.
+19. **An open set of device keys goes again on the same tunnel** only when the lease was lost and came back, after the wait, or when a member joins. An answer counts only for the set that it was given for, by its `generation` and `seq`: a late `keys_stale` says nothing about the set after "Start again".
+20. **A stored text counts only for the source that it came from.** A private list that gets a public address needs no tick, but still has its private text until the next download. Until then the list is left out as `list_unavailable`, so not even the hash and the size of the private text are told.
 
 **Consequences.** The view is one pure function of the configuration in force, so two members make the same bytes. Rejected: a list of forbidden fields, which a new field would pass unseen.
 
