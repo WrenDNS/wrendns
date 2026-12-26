@@ -1653,7 +1653,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         .collect();
     let extra =
         Some(Box::new(crate::tail::Fanout(extra)) as Box<dyn wrendns_telemetry::ring::Sink>);
-    let sink = crate::tail::combine(qlog, tail.as_deref(), extra);
+    let sink = crate::tail::combine(
+        qlog,
+        tail.as_deref().map(|t| (t, &pipeline.telemetry)),
+        extra,
+    );
     // REQ: FLT-017 (ADR-150) — with Kubernetes on, the analytics wait briefly for pod addresses
     // from the first query, before the first table arrives, and the workloads' counts carry on.
     if crate::kubernetes::wanted(&cfg) {

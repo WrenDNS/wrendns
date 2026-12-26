@@ -8778,7 +8778,21 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Alternatives rejected.** Letting go every event around a reload, by its time: it loses good events, and each reader needs its own copy of the rule. The device's ID in the event: a longer record for every query. Draining the ring before the swap: a query that waits for an upstream is not in it.
 
-**Consequences.** The place in a stored query-log row stays a plain number of an unknown configuration; nothing reads it (the replay after a restart passes it on, and the analytics use the address). **Not covered:** the group's place in an event has the same weakness. The per-group analytics and the stored rows read it with the group list of now, so a reload that moves groups can count such an event for another group.
+**Consequences.** The place in a stored query-log row stays a plain number of an unknown configuration; nothing reads it (the replay after a restart passes it on, and the analytics use the address). **Not covered** (wording corrected with ADR-1206): the group's place. That fault was not a short window at a reload. The per-group analytics counted by the place and were read with the group list of now, so a reload that moved groups gave everything counted so far to another group; ADR-1206 ends that. The stored rows keep the place and are read the same way, so older rows show and filter under another group after such a reload; that is open.
+
+## ADR-1206 — The analytics count by a number that a group's name keeps (Proposed 2026-12-26; OBS-004, OBS-005, OBS-008, OBS-010, OBS-032, OBS-901; amends ADR-050 and ADR-1205)
+
+**Context.** The per-group counts in memory (the time series of two days, the top lists and devices of the hour, the query flow, the metrics, the live map) were kept by the group's place in the configuration and named with the group list of now. After a reload that adds, removes or moves a group, all that was counted before stood under another group's name, until it was too old or the process restarted. The stored minutes are kept by name, but the last three are written again each minute, so up to three minutes got wrong names for good. An open live view kept the names from the time it was opened, and filtered by the place.
+
+**Decision.**
+1. **A group's name has a number while the process runs** (`wrendns_telemetry::groups::Groups`), and the analytics count by it. The aggregator finds it from the event's place and the number of its configuration (ADR-1205), so an event still on its way counts for its own group too. The query path and the record are unchanged.
+2. **A renamed group is a new one.** The configuration has no other identity of a group, so the new name starts at zero and the old one keeps its past in the time series and the metrics. A name that comes back goes on with its number.
+3. **At most 63 numbers are kept, those of groups that are gone included.** When a new group finds none free, the group that is gone for the longest time gives its number up: its counts move to "other", its top lists of the hour end, and an event of its time counts as "other". A configured group never gives its number up. Column 63 is "other" and belongs to no group; with more than 63 groups the rest share it, as before, and it no longer has the name of the 64th.
+4. **Live views, webhooks, event sinks and traces** name the group of the event's own configuration.
+
+**Alternatives rejected.** Clearing the counts at a reload that moves groups: it loses good data at every change. The number in the event in place of the place: the stored log keeps the event's value, and a number of a process that has ended says less than the place. A group ID in the configuration: a new field that every file and node would need, for a gain only at a rename.
+
+**Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (a decision of its own), those that another node ships included. The per-upstream counts have the same fault: an upstream's ID is its place in the configuration.
 
 ## ADR-1185 — The web UI's names: a second certificate with two plain names, a neutral label for each node, and the UI on port 443 at home behind the DoH listener (Accepted 2026-12-25, owner decision; amends ADR-1050 points 1 and 2, ADR-1051 point 1 and ADR-1117 point 61; CLD-930, CLD-931, CLD-903, CLU-004; T36.7)
 

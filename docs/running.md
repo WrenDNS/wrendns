@@ -3642,8 +3642,9 @@ primary kept can't be pinned there.
 
 **The dashboard across restarts and upgrades.**
 - Charts over time come from `<data_dir>/rollups.db`, kept by minute (7 days), hour (400 days)
-  and day. That includes traffic by group, which is stored by group name, so renaming or
-  reordering groups doesn't mislabel history. Minutes saved before this release have no group
+  and day. That includes traffic by group, which goes by the group's name, so renaming or
+  reordering groups doesn't mislabel history. A renamed group starts at zero, and the past stays
+  under the old name. Minutes saved before this release have no group
   breakdown.
 - The top lists (Top domains, Top blocked, Top clients) and **Active clients** follow the time
   range, by whole hours: each hour's busiest 100 are saved in `rollups.db` (400 days), and the
