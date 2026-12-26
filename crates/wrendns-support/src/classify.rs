@@ -186,6 +186,11 @@ const TABLE: &[(&str, Class)] = &[
     ("dynamic_dns[].provider", Plain),
     ("dynamic_dns[].router", Plain),
     ("dynamic_dns[].wan", Scan),
+    // REQ: CLD-903 (T36.10d) - the cluster's own certificates.
+    ("certificate[].name", Plain),
+    ("certificate[].names[]", Scan),
+    ("certificate[].provider", Plain),
+    ("listen[].certificate", Plain),
     // REQ: DSC-917 (T36.10f) - a published name and what it publishes.
     ("public_name[].address4", Scan),
     ("public_name[].address6", Scan),

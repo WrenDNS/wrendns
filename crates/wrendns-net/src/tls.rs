@@ -145,6 +145,8 @@ impl HostedCert {
 #[derive(Debug)]
 pub struct CertStore {
     own: Option<Arc<Own>>,
+    /// REQ: CLD-903 - a certificate the cluster gets for itself, in place of files.
+    issued: Option<Arc<HostedCert>>,
     hosted: Option<Arc<HostedCert>>,
     provider: Arc<CryptoProvider>,
 }
@@ -205,6 +207,19 @@ impl CertStore {
     pub fn hosted_only(hosted: Arc<HostedCert>) -> Arc<Self> {
         Arc::new(Self {
             own: None,
+            issued: None,
+            hosted: Some(hosted),
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        })
+    }
+
+    /// REQ: CLD-903 (ADR-1232) — a store whose own certificate is `issued`, which the node replaces while
+    /// the listener runs, and for the names of `hosted` its certificate instead. While neither has one
+    /// every handshake is refused.
+    pub fn issued(issued: Arc<HostedCert>, hosted: Arc<HostedCert>) -> Arc<Self> {
+        Arc::new(Self {
+            own: None,
+            issued: Some(issued),
             hosted: Some(hosted),
             provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         })
@@ -216,6 +231,7 @@ impl CertStore {
     pub fn beside(&self, hosted: Arc<HostedCert>) -> Arc<Self> {
         Arc::new(Self {
             own: self.own.clone(),
+            issued: self.issued.clone(),
             hosted: Some(hosted),
             provider: Arc::clone(&self.provider),
         })
@@ -230,6 +246,7 @@ impl CertStore {
         let current = RwLock::new(Arc::new(read(&cert, &key, &provider)?));
         Ok(Arc::new(Self {
             own: Some(Arc::new(Own { cert, key, current })),
+            issued: None,
             hosted,
             provider,
         }))
@@ -273,7 +290,9 @@ impl CertStore {
         let (label, rest) = sni.split_once('.')?;
         let below = |l: &Loaded| l.wildcard_bases.iter().any(|b| b == rest);
         let hosted = self.hosted.as_ref().and_then(|h| h.get());
+        let issued = self.issued.as_ref().and_then(|h| h.get());
         (self.own.as_ref().is_some_and(|o| below(&o.get()))
+            || issued.is_some_and(|h| below(&h.loaded))
             || hosted.is_some_and(|h| below(&h.loaded)))
         .then(|| ClientId::new(label))
         .flatten()
@@ -303,13 +322,14 @@ impl CertStore {
     /// The key and chain for a client that asks for `sni`.
     fn pick(&self, sni: Option<&str>) -> Option<Arc<CertifiedKey>> {
         let hosted = self.hosted.as_ref().and_then(|h| h.get());
-        match (&self.own, hosted) {
-            (Some(own), Some(h)) if !sni.is_some_and(|s| h.covers(s)) => {
-                Some(Arc::clone(&own.get().key))
-            }
+        let own = (self.own.as_ref().map(|o| Arc::clone(&o.get().key))).or_else(|| {
+            let issued = self.issued.as_ref()?.get()?;
+            Some(Arc::clone(&issued.loaded.key))
+        });
+        match (own, hosted) {
+            (Some(own), Some(h)) if !sni.is_some_and(|s| h.covers(s)) => Some(own),
             (_, Some(h)) => Some(Arc::clone(&h.loaded.key)),
-            (Some(own), None) => Some(Arc::clone(&own.get().key)),
-            (None, None) => None,
+            (own, None) => own,
         }
     }
 }

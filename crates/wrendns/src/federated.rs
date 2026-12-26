@@ -3147,6 +3147,31 @@ impl Backend for Federated {
     fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
         self.local.dynamic_dns()
     }
+    // REQ: CLD-903 (T36.10d) - the certificates are the primary's: a replica forwards.
+    fn certificates(&self) -> wrendns_api::model::CertificateList {
+        self.local.certificates()
+    }
+    fn certificate_op(
+        &self,
+        op: wrendns_api::CertificateOp,
+    ) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        if self.cluster.is_primary() {
+            return self.local.certificate_op(op);
+        }
+        match self.cluster.reachable_primary() {
+            Some(primary) => Box::pin(crate::forward::certificate_op(
+                Arc::clone(&self.cluster),
+                Some(primary),
+                op,
+            )),
+            None => Box::pin(async {
+                Err(Problem::unavailable(
+                    "this node can't reach the primary, which orders the certificates",
+                )
+                .hint("Try again when the primary is reachable; see the Cluster page."))
+            }),
+        }
+    }
     fn public_names(&self) -> wrendns_api::model::PublicNameList {
         self.local.public_names()
     }

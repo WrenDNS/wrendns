@@ -227,6 +227,9 @@ features! {
     /// REQ: API-908, CLU-010 (T42.5, ADR-1223) - `fixed` on `[[client]]`, `display_name` on `[[group]]` and
     /// `resolvers` in `[clients]`: an older member refuses a configuration that has one of them.
     DeviceLinkSettings: "device_link_settings", "the settings of device links";
+    /// REQ: CLD-903, CLU-010 (T36.10d, ADR-1232) - the `[[certificate]]` table and its forwarded actions: an
+    /// older member refuses the unknown table and does not know the actions.
+    Certificates: "certificates", "certificates";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -409,6 +412,7 @@ mod tests {
                 "cmdb_companion".to_owned(),
                 "public_names".to_owned(),
                 "device_link_settings".to_owned(),
+                "certificates".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

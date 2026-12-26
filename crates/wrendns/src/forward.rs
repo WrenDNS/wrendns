@@ -110,6 +110,9 @@ pub(crate) enum Write {
     /// REQ: DSC-915 (T36.10e) - the state of dynamic DNS, an update now or a withdrawal: the primary's.
     /// Gated by `Feature::DynamicDns` (`Feature::PublicNames` for a published name) before it is sent.
     DynamicDns(wrendns_api::DynamicDnsOp),
+    /// REQ: CLD-903 (T36.10d) - the state of the certificates, or a renewal now. Gated by
+    /// `Feature::Certificates` before it is sent.
+    Certificate(wrendns_api::CertificateOp),
     /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
     /// here, never read: an older primary refuses the unknown write (the replica says 503).
     CmdbHint(wrendns_api::cmdb_hint_api::CmdbHintWrite),
@@ -194,6 +197,7 @@ impl std::fmt::Debug for Write {
             Self::SnmpTest(a) => f.debug_tuple("SnmpTest").field(a).finish(),
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
             Self::DynamicDns(a) => f.debug_tuple("DynamicDns").field(a).finish(),
+            Self::Certificate(a) => f.debug_tuple("Certificate").field(a).finish(),
             // The hint's own fields are not logged.
             Self::DeviceKey(a) => f.debug_tuple("DeviceKey").field(a).finish(),
             Self::DeviceLink(a) => f.debug_tuple("DeviceLink").field(a).finish(),
@@ -366,6 +370,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::DnsProvider => "dns_provider",
                 ManagedKind::DynamicDns => "dynamic_dns",
                 ManagedKind::PublicName => "public_name",
+                ManagedKind::Certificate => "certificate",
                 ManagedKind::DhcpPool => "dhcp_pool",
                 ManagedKind::DhcpReservation => "dhcp_reservation",
                 ManagedKind::Rule => "rule",
@@ -470,6 +475,14 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::ListsRefresh(w) => return apply_lists_refresh(src, local, peer, via, w).await,
         Write::SnmpTest(w) => return apply_snmp_test(src, local, peer, via, w).await,
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
+        Write::Certificate(mut w) => {
+            w.by = format!("{} via {via}", w.by);
+            w.remote = Some(format!("node {peer}"));
+            return match local.certificate_op(w).await {
+                Ok(v) => Answer::Ok(v),
+                Err(p) => Answer::Err(p.into()),
+            };
+        }
         Write::DynamicDns(mut w) => {
             w.by = format!("{} via {via}", w.by);
             w.remote = Some(format!("node {peer}"));
@@ -919,6 +932,7 @@ fn settings_kinds_understood(
             | ManagedKind::DnsProvider
             | ManagedKind::DynamicDns
             | ManagedKind::PublicName
+            | ManagedKind::Certificate
     ) {
         return Ok(());
     }
@@ -934,6 +948,7 @@ fn settings_kinds_understood(
         ManagedKind::DnsProvider => Some(wrendns_cluster::gate::Feature::DnsProviders),
         ManagedKind::DynamicDns => Some(wrendns_cluster::gate::Feature::DynamicDns),
         ManagedKind::PublicName => Some(wrendns_cluster::gate::Feature::PublicNames),
+        ManagedKind::Certificate => Some(wrendns_cluster::gate::Feature::Certificates),
         _ => None,
     };
     if let Some(feature) = gated {
@@ -1098,6 +1113,21 @@ pub(crate) async fn dns_provider_op(
         })?;
     }
     send(&cluster, primary, Write::DnsProvider(op)).await
+}
+
+/// REQ: CLD-903 (T36.10d) - forwards an action on the certificates to the primary, once every member's
+/// build knows it.
+pub(crate) async fn certificate_op(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    op: wrendns_api::CertificateOp,
+) -> Result<serde_json::Value, Problem> {
+    crate::upgrade_gate::enforce(Some(&cluster), wrendns_cluster::gate::Feature::Certificates)
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
+        })?;
+    send(&cluster, primary, Write::Certificate(op)).await
 }
 
 /// REQ: DSC-915 (T36.10e) - forwards a dynamic DNS action to the primary, once every member's build

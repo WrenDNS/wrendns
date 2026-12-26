@@ -400,6 +400,13 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("dynamicDns".into(), "/api/v1/dynamic-dns".into())]),
         },
+        // REQ: CLD-903 (T36.10d, ADR-1232) - the state of the certificates; no tool orders or plans one.
+        Tool {
+            name: "get_certificate_status",
+            description: "Read-only. The certificates that the cluster gets for its own names from Let's Encrypt: for each, the entry (a location's slug or `cluster`), its names, the DNS provider that writes the proof, the listeners of this node that use it, and its state (`off`, `waiting`, `ordering`, `valid`, `test`, `failed` or `ended`) with the reason, its dates, when it is to be renewed and when a failed order is tried again (Unix seconds). `test` means that it comes from the staging service and nothing trusts it. `blocked` says why nothing is ordered at all. No answer holds a private key. There is no tool to add, change, order or remove a certificate, and no plan tool: an admin does that on the Locations page. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("certificates".into(), "/api/v1/certificates".into())]),
+        },
         // REQ: DSC-917 (T36.10f, ADR-1231) - the state of the published names; no tool publishes or plans it.
         Tool {
             name: "get_public_name_status",

@@ -200,10 +200,14 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
         if addr.port() == 0 {
             return Err(bad(format!("{who}: the port must be 1 to 65535")));
         }
+        // REQ: CLD-903 (ADR-1232) - or the name of a certificate the cluster gets by itself.
+        let mut certificate = None;
         let tls = match o.get("tls") {
             None | Some(Value::Null) => None,
             Some(Value::Object(t)) => {
-                if let Some(k) = t.keys().find(|k| !matches!(k.as_str(), "cert" | "key")) {
+                if let Some(k) =
+                    (t.keys()).find(|k| !matches!(k.as_str(), "cert" | "key" | "certificate"))
+                {
                     return Err(bad(format!("{who}: `tls.{k}` isn't a field here")));
                 }
                 let get = |k: &str| {
@@ -213,6 +217,7 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
                         .filter(|s| !s.is_empty())
                         .and_then(|s| SafeString::new(s).ok())
                 };
+                certificate = get("certificate");
                 match (get("cert"), get("key")) {
                     // REQ: CLD-927 — both fields left empty in the web UI: no files.
                     (None, None) => None,
@@ -271,6 +276,7 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
             proto,
             addr,
             path,
+            certificate,
             tls,
             proxy_protocol: false,
             max_connections,
@@ -289,6 +295,9 @@ pub(crate) fn to_value(list: &[Listener]) -> Value {
         o.insert("addr".into(), json!(l.addr.to_string()));
         if let Some(t) = &l.tls {
             o.insert("tls".into(), json!({"cert": t.cert.as_str(), "key": t.key.as_str()}));
+        }
+        if let Some(c) = &l.certificate {
+            o.insert("tls".into(), json!({"certificate": c.as_str()}));
         }
         if let Some(p) = &l.path {
             o.insert("path".into(), json!(p.as_str()));
@@ -754,6 +763,10 @@ pub(crate) fn evaluate(
                 .find(|(c, _)| c == t)
                 .and_then(|(_, r)| r.as_ref().ok())
                 .map(CertInfo::describe)
+        });
+        let certificate = certificate.or_else(|| {
+            (l.certificate.as_ref())
+                .map(|c| format!("the cluster's certificate `{c}` (Locations, Certificates)"))
         });
         let certificate = certificate.or_else(|| {
             (l.proto.needs_tls() && l.tls.is_none())

@@ -50,7 +50,10 @@ pub(crate) fn shared() -> Arc<HostedCert> {
 
 /// Whether `l` has no certificate at all yet, and so refuses every handshake.
 pub(crate) fn waits(l: &Listener) -> bool {
-    l.proto.needs_tls() && l.tls.is_none() && !shared().is_loaded()
+    l.proto.needs_tls()
+        && l.tls.is_none()
+        && !shared().is_loaded()
+        && !(l.certificate.as_ref()).is_some_and(|c| crate::acme::store::serving(c).is_loaded())
 }
 
 /// Puts the stored certificate in use, if there is one, before the listeners start. It is used
@@ -391,7 +394,7 @@ fn read_key(path: &Path) -> Option<KeyPair> {
     KeyPair::from_pem(&pem[start..]).ok()
 }
 
-fn pem_block(label: &str, der: &[u8]) -> String {
+pub(crate) fn pem_block(label: &str, der: &[u8]) -> String {
     use base64::Engine as _;
     let text = base64::engine::general_purpose::STANDARD.encode(der);
     let mut out = format!("-----BEGIN {label}-----\n");

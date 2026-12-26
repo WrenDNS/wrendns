@@ -265,6 +265,14 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
             }
             return;
         }
+        // REQ: CLD-903 (T36.10d) - a certificate, as above.
+        managed::CERTIFICATE => {
+            cfg.certificate.retain(|d| d.name.as_str() != e.name);
+            if let Some(o) = own.certificate.iter().find(|d| d.name.as_str() == e.name) {
+                cfg.certificate.push(o.clone());
+            }
+            return;
+        }
         // REQ: DSC-917 (T36.10f) - a published name, as above.
         managed::PUBLIC_NAME => {
             cfg.public_name.retain(|d| d.name.as_str() != e.name);
@@ -357,6 +365,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::DNS_PROVIDER,
     managed::DYNAMIC_DNS,
     managed::PUBLIC_NAME,
+    managed::CERTIFICATE,
     managed::DHCP_POOL,
     managed::DHCP_RESERVATION,
     managed::SLO,
@@ -793,6 +802,15 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DNS_PROVIDER, p.name.as_str(), b);
         }
     }
+    // REQ: CLD-903 (T36.10d) - the certificates; the files' win.
+    for d in &served.certificate {
+        if own.certificate.iter().any(|o| o.name == d.name) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(d) {
+            push(&mut out, managed::CERTIFICATE, d.name.as_str(), b);
+        }
+    }
     // REQ: DSC-917 (T36.10f) - the published names; the files' win.
     for d in &served.public_name {
         if own.public_name.iter().any(|o| o.name == d.name) {
@@ -990,6 +1008,7 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             | managed::DNS_PROVIDER
             | managed::DYNAMIC_DNS
             | managed::PUBLIC_NAME
+            | managed::CERTIFICATE
             | managed::DHCP_POOL
             | managed::DHCP_RESERVATION
             | managed::DNSSEC

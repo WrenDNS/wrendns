@@ -6,7 +6,7 @@
 //! The rule itself is `wrendns_cluster::gate`; nothing here is on the query path.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use wrendns_cluster::gate::{self, Feature};
@@ -376,6 +376,24 @@ pub(crate) fn enforce_public_names(
     enforce(cluster, Feature::PublicNames)
 }
 
+/// REQ: CLD-903, CLU-010 (T36.10d) - whether a configuration uses `[[certificate]]`, which an older replica
+/// refuses to read.
+pub(crate) fn uses_certificates(cfg: &wrendns_config::Config) -> bool {
+    !cfg.certificate.is_empty()
+}
+
+/// REQ: CLD-903, CLU-010 (T36.10d) - the gate for the first certificate, as above.
+pub(crate) fn enforce_certificates(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_certificates(after) || uses_certificates(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::Certificates)
+}
+
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
@@ -571,7 +589,7 @@ pub(crate) fn enforce_cmdb_companion(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 8] = [
+pub(crate) const HOLDABLE: [Feature; 9] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
@@ -580,6 +598,7 @@ pub(crate) const HOLDABLE: [Feature; 8] = [
     Feature::DynamicDns,
     Feature::CloudHomeAddresses,
     Feature::PublicNames,
+    Feature::Certificates,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -593,6 +612,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::Companions => uses_companions(cfg),
         Feature::DynamicDns => uses_dynamic_dns(cfg),
         Feature::PublicNames => uses_public_names(cfg),
+        Feature::Certificates => uses_certificates(cfg),
         _ => false,
     }
 }
@@ -611,14 +631,17 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
             strip_locations(cfg);
             cfg.dynamic_dns.clear();
             cfg.public_name.clear();
+            cfg.certificate.clear();
         }
         Feature::DnsProviders => {
             cfg.dns_provider.clear();
             cfg.dynamic_dns.clear();
             cfg.public_name.clear();
+            cfg.certificate.clear();
         }
         Feature::DynamicDns => cfg.dynamic_dns.clear(),
         Feature::PublicNames => cfg.public_name.clear(),
+        Feature::Certificates => cfg.certificate.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
         Feature::Cloud => cfg.cloud = wrendns_config::CloudConfig::default(),
         Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
@@ -629,8 +652,8 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
 /// companions 16, dynamic DNS 32, the home address 64, published
-/// names 128).
-const fn bit(f: Feature) -> u8 {
+/// names 128, certificates 256).
+const fn bit(f: Feature) -> u16 {
     match f {
         Feature::Locations => 1,
         Feature::DnsProviders => 2,
@@ -640,6 +663,7 @@ const fn bit(f: Feature) -> u8 {
         Feature::DynamicDns => 32,
         Feature::CloudHomeAddresses => 64,
         Feature::PublicNames => 128,
+        Feature::Certificates => 256,
         _ => 0,
     }
 }
@@ -657,7 +681,7 @@ pub(crate) struct Hold {
     /// Entries are held out.
     active: AtomicBool,
     /// The features held out, as bits (see [`bit`]); meaningful while `active`.
-    features: AtomicU8,
+    features: AtomicU16,
     /// A release reload is running: it builds the configuration with the entries, and the hold
     /// stays on (the blob stays stripped) until that reload has applied them.
     releasing: AtomicBool,
@@ -674,7 +698,7 @@ impl Hold {
     pub(crate) const fn new() -> Self {
         Self {
             active: AtomicBool::new(false),
-            features: AtomicU8::new(0),
+            features: AtomicU16::new(0),
             releasing: AtomicBool::new(false),
             reload_failed: AtomicBool::new(false),
             lost: Mutex::new(None),
@@ -884,6 +908,10 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
     }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));
+    }
+    if !cfg.certificate.is_empty() {
+        let names: Vec<&str> = cfg.certificate.iter().map(|d| d.name.as_str()).collect();
+        parts.push(format!("certificates: {}", names.join(", ")));
     }
     if !cfg.public_name.is_empty() {
         let names: Vec<&str> = cfg.public_name.iter().map(|d| d.name.as_str()).collect();

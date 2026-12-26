@@ -70,6 +70,12 @@ pub(crate) fn validate(
     for (path, msg) in crate::public_name::problems(cfg) {
         r.err(path, msg);
     }
+    for (path, msg) in crate::certificate::problems(cfg) {
+        r.err(path, msg);
+    }
+    for msg in crate::certificate::warnings(cfg) {
+        r.warn(msg);
+    }
     for (path, msg) in crate::companion::problems(cfg) {
         r.err(path, msg);
     }
@@ -2271,7 +2277,7 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
         }
         // REQ: CLD-927 (ADR-1180 point 7) — without files the listener uses the certificate of the
         // node's DNS site, and waits for it. Most who leave them out forgot them, so say it.
-        if l.proto.needs_tls() && l.tls.is_none() {
+        if l.proto.needs_tls() && l.tls.is_none() && l.certificate.is_none() {
             r.warn(format!(
                 "{p}.tls is not set: the listener uses the certificate that this node gets from WrenDNS Cloud for its DNS site, and refuses every connection until there is one; set tls to use a certificate of your own"
             ));

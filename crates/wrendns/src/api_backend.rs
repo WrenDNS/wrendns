@@ -464,6 +464,13 @@ impl ApiBackend {
         out.extend(crate::health::dynamic_dns_reasons(
             &crate::dynamic_dns::worker().failures(&cfg, crate::dynamic_dns::Kind::Wan),
         ));
+        // REQ: CLD-903, CLU-004 (T36.10d) - a certificate that is late or about to end.
+        out.extend(crate::health::certificate_reasons(
+            crate::acme::worker().health(
+                &self.src,
+                i64::try_from(crate::pipeline::unix_now()).unwrap_or(i64::MAX),
+            ),
+        ));
         // REQ: DSC-917, CLU-004 (T36.10f) - and a published name.
         out.extend(crate::health::public_name_reasons(
             &crate::dynamic_dns::worker().failures(&cfg, crate::dynamic_dns::Kind::Name),
@@ -4233,6 +4240,17 @@ impl Backend for ApiBackend {
     fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
         crate::dynamic_dns::settings::list(&self.src)
     }
+    // REQ: CLD-903 (T36.10d) - the certificates, on the primary (a replica forwards).
+    fn certificates(&self) -> wrendns_api::model::CertificateList {
+        crate::acme::settings::list(&self.src)
+    }
+    fn certificate_op(
+        &self,
+        op: wrendns_api::CertificateOp,
+    ) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::acme::ops::run(&src, &op) })
+    }
     fn public_names(&self) -> wrendns_api::model::PublicNameList {
         crate::dynamic_dns::settings::list_names(&self.src)
     }
@@ -7690,6 +7708,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::DnsProvider => crate::managed::DNS_PROVIDER,
         ManagedKind::DynamicDns => crate::managed::DYNAMIC_DNS,
         ManagedKind::PublicName => crate::managed::PUBLIC_NAME,
+        ManagedKind::Certificate => crate::managed::CERTIFICATE,
         ManagedKind::DhcpPool => crate::managed::DHCP_POOL,
         ManagedKind::DhcpReservation => crate::managed::DHCP_RESERVATION,
         ManagedKind::Rule => crate::managed::RULE,
@@ -8444,7 +8463,7 @@ pub(crate) fn managed_impact(
             "Within 10 seconds on every node its devices go back to the names they had without it; the names under it stop being answered here.".into()
         }
         // The plans of the kinds added by T27.2 and T27.11 (ADR-1006) write their own impact.
-        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill | ManagedKind::DynamicDns | ManagedKind::PublicName, _) => String::new(), // rule_impact says it better
+        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill | ManagedKind::DynamicDns | ManagedKind::PublicName | ManagedKind::Certificate, _) => String::new(), // rule_impact says it better
         (ManagedKind::Sink, _) => {
             "Started, changed or stopped on every node within seconds, without a restart: a removed sink sends what it holds and ends, and the batches it kept on disk go.".into()
         }
@@ -8590,6 +8609,10 @@ fn plan_managed(
     // REQ: DSC-915 (T36.10e) - dynamic DNS: admin-only, shared, files win.
     if w.kind == ManagedKind::DynamicDns {
         return crate::dynamic_dns::settings::plan(src, state, w);
+    }
+    // REQ: CLD-903 (T36.10d) - a certificate: the same.
+    if w.kind == ManagedKind::Certificate {
+        return crate::acme::settings::plan(src, state, w);
     }
     // REQ: DSC-917 (T36.10f) - a published name: the same.
     if w.kind == ManagedKind::PublicName {
@@ -11279,6 +11302,7 @@ fn keep_in_git(
         ManagedKind::DnsProvider => "dns_provider",
         ManagedKind::DynamicDns => "dynamic_dns",
         ManagedKind::PublicName => "public_name",
+        ManagedKind::Certificate => "certificate",
         ManagedKind::DhcpPool => "dhcp.pool",
         ManagedKind::DhcpReservation => "dhcp.reservation",
         ManagedKind::Rule => "rule",

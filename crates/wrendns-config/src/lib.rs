@@ -15,6 +15,7 @@
 
 pub mod assistant;
 pub mod categories;
+pub mod certificate;
 pub mod cmdb;
 pub mod cmdb_feed;
 pub mod companion;
@@ -47,6 +48,7 @@ use std::path::Path;
 use toml::{Table, Value};
 
 pub use assistant::{AssistantConfig, AssistantEffort, AssistantModel};
+pub use certificate::CertificateConfig;
 pub use cmdb::CmdbConfig;
 pub use cmdb_feed::CmdbFeedConfig;
 pub use companion::{

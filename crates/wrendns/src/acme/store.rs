@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-903, CLD-920 (T36.10d; ADR-1082 point 3, ADR-1097 point 1, ADR-1232) - where the certificates live:
+//! the reserved stored secrets (the account key, and each certificate's key and chain), which reach
+//! every full member with the other secrets, and on a node whose listener uses one, a file of its
+//! own that the listener serves from.
+//!
+//! A chain is judged before it is stored and again before it is served: it is for exactly the key and
+//! the names that were asked for, it is valid now, and (but for the staging service) it leads to a
+//! public root. What fails a check replaces nothing. The key leaves the store only into that file.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
+
+use rcgen::{KeyPair, PublicKeyData as _};
+use rustls::RootCertStore;
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::ServerCertVerifier as _;
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use wrendns_api::auth::Role;
+use wrendns_api::secrets_api::{SecretOp, SecretText, SecretWrite};
+use wrendns_net::HostedCert;
+use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
+use zeroize::Zeroizing;
+
+use crate::http::Sources;
+
+/// The secret of the account key.
+pub(super) const ACCOUNT: &str = "acme.account";
+/// The most certificates in a chain.
+const MAX_CHAIN: usize = 6;
+/// A new certificate needs two more secrets; this many are left for credentials.
+const MAX_STORED: usize = 100;
+
+fn key_name(name: &str) -> String {
+    format!("cert.{name}.key")
+}
+fn chain_name(name: &str) -> String {
+    format!("cert.{name}.chain")
+}
+
+/// The certificates that this process's listeners serve, by entry.
+static IN_USE: LazyLock<Mutex<HashMap<String, Arc<HostedCert>>>> = LazyLock::new(Mutex::default);
+
+/// The certificate that the listeners naming the entry `name` share; empty until there is one.
+pub(crate) fn serving(name: &str) -> Arc<HostedCert> {
+    let mut g = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(g.entry(name.to_owned()).or_default())
+}
+
+/// What a chain says of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Facts {
+    pub(crate) leaf: Vec<u8>,
+    pub(crate) names: Vec<String>,
+    pub(crate) not_before: i64,
+    pub(crate) not_after: i64,
+    /// It leads to a public root: browsers and phones trust it. False for the staging service's.
+    pub(crate) trusted: bool,
+}
+
+/// The public roots, as the node's HTTPS client has them.
+pub(super) fn public_roots() -> Arc<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Arc::new(roots)
+}
+
+fn ders(chain: &str) -> Option<Vec<CertificateDer<'static>>> {
+    let all: Vec<_> = CertificateDer::pem_slice_iter(chain.as_bytes())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    (!all.is_empty() && all.len() <= MAX_CHAIN).then_some(all)
+}
+
+/// Reads a chain (PEM, the certificate first). `now` is when its path to a root is judged.
+pub(super) fn facts(chain: &str, roots: &Arc<RootCertStore>, now: i64) -> Option<Facts> {
+    let all = ders(chain)?;
+    let (rest, cert) = X509Certificate::from_der(&all[0]).ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let mut names = Vec::new();
+    for n in &cert.subject_alternative_name().ok()??.value.general_names {
+        let GeneralName::DNSName(n) = n else {
+            return None;
+        };
+        names.push(n.to_ascii_lowercase());
+    }
+    names.sort();
+    names.dedup();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::clone(roots), provider)
+        .build()
+        .ok()?;
+    let at = UnixTime::since_unix_epoch(Duration::from_secs(u64::try_from(now).ok()?));
+    // A wildcard is judged by a name below it.
+    let one = names.first()?.replacen("*.", "a.", 1);
+    let trusted = ServerName::try_from(one).is_ok_and(|n| {
+        verifier
+            .verify_server_cert(&all[0], &all[1..], &n, &[], at)
+            .is_ok()
+    });
+    Some(Facts {
+        names,
+        not_before: cert.validity().not_before.timestamp(),
+        not_after: cert.validity().not_after.timestamp(),
+        trusted,
+        leaf: all[0].to_vec(),
+    })
+}
+
+/// Judges a chain that the authority gave for `names` and `key`.
+pub(super) fn judge(
+    chain: &str,
+    key: &KeyPair,
+    names: &[String],
+    now: i64,
+    staging: bool,
+    roots: &Arc<RootCertStore>,
+) -> Result<Facts, String> {
+    let f = facts(chain, roots, now).ok_or("the answer is not a certificate chain")?;
+    if !fits(&f.leaf, key) {
+        return Err("the certificate is for another key".into());
+    }
+    if f.names != names {
+        return Err("the certificate is not for exactly the names that were ordered".into());
+    }
+    if now < f.not_before || now >= f.not_after {
+        return Err("the certificate is not valid now: check this node's clock".into());
+    }
+    if !staging && !f.trusted {
+        return Err("the certificate does not lead to a public root".into());
+    }
+    Ok(f)
+}
+
+/// Whether the certificate `leaf` is for `key`.
+fn fits(leaf: &[u8], key: &KeyPair) -> bool {
+    X509Certificate::from_der(leaf)
+        .is_ok_and(|(_, c)| c.public_key().raw == key.subject_public_key_info())
+}
+
+fn pem_of(src: &Sources, name: &str) -> Option<Zeroizing<String>> {
+    let v = src.secrets.get_pem(name).ok()?;
+    Some(Zeroizing::new(v.expose().to_owned()))
+}
+
+/// The stored chain of the entry `name`.
+pub(super) fn stored_chain(src: &Sources, name: &str) -> Option<Zeroizing<String>> {
+    pem_of(src, &chain_name(name))
+}
+
+/// The account key (PKCS#8, DER), when one is stored. An error when it is stored and can't be read: a
+/// new account would then hide the fault.
+pub(super) fn account_key(src: &Sources) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    if !src.secrets.exists(ACCOUNT) {
+        return Ok(None);
+    }
+    let pem = src
+        .secrets
+        .get_pem(ACCOUNT)
+        .map_err(|_| "the stored account key can't be read on this node".to_owned())?;
+    rustls::pki_types::PrivatePkcs8KeyDer::from_pem_slice(pem.expose().as_bytes())
+        .map(|d| Some(Zeroizing::new(d.secret_pkcs8_der().to_vec())))
+        .map_err(|_| "the stored account key is not a key".to_owned())
+}
+
+async fn put(src: &Arc<Sources>, name: String, mut pem: Zeroizing<String>) -> Result<(), String> {
+    let w = SecretWrite {
+        name,
+        op: SecretOp::Put {
+            kind: "pem".to_owned(),
+            value: SecretText::new(std::mem::take(&mut *pem)),
+        },
+        dry_run: false,
+        expect: None,
+        by: "system: certificates".to_owned(),
+        role: Some(Role::Admin),
+        agent: None,
+    };
+    crate::secrets_api::write_here(Arc::clone(src), w)
+        .await
+        .map(|_| ())
+        .map_err(|p| p.detail)
+}
+
+/// Stores a new account key.
+pub(super) async fn keep_account(src: &Arc<Sources>, der: &[u8]) -> Result<(), String> {
+    put(
+        src,
+        ACCOUNT.to_owned(),
+        Zeroizing::new(crate::cloud::hosted_cert::pem_block("PRIVATE KEY", der)),
+    )
+    .await
+}
+
+/// Whether the store has room for the entry `name`'s certificate.
+pub(super) fn room(src: &Sources, name: &str) -> Result<(), String> {
+    let live = src
+        .secrets
+        .status()
+        .secrets
+        .iter()
+        .filter(|s| !s.deleted)
+        .count();
+    if live + 3 > MAX_STORED && !src.secrets.exists(&chain_name(name)) {
+        return Err(format!(
+            "{live} secrets are stored, and a certificate would leave too little room for credentials: delete what is not used"
+        ));
+    }
+    Ok(())
+}
+
+/// Stores a judged chain and its key: the key first, so that a member that has only one of them sees
+/// a pair that does not fit and keeps what it has.
+pub(super) async fn keep(
+    src: &Arc<Sources>,
+    name: &str,
+    chain: &str,
+    key: &KeyPair,
+) -> Result<(), String> {
+    put(src, key_name(name), Zeroizing::new(key.serialize_pem())).await?;
+    put(
+        src,
+        chain_name(name),
+        Zeroizing::new(chain.trim().to_owned() + "\n"),
+    )
+    .await
+}
+
+/// The file the listeners of this node serve the entry `name` from.
+pub(super) fn file(data_dir: &Path, name: &str) -> PathBuf {
+    data_dir.join("acme").join(format!("{name}.pem"))
+}
+
+/// The entries this node's listeners name.
+pub(super) fn used(cfg: &wrendns_config::Config) -> Vec<String> {
+    let mut out: Vec<String> = cfg
+        .listen
+        .iter()
+        .filter_map(|l| l.certificate.as_ref().map(ToString::to_string))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Puts the files of the last run in use before the listeners start, whatever their dates say. One that
+/// can't be read is a warning: DNS starts without it.
+pub(crate) fn load_at_start(cfg: &wrendns_config::Config) {
+    let dir = Path::new(cfg.node.data_dir.as_str());
+    for name in used(cfg) {
+        let path = file(dir, &name);
+        if path.exists()
+            && let Err(e) = serving(&name).load(&path)
+        {
+            tracing::warn!("the certificate `{name}` can't be used: {e}");
+        }
+    }
+}
+
+/// Takes over what is stored: for each entry this node's listeners name, the stored pair goes into the
+/// file and into use when it is new and fits. Removes the files (keys) of entries no listener names any
+/// more. Blocking.
+pub(super) fn install(src: &Sources) {
+    let cfg = src.config.load();
+    let dir = PathBuf::from(cfg.node.data_dir.as_str());
+    let used = used(&cfg);
+    for name in &used {
+        let (Some(chain), Some(key)) = (stored_chain(src, name), pem_of(src, &key_name(name)))
+        else {
+            continue;
+        };
+        let whole = Zeroizing::new(format!("{}{}", chain.as_str(), key.as_str()));
+        let path = file(&dir, name);
+        let live = serving(name);
+        let same =
+            std::fs::read(&path).is_ok_and(|b| Zeroizing::new(b).as_slice() == whole.as_bytes());
+        if same && live.is_loaded() {
+            continue;
+        }
+        // Half a renewal has arrived: the other half follows.
+        let good =
+            ders(&chain).is_some_and(|d| KeyPair::from_pem(&key).is_ok_and(|k| fits(&d[0], &k)));
+        if !good {
+            continue;
+        }
+        let r = if same {
+            live.load(&path)
+        } else {
+            crate::api_pins::replace(&path, whole.as_bytes()).and_then(|()| live.load(&path))
+        };
+        match r {
+            Ok(()) => tracing::info!(certificate = %name, "the listeners use the new certificate"),
+            Err(e) => tracing::warn!("the certificate `{name}` can't be used: {e}"),
+        }
+    }
+    let Ok(left) = std::fs::read_dir(dir.join("acme")) else {
+        return;
+    };
+    for e in left.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if let Some(n) = n.strip_suffix(".pem")
+            && !used.iter().any(|u| u == n)
+        {
+            let _ = std::fs::remove_file(e.path());
+            serving(n).clear();
+        }
+    }
+}

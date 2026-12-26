@@ -38,6 +38,9 @@ pub(crate) const DYNAMIC_DNS: &str = "dynamic_dns";
 /// REQ: DSC-917 (T36.10f) - a published local name, by the public name: shaped like `[[public_name]]` (the
 /// files' entries win).
 pub(crate) const PUBLIC_NAME: &str = "public_name";
+/// REQ: CLD-903 (T36.10d) - a certificate of the cluster, by its name: shaped like `[[certificate]]` (the
+/// files' entries win).
+pub(crate) const CERTIFICATE: &str = "certificate";
 /// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools made through the API, by name: the body is a
 /// `[[dhcp.pool]]` (the files' pools win).
 pub(crate) const DHCP_POOL: &str = "dhcp_pool";
@@ -270,6 +273,7 @@ pub(crate) struct Entries {
     pub(crate) dns_providers: Vec<(String, wrendns_config::DnsProviderConfig)>,
     pub(crate) dynamic_dns: Vec<(String, wrendns_config::DynamicDnsConfig)>,
     pub(crate) public_name: Vec<(String, wrendns_config::PublicNameConfig)>,
+    pub(crate) certificate: Vec<(String, wrendns_config::CertificateConfig)>,
     /// REQ: OPS-008 (T51.3) - the DHCP pools made through the API, by name.
     pub(crate) dhcp_pools: Vec<(String, wrendns_config::DhcpPoolConfig)>,
     /// REQ: OPS-008, DSC-919 (T51.3) - the DHCP reservations made through the API, by MAC.
@@ -547,6 +551,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         dns_providers: decode(state, DNS_PROVIDER),
         dynamic_dns: decode(state, DYNAMIC_DNS),
         public_name: decode(state, PUBLIC_NAME),
+        certificate: decode(state, CERTIFICATE),
         dhcp_pools: decode(state, DHCP_POOL),
         dhcp_reservations: decode(state, DHCP_RESERVATION),
         companions: decode(state, COMPANION),
@@ -975,6 +980,13 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
             continue;
         }
         cfg.public_name.push(d.clone());
+    }
+    // REQ: CLD-903 (T36.10d) - the certificates, the same way.
+    for (_, d) in &e.certificate {
+        if file.certificate.iter().any(|f| f.name == d.name) {
+            continue;
+        }
+        cfg.certificate.push(d.clone());
     }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations made through the API; one the files
     // define wins (a reservation by its MAC).

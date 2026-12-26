@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-903, CLD-920, CLU-004 (T36.10d; ADR-1082, ADR-1085, ADR-1232) - certificates for the cluster's
+//! own names, from Let's Encrypt.
+//!
+//! - **One issuer.** [`issuer`]: the primary, while its lease holds, or a standalone node. The account
+//!   key and the certificates are stored secrets, so a new primary goes on with them.
+//! - **When.** A certificate is ordered when there is none, when the names changed, when the entry left
+//!   the staging service, and when the authority says that it is time (ARI), or with a third of its
+//!   life left.
+//! - **How often.** One order at a time. After a failure the wait doubles, from a day to a week (an
+//!   hour to a day at the staging service); an admin's "renew now" skips the wait, not the
+//!   authority's weekly limit. What was ordered is remembered across a restart.
+//! - **Serving.** Each member takes the stored pair over for the listeners that name it
+//!   ([`store::install`]); open connections and queries go on.
+//!
+//! It runs on a thread of its own, `wrendns-acme`, which exists only while an entry or a listener needs
+//! it. A failure is a health reason only: the certificate in use stays in use.
+
+#[cfg(test)]
+pub(crate) mod fake_ca;
+pub(crate) mod ops;
+mod order;
+pub(crate) mod settings;
+pub(crate) mod store;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use rustls::RootCertStore;
+use serde::{Deserialize, Serialize};
+use wrendns_cluster::gate::Feature;
+use wrendns_config::{CertificateConfig, Config};
+
+use crate::dns_provider::engine::Who;
+use crate::http::Sources;
+use store::Facts;
+
+/// How often the thread looks (memory only, unless something is due).
+const TICK: Duration = Duration::from_secs(10);
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
+/// How often the authority is asked when a certificate is to be renewed.
+const ASK_WINDOW: i64 = 6 * HOUR;
+/// Let's Encrypt gives 5 certificates for one set of names in 7 days; a new order is refused here before
+/// that. The staging service allows far more.
+const WEEKLY: usize = 5;
+const WEEKLY_STAGING: usize = 30;
+/// A renewal this late is a health warning, and this little life left is severe (ADR-1180 point 6).
+const LATE: i64 = DAY;
+const SHORT: i64 = 7 * DAY;
+const PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
+const STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
+
+/// An authority: where it is, and the roots its certificates have to lead to.
+struct Ca {
+    directory: String,
+    roots: Arc<RootCertStore>,
+}
+
+/// The authority of an entry. A test build has its own on the loopback address, and the browser tests'
+/// build has none: neither can reach Let's Encrypt.
+fn ca(e: &CertificateConfig) -> Ca {
+    #[cfg(test)]
+    return fake_ca::for_entry(e);
+    #[cfg(all(feature = "e2e", not(test)))]
+    {
+        let _ = (e, STAGING, PRODUCTION);
+        return nowhere();
+    }
+    #[cfg(not(any(test, feature = "e2e")))]
+    Ca {
+        directory: if e.staging { STAGING } else { PRODUCTION }.to_owned(),
+        roots: store::public_roots(),
+    }
+}
+
+/// An authority that never answers.
+#[cfg(any(test, feature = "e2e"))]
+fn nowhere() -> Ca {
+    Ca {
+        directory: "http://localhost:1/dir".to_owned(),
+        roots: store::public_roots(),
+    }
+}
+
+/// What is remembered of an entry on the issuer, across restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Track {
+    /// The entry as it was: a change starts the waits again.
+    settings: String,
+    /// When orders were made, Unix seconds, of the last 7 days.
+    orders: Vec<i64>,
+    failures: u32,
+    next_try: i64,
+    error: Option<String>,
+    /// The certificate [`Self::renew_at`] is about (its end), when it is to be renewed, and when the
+    /// authority was last asked.
+    of: i64,
+    renew_at: i64,
+    asked: i64,
+}
+
+impl Track {
+    fn failed(&mut self, why: String, now: i64, staging: bool) {
+        let (first, most) = if staging { (HOUR, DAY) } else { (DAY, 7 * DAY) };
+        let wait = first.saturating_mul(1 << self.failures.min(8)).min(most);
+        self.failures = self.failures.saturating_add(1);
+        self.next_try = now + wait;
+        self.error = Some(why);
+    }
+
+    /// The orders that still count, and whether one more is allowed.
+    fn may_order(&mut self, now: i64, staging: bool) -> Result<(), String> {
+        self.orders.retain(|t| *t > now - 7 * DAY && *t <= now);
+        let most = if staging { WEEKLY_STAGING } else { WEEKLY };
+        match self.orders.first() {
+            Some(first) if self.orders.len() >= most => Err(format!(
+                "{} orders were made in the last 7 days, the most Let's Encrypt gives for one set of names: the next is possible in {} hours",
+                self.orders.len(),
+                (first + 7 * DAY - now) / HOUR + 1
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The certificate worker of the process.
+#[derive(Debug, Default)]
+pub(crate) struct Worker {
+    tracks: Mutex<HashMap<String, Track>>,
+    /// Entries an admin asked to renew now.
+    asked: Mutex<HashSet<String>>,
+    /// The entry whose order runs.
+    running: Mutex<Option<String>>,
+    wake: tokio::sync::Notify,
+}
+
+pub(crate) fn worker() -> &'static Worker {
+    static W: OnceLock<Worker> = OnceLock::new();
+    W.get_or_init(Worker::default)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn unix_now() -> i64 {
+    i64::try_from(crate::pipeline::unix_now()).unwrap_or(i64::MAX)
+}
+
+/// REQ: CLD-903 (ADR-1082 point 1) - whether this node orders the certificates, or why not: the primary with
+/// its lease, or a standalone node. Never an emergency primary: the real one may be alive.
+pub(crate) fn issuer(src: &Sources) -> Result<(), String> {
+    if let Some(c) = src.cluster.as_deref() {
+        if c.role().0 != wrendns_cluster::node::Role::Primary {
+            return Err("only the cluster's primary orders certificates".to_owned());
+        }
+        if !c.may_publish() {
+            return Err(
+                "the primary has lost touch with the cluster, so it orders nothing until it is back"
+                    .to_owned(),
+            );
+        }
+        for f in [
+            Feature::PemSecrets,
+            Feature::DnsProviderLedger,
+            Feature::Certificates,
+        ] {
+            crate::upgrade_gate::judge(Some(c), f).map_err(|r| r.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Why a certificate is to be ordered now, if it is.
+fn due(
+    e: &CertificateConfig,
+    names: &[String],
+    have: Option<&Facts>,
+    t: &Track,
+    now: i64,
+) -> Option<&'static str> {
+    let Some(f) = have else {
+        return Some("there is none yet");
+    };
+    if f.names != names {
+        return Some("the names changed");
+    }
+    // The other way round nothing is due: a try at the staging service must not take a trusted
+    // certificate away before its time.
+    if !e.staging && !f.trusted {
+        return Some("the one in use is a test certificate");
+    }
+    (now >= t.renew_at).then_some("it is time to renew it")
+}
+
+/// When a certificate is to be renewed without a word from the authority: a third of its life left.
+fn two_thirds(f: &Facts) -> i64 {
+    f.not_before + (f.not_after - f.not_before) / 3 * 2
+}
+
+/// A moment in the authority's window, the same for one certificate at every look, and never so late
+/// that a failure could not be mended.
+fn moment(f: &Facts, (from, to): (i64, i64)) -> i64 {
+    let d = ring::digest::digest(&ring::digest::SHA256, &f.leaf);
+    let part = i64::from(d.as_ref()[0]);
+    let at = from + (to - from).max(0) / 256 * part;
+    at.min(f.not_before + (f.not_after - f.not_before) / 6 * 5)
+}
+
+impl Worker {
+    fn track(&self, src: &Sources, e: &CertificateConfig) -> Track {
+        let settings = serde_json::to_string(e).unwrap_or_default();
+        let mut g = lock(&self.tracks);
+        let t = g.entry(e.name.to_string()).or_insert_with(|| {
+            src.auth
+                .get()
+                .and_then(|a| a.state().meta_get(&meta(e.name.as_str())).ok()?)
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        });
+        if t.settings != settings {
+            // The authority's limit outlives a change of settings.
+            *t = Track {
+                settings,
+                orders: std::mem::take(&mut t.orders),
+                ..Track::default()
+            };
+        }
+        t.clone()
+    }
+
+    fn keep(&self, src: &Sources, name: &str, t: Track) {
+        if let (Some(a), Ok(s)) = (src.auth.get(), serde_json::to_string(&t))
+            && let Err(e) = a.state().meta_set(&meta(name), Some(&s))
+        {
+            tracing::warn!("what was ordered for the certificate `{name}` can't be kept: {e}");
+        }
+        lock(&self.tracks).insert(name.to_owned(), t);
+    }
+
+    /// One look at every entry: orders what is due, one after the other.
+    pub(crate) async fn tick(&self, src: &Arc<Sources>, now: i64) {
+        let cfg = src.config.load_full();
+        lock(&self.tracks).retain(|n, _| cfg.certificate.iter().any(|e| e.name.as_str() == n));
+        for e in cfg.certificate.iter().filter(|e| e.enabled) {
+            if issuer(src).is_err() {
+                // Another node may order from here on: what this one knew is out of date.
+                lock(&self.tracks).clear();
+                lock(&self.asked).clear();
+                return;
+            }
+            self.look(src, &cfg, e, now).await;
+        }
+    }
+
+    async fn look(&self, src: &Arc<Sources>, cfg: &Config, e: &CertificateConfig, now: i64) {
+        let name = e.name.as_str();
+        let ca = ca(e);
+        let names = e.order_names(cfg);
+        if names.is_empty() {
+            return;
+        }
+        let mut t = self.track(src, e);
+        let have = store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca.roots, now));
+        if let Some(f) = &have
+            && t.of != f.not_after
+        {
+            (t.of, t.renew_at, t.asked) = (f.not_after, two_thirds(f), 0);
+        }
+        let asked = lock(&self.asked).remove(name);
+        let why = due(e, &names, have.as_ref(), &t, now);
+        if !asked && why.is_none() {
+            if let Some(f) = &have
+                && now - t.asked >= ASK_WINDOW
+            {
+                t.asked = now;
+                if let Some(w) = window(src, &ca, f).await {
+                    t.renew_at = moment(f, w);
+                }
+                self.keep(src, name, t);
+            }
+            return;
+        }
+        if !asked && now < t.next_try {
+            return;
+        }
+        if let Err(why) = t.may_order(now, e.staging) {
+            if asked || t.error.is_none() {
+                t.error = Some(why);
+                self.keep(src, name, t);
+            }
+            return;
+        }
+        *lock(&self.running) = Some(name.to_owned());
+        let r = self
+            .obtain(src, cfg, e, &ca, &names, have.as_ref(), &mut t, now)
+            .await;
+        *lock(&self.running) = None;
+        let actor = wrendns_api::auth::Actor::system("certificates");
+        let (outcome, error) = match &r {
+            Ok(f) => {
+                t.failures = 0;
+                t.next_try = 0;
+                t.error = None;
+                (t.of, t.renew_at, t.asked) = (f.not_after, two_thirds(f), 0);
+                tracing::info!(certificate = %name, staging = e.staging, "a new certificate is stored");
+                ("issued", None)
+            }
+            Err(why) => {
+                t.failed(why.clone(), now, e.staging);
+                tracing::warn!(certificate = %name, "no new certificate: {why}. The one in use stays in use");
+                ("failed", Some(why))
+            }
+        };
+        if let Some(a) = src.auth.get() {
+            a.record(
+                &actor,
+                "certificate.order",
+                name,
+                &serde_json::json!({ "outcome": outcome, "names": names, "staging": e.staging, "why": if asked { "an admin asked" } else { why.unwrap_or_default() }, "error": error }),
+            );
+        }
+        self.keep(src, name, t);
+        store_install(src).await;
+    }
+
+    #[allow(clippy::too_many_arguments)] // one order's facts, each used once
+    async fn obtain(
+        &self,
+        src: &Arc<Sources>,
+        cfg: &Config,
+        e: &CertificateConfig,
+        ca: &Ca,
+        names: &[String],
+        have: Option<&Facts>,
+        t: &mut Track,
+        now: i64,
+    ) -> Result<Facts, String> {
+        let name = e.name.as_str();
+        store::room(src, name)?;
+        let account = account(src, ca).await?;
+        // Counted before it is made, and kept: a crash must not make the node forget it.
+        t.orders.push(now);
+        self.keep(src, name, t.clone());
+        let place = |d: &str| e.challenge(cfg, d);
+        let order = order::Order {
+            src,
+            account: &account,
+            names,
+            // Only a certificate of this authority can be named.
+            replaces: have
+                .filter(|f| f.trusted != e.staging && f.names == names)
+                .map(|f| f.leaf.as_slice()),
+            who: Who::System {
+                cause: format!("the certificate {name}"),
+            },
+            place: &place,
+        };
+        let got = order.run().await?;
+        let f = store::judge(&got.chain, &got.key, names, now, e.staging, &ca.roots)?;
+        // An order takes minutes: only what is still wanted, and only on the node that still orders.
+        let live = src.config.load();
+        if issuer(src).is_err() || !live.certificate.contains(e) || e.order_names(&live) != names {
+            return Err("the settings or the primary changed while it was ordered".into());
+        }
+        store::keep(src, name, &got.chain, &got.key).await?;
+        Ok(f)
+    }
+
+    /// REQ: CLD-903, CLU-004 - what health says of the certificates.
+    pub(crate) fn health(
+        &self,
+        src: &Sources,
+        now: i64,
+    ) -> Vec<(&'static str, &'static str, String)> {
+        let cfg = src.config.load();
+        let orders = issuer(src).is_ok();
+        let mut out = Vec::new();
+        for e in cfg.certificate.iter().filter(|e| e.enabled) {
+            let name = e.name.as_str();
+            let ca = ca(e);
+            let t = lock(&self.tracks).get(name).cloned().unwrap_or_default();
+            let why = t
+                .error
+                .as_deref()
+                .map(|w| format!(": {w}"))
+                .unwrap_or_default();
+            let have =
+                store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca.roots, now));
+            let left = have.as_ref().map(|f| f.not_after - now);
+            match left {
+                Some(l) if l < SHORT => out.push((
+                    crate::health::SEVERE,
+                    "certificate_expiring",
+                    if l <= 0 {
+                        format!("the certificate `{name}` has ended{why}")
+                    } else {
+                        format!("the certificate `{name}` ends in {} days{why}", l / DAY)
+                    },
+                )),
+                Some(_) if orders && t.of > 0 && now > t.renew_at + LATE => out.push((
+                    crate::health::DEGRADED,
+                    "certificate_overdue",
+                    format!("the certificate `{name}` should have been renewed by now{why}"),
+                )),
+                None if orders && t.error.is_some() => out.push((
+                    crate::health::DEGRADED,
+                    "certificate_overdue",
+                    format!("there is no certificate `{name}` yet{why}"),
+                )),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+fn meta(name: &str) -> String {
+    format!("acme:{name}")
+}
+
+async fn store_install(src: &Arc<Sources>) {
+    let s = Arc::clone(src);
+    let _ = tokio::task::spawn_blocking(move || store::install(&s)).await;
+}
+
+/// The account at `ca`, with the stored key; the first time a key is made and stored.
+async fn account(src: &Arc<Sources>, ca: &Ca) -> Result<instant_acme::Account, String> {
+    let key = match store::account_key(src)? {
+        Some(k) => k,
+        None => {
+            let k = zeroize::Zeroizing::new(order::account_key()?);
+            store::keep_account(src, &k).await?;
+            k
+        }
+    };
+    order::account(&ca.directory, &key).await
+}
+
+/// The authority's window for `f`. None is no fault: the certificate's own dates then decide.
+async fn window(src: &Arc<Sources>, ca: &Ca, f: &Facts) -> Option<(i64, i64)> {
+    let account = account(src, ca).await.ok()?;
+    order::renewal_window(&account, &f.leaf).await
+}
+
+/// Whether this node has anything to do: an entry, or a listener that names one.
+fn any(cfg: &Config) -> bool {
+    !cfg.certificate.is_empty() || cfg.listen.iter().any(|l| l.certificate.is_some())
+}
+
+/// The worker's thread: a current-thread runtime of its own, at background priority.
+fn start(
+    src: Arc<Sources>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .enable_io()
+        .build()?;
+    std::thread::Builder::new()
+        .name("wrendns-acme".into())
+        .spawn(move || {
+            wrendns_net::background_thread();
+            let w = worker();
+            rt.block_on(async {
+                while any(&src.config.load()) {
+                    store_install(&src).await;
+                    tokio::select! {
+                        () = w.tick(&src, unix_now()) => {}
+                        _ = stop.wait_for(|s| *s) => break,
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(TICK) => {}
+                        () = w.wake.notified() => {}
+                        _ = stop.wait_for(|s| *s) => break,
+                    }
+                }
+            });
+            lock(&w.tracks).clear();
+        })
+}
+
+/// Starts the worker's thread whenever it is needed and not running, until `stop`.
+pub(crate) fn spawn(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        let mut running: Option<std::thread::JoinHandle<()>> = None;
+        loop {
+            if running
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
+                && any(&src.config.load())
+            {
+                match start(Arc::clone(&src), stop.clone()) {
+                    Ok(h) => running = Some(h),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "certificates could not start; DNS is unaffected");
+                    }
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(TICK) => {}
+                _ = stop.wait_for(|s| *s) => return,
+            }
+        }
+    });
+}

@@ -19,6 +19,7 @@ pub mod auth;
 pub mod blocking_api;
 pub mod cache_api;
 pub mod categories_api;
+pub mod certificates_api;
 pub mod cloud_api;
 pub mod cluster_nodes_api;
 pub mod cmdb_api;
@@ -1038,6 +1039,21 @@ pub trait Backend: Send + Sync + 'static {
     /// record comes from the primary, through [`Backend::dynamic_dns_op`].
     fn dynamic_dns(&self) -> model::DynamicDnsList {
         model::DynamicDnsList::default()
+    }
+    /// REQ: CLD-903 (T36.10d) - the certificates as this node configures them; their state comes from the
+    /// primary, through [`Backend::certificate_op`].
+    fn certificates(&self) -> model::CertificateList {
+        model::CertificateList::default()
+    }
+    /// REQ: CLD-903 (T36.10d) - the state of the certificates, or a renewal now, on the primary (a replica
+    /// forwards it).
+    fn certificate_op(&self, op: CertificateOp) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        let _ = op;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "certificates aren't available on this node",
+            ))
+        })
     }
     /// REQ: DSC-917 (T36.10f) - the published names, the same way.
     fn public_names(&self) -> model::PublicNameList {
@@ -2069,6 +2085,9 @@ pub enum ManagedKind {
     DynamicDns,
     /// REQ: DSC-917 (T36.10f, ADR-1231) - a published local name (`/public-names/{name}`), as above.
     PublicName,
+    /// REQ: CLD-903 (T36.10d, ADR-1232) - a certificate of the cluster (`/certificates/{name}`): admin-only,
+    /// never an agent, shared by the cluster; an entry the files define is read-only here.
+    Certificate,
     /// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - a DHCP pool (`/dhcp/pools/{name}`): a `[[dhcp.pool]]`
     /// made through the API, shared by the cluster. Admin-only, no agent; a pool the files define is
     /// read-only here. The first one waits for every member to run a build that knows the section.
@@ -2349,6 +2368,29 @@ pub struct DynamicDnsOp {
     pub reason: Option<String>,
 }
 
+/// REQ: CLD-903 (T36.10d, ADR-1232) - an action on the certificates that runs on the primary. As the API
+/// checked it, and as it crosses the cluster channel.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CertificateOp {
+    pub action: CertificateAction,
+    /// Who asked: the actor's name.
+    pub by: String,
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What a [`CertificateOp`] does.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum CertificateAction {
+    /// Every entry with its state.
+    Status,
+    /// Order a certificate now; `dry_run` only checks whether one could be ordered.
+    Renew { name: String, dry_run: bool },
+}
+
 /// What a [`DynamicDnsOp`] does.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -2612,6 +2654,10 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         // REQ: OPS-008, OPS-905 (T51.3 stage 2) - DHCP runtime status and listen-only observations.
         .merge(dhcp_api::read_routes(Arc::clone(&backend)))
         // REQ: CLD-904 (T36.10b) - the DNS providers (the credential as a name, never a value).
+        .merge(certificates_api::routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         .merge(dynamic_dns_api::routes(
             Arc::clone(&backend),
             Arc::clone(&auth),
@@ -3137,7 +3183,7 @@ async fn fallback(
         device_link::api::patch_device_link, device_link::api::confirm_device_link, device_link::api::remove_device_link,
         device_link::api::revoke_device_link, device_link::api::clear_device_link_installs, device_link::api::settle_device_link_conflict,
         device_link::api::exchange_link_code, device_link::api::read_self, device_link::api::unlink_self, device_link::keys::get_api_key, device_link::keys::make_next_api_key, device_link::keys::cancel_next_api_key, device_link::keys::announce_api_keys, device_link::keys::dismiss_api_key_warning,
-        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, dynamic_dns_api::list_public_names, dynamic_dns_api::update_public_name, dynamic_dns_api::withdraw_public_name, config_api::put_public_name, config_api::delete_public_name, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_v6_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
+        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, certificates_api::list_certificates, certificates_api::renew_certificate, config_api::put_certificate, config_api::delete_certificate, dynamic_dns_api::list_public_names, dynamic_dns_api::update_public_name, dynamic_dns_api::withdraw_public_name, config_api::put_public_name, config_api::delete_public_name, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_v6_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_edns_settings, config_api::delete_edns_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,

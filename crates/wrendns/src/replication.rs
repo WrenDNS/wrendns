@@ -128,6 +128,12 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     {
         out.push(Feature::PublicNames);
     }
+    if v.get("certificate")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
+    {
+        out.push(Feature::Certificates);
+    }
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }

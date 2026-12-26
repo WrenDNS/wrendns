@@ -199,7 +199,7 @@ pub(crate) fn hosted_certificate_waiting_reasons(
         DEGRADED,
         "hosted_certificate_waiting",
         format!(
-            "the listener(s) {} refuse every connection: they have no `tls` files and use the certificate of this node's DNS site, which has not come yet. They start to answer when it does, without a restart. Link the node to WrenDNS Cloud, or set `tls`; plain DNS is not affected",
+            "the listener(s) {} refuse every connection: they have no certificate yet. They start to answer when it comes, without a restart. Look at Certificates on the Locations page, link the node to WrenDNS Cloud, or set `tls`; plain DNS is not affected",
             waiting.join(", ")
         ),
         "#/settings?tab=cloud",
@@ -379,6 +379,24 @@ pub(crate) fn dynamic_dns_reasons(failures: &[(String, String)]) -> Vec<HealthRe
                     "dynamic DNS for the location `{location}` is not up to date: {}. DNS answers are unaffected",
                     why.trim_end().trim_end_matches('.')
                 ),
+                "#/locations",
+            )
+        })
+        .collect()
+}
+
+/// REQ: CLD-903, CLU-004 (T36.10d) - the certificates that are late or about to end: (level, code, words).
+pub(crate) fn certificate_reasons(
+    found: Vec<(&'static str, &'static str, String)>,
+) -> Vec<HealthReason> {
+    found
+        .into_iter()
+        .map(|(level, code, what)| {
+            let what = what.trim_end().trim_end_matches('.').to_owned();
+            reason(
+                level,
+                code,
+                format!("{what}. Plain DNS is not affected"),
                 "#/locations",
             )
         })
@@ -1081,6 +1099,7 @@ mod tests {
             proto: wrendns_config::ListenProto::Dot,
             addr: addr.parse().unwrap(),
             path: None,
+            certificate: None,
             tls: None,
             proxy_protocol: false,
             max_connections: None,
@@ -1153,6 +1172,7 @@ mod tests {
             proto: wrendns_config::ListenProto::Dot,
             addr: addr.parse().unwrap(),
             path: None,
+            certificate: None,
             tls: None,
             proxy_protocol: false,
             max_connections: None,

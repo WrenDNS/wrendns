@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-903 (T36.10d, ADR-1232) - the state of the certificates and the admin's "renew now", on the node
+//! that orders. The API has checked that the caller is an admin and not an agent. Nothing here ever
+//! answers with a key.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use wrendns_api::model::{CertificateRenewal, CertificateState};
+use wrendns_api::problem::{Code, Problem};
+use wrendns_api::{CertificateAction, CertificateOp};
+
+use super::{Worker, ca, due, issuer, lock, store, unix_now, worker};
+use crate::http::Sources;
+
+/// Runs one action on this node (the primary, or a standalone node).
+pub(crate) fn run(src: &Arc<Sources>, op: &CertificateOp) -> Result<Value, Problem> {
+    run_on(worker(), src, op, unix_now())
+}
+
+pub(super) fn run_on(
+    w: &Worker,
+    src: &Arc<Sources>,
+    op: &CertificateOp,
+    now: i64,
+) -> Result<Value, Problem> {
+    let v = match &op.action {
+        CertificateAction::Status => {
+            let mut list = super::settings::list(src);
+            for e in &mut list.items {
+                e.state = state(w, src, &e.name, now);
+            }
+            serde_json::to_value(list)
+        }
+        CertificateAction::Renew { name, dry_run } => {
+            serde_json::to_value(renew(w, src, op, name, *dry_run, now)?)
+        }
+    };
+    v.map_err(|e| Problem::internal(e.to_string()))
+}
+
+fn state(w: &Worker, src: &Sources, name: &str, now: i64) -> Option<CertificateState> {
+    let cfg = src.config.load();
+    let e = cfg.certificate.iter().find(|e| e.name.as_str() == name)?;
+    let have = store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca(e).roots, now));
+    let t = w.track(src, e);
+    let running = lock(&w.running).as_deref() == Some(name);
+    let word = match &have {
+        _ if running => "ordering",
+        _ if !e.enabled => "off",
+        Some(f) if now >= f.not_after => "ended",
+        _ if t.error.is_some() => "failed",
+        None => "waiting",
+        Some(f) if f.trusted => "valid",
+        Some(_) => "test",
+    };
+    Some(CertificateState {
+        state: word.to_owned(),
+        reason: t.error.clone(),
+        not_before: have.as_ref().map(|f| f.not_before),
+        not_after: have.as_ref().map(|f| f.not_after),
+        renew_at: have.as_ref().filter(|_| t.of > 0).map(|_| t.renew_at),
+        next_try: (t.next_try > now).then_some(t.next_try),
+    })
+}
+
+fn renew(
+    w: &Worker,
+    src: &Arc<Sources>,
+    op: &CertificateOp,
+    name: &str,
+    dry_run: bool,
+    now: i64,
+) -> Result<CertificateRenewal, Problem> {
+    let cfg = src.config.load_full();
+    let e = cfg
+        .certificate
+        .iter()
+        .find(|e| e.name.as_str() == name)
+        .ok_or_else(|| Problem::not_found(format!("there is no certificate `{name}`")))?;
+    let conflict = |why: String| Problem::new(Code::Conflict, why);
+    if !e.enabled {
+        return Err(conflict(format!("the certificate `{name}` is off")).hint("Turn it on first."));
+    }
+    issuer(src).map_err(conflict)?;
+    let mut t = w.track(src, e);
+    t.may_order(now, e.staging).map_err(conflict)?;
+    store::room(src, name).map_err(conflict)?;
+    if let Some(c) = e.challenge(&cfg, "x")
+        && cfg
+            .dns_provider
+            .iter()
+            .any(|p| p.name.as_str() == c.provider && p.dry_run)
+    {
+        return Err(conflict(format!(
+            "the DNS provider `{}` is in dry run, so the proof would not be written",
+            c.provider
+        ))
+        .hint("Test the provider first (Settings, DNS providers)."));
+    }
+    let names = e.order_names(&cfg);
+    let have = store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca(e).roots, now));
+    let running = lock(&w.running).as_deref() == Some(name);
+    if let Some(a) = src.auth.get() {
+        let actor = wrendns_api::auth::Actor {
+            name: op.by.clone(),
+            kind: if op.by.contains(" via ") {
+                "cluster"
+            } else {
+                "session"
+            },
+            remote: op.remote.clone(),
+            reason: op.reason.clone(),
+            relay: None,
+        };
+        a.record(
+            &actor,
+            "certificate.renew",
+            name,
+            &serde_json::json!({ "dry_run": dry_run, "names": names, "staging": e.staging }),
+        );
+    }
+    if !dry_run && !running {
+        lock(&w.asked).insert(name.to_owned());
+        w.wake.notify_one();
+    }
+    Ok(CertificateRenewal {
+        dry_run,
+        started: !dry_run,
+        staging: e.staging,
+        due: due(e, &names, have.as_ref(), &t, now).map(str::to_owned),
+        names,
+    })
+}

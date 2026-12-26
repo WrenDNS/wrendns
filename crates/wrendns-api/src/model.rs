@@ -1673,6 +1673,74 @@ pub struct DynamicDnsEntry {
     pub records: Vec<DynamicDnsRecord>,
 }
 
+/// REQ: CLD-903 (T36.10d) - the cluster's own certificates (`GET /api/v1/certificates`). Never a key.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateList {
+    pub items: Vec<CertificateEntry>,
+    /// Why nothing is ordered now, whatever the entries say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// REQ: CLD-903 (T36.10d) - one certificate of the cluster.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateEntry {
+    /// A location's slug, or `cluster`.
+    pub name: String,
+    /// `file` (read-only here) or `api`.
+    pub source: String,
+    /// The settings in effect: the `[[certificate]]` fields as JSON.
+    #[schema(value_type = Object)]
+    pub definition: serde_json::Value,
+    /// The names it is for.
+    pub names: Vec<String>,
+    /// The listeners of the answering node that use it, as `proto://address`.
+    #[serde(default)]
+    pub listeners: Vec<String>,
+    /// Absent when the primary could not be asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<CertificateState>,
+}
+
+/// REQ: CLD-903 (T36.10d) - where a certificate stands.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateState {
+    /// `off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts
+    /// it), `failed` (the last order; one in use stays in use) or `ended`.
+    pub state: String,
+    /// Why the last order failed, in a sentence. Never a credential or a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+    /// When it is to be renewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_at: Option<i64>,
+    /// After a failure: when the node tries again by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<i64>,
+}
+
+/// REQ: CLD-903 (T36.10d) - the answer of "renew now".
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateRenewal {
+    pub dry_run: bool,
+    /// The order was started (or runs already): its end is in the state. It takes some minutes.
+    pub started: bool,
+    pub staging: bool,
+    pub names: Vec<String>,
+    /// Why the node would order by itself now, if it would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+}
+
 /// REQ: DSC-917 (T36.10f) - the local names published in a public zone (`GET /api/v1/public-names`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

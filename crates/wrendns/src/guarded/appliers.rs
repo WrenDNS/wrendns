@@ -1048,6 +1048,7 @@ pub(crate) mod listen_access_tests {
             proto,
             addr: addr.parse().unwrap(),
             path: None,
+            certificate: None,
             tls: proto.needs_tls().then(|| TlsFiles {
                 cert: SafeString::new("/c.pem").unwrap(),
                 key: SafeString::new("/k.pem").unwrap(),

@@ -63,6 +63,10 @@ pub struct Config {
     /// zone, one entry each, written through a DNS provider. Shared by the cluster, admin only,
     /// empty by default; the first entry waits for every member's build to know the table.
     pub public_name: Vec<crate::public_name::PublicNameConfig>,
+    /// REQ: CLD-903 (T36.10d, ADR-1082, ADR-1232) - the certificates the cluster gets for its own names, by
+    /// DNS-01 through a DNS provider. Shared by the cluster, admin only, empty by default; the first
+    /// entry waits for every member's build to know the table.
+    pub certificate: Vec<crate::certificate::CertificateConfig>,
     /// REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS
     /// shell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for
     /// every member's build to announce the `companions` feature (CLU-010).
@@ -231,6 +235,7 @@ impl Default for Config {
             dns_provider: Vec::new(),
             dynamic_dns: Vec::new(),
             public_name: Vec::new(),
+            certificate: Vec::new(),
             companion: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),
@@ -575,6 +580,11 @@ pub struct Listener {
     /// certificate that the node gets from WrenDNS Cloud for its DNS site, and waits until it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsFiles>,
+    /// REQ: CLD-903 (ADR-1232) - in place of `tls`: the name of a `[[certificate]]` entry, whose certificate
+    /// this listener then uses. It answers as soon as there is one, and takes each renewal over
+    /// without a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<SafeString>,
     /// Accept PROXY protocol v2 (TCP-based listeners only).
     #[serde(default)]
     pub proxy_protocol: bool,
@@ -644,6 +654,7 @@ impl Listener {
             proto,
             addr,
             path: None,
+            certificate: None,
             tls: None,
             proxy_protocol: false,
             max_connections: None,

@@ -516,6 +516,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/dynamic-dns"
             // REQ: DSC-917 (T36.10f) - and the published names, the same way.
             | "/api/v1/public-names"
+            // REQ: CLD-903 (T36.10d) - the certificates: their state, never a key.
+            | "/api/v1/certificates"
             // REQ: API-906 (T31.20, ADR-1121) - registered companion pages (no tokens). Every
             // write and discovery route is refused (`never_for_agents`).
             | "/api/v1/companions"
@@ -682,6 +684,7 @@ pub fn required(method: &Method, path: &str) -> Need {
         if under("/api/v1/dns-providers")
             || under("/api/v1/dynamic-dns")
             || under("/api/v1/public-names")
+            || under("/api/v1/certificates")
         {
             return Need::Forbidden;
         }
@@ -764,7 +767,10 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
         || p.starts_with("/api/v1/dynamic-dns/")
         // REQ: DSC-917 (T36.10f) - publishing a local name is never an agent's.
         || p == "/api/v1/public-names"
-        || p.starts_with("/api/v1/public-names/");
+        || p.starts_with("/api/v1/public-names/")
+        // REQ: CLD-903 (T36.10d) - a certificate is ordered, and its entry written, by a person.
+        || p == "/api/v1/certificates"
+        || p.starts_with("/api/v1/certificates/");
     let write = *method == Method::PUT || *method == Method::DELETE || *method == Method::POST;
     // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings and token.
     let pihole = p == "/api/v1/pihole-api" || p == "/api/v1/pihole-api/token";
