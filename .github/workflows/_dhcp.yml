@@ -56,8 +56,8 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           sh .github/scripts/apt-install.sh dnsperf
-          python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25
-          python3 bench/dhcp_flood.py --check-10k-names --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --dns-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25
+          python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 7 --duration 5 --rate 10000 --max-regression 25
+          python3 bench/dhcp_flood.py --check-10k-names --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --dns-threads 1 --rounds 7 --duration 5 --rate 10000 --max-regression 25
           python3 bench/dhcp_flood.py --cluster-flood --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --flood-cpus 3 --flood-threads 1 --duration 16
       - name: "DHCPv6 flood vs DNS latency (T52.5 AC6)"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -65,4 +65,4 @@ jobs:
           # A dummy interface: the flood comes from its link-local address and never leaves the host.
           sudo ip link add v6flood type dummy && sudo ip link set v6flood up
           sudo setcap cap_net_bind_service=+ep target/bench-fast/wrendns
-          python3 bench/dhcp_flood.py --v6 --v6-iface v6flood --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25
+          python3 bench/dhcp_flood.py --v6 --v6-iface v6flood --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 7 --duration 5 --rate 10000 --max-regression 25

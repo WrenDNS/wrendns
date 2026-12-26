@@ -129,7 +129,11 @@ def parse_dnsperf(out: str) -> dict:
 
 
 def dnsperf(target, datafile, seconds, *, threads, clients, outstanding, max_qps=None, once=False,
-            transport="udp"):
+            transport="udp", sleep_between=False):
+    """`sleep_between` (with `max_qps`): between two queries dnsperf spins by default. When its two
+    threads share a core, that keeps the receiving one off it, and an answer that has arrived is only
+    timed once the sender stops: the result is the send interval or worse, not the server's latency.
+    Sleeping instead leaves the core to the receiver."""
     host, port = target
     cmd = [
         "dnsperf", "-s", host, "-p", str(port), "-d", str(datafile), "-l", str(seconds),
@@ -143,6 +147,8 @@ def dnsperf(target, datafile, seconds, *, threads, clients, outstanding, max_qps
         cmd += ["-O", f"doh-uri=https://{host}:{port}/dns-query", "-O", "doh-method=POST"]
     if max_qps:
         cmd += ["-Q", str(max_qps)]
+        if sleep_between:
+            cmd += ["-O", "qps-threshold-wait=1"]  # microseconds; 0 would mean "never sleep"
     if once:
         cmd += ["-n", "1"]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 30)
