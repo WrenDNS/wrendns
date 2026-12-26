@@ -1948,6 +1948,8 @@ Why guarded at all: each is a setting that can lock every admin out (listeners, 
 - **Version gate (M3, CLU-010).** The settings kinds go only to a primary at 0.8.0 or later (`SETTINGS_KINDS_SINCE`). An older primary gets 409 `upgrade_required` from the replica before anything is forwarded, not an opaque failure.
 
 ## ADR-916 — The fork's image gate is 25 MiB compressed per architecture (Accepted 2026-11-16)
+
+*Amended 2026-12-26 by ADR-1233: the gate is 27 MiB.*
 **Context:** `00` §5 and OPS-001 cap the image at 15 MiB compressed per architecture, from upstream's footprint priority. On 2026-11-16 the fork's merged work (the Pi-hole parity work, the upstream sync and M23 wave 1, about 17,500 lines) took amd64 from 14.76 to 15.13 MiB. Three cuts that drop nothing brought it back under (ADR-915), but M25 (an SNMP codec, `aes`, an XML parser), M26 (the map UI) and M27 (UI for every setting) will add more. The owner runs Pi 4/5 and Linux hosts, where 25 MiB pulls in seconds. Memory (RSS) is the budget that limits small hosts, and it is unchanged (`00` §5: idle ≤ 20 MiB, ≤ 64 MiB loaded).
 **Decision:** the owner chose to raise the fork's gate to **25 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). Upstream's 15 MiB stays upstream's. Every task still reports its image delta (`deploy/image/size.py --oci`) in its Done note, so growth stays visible, and a milestone that adds more than 2 MiB says why. ADR-915's cuts are kept. The RSS budgets, the `FROM scratch` image, the static musl binary and the multi-arch matrix are unchanged.
 **Alternatives rejected:** keeping 15 MiB (constant trimming work for little gain on small hosts); 20 MiB (less room for M25–M27); no gate at all (growth goes unnoticed).
@@ -8795,6 +8797,14 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 **Alternatives rejected.** Clearing the counts at a reload that moves groups: it loses good data at every change. The number in the event in place of the place: the stored log keeps the event's value, and a number of a process that has ended says less than the place. A group ID in the configuration: a new field that every file and node would need, for a gain only at a rename.
 
 **Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (a decision of its own), those that another node ships included. The per-upstream counts have the same fault: an upstream's ID is its place in the configuration.
+
+## ADR-1233 — The image gate is 27 MiB compressed per architecture (Accepted 2026-12-26, owner decision; OPS-001, NFR-001; amends ADR-916 and ADR-1085 point 2)
+
+**Context.** ADR-916 set the gate at 25 MiB. The image of `main` measured 24.92 MiB on amd64 at 43571bee, and 25.23 MiB at 2c22de5e after a day of merged features, so the image build of `main` failed. The certificate client of T36.10d will add about 0.21 MiB. Building 39 more crates off the DNS path for size gave back 0.07 MiB.
+
+**Decision.** The gate is **27 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). It stays hard, and every task still reports its delta. The condition of ADR-1085 point 2 is read against this gate. The companion's 12 MiB and the memory gates of ADR-1031 do not change.
+
+**Consequences.** There are about 1.8 MiB of room on amd64. The download is a little larger for a user only as features use the room. Rejected: holding features back until the space is found, since `main` was over the gate already. On an upstream sync, keep `LIMIT` at 27 MiB.
 
 ## ADR-1209 — An upstream group keeps its cache view by its name (Accepted 2026-12-26, owner decision; DNS-006, UPS-007, DNS-009, OPS-009)
 
