@@ -46,6 +46,9 @@ mod cmdb_hint;
 mod companion_alerts;
 #[cfg(test)]
 mod companion_alerts_tests;
+mod companion_blocks;
+#[cfg(test)]
+mod companion_blocks_tests;
 mod companion_keys;
 #[cfg(test)]
 mod companion_origins_tests;

@@ -1554,7 +1554,7 @@ impl EntTestKeys {
     }
 }
 
-fn write_test_cloud_binding(data_dir: &std::path::Path, tenant_id: &str, now: u64) {
+pub(crate) fn write_test_cloud_binding(data_dir: &std::path::Path, tenant_id: &str, now: u64) {
     use crate::cloud::binding::{BindingFile, CloudState, FILE_FORMAT, LinkBinding};
     use crate::cloud::identity::{Identity, NodeKind};
     let id = Identity::open(

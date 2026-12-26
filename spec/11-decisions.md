@@ -8037,6 +8037,26 @@ REQ: CLU-001, CLU-005, CLU-006.
 
 REQ: OBS-905, OBS-906, CLU-010.
 
+## ADR-1160 — Companion block hook implementation details, `Feature::CompanionBlocks`, anti-prefix-collision ownership, and rate limiting (Accepted 2026-12-26, on merge after review; API-912, API-906, API-004, API-901, CLU-010; implements ADR-1139 points 1–6 and 12; T55.2; GitHub issue #319)
+
+**Context.** ADR-1139 settled the policy for companion blocks (`block:write` scope, immediate effect, 500-entry cap, 1–200 char reason, 1 min–30 day expiry defaulting to 24 h, quick rules with `created_by = companion:<id>` and ID `c-<id>-<entry>`, refused names, Explain, audit, and cleanup on companion removal). Six implementation choices were left to the build.
+
+**Decision (Proposed).**
+1. **Cluster gate (`Feature::CompanionBlocks`, `"companion_blocks"`).** Older members reject unknown companion scopes (`block:write`). `upgrade_gate::enforce_companions` gates granting `block:write` (when `uses_companion_blocks(after) && !uses_companion_blocks(before)`) behind `Feature::CompanionBlocks`.
+2. **Anti-prefix-collision ownership.** Every ownership check compares `r.created_by.as_deref() == Some("companion:<id>")` verbatim instead of prefix-matching `r.id` against `c-<id>-`, preventing companion `xdr` from reading, overwriting, or deleting companion `xdr-lab`'s entry `evil` via `entry = "lab-evil"`. Non-admin rule writes via `/api/v1/rules/{id}` refuse any `c-`-prefixed ID (case-insensitive, trimmed) and any existing rule whose `created_by` starts with `"companion:"` (`check_companion_rule_admin` in `config_api.rs` and `check_managed_rule_write` in `plan_managed`).
+3. **Replica-to-primary forwarding (`KIND_BLOCKS = "companions.blocks"`).** Replicas forward `Put`, `DeleteOne`, and `DeleteAll` over the cluster link to the primary, which rejects unknown and ephemeral members. On `Put`, the replica waits until its loaded config matches the returned rule's `domain`, `expires`, and `note` (up to 5 s) so updates to an existing entry never return stale data.
+4. **Per-token write rate limit.** `CompanionAuthStore::check_block_write_rate` enforces 60 `PUT`/`DELETE` requests per minute per token ID (bounded at 1,024 tracked keys, per receiving node) before JSON body extraction so malformed write requests are also rate-limited, returning `429 rate_limited` with `Retry-After`.
+5. **Refused-domain policy.** `validate_block_domain` strips at most one trailing dot, refuses the root, single-label TLDs, 2-label ccTLD public suffixes and common multi-tenant hosting suffixes, `localhost`/`*.localhost`, `wrendns.internal`/`*.wrendns.internal`, and any name equal to or an ancestor of `cfg.local.device_domain`, `cfg.node.name`, `node_name(cfg)`, `cfg.api.public_url`, `cfg.api.companion_origins`, `cfg.cluster.name`, `cfg.cluster.init.advertise`, `cfg.cluster.join_url`, `cluster.identity.meta`, registry members, or live members' `node_id`/`advertise`/`api_url`. When the node is linked to WrenDNS Cloud it also covers `<slug>.<suffix>`, `<node>.<slug>.<suffix>` (the node ID and each member's hosted UI name) and `<slug>-dns.<suffix>`, and it always covers the non-wildcard names of the answering primary's API certificate (a replica's own certificate is not seen). Published names (`[[public_name]]`) and dynamic DNS names (`[[dynamic_dns]]`) are not protected: they name devices and locations, not a node's UI.
+6. **Explain without touching the hot path.** `Policy` stores `companion_rule_owners: Vec<(Box<str>, Box<str>)>` populated in `Policy::from_config` for `created_by` starting with `"companion:"`. Only `explain::quick_decision` reads it to display the companion ID, reason, targets, and RFC 3339 expiry.
+
+7. **Target cap.** One entry takes at most 32 `devices` and `groups` together.
+8. **A block write is refused where a rule write is.** The primary refuses it while the cluster is pinned, while its lease is lapsed (`503 unavailable`), and while the configuration comes from Git (`409 gitops_managed`).
+9. **Refusals cross the cluster link whole.** `KIND_BLOCKS` carries the problem as forwarded writes do (code, detail, hint, diff), so a replica answers as the primary would.
+
+**Consequences.** Zero new runtime dependencies, zero hot-path crate changes, zero allocation/locking on the DNS query path, and N−1 safe cluster rollout.
+
+REQ: API-912, API-906, API-004, API-901, CLU-010.
+
 ## ADR-1161 — Active DNS checks of the network's DNS servers (`[probe.network_dns]`, `dns_down`, `dns_slow`, `dns_local`) (Proposed 2026-12-24; OBS-020, API-901, CLU-010; GitHub issue 259; M47, T47.1; design `docs/design/network-topology.md` §6 D, §8; follows ADR-107 and ADR-1131 point 13)
 
 **Context.** `docs/design/network-topology.md` §6 D and `ADR-1131` point 13 schedule DNS checks of the network's own DNS servers (milestone M47, task T47.1): each DNS server the routers hand out, and the gateway, receive a timed external query and a local-name query each round, feeding the alert rules `dns_down`, `dns_slow` (over 500 ms twice), and `dns_local`. Unlike OBS-020's existing listener probes (ADR-107), these queries are sent to DNS servers that are not WrenDNS's own, so §8 requires a record before code.
