@@ -1414,8 +1414,10 @@ pub(crate) async fn delete_dynamic_dns(
 ///
 /// DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
 /// up. The body has the fields of `[[public_name]]` (the public name comes from the path):
-/// `provider`, one of `device` (a configured device, whose address the routers report) and `record`
-/// (a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+/// `provider`, one of `device` (a configured device, whose address the routers report), `record`
+/// (a configured A or AAAA record) and `location` (that location's router's WAN address, for port
+/// forwarding, with `router` and `wan` as in `[[dynamic_dns]]`; only from a signed-in session, API
+/// tokens and Basic credentials get 403), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
 /// `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
 /// `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
 /// are now. So that an admin confirms only what they saw, check with `dryRun` first and send the

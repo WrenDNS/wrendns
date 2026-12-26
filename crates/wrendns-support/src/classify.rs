@@ -195,10 +195,13 @@ const TABLE: &[(&str, Class)] = &[
     ("public_name[].address4", Scan),
     ("public_name[].address6", Scan),
     ("public_name[].device", Name(C::Device)),
+    ("public_name[].location", Scan),
     ("public_name[].mac", Scan),
     ("public_name[].name", Scan),
     ("public_name[].provider", Plain),
     ("public_name[].record", Free),
+    ("public_name[].router", Plain),
+    ("public_name[].wan", Scan),
     // REQ: DSC-002 — the designated node is a node name; a subnet is an address range.
     ("discovery.node", Name(C::Node)),
     ("discovery.subnet[].cidr", Scan),

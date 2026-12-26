@@ -448,22 +448,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read-only. The certificates that the cluster gets for its own names from Let's Encrypt: for each, the entry (a location's slug or `cluster`), its names, the DNS provider that writes the proof, the listeners of this node that use it, and its state (`off`, `waiting`, `ordering`, `valid`, `test`, `failed` or `ended`) with the reason, its dates, when it is to be renewed and when a failed order is tried again (Unix seconds). `test` means that it comes from the staging service and nothing trusts it. `blocked` says why nothing is ordered at all. No answer holds a private key. There is no tool to add, change, order or remove a certificate, and no plan tool: an admin does that on the Locations page. Needs config:read.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    },
-    "name": "get_certificate_status"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "Read-only. The local names an administrator chose to publish in a public DNS zone: for each, the public name, the DNS provider, the configured device or record it stands for, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `confirm`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the address may not be published (private, carrier-grade NAT, link-local or reserved, or a private location's). `confirm` means that the device or record changed since an administrator confirmed it, so nothing is written until one does so again. `blocked` says why nothing is published at all. An address that was not published is left out of the records. There is no tool to publish, change, update or remove a name, and no plan tool: an admin does that on the Locations page. Needs config:read.",
+    "description": "Read-only. The local names an administrator chose to publish in a public DNS zone: for each, the public name, the DNS provider, the configured device, record or location (its router's internet address) it stands for, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `confirm`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the address may not be published (private, carrier-grade NAT, link-local or reserved, or a private location's). `confirm` means that the device or record changed since an administrator confirmed it, so nothing is written until one does so again. `blocked` says why nothing is published at all. An address that was not published is left out of the records. There is no tool to publish, change, update or remove a name, and no plan tool: an admin does that on the Locations page. Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
