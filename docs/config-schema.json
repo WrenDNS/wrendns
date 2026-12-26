@@ -1869,7 +1869,7 @@
       "additionalProperties": false
     },
     "CloudConfig": {
-      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
+      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. The cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
       "type": "object",
       "properties": {
         "home_addresses": {
@@ -1885,9 +1885,53 @@
           "items": {
             "type": "string"
           }
+        },
+        "sync": {
+          "description": "REQ: CLD-922 (T36.16b, `spec/14` §6.4) — what the cloud is told about the filtering policy. Off\nby default.",
+          "$ref": "#/$defs/CloudSync"
         }
       },
       "additionalProperties": false
+    },
+    "CloudSync": {
+      "description": "REQ: CLD-922 (T36.16b, `spec/14` §6.4, ADR-1176) — `[cloud.sync]`: whether the cluster tells WrenDNS\nCloud its filtering policy, so that roaming devices get the same answers while home is\nunreachable. DNS at home never depends on it (CLU-004).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether the policy is sent. An admin turns it on, on the LAN.",
+          "type": "boolean",
+          "default": false
+        },
+        "lists": {
+          "description": "The lists that may be sent although they are not public (typed in, from a file, or from an\naddress with a token). Their text goes word for word.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CloudSyncTick"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CloudSyncTick": {
+      "description": "REQ: CLD-922 (ADR-1191 point 10) — one list that an admin allowed, and what it was allowed for: a name\nalone would let whoever may change lists put another text behind it.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The list's name.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "source": {
+          "description": "The SHA-256 of the list's source, in hexadecimal: its address, its file, or its typed rules.\nThe policy sync page shows it. When the list has another source, it stays home again.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source"
+      ]
     },
     "ClusterConfig": {
       "type": "object",

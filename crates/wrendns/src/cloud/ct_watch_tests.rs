@@ -285,6 +285,7 @@ fn linked(h: &Harness, c: &Cluster) {
         key_statements: Vec::new(),
         cluster_key: None,
         device_keys: None,
+        view: None,
     };
     id.save_binding(&BindingFile::new(1, 1, state)).unwrap();
 }
@@ -669,4 +670,42 @@ fn cld_929_a_certificate_from_before_the_record_says_so() {
         .iter()
         .filter(|t| t.contains("may be this home's own"));
     assert_eq!((texts.len(), own.count()), (2, 1));
+}
+
+// CLD-922: while the cloud has this home's policy, its resolver can have a certificate for the DNS site; the
+// watch reads that from the cluster's cloud state.
+#[tokio::test]
+async fn cld_929_the_resolvers_certificate_is_expected_while_the_policy_is_in_the_cloud() {
+    use super::super::binding::ViewState;
+    let (client, ca) = (client(), ca());
+    let now = unix_now();
+    for on in [false, true] {
+        let p = pair(crate::build_info::VERSION, crate::build_info::VERSION).await;
+        let h = harness_in("", Some(Arc::clone(&p.primary)));
+        // The other member answers, so that no judgement waits for it.
+        let r = harness_in("", Some(Arc::clone(&p.replica)));
+        crate::http::serve_peers(&h.src);
+        crate::http::serve_peers(&r.src);
+        let search = Search::start().await;
+        linked(&h, &p.primary);
+        linked(&r, &p.replica);
+        let id = identity_of(&h.src, &p.primary).unwrap();
+        let mut state = id.load_binding().unwrap().unwrap().state;
+        state.view = on.then(|| ViewState {
+            generation: 1,
+            ..ViewState::default()
+        });
+        id.save_binding(&BindingFile::new(1, 2, state)).unwrap();
+        give_key(&h);
+        let der = made(&ca, &[SITE], now, now + 90 * DAY);
+        search.will_say("200 OK", body(&[("41", &der)]));
+        pass(&h.src, &p.primary, &client, &search.base).await;
+        let w = view(&h.src);
+        assert_eq!(
+            w.certificates[0].reason == "resolver_expected",
+            on,
+            "{:?}",
+            w.certificates
+        );
+    }
 }

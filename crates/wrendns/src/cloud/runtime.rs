@@ -50,14 +50,15 @@ use wrendns_net::{
 use wrendns_telemetry::prom::PromWriter;
 use wrendns_tunnel::client::Tunnel;
 use wrendns_tunnel::cloud::{
-    CLOUD_VIEW_V1, ClusterKey, ClusterKeyResult, DEVICE_KEYS_V1, DeviceKeyRegistered,
-    DeviceKeyResult, DeviceKeyRevoked,
+    CLOUD_VIEW_V1, CloudSyncOffResult, CloudViewStatus, ClusterKey, ClusterKeyResult,
+    DEVICE_KEYS_V1, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked, VIEW_KIND,
+    VIEW_REVISION,
 };
 use wrendns_tunnel::conn::{
     Binding, ClusterView, Config as TunnelConfig, HeartbeatState, HostResolver, IdentityEvent,
     Limits, PipeIo, RelayAcceptor, RelayGuard, RelayedStream, Timeouts,
 };
-use wrendns_tunnel::hosted::{CertChain, HOSTED_CERTS_V1};
+use wrendns_tunnel::hosted::{CertChain, HOSTED_CERTS_V1, HOSTED_UI_CERTS_V1};
 use wrendns_tunnel::proto::{
     self, Body, CloudCert, CloudCertRenew, Countersign, CountersignPurpose, CountersignSigned,
     Disconnect, IDENTITY_V1, Lease, LeaseSigned, MemberCertRequest, MemberRemoved,
@@ -75,7 +76,7 @@ use super::binding::{
 use super::cluster_key;
 use super::cluster_ops::{CertAcquireOutcome, CertRelayPurpose, CertRetryState};
 use super::device_key_sync;
-use super::hosted_cert::{self, HostedFiles};
+use super::hosted_cert::{self, HostedFiles, Kind};
 use super::hosted_loop::{self, HostedLoop};
 use super::identity::{
     CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, RenewalPhase, SystemClock,
@@ -86,6 +87,7 @@ use super::renewal::{
 };
 use super::requests::SlugMovedMarker;
 use super::sync::{self, CommitMeta};
+use super::{view_send, view_sync};
 use crate::api_tls::ApiTlsSetup;
 use crate::http::Sources;
 
@@ -151,6 +153,8 @@ pub(crate) struct RuntimeOptions {
     /// Where the DNS site's certificate is kept, which listeners get it, and which roots it must lead
     /// to; the node's own files and the public roots when unset.
     pub(crate) hosted: Option<HostedFiles>,
+    /// The same for the certificate of the web UI's names.
+    pub(crate) hosted_ui: Option<HostedFiles>,
     pub(crate) clock: Option<Arc<dyn Clock>>,
     pub(crate) hook_tick: Option<Duration>,
     pub(crate) renewal_jitter_max_secs: Option<u64>,
@@ -274,13 +278,17 @@ struct HookState {
     /// REQ: CLD-921 (spec/14 §4.6) — after `not_primary`: the seconds until the key goes out again,
     /// and the members that this node could reach when it was sent. `None` after any other answer.
     key_retry: Option<u64>,
-    /// The tunnel (its number of reconnects) on which the key last went out.
+    /// The tunnel (its number) on which the key last went out.
     key_tunnel: Option<u64>,
     /// REQ: CLD-923 (spec/14 §6.6) — the device keys as they were last told.
     keys_told: Option<KeysTold>,
+    /// REQ: CLD-922 (spec/14 §6.4) — the cloud view as it was last told, and the request and
+    /// time of the "sync is off" that went last.
+    view_told: view_sync::Told,
+    off_told: Option<(String, u64)>,
     key_members: BTreeSet<String>,
     last_lease_ok: bool,
-    last_tunnel_reconnects: u64,
+    last_tunnel: u64,
     saw_tunnel_up: bool,
     renewal: RenewalScheduler,
     slug_may_have_moved: Option<String>,
@@ -317,6 +325,8 @@ struct ActiveRuntime {
     cert_refused: Arc<CertRefusedCounts>,
     /// REQ: CLD-926 — the certificate of this node's DNS site.
     hosted: Arc<HostedLoop>,
+    /// REQ: CLD-930 — that of the web UI's names.
+    hosted_ui: Arc<HostedLoop>,
     stop_tx: watch::Sender<bool>,
     hook_task: Mutex<Option<JoinHandle<()>>>,
     /// REQ: CLD-923 — the configuration changed: a new or a revoked device key goes out at once, not
@@ -676,11 +686,12 @@ impl CloudRuntime {
         }
         let data_dir = Path::new(cfg.node.data_dir.as_str());
         let identity = Identity::open(data_dir, kind).map_err(|e| e.to_string())?;
-        let hosted_files = opts
-            .hosted
-            .unwrap_or_else(|| HostedFiles::new(data_dir, hosted_cert::shared()));
-        // REQ: CLD-926 — a new link can name another site, and a moved slug none.
+        let [dns_files, ui_files] = HostedFiles::both(data_dir);
+        let hosted_files = opts.hosted.unwrap_or(dns_files);
+        let ui_files = opts.hosted_ui.unwrap_or(ui_files);
+        // REQ: CLD-926, CLD-930 — a new link can name another site, and a moved slug none.
         hosted_files.settle(data_dir, unix_now());
+        ui_files.settle(data_dir, unix_now());
         // Fast path for unlinked nodes: never touch or create `<data_dir>/cloud/`.
         if !identity.has_binding() {
             return Ok(false);
@@ -794,12 +805,16 @@ impl CloudRuntime {
             hosted_files,
             hosted_cert::site_of(&bound.slug, &bound.suffix),
         ));
+        let hosted_ui = Arc::new(HostedLoop::new(
+            ui_files,
+            hosted_cert::ui_site_of(&bound.slug, &bound.suffix, cluster_id, node_id),
+        ));
         let acceptor = Arc::new(build_relay_acceptor(
             sources,
             cfg,
             opts.ui_tls,
             opts.dns_tls,
-            hosted.files().shared(),
+            [hosted.files().shared(), hosted_ui.files().shared()],
             local_stop_rx.clone(),
         ));
 
@@ -822,9 +837,15 @@ impl CloudRuntime {
             pins_path: Some(identity.pins_path()),
             // `cloud-view-v1`: this build knows the signing key's frames of it (§4.6). The others
             // are ignored and counted until T36.16b and T36.16c.
-            features: [IDENTITY_V1, CLOUD_VIEW_V1, DEVICE_KEYS_V1, HOSTED_CERTS_V1]
-                .map(str::to_owned)
-                .to_vec(),
+            features: [
+                IDENTITY_V1,
+                CLOUD_VIEW_V1,
+                DEVICE_KEYS_V1,
+                HOSTED_CERTS_V1,
+                HOSTED_UI_CERTS_V1,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             has_aes: cpu_has_aes(),
             table,
             timeouts: opts.timeouts.unwrap_or_else(Timeouts::production),
@@ -872,6 +893,7 @@ impl CloudRuntime {
             hooks,
             cert_refused,
             hosted,
+            hosted_ui,
             stop_tx: local_stop_tx,
             hook_task: Mutex::new(None),
             changed: tokio::sync::Notify::new(),
@@ -920,6 +942,16 @@ impl CloudRuntime {
             .tunnel
             .set_own_name(validate_node_name(&crate::http::node_name(cfg)));
         active.changed.notify_one();
+    }
+
+    /// REQ: CLD-922 — an admin asked for it: the cloud view goes with the next look, now, without the waits.
+    pub(crate) fn view_again(&self) {
+        if let Some(active) = self.active() {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            (h.view_told.offered, h.view_told.retry) = (None, None);
+            drop(h);
+            active.changed.notify_one();
+        }
     }
 
     /// Stops the outbound tunnel and its background hook task cleanly (no-op when unlinked).
@@ -1291,31 +1323,53 @@ impl CloudRuntime {
 }
 
 impl CloudRuntime {
-    /// REQ: CLD-927 (ADR-1180 point 6) — a certificate of the DNS site that was not renewed in time,
-    /// for as long as the node is linked, also while its tunnel is not running.
-    pub(crate) fn hosted_health(&self, data_dir: &Path) -> Option<HealthReason> {
+    /// REQ: CLD-927, CLD-930 (ADR-1180 point 6) — a certificate of the DNS site or of the web UI's names
+    /// that was not renewed in time, for as long as the node is linked, also while its tunnel is not
+    /// running.
+    pub(crate) fn hosted_health(&self, data_dir: &Path) -> Vec<HealthReason> {
         let now = self.now_unix();
         match self.active() {
-            Some(active) => active.hosted.health(now),
+            Some(a) => [a.hosted.health(now), a.hosted_ui.health(now)]
+                .into_iter()
+                .flatten()
+                .collect(),
             None if data_dir.join(layout::DIR).join(layout::BINDING).exists() => {
-                hosted_loop::health_from_disk(data_dir, now)
+                HostedFiles::both(data_dir)
+                    .iter()
+                    .filter_map(|f| hosted_loop::health_from_disk(f, now))
+                    .collect()
             }
-            None => None,
+            None => Vec::new(),
         }
     }
 
-    /// The DNS site's certificate, while the node's tunnel runs.
-    pub(crate) fn hosted(&self) -> Option<Arc<HostedLoop>> {
-        self.active().map(|a| Arc::clone(&a.hosted))
+    /// The certificates of the DNS site and of the web UI's names, while the node's tunnel runs.
+    pub(crate) fn hosted(&self) -> Option<[Arc<HostedLoop>; 2]> {
+        self.active().map(|a| a.both_hosted())
     }
 
-    /// The state of that certificate, while the tunnel runs.
-    pub(crate) fn hosted_report(&self) -> Option<CloudHostedCertificate> {
+    /// The state of the certificate `kind`, while the tunnel runs.
+    pub(crate) fn hosted_report(&self, kind: Kind) -> Option<CloudHostedCertificate> {
         let active = self.active()?;
         let snap = active.tunnel.status.snapshot();
-        let offered = (snap.state == State::Up)
-            .then(|| snap.broker_features.iter().any(|f| f == HOSTED_CERTS_V1));
-        Some(active.hosted.report(offered))
+        let (hosted, group) = active.hosted_of(kind);
+        let offered =
+            (snap.state == State::Up).then(|| snap.broker_features.iter().any(|f| f == group));
+        Some(hosted.report(offered))
+    }
+}
+
+impl ActiveRuntime {
+    fn both_hosted(&self) -> [Arc<HostedLoop>; 2] {
+        [Arc::clone(&self.hosted), Arc::clone(&self.hosted_ui)]
+    }
+
+    /// One of the two certificates, and the group that a cloud lists when it takes requests for it.
+    fn hosted_of(&self, kind: Kind) -> (&Arc<HostedLoop>, &'static str) {
+        match kind {
+            Kind::Dns => (&self.hosted, HOSTED_CERTS_V1),
+            Kind::Ui => (&self.hosted_ui, HOSTED_UI_CERTS_V1),
+        }
     }
 }
 
@@ -1621,7 +1675,7 @@ pub(crate) fn validate_node_name(raw: &str) -> Option<String> {
 
 struct NodeRelayAcceptor {
     sources: Arc<Sources>,
-    ui_tls: Option<(tokio_rustls::TlsAcceptor, bool)>,
+    ui_tls: Option<(tokio_rustls::TlsAcceptor, ApiTlsSetup)>,
     ui_router: OnceLock<HttpRouter>,
     dot: Option<Arc<RelayedDot<crate::pipeline::Handler>>>,
     doh: Option<Arc<RelayedDoh<crate::pipeline::Handler>>>,
@@ -1633,7 +1687,7 @@ fn build_relay_acceptor(
     cfg: &Config,
     ui_tls_setup: Option<ApiTlsSetup>,
     dns_tls_override: Option<Arc<CertStore>>,
-    hosted: Arc<HostedCert>,
+    [hosted, hosted_ui]: [Arc<HostedCert>; 2],
     stop: watch::Receiver<bool>,
 ) -> NodeRelayAcceptor {
     // UI/API relayed streams ALWAYS speak TLS (`spec/14` §6.1). If the operator has `[api] tls`,
@@ -1648,9 +1702,11 @@ fn build_relay_acceptor(
     // REQ: CLD-901 (T36.6a; ADR-1117 p69) — offer HTTP/2 (`h2`) ahead of `http/1.1` on relayed
     // UI/API/MCP streams so one browser holds one relayed stream per host name.
     let ui_tls = ui_setup.and_then(|s| {
+        // REQ: CLD-930 — for the web UI's names their own certificate, once there is one.
+        let s = s.with_ui_names(hosted_ui);
         s.store
             .server_config(&[b"h2", b"http/1.1"])
-            .map(|sc| (tokio_rustls::TlsAcceptor::from(sc), s.hsts))
+            .map(|sc| (tokio_rustls::TlsAcceptor::from(sc), s))
             .map_err(|e| warn!("cloud: relayed UI TLS config failed: {e}"))
             .ok()
     });
@@ -1716,7 +1772,7 @@ impl RelayAcceptor for NodeRelayAcceptor {
         let stop = self.stop.clone();
         match (guard.class.budget, guard.class.acceptor) {
             (Budget::Ui, Acceptor::Https) => {
-                let Some((acceptor, hsts)) = self.ui_tls.clone() else {
+                let Some((acceptor, setup)) = self.ui_tls.clone() else {
                     debug!("cloud: dropping relayed UI stream (no TLS certificate)");
                     return;
                 };
@@ -1735,7 +1791,7 @@ impl RelayAcceptor for NodeRelayAcceptor {
                 };
                 let sources_for_c = Arc::clone(&self.sources);
                 tokio::spawn(async move {
-                    serve_relayed_ui(io, guard, app, sources_for_c, acceptor, hsts, stop).await;
+                    serve_relayed_ui(io, guard, app, sources_for_c, acceptor, setup, stop).await;
                 });
             }
             (Budget::Dns, Acceptor::Dot) => {
@@ -1787,7 +1843,7 @@ async fn serve_relayed_ui(
     app: HttpRouter,
     sources: Arc<Sources>,
     acceptor: tokio_rustls::TlsAcceptor,
-    hsts: bool,
+    setup: ApiTlsSetup,
     mut stop: watch::Receiver<bool>,
 ) {
     let Ok(Ok(tls)) = tokio::time::timeout(UI_HANDSHAKE_TIMEOUT, acceptor.accept(io)).await else {
@@ -1803,6 +1859,7 @@ async fn serve_relayed_ui(
     if !guard.check_sni(sni.as_deref()) {
         return;
     }
+    let hsts = setup.hsts_for(sni.as_deref());
     let peer = guard.header.src;
     let relay_ctx = RelayContext {
         reported_ip: peer.ip(),
@@ -1944,6 +2001,11 @@ async fn handle_identity_event(
         IdentityEvent::ClusterKeyResult(res) => on_cluster_key_result(active, sources, res).await,
         IdentityEvent::DeviceKeyResult(res) => on_device_key_result(active, sources, res).await,
         IdentityEvent::CertChain(res) => on_cert_chain(active, res).await,
+        IdentityEvent::CloudViewStatus(res) => {
+            on_view_status(active, sources, res).await;
+            sync_view(active, sources).await;
+        }
+        IdentityEvent::CloudSyncOffResult(res) => on_sync_off_result(active, sources, res).await,
         IdentityEvent::CloudCert(cert) => on_cloud_cert(active, cert).await,
         IdentityEvent::RenewCertReceived {
             certificate_chain, ..
@@ -1957,7 +2019,7 @@ async fn handle_identity_event(
             // REQ: CLD-902 (`spec/14` §9) — delete the local cloud identity ONLY after the broker
             // confirms `Disconnect` (`Close{removed}` or `certificate_revoked`).
             let dir = active.identity.dir().to_path_buf();
-            let hosted = Arc::clone(&active.hosted);
+            let hosted = active.both_hosted();
             let _ = tokio::task::spawn_blocking(move || {
                 if let Some(parent) = dir.parent()
                     && let Ok(id) = Identity::open(
@@ -1971,10 +2033,12 @@ async fn handle_identity_event(
                 {
                     warn!("cloud: failed to delete identity after Disconnect confirmation: {e}");
                 }
-                // The link is gone: the DNS site's certificate is served until it ends, the key for the
-                // next one goes.
+                // The link is gone: both certificates are served until they end, the keys for the next
+                // ones go.
                 if let Some(parent) = dir.parent() {
-                    hosted.files().settle(parent, unix_now());
+                    for h in &hosted {
+                        h.files().settle(parent, unix_now());
+                    }
                 }
             })
             .await;
@@ -2114,9 +2178,10 @@ async fn on_move_slug_result(
 async fn record_slug_moved(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
     let tenant_id = active.binding.state.binding.tenant_id.clone();
     let slug = active.binding.state.binding.slug.clone();
-    // REQ: CLD-926 — the site is the other cluster's from now on.
-    let hosted = Arc::clone(&active.hosted);
-    let _ = tokio::task::spawn_blocking(move || hosted.files().keep_for(None)).await;
+    // REQ: CLD-926, CLD-930 — the names are the other cluster's from now on.
+    let hosted = active.both_hosted();
+    let give_up = move || hosted.iter().for_each(|h| h.files().keep_for(None));
+    let _ = tokio::task::spawn_blocking(give_up).await;
     let Some(cluster) = sources.cluster.as_ref() else {
         return;
     };
@@ -2417,6 +2482,161 @@ async fn send_cluster_key(
     }
 }
 
+/// REQ: CLD-922 (spec/14 §6.4) — keeps the cloud's word on a view. Only the primary does: the others get
+/// it with the cloud state.
+async fn on_view_status(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>, res: CloudViewStatus) {
+    let Some(cluster) = sources.cluster.clone() else {
+        return;
+    };
+    let said = view_send::said(&res, active.clock.now_unix());
+    {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = &mut h.view_told;
+        // First: a new tunnel forgets what was heard on the one before.
+        told.on_tunnel(
+            active.tunnel.status.snapshot().tunnel,
+            active.clock.now_unix(),
+        );
+        // What it serves, or holds, on this tunnel.
+        if said.answer.result != view_sync::REFUSED {
+            told.heard = Some(said.sha256.clone());
+        }
+        if said.answer.reason.as_deref() == Some(cluster_key::NOT_PRIMARY) {
+            told.refused_as_not_primary();
+        } else {
+            told.retry = None;
+        }
+    }
+    let src = Arc::clone(sources);
+    let done = tokio::task::spawn_blocking(move || view_send::heard(&src, &cluster, &said)).await;
+    if let Ok(Err(why)) = done {
+        debug!("cloud: the word on the cloud view was not kept: {why}");
+    }
+}
+
+async fn on_sync_off_result(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    res: CloudSyncOffResult,
+) {
+    let Some(cluster) = sources.cluster.clone() else {
+        return;
+    };
+    let ends = matches!(
+        res.result.as_str(),
+        view_sync::OFF_RECORDED | view_sync::OFF_STALE
+    );
+    if !ends {
+        // Not deleted yet: the statement goes again with the next look that is due.
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.off_told = None;
+    }
+    let src = Arc::clone(sources);
+    let done = tokio::task::spawn_blocking(move || {
+        view_send::off_answered(&src, &cluster, &hex_bytes(&res.request_id), &res.result)
+    })
+    .await;
+    if let Ok(Err(why)) = done {
+        warn!("cloud: the answer to switching the policy sync off was not kept: {why}");
+    }
+}
+
+/// REQ: CLD-922 (spec/14 §6.4) — the primary's look at the cloud view: the switch, the version that the
+/// cluster has published, and what of it is to go now. Nothing here waits for the cloud, and DNS
+/// never waits for this.
+async fn sync_view(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
+    let snap = active.tunnel.status.snapshot();
+    let listed = snap.broker_features.iter().any(|f| f == CLOUD_VIEW_V1);
+    let Some(cluster) = sources.cluster.clone() else {
+        return;
+    };
+    if sync::write_epoch(&cluster, false).is_err() {
+        return;
+    }
+    let now = active.clock.now_unix();
+    let up = snap.state == State::Up && snap.lease_status == "ok" && listed;
+    let work = {
+        let (src, c) = (Arc::clone(sources), Arc::clone(&cluster));
+        let id = hex_bytes(&random_16());
+        tokio::task::spawn_blocking(move || view_send::prepare(&src, &c, now, &id)).await
+    };
+    let ready = match work {
+        Ok(Ok(Some(n))) => n,
+        Ok(Err(why)) => {
+            debug!("cloud: no cloud view: {why}");
+            return;
+        }
+        Ok(Ok(None)) | Err(_) => return,
+    };
+    if !up {
+        return;
+    }
+    let (send_off, offer, accept) = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.view_told.on_tunnel(snap.tunnel, now);
+        let off = view_sync::say_off(&ready.view, h.off_told.as_ref(), now);
+        // A cloud that cannot serve this revision keeps the policy that it has.
+        let known = snap.view_revision >= VIEW_REVISION;
+        (
+            off,
+            known && view_sync::offer(&ready.view, &h.view_told, now),
+            view_sync::accept(&ready.view, &h.view_told, ready.all_have, now),
+        )
+    };
+    if !(send_off || offer || accept) {
+        return;
+    }
+    let (src, v) = (Arc::clone(sources), ready.view.clone());
+    let made = tokio::task::spawn_blocking(move || {
+        let off = send_off
+            .then(|| view_send::off(&src, &cluster, &v))
+            .transpose()?;
+        let blob = offer
+            .then(|| view_send::blob(&src, &cluster, &v))
+            .transpose()?;
+        let statement = accept
+            .then(|| view_send::accepted(&src, &cluster, &v, now))
+            .transpose()?;
+        Ok::<_, String>((off.flatten(), blob.flatten(), statement))
+    })
+    .await;
+    let (off, blob, statement) = match made {
+        Ok(Ok(m)) => m,
+        Ok(Err(why)) => {
+            warn!("cloud: the cloud view was not signed: {why}");
+            return;
+        }
+        Err(_) => return,
+    };
+    let sha = ready.view.newest.as_ref().map(|m| m.sha256.clone());
+    if let Some(m) = off {
+        let sent = active
+            .tunnel
+            .send_identity(proto::frame(Body::CloudSyncOff(m)))
+            .is_ok();
+        if sent {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.off_told = ready.view.off.as_ref().map(|o| (o.request_id.clone(), now));
+        }
+    }
+    if let (Some(b), Some(sha)) = (blob, &sha)
+        && active.tunnel.offer_blob(VIEW_KIND, b).await.is_ok()
+    {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.view_told.offered = Some((sha.clone(), now));
+        h.view_told.offered_on = Some(snap.tunnel);
+    }
+    if let (Some(m), Some(sha)) = (statement, sha)
+        && active
+            .tunnel
+            .send_identity(proto::frame(Body::AcceptedStatement(m)))
+            .is_ok()
+    {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        h.view_told.accepted = Some((sha, now, snap.tunnel));
+    }
+}
+
 /// REQ: CLD-923 (spec/14 §6.6) — keeps the broker's answer about the device keys, for the panel, and
 /// decides whether they go out again.
 async fn on_device_key_result(
@@ -2536,14 +2756,14 @@ async fn send_device_keys(
             set_open: true,
             revoked_open: frames.revoked.is_some(),
             at: 0,
-            tunnel: snap.reconnects,
+            tunnel: snap.tunnel,
             // The members did not change with the keys: the wait goes on where it was.
             retry: old.as_ref().and_then(|t| t.retry),
             members: old.map(|t| t.members).unwrap_or_default(),
             frames,
         },
     };
-    let new_tunnel = told.tunnel != snap.reconnects;
+    let new_tunnel = told.tunnel != snap.tunnel;
     if new_tunnel {
         told.set_open = true;
         told.revoked_open = told.frames.revoked.is_some();
@@ -2553,7 +2773,7 @@ async fn send_device_keys(
         told.retry = None;
     }
     let first = told.at == 0;
-    let waited = now.saturating_sub(told.at) >= told.retry.unwrap_or(KEY_RESEND_SECS);
+    let waited = view_sync::since(told.at, now) >= told.retry.unwrap_or(KEY_RESEND_SECS);
     let open = told.set_open || told.revoked_open;
     if open && (first || new_tunnel || joined || waited || became_ok) {
         let mut out = Vec::new();
@@ -2575,29 +2795,46 @@ async fn send_device_keys(
         }
         if sent {
             told.at = now;
-            told.tunnel = snap.reconnects;
+            told.tunnel = snap.tunnel;
             told.members = members;
         }
     }
     h.keys_told = Some(told);
 }
 
-/// REQ: CLD-926 (spec/14 §4.7) — asks for the certificate of this node's DNS site when it is time to.
-/// Every full member asks for itself. The keys are read and written off the runtime's threads.
-async fn ask_hosted_cert(active: &Arc<ActiveRuntime>, now: u64) {
-    let hosted = Arc::clone(&active.hosted);
-    let ask = tokio::task::spawn_blocking(move || hosted.next_request(now)).await;
-    if let Ok(Some(msg)) = ask
-        && let Err(e) = (active.tunnel).send_identity(proto::frame(Body::CertRequest(msg)))
-    {
-        debug!("cloud: the request for the DNS site's certificate was not queued: {e:?}");
-        active.hosted.not_sent();
+/// REQ: CLD-926, CLD-930 (spec/14 §4.7, §4.8) — asks for the certificate `kind` when it is time to.
+/// Every full member asks for itself. The keys are read and written off the runtime's threads. The cloud on
+/// `tunnel` lists the group; one that came up meanwhile may not, so nothing is queued for it here.
+async fn ask_hosted_cert(active: &Arc<ActiveRuntime>, kind: Kind, tunnel: u64, now: u64) {
+    let hosted = Arc::clone(active.hosted_of(kind).0);
+    let asks = Arc::clone(&hosted);
+    let ask = tokio::task::spawn_blocking(move || asks.next_request(now)).await;
+    let Ok(Some(msg)) = ask else {
+        return;
+    };
+    if active.tunnel.status.snapshot().tunnel != tunnel {
+        hosted.not_sent();
+        return;
+    }
+    let frame = proto::frame(Body::CertRequest(msg));
+    let queued = match kind {
+        Kind::Dns => active.tunnel.send_identity(frame),
+        Kind::Ui => active.tunnel.send_hosted_ui(frame),
+    };
+    if let Err(e) = queued {
+        debug!(
+            "cloud: the request for {} was not queued: {e:?}",
+            kind.what()
+        );
+        hosted.not_sent();
     }
 }
 
 async fn on_cert_chain(active: &Arc<ActiveRuntime>, res: CertChain) {
-    let (hosted, now) = (Arc::clone(&active.hosted), active.clock.now_unix());
-    let ours = tokio::task::spawn_blocking(move || hosted.on_answer(&res, now)).await;
+    let (hosted, now) = (active.both_hosted(), active.clock.now_unix());
+    // Its ID says which of the two requests it answers.
+    let take = move || hosted.iter().any(|h| h.on_answer(&res, now));
+    let ours = tokio::task::spawn_blocking(take).await;
     if let Ok(false) = ours {
         wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
     }
@@ -2775,11 +3012,10 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
 
     let (new_tunnel, became_ok, retry_names_due, applied_holders, prev_sent_names, prev_seq) = {
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        let new_tunnel =
-            tunnel_up && (!h.saw_tunnel_up || snap.reconnects != h.last_tunnel_reconnects);
+        let new_tunnel = tunnel_up && (!h.saw_tunnel_up || snap.tunnel != h.last_tunnel);
         if new_tunnel {
             h.saw_tunnel_up = true;
-            h.last_tunnel_reconnects = snap.reconnects;
+            h.last_tunnel = snap.tunnel;
             h.last_lease_ok = false;
         } else if !tunnel_up {
             h.last_lease_ok = false;
@@ -2860,18 +3096,22 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
 
     // The cluster signing key (`spec/14` §4.6), to a broker that knows its frames only.
     if lease_ok && snap.broker_features.iter().any(|f| f == CLOUD_VIEW_V1) {
-        send_cluster_key(active, sources, now, became_ok, snap.reconnects).await;
+        send_cluster_key(active, sources, now, became_ok, snap.tunnel).await;
     }
 
     // The device keys (`spec/14` §6.6).
     send_device_keys(active, sources, &snap, became_ok).await;
-    // The certificate of this node's DNS site (`spec/14` §4.7), on every full member.
-    if tunnel_up
-        && !snap.renew_only
-        && !snap.disconnect_pending
-        && snap.broker_features.iter().any(|f| f == HOSTED_CERTS_V1)
-    {
-        ask_hosted_cert(active, now).await;
+    // The cloud view (`spec/14` §6.4).
+    sync_view(active, sources).await;
+    // The certificates of this node's DNS site and of the web UI's names (`spec/14` §4.7, §4.8), on every
+    // full member. Neither waits for the other.
+    if tunnel_up && !snap.renew_only && !snap.disconnect_pending {
+        for kind in [Kind::Dns, Kind::Ui] {
+            let group = active.hosted_of(kind).1;
+            if snap.broker_features.iter().any(|f| f == group) {
+                ask_hosted_cert(active, kind, snap.tunnel, now).await;
+            }
+        }
     }
 
     // 2. Primary `MemberRemoved` re-send scheduler (`spec/14` §9 rule 4):

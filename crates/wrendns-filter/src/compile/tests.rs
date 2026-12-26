@@ -365,6 +365,65 @@ fn flt_003_regex_set_that_only_fails_as_a_whole_is_trimmed() {
     );
 }
 
+/// REQ: FLT-003 — a rule matches in the set exactly the names it matches alone, and the set's
+/// working memory stays small.
+#[test]
+fn flt_003_regex_set_matches_as_each_rule_alone() {
+    let wide = (0..30)
+        .map(|i| format!("^{i}[a-z0-9]{{1,60}}\\.([a-z]{{2,40}}\\.){{1,8}}x$"))
+        .collect::<Vec<_>>();
+    let window = (0..200)
+        .map(|i| format!("a[a-z0-9-]{{20}}b{i}"))
+        .collect::<Vec<_>>();
+    // Names from a fixed sequence, so a failure repeats.
+    let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut names: Vec<String> = (0..10)
+        .map(|_| {
+            (0..250)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    char::from(b"aab01"[(x % 5) as usize])
+                })
+                .collect()
+        })
+        .collect();
+    names.push("7abc.de.fgh.x".to_owned());
+    names.push("29a.bc.X".to_owned());
+    for (patterns, matched) in [(wide, 2), (window, 1)] {
+        let set = regex_builder().build_many(&patterns).unwrap();
+        let alone: Vec<_> = patterns
+            .iter()
+            .map(|p| regex_builder().build(p).unwrap())
+            .collect();
+        let mut cache = set.create_cache();
+        let mut found = 0;
+        for name in &names {
+            let mut hits = regex_automata::PatternSet::new(set.pattern_len());
+            let name = regex_automata::Input::new(name);
+            set.which_overlapping_matches_with(&mut cache, &name, &mut hits);
+            for (i, one) in alone.iter().enumerate() {
+                let id = regex_automata::PatternID::new(i).unwrap();
+                assert_eq!(
+                    hits.contains(id),
+                    one.is_match(name.clone()),
+                    "{}",
+                    patterns[i]
+                );
+            }
+            found += usize::from(!hits.is_empty());
+        }
+        assert!(found >= matched, "{found} names matched");
+        let bytes = cache.memory_usage();
+        assert!(
+            bytes < 8 << 20,
+            "{} is one of a set of {bytes} bytes",
+            patterns[0]
+        );
+    }
+}
+
 /// REQ: FLT-003 (review 02-08) — a snapshot keeps at most `max_regexes` regex rules (0 = no
 /// limit): the ones past it, in list order, are reported with their list and line, counted
 /// per list, and left out of the snapshot.

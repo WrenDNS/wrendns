@@ -739,6 +739,13 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
         if !cloud_file_sets(own, "cloud.home_addresses") {
             cfg.cloud.home_addresses.clone_from(&cloud.home_addresses);
         }
+        // REQ: CLD-922 — and the two of `[cloud.sync]`.
+        if !cloud_file_sets(own, "cloud.sync.enabled") {
+            cfg.cloud.sync.enabled = cloud.sync.enabled;
+        }
+        if !cloud_file_sets(own, "cloud.sync.lists") {
+            cfg.cloud.sync.lists.clone_from(&cloud.sync.lists);
+        }
     }
 }
 
@@ -746,6 +753,8 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
 pub(crate) fn cloud_file_sets(file: &Config, key: &str) -> bool {
     let used = match key {
         "cloud.home_addresses" => !file.cloud.home_addresses.is_empty(),
+        "cloud.sync.enabled" => file.cloud.sync.enabled,
+        "cloud.sync.lists" => !file.cloud.sync.lists.is_empty(),
         _ => !file.cloud.lan_networks.is_empty(),
     };
     used || file.file_set.iter().any(|k| k == key)
@@ -1630,6 +1639,7 @@ url = \"{PRO}\"
             cloud_settings: Some(wrendns_config::CloudConfig {
                 lan_networks: vec!["203.0.113.0/24".into()],
                 home_addresses: vec!["192.0.2.10".into()],
+                ..Default::default()
             }),
             ..Entries::default()
         };
@@ -1670,5 +1680,40 @@ url = \"{PRO}\"
             ..Entries::default()
         };
         assert!(merge(&base(), &bad).is_err());
+    }
+
+    // REQ: CLD-922 (T36.16b) — `[cloud.sync]`: off without a word; stored through the API it counts; and
+    // each of its keys that a file sets wins, a switch at `false` too.
+    #[test]
+    fn cld_922_the_sync_switch_is_off_and_a_file_wins() {
+        let file = |toml: &str| {
+            let base = "[[upstream]]\nname = \"up\"\nurl = \"udp://9.9.9.9\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"up\"]\n";
+            let l = wrendns_config::Loader::new().toml_str("t", format!("{base}{toml}"));
+            l.load().unwrap().config
+        };
+        let stored = Entries {
+            cloud_settings: Some(wrendns_config::CloudConfig {
+                sync: wrendns_config::CloudSync {
+                    enabled: true,
+                    lists: vec![wrendns_config::CloudSyncTick {
+                        name: wrendns_config::SafeString::new("mine").unwrap(),
+                        source: wrendns_config::SafeString::new("0a".repeat(32)).unwrap(),
+                    }],
+                },
+                ..Default::default()
+            }),
+            ..Entries::default()
+        };
+        let sync = |own: &Config, e: &Entries| {
+            let s = merge(own, e).unwrap().cloud.sync;
+            let lists: Vec<String> = s.lists.iter().map(|t| t.name.to_string()).collect();
+            (s.enabled, lists)
+        };
+        assert_eq!(sync(&file(""), &Entries::default()), (false, vec![]));
+        assert_eq!(sync(&file(""), &stored), (true, vec!["mine".to_owned()]));
+        let off = file("[cloud.sync]\nenabled = false\n");
+        assert_eq!(sync(&off, &stored), (false, vec!["mine".to_owned()]));
+        let lists = file("[cloud.sync]\nlists = []\n");
+        assert_eq!(sync(&lists, &stored), (true, vec![]));
     }
 }

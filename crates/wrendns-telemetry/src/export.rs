@@ -94,11 +94,11 @@ pub struct Exported {
     pub stage_upstream: Buckets,
     /// By upstream ID.
     pub upstreams: Vec<UpstreamTotals>,
-    /// Blocked queries by (primary group index, list ID).
+    /// Blocked queries by (the primary group's number, list ID).
     pub blocked: HashMap<(u16, u16), u64>,
     /// Blocks past [`MAX_BLOCK_PAIRS`] distinct pairs.
     pub blocked_other: u64,
-    /// Queries by primary group index and status (ADR-050), groups capped at 64.
+    /// Queries by the primary group's number and status (ADR-050), groups capped at 64.
     pub groups: Vec<[u64; crate::N_STATUS]>,
     /// Queries per client (v4-mapped), when enabled; at most `client_cap` clients.
     pub clients: HashMap<[u8; 16], u64>,
@@ -109,6 +109,24 @@ pub struct Exported {
 }
 
 impl Exported {
+    /// REQ: OBS-005 (ADR-1206) — moves a group's counters to the shared column.
+    pub(crate) fn give_up_group(&mut self, number: u16) {
+        let other = crate::groups::OTHER;
+        if let Some(row) = self.groups.get_mut(usize::from(number)).map(std::mem::take) {
+            if self.groups.len() <= usize::from(other) {
+                self.groups
+                    .resize(usize::from(other) + 1, [0; crate::N_STATUS]);
+            }
+            for (x, n) in self.groups[usize::from(other)].iter_mut().zip(row) {
+                *x += n;
+            }
+        }
+        let moved: Vec<_> = self.blocked.extract_if(|(g, _), _| *g == number).collect();
+        for ((_, list), n) in moved {
+            *self.blocked.entry((other, list)).or_default() += n;
+        }
+    }
+
     pub(crate) fn add_query(&mut self, e: &QueryEvent) {
         let g = usize::from(e.group).min(63);
         if self.groups.len() <= g {

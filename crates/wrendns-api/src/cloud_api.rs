@@ -32,6 +32,10 @@ use utoipa::ToSchema;
 
 use crate::auth::routes::{principal, reason, remote};
 use crate::auth::{Actor, Auth, is_relayed};
+use crate::cloud_sync_api::{
+    CloudSyncPreview, CloudSyncPreviewRequest, CloudSyncRequest, CloudSyncSendRequest,
+    CloudSyncStatus,
+};
 use crate::guarded_api::require_admin_session;
 use crate::problem::{Code, Problem};
 use crate::{Backend, BoxFuture};
@@ -92,12 +96,16 @@ pub struct CloudMemberStatus {
 }
 
 /// The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
-/// §4.7). The private key never leaves the node.
+/// §4.7), or for the web UI's names (§4.8). The private key never leaves the node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudHostedCertificate {
-    /// The DNS site's name.
+    /// The name that all nodes of the cluster share: the DNS site's, or the web UI's.
     pub site: String,
+    /// Only for the web UI: this node's own name beside it, `<label>.<slug>.<suffix>`. The label never
+    /// shows the node's configured name, because certificates are public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_site: Option<String>,
     /// `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet).
     pub state: String,
     /// `notBefore` of the certificate in use, Unix seconds.
@@ -224,8 +232,8 @@ pub struct CloudStatus {
     pub clock_offset_secs: Option<i64>,
     /// True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1).
     pub renew_only: bool,
-    /// Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
-    /// severe; plain DNS is not affected.
+    /// Active cloud health reason codes. All are degraded but `hosted_certificate_expiring` and
+    /// `hosted_ui_certificate_expiring`, which are severe; plain DNS is not affected.
     pub health_reasons: Vec<String>,
     /// SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +266,10 @@ pub struct CloudStatus {
     /// The certificate for this node's DNS site, when linked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_certificate: Option<CloudHostedCertificate>,
+    /// The certificate for the web UI's names, when linked. `unsupported`: this cloud does not offer
+    /// it yet, and browsers warn at the names away from home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_ui_certificate: Option<CloudHostedCertificate>,
     /// Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_status: Option<String>,
@@ -319,6 +331,7 @@ impl CloudStatus {
             cert_not_after: None,
             renew_at: None,
             hosted_certificate: None,
+            hosted_ui_certificate: None,
             lease_status: None,
             pending_disconnect: false,
             pending_move_slug: None,
@@ -849,6 +862,46 @@ pub trait CloudBackend: Send + Sync + 'static {
             "WrenDNS Cloud settings aren't available on this node",
         ))))
     }
+
+    /// REQ: CLD-922 — `[cloud.sync]` and what it means for the policy in force.
+    fn cloud_sync_status(&self) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Ok(CloudSyncStatus::default())))
+    }
+
+    /// The view that would be sent. Changes nothing.
+    fn cloud_sync_preview(
+        &self,
+        _req: CloudSyncPreviewRequest,
+    ) -> BoxFuture<Result<CloudSyncPreview, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
+
+    /// Updates `[cloud.sync]`. The caller's session is checked already; `recent`: also that it is of the
+    /// last minutes.
+    fn cloud_sync_update(
+        &self,
+        _caller: CloudCaller,
+        _req: CloudSyncRequest,
+        _recent: bool,
+    ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
+
+    /// Offers the newest view again, or starts again from this cluster's policy. The caller's session is
+    /// checked already, with `start_again` also that it is of the last minutes.
+    fn cloud_sync_send(
+        &self,
+        _caller: CloudCaller,
+        _req: CloudSyncSendRequest,
+    ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
 }
 
 /// Read route (`GET /api/v1/cloud/status`): viewers and agents with `cloud:read`.
@@ -889,7 +942,7 @@ fn parse_optional_body<T: Default>(body: Result<Json<T>, JsonRejection>) -> Resu
     }
 }
 
-fn json_err(e: &JsonRejection) -> Problem {
+pub(crate) fn json_err(e: &JsonRejection) -> Problem {
     let what = match e {
         JsonRejection::JsonSyntaxError(_) => "isn't valid JSON",
         JsonRejection::JsonDataError(_) => "has an unknown, missing or wrongly typed field",
@@ -899,13 +952,15 @@ fn json_err(e: &JsonRejection) -> Problem {
     Problem::invalid(format!("the request body {what}"))
 }
 
-fn require_cloud_backend(backend: &Arc<dyn Backend>) -> Result<&dyn CloudBackend, Problem> {
+pub(crate) fn require_cloud_backend(
+    backend: &Arc<dyn Backend>,
+) -> Result<&dyn CloudBackend, Problem> {
     backend
         .cloud_backend()
         .ok_or_else(|| Problem::unavailable("WrenDNS Cloud isn't available on this node"))
 }
 
-fn check_guarded_cloud_caller(
+pub(crate) fn check_guarded_cloud_caller(
     cloud: &dyn CloudBackend,
     auth: &Arc<Auth>,
     headers: &HeaderMap,

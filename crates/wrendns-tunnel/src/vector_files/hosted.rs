@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-926 (spec/14 §4.7, Appendix A; ADR-1180) — the vector file of `hosted-certs-v1`: the two
-//! frames in the form of the other files, and PKCS#10 requests judged alone. Test data only.
+//! frames in the form of the other files, and PKCS#10 requests judged alone; and that of
+//! `hosted-ui-certs-v1` (CLD-930, §4.8): labels and requests. Test data only.
 //!
 //! An ECDSA signature is random, so the requests were made once and stand here as bytes. Their key
 //! is the P-256 scalar of 32 bytes `21`, a secret of nothing; the private half of the RSA key was
@@ -15,7 +16,7 @@ use x509_parser::prelude::FromDer as _;
 
 use super::cloud::{frame, row};
 use super::{file, with, without};
-use crate::vector_judge::unhx;
+use crate::vector_judge::{CLUSTER_HEX, NODE_HEX, unhx};
 
 const RID: &str = "0f0e0d0c0b0a09080706050403020100";
 const FAULT: &str = "close:protocol_error";
@@ -170,8 +171,74 @@ const CSRS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-/// §4.7's judgement of a request for `site`: its form and its signature first, then the names.
-fn csr_verdict(der: &[u8], site: &str) -> Result<(), &'static str> {
+/// REQ: CLD-930 (§4.8) — requests judged for the web UI's names of the README's cluster and node, with
+/// the same key; made once too.
+const UI_CSRS: &[(&str, &str, &str, &str)] = &[
+    (
+        "csr_good",
+        "The two names, and nothing else.",
+        "accept",
+        "3082010f3081b602010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a054305206092a864886f70d01090e3145304330410603551d110101ff0437303582136578616d706c652e7772656e646e732e6e6574821e6e2d796c34796c687a362e6578616d706c652e7772656e646e732e6e6574300a06082a8648ce3d04030203480030450220114bfb9be1e4fff0e15020b97903c55f3f51e1b0fc72d78fcf817f80284e63e3022100bca3a9d6387e1431fb4cf63e7cb2ffce1f79d21d9936529ad518be701c1af378",
+    ),
+    (
+        "csr_other_order",
+        "The same two names, the other one first.",
+        "accept",
+        "3082010e3081b602010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a054305206092a864886f70d01090e3145304330410603551d110101ff04373035821e6e2d796c34796c687a362e6578616d706c652e7772656e646e732e6e657482136578616d706c652e7772656e646e732e6e6574300a06082a8648ce3d040302034700304402205c9a1e2ff0158cdecc192b9d422d410d0f115a77384be8b6d937b6b6e2e39d6702201c549ee647689317d4ba3ea16f2dc7240435849f23b9417b9275e7a861519dad",
+    ),
+    (
+        "csr_slug_only",
+        "Only the name of the whole site.",
+        "cert_names_refused",
+        "3081ef30819602010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a034303206092a864886f70d01090e3125302330210603551d110101ff0417301582136578616d706c652e7772656e646e732e6e6574300a06082a8648ce3d040302034800304502210086401b85340cc87c7169e0bf8092b0fad5797ac879ea83202cce037e2027922102204538922a5ec3f302d5afea4174383882e1655afeed31f19eecb80b9912caf7c9",
+    ),
+    (
+        "csr_label_only",
+        "Only the node's own label.",
+        "cert_names_refused",
+        "3081fb3081a102010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a03f303d06092a864886f70d01090e3130302e302c0603551d110101ff04223020821e6e2d796c34796c687a362e6578616d706c652e7772656e646e732e6e6574300a06082a8648ce3d0403020349003046022100a06b13d1a792d3fc8b8434d3580d414f8e836cf0b7ac95a7a103190d5d615441022100ec75e0a2e4609b28d40bcfc9908e8463996772a689d4baf6dfb96f5424d92848",
+    ),
+    (
+        "csr_node_name",
+        "The node's configured name in place of its label: a certificate would make it public for good.",
+        "cert_names_refused",
+        "3082010a3081b102010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a04f304d06092a864886f70d01090e3140303e303c0603551d110101ff0432303082136578616d706c652e7772656e646e732e6e6574821970692d30312e6578616d706c652e7772656e646e732e6e6574300a06082a8648ce3d0403020348003045022100f571022b4892df904498804639dd5cae6978cd443f99f4667f43e4c09a59b3a20220495a6edc70dae94f2d7c887b3d11e083d8d79e14ecb011edd8e427f6a95bfea6",
+    ),
+    (
+        "csr_other_label",
+        "Another node's label.",
+        "cert_names_refused",
+        "3082010e3081b602010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a054305206092a864886f70d01090e3145304330410603551d110101ff0437303582136578616d706c652e7772656e646e732e6e6574821e6e2d7475626a6f7878762e6578616d706c652e7772656e646e732e6e6574300a06082a8648ce3d0403020347003044022070c519edca68276a7499ac8abdc4f68ccf58f9aa1570ecbd2259a2da174b78b4022019384d5f61b82388fb618f7a296c0161c4e15aee5526b86b6e49c1c39186a08d",
+    ),
+    (
+        "csr_wildcard",
+        "The names below the UI name: the authority refuses a wildcard beside a name that it covers.",
+        "cert_names_refused",
+        "308201063081ad02010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a04b304906092a864886f70d01090e313c303a30380603551d110101ff042e302c82136578616d706c652e7772656e646e732e6e657482152a2e6578616d706c652e7772656e646e732e6e6574300a06082a8648ce3d0403020348003045022041b87e8a8267be2a7905a636a5e6ef28afa3f5c6b9ded9f8a3f4de1daa01c74e022100bfd20161f7fb5f796e14ffbe2803af03eb7afa102e6603945a9985977cf630e0",
+    ),
+    (
+        "csr_third_name",
+        "The DNS site beside the two.",
+        "cert_names_refused",
+        "308201293081cf02010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a06d306b06092a864886f70d01090e315e305c305a0603551d110101ff0450304e82136578616d706c652e7772656e646e732e6e6574821e6e2d796c34796c687a362e6578616d706c652e7772656e646e732e6e657482176578616d706c652d646e732e7772656e646e732e6e6574300a06082a8648ce3d0403020349003046022100cb010d558ddd6e3fdf8ff7250381ed296ce7e6415952aa45aa379ea4841edebe022100ea98597a87082f417615f6b9390d7f150c57a23e1b507210e73bf6d7a21fb7e3",
+    ),
+    (
+        "csr_dns_site",
+        "The DNS site's names, judged as a request for the UI's: which certificate it is for is said by its names (section 4.7).",
+        "cert_names_refused",
+        "3082010e3081b502010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a053305106092a864886f70d01090e3144304230400603551d110101ff0436303482176578616d706c652d646e732e7772656e646e732e6e657482192a2e6578616d706c652d646e732e7772656e646e732e6e6574300a06082a8648ce3d0403020348003045022100c42c20bd449325e16c204f0809143414d20075e1d77cac208a44a0b50ceb3e74022075d8a38b2cc11a27ea6646c6fc6f5b7457067c1305b0fa668c140905ca7a0b22",
+    ),
+    (
+        "csr_other_tenant",
+        "Another tenant's slug, with this node's label.",
+        "cert_names_refused",
+        "3082010d3081b402010030003059301306072a8648ce3d020106082a8648ce3d03010703420004462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1a052305006092a864886f70d01090e31433041303f0603551d110101ff0435303382127365636f6e642e7772656e646e732e6e6574821d6e2d796c34796c687a362e7365636f6e642e7772656e646e732e6e6574300a06082a8648ce3d0403020348003045022028cc0fc934441f16647c39d002eec726d5b528ef449475e2458955694777a581022100b602a956e5e77cc40c19dc95b1cd36824febce80bc7e3363c38f2121f1e1de97",
+    ),
+];
+
+/// The judgement of a request for exactly `names` (§4.7, §4.8): its form and its signature first, then the
+/// names.
+fn csr_verdict(der: &[u8], mut names: Vec<String>) -> Result<(), &'static str> {
     const REFUSED: &str = "csr_refused";
     let Ok(([], csr)) = X509CertificationRequest::from_der(der) else {
         return Err(REFUSED);
@@ -200,18 +267,19 @@ fn csr_verdict(der: &[u8], site: &str) -> Result<(), &'static str> {
     let [extension] = asked.extensions.as_slice() else {
         return Err(REFUSED);
     };
-    let ParsedExtension::SubjectAlternativeName(names) = extension.parsed_extension() else {
+    let ParsedExtension::SubjectAlternativeName(san) = extension.parsed_extension() else {
         return Err(REFUSED);
     };
     let mut asked: Vec<String> = Vec::new();
-    for n in &names.general_names {
+    for n in &san.general_names {
         match n {
             GeneralName::DNSName(n) => asked.push(n.to_ascii_lowercase()),
             _ => return Err("cert_names_refused"),
         }
     }
     asked.sort_unstable();
-    if asked == [format!("*.{site}"), site.to_owned()] {
+    names.sort_unstable();
+    if asked == names {
         Ok(())
     } else {
         Err("cert_names_refused")
@@ -220,8 +288,16 @@ fn csr_verdict(der: &[u8], site: &str) -> Result<(), &'static str> {
 
 /// The outcome for a vector whose `object` is `CertRequestCsr`.
 pub(crate) fn judge_csr(v: &Value) -> &'static str {
-    let text = |k: &str| v[k].as_str().expect("text");
-    csr_verdict(&unhx(text("csr_hex")), text("site"))
+    let text = |v: &Value| v.as_str().expect("text").to_owned();
+    // The names themselves (§4.8), or the DNS site and those below it (§4.7).
+    let names = v["names"].as_array().map_or_else(
+        || {
+            let site = text(&v["site"]);
+            vec![format!("*.{site}"), site]
+        },
+        |n| n.iter().map(text).collect(),
+    );
+    csr_verdict(&unhx(&text(&v["csr_hex"])), names)
         .err()
         .unwrap_or("accept")
 }
@@ -403,6 +479,93 @@ fn hosted_file() -> Value {
     )
 }
 
+/// The label for a vector whose `object` is `NodeLabel`.
+pub(crate) fn judge_label(v: &Value) -> String {
+    let id = |k: &str| -> [u8; 8] {
+        let id = unhx(v[k].as_str().expect("text"));
+        id.try_into().expect("8 bytes")
+    };
+    crate::hosted::node_label(&id("cluster_id"), &id("node_id"))
+}
+
+/// REQ: CLD-930 (§4.8; ADR-1185 points 1 and 2).
+fn hosted_ui_file() -> Value {
+    const ADR: &str = "ADR-1185 p2";
+    let f = "hosted_ui";
+    let one = |id: &str, object: &str, description: &str, expect: &str| {
+        json!({
+            "id": format!("{f}/{id}"),
+            "spec": "4.8",
+            "adr": ADR,
+            "direction": "up",
+            "frame": "(object)",
+            "object": object,
+            "description": description,
+            "expect": expect,
+        })
+    };
+    let mut v = Vec::new();
+    for (id, description, cluster, node, label) in [
+        (
+            "label",
+            "The label of the README's node.",
+            CLUSTER_HEX,
+            NODE_HEX,
+            "n-yl4ylhz6",
+        ),
+        (
+            "label_other_node",
+            "Another node of the same cluster.",
+            CLUSTER_HEX,
+            "0909090909090909",
+            "n-tubjoxxv",
+        ),
+        (
+            "label_ids_swapped",
+            "The cluster's ID comes first.",
+            NODE_HEX,
+            CLUSTER_HEX,
+            "n-kbr6zrt6",
+        ),
+        (
+            "label_zeros",
+            "Each ID is always its 8 bytes.",
+            "0000000000000000",
+            "0000000000000000",
+            "n-d2axhy27",
+        ),
+    ] {
+        let o = with(
+            one(id, "NodeLabel", description, label),
+            "cluster_id",
+            json!(cluster),
+        );
+        let o = with(o, "node_id", json!(node));
+        assert_eq!(judge_label(&o), label, "{id}");
+        v.push(o);
+    }
+    let site = SITE.replace("-dns", "");
+    let names = json!([site, format!("n-yl4ylhz6.{site}")]);
+    for (id, description, expect, der) in UI_CSRS {
+        let o = with(
+            one(id, "CertRequestCsr", description, expect),
+            "names",
+            names.clone(),
+        );
+        let o = with(o, "csr_hex", json!(der));
+        assert_eq!(judge_csr(&o), *expect, "{id}");
+        v.push(o);
+    }
+    file(
+        "CertRequest",
+        "The feature group hosted-ui-certs-v1 (section 4.8): the neutral label of a node, and PKCS#10 requests judged alone for the two names in the key names. The frames are those of hosted_cert.json.",
+        v,
+    )
+}
+
 pub(super) fn files() -> Vec<(&'static str, Value)> {
-    vec![("hosted_cert.json", hosted_file())]
+    vec![
+        ("hosted_cert.json", hosted_file()),
+        ("hosted_ui.json", hosted_ui_file()),
+    ]
 }

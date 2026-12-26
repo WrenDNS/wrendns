@@ -86,14 +86,7 @@ pub(crate) fn spawn(
                 let mut rows = agg.series(Resolution::Minute, from, done_to);
                 // REQ: OBS-004 (T6.16) — groups by name, so stored minutes keep their meaning
                 // after a restart or a change to the group table.
-                let names: Vec<String> = pipeline
-                    .current()
-                    .policy
-                    .clients
-                    .groups()
-                    .iter()
-                    .map(|g| g.name.to_string())
-                    .collect();
+                let names = agg.groups().names();
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 // REQ: OBS-027 — the bad answers' upstreams by name, for the same reason.
                 let ups = upstream_names(&pipeline);

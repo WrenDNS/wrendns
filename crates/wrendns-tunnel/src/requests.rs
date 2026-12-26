@@ -49,21 +49,40 @@ pub(crate) enum UpKind {
     /// REQ: CLD-926 (§4.7) — as [`UpKind::ClusterKey`], for the group `hosted-certs-v1`. It counts in
     /// T36.5's limit.
     HostedCert,
+    /// REQ: CLD-930 (§4.8) — the same frame for the web UI's names, of a group of its own. The two
+    /// requests stand beside each other.
+    HostedUiCert,
+    /// REQ: CLD-922 (§6.4) — the Accepted statement. The newest replaces an older one. It has no
+    /// `request_id` and its answer is a view's status, so it leaves the queue once it is sent; the
+    /// owner sends it again until the cloud serves the view.
+    Accepted,
+    /// REQ: CLD-922 (§6.4) — the policy sync is off. It takes away: it goes first and is never refused
+    /// by a full queue.
+    SyncOff,
 }
 
 impl UpKind {
     /// Whether the frame counts in the limit of the view and the device keys, not in T36.5's.
     const fn cloud(self) -> bool {
-        matches!(self, Self::ClusterKey | Self::KeysRevoked | Self::KeySet)
+        matches!(
+            self,
+            Self::ClusterKey | Self::KeysRevoked | Self::KeySet | Self::Accepted | Self::SyncOff
+        )
+    }
+
+    /// Whether the frame only takes power or data away: it goes before every other one of its groups.
+    const fn takes_away(self) -> bool {
+        matches!(self, Self::KeysRevoked | Self::SyncOff)
     }
 
     /// The group that the broker must list to get it (§3 "The broker's features").
     const fn group(self) -> Option<&'static str> {
         match self {
             Self::Plain | Self::NodeNames => None,
-            Self::ClusterKey => Some(crate::cloud::CLOUD_VIEW_V1),
+            Self::ClusterKey | Self::Accepted | Self::SyncOff => Some(crate::cloud::CLOUD_VIEW_V1),
             Self::KeysRevoked | Self::KeySet => Some(crate::cloud::DEVICE_KEYS_V1),
             Self::HostedCert => Some(crate::hosted::HOSTED_CERTS_V1),
+            Self::HostedUiCert => Some(crate::hosted::HOSTED_UI_CERTS_V1),
         }
     }
 }
@@ -92,6 +111,12 @@ pub(crate) struct UpQueue {
 
 /// Extracts the 16-byte `request_id` of an `identity-v1` up-request body.
 pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], UpKind)> {
+    if let Body::AcceptedStatement(m) = body {
+        // Known by what it says: the same statement again is the same entry.
+        let sum = ring::digest::digest(&ring::digest::SHA256, &m.signed);
+        let id = sum.as_ref().get(..16)?.try_into().ok()?;
+        return Some((id, UpKind::Accepted));
+    }
     let (raw, kind) = match body {
         Body::MemberCertRequest(m) => (m.request_id.as_slice(), UpKind::Plain),
         Body::CloudCertRenew(m) => (m.request_id.as_slice(), UpKind::Plain),
@@ -102,6 +127,7 @@ pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], UpKind)> {
         Body::DeviceKeyRevoked(m) => (m.request_id.as_slice(), UpKind::KeysRevoked),
         Body::DeviceKeyRegistered(m) => (m.request_id.as_slice(), UpKind::KeySet),
         Body::CertRequest(m) => (m.request_id.as_slice(), UpKind::HostedCert),
+        Body::CloudSyncOff(m) => (m.request_id.as_slice(), UpKind::SyncOff),
         _ => return None,
     };
     let arr: [u8; 16] = raw.try_into().ok()?;
@@ -130,6 +156,19 @@ impl UpQueue {
     /// Enqueues an `identity-v1` up request. A `NodeNames` replaces any older queued/unanswered
     /// `NodeNames` (§4.5, ADR-1117 p61). Duplicate `request_id` replaces in place.
     pub(crate) fn push(&mut self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.push_as(f, None)
+    }
+
+    /// REQ: CLD-930 (§4.8) — as [`Self::push`], for a `CertRequest` for the web UI's names: which
+    /// certificate a request is for is said by the names in it, which are not read here.
+    pub(crate) fn push_hosted_ui(&mut self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        if !matches!(f.body, Some(Body::CertRequest(_))) {
+            return Err(QueueError::InvalidFrame);
+        }
+        self.push_as(f, Some(UpKind::HostedUiCert))
+    }
+
+    fn push_as(&mut self, f: TunnelFrame, kind: Option<UpKind>) -> Result<[u8; 16], QueueError> {
         let Some(body) = f.body.as_ref() else {
             return Err(QueueError::InvalidFrame);
         };
@@ -138,9 +177,10 @@ impl UpQueue {
         {
             return Err(QueueError::InvalidFrame);
         }
-        let Some((request_id, kind)) = up_request_id(body) else {
+        let Some((request_id, by_body)) = up_request_id(body) else {
             return Err(QueueError::InvalidFrame);
         };
+        let kind = kind.unwrap_or(by_body);
         if kind != UpKind::Plain {
             self.entries.retain(|e| e.kind != kind);
         }
@@ -149,7 +189,7 @@ impl UpQueue {
             existing.last_sent = None;
             return Ok(request_id);
         }
-        if self.entries.len() >= MAX_QUEUED && kind != UpKind::KeysRevoked {
+        if self.entries.len() >= MAX_QUEUED && !kind.takes_away() {
             return Err(QueueError::Full);
         }
         self.entries.push_back(Entry {
@@ -229,9 +269,9 @@ impl UpQueue {
             self.sent_at.push_back(now);
             out.push(frame(Body::Disconnect(d.clone())));
         }
-        // A revocation takes power away: it goes first.
+        // What takes power or data away goes first.
         let (first, rest): (Vec<usize>, Vec<usize>) =
-            (0..self.entries.len()).partition(|&i| self.entries[i].kind == UpKind::KeysRevoked);
+            (0..self.entries.len()).partition(|&i| self.entries[i].kind.takes_away());
         for i in first.into_iter().chain(rest) {
             let kind = self.entries[i].kind;
             if self.held_until(kind).is_some() {
@@ -250,6 +290,8 @@ impl UpQueue {
                 }
             }
         }
+        self.entries
+            .retain(|e| e.kind != UpKind::Accepted || e.last_sent.is_none());
         out
     }
 

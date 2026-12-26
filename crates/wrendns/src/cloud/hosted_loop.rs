@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-926, CLD-927 (T36.7a; ADR-1180; spec/14 §4.7) — when this node asks for the certificate of
-//! its DNS site, with which key, what it does with each answer, and what health says.
+//! its DNS site, or of the web UI's names (CLD-930, §4.8), with which key, what it does with each answer, and what health says.
 //!
 //! The runtime's background task drives it over the tunnel; nothing here is on the query path, and a
 //! cloud that is away only means that the certificate in use grows older.
@@ -14,7 +14,9 @@ use wrendns_api::cloud_api::CloudHostedCertificate;
 use wrendns_api::model::HealthReason;
 use wrendns_tunnel::hosted::{CertChain, CertRequest, status};
 
-use super::hosted_cert::{Asked, HostedFiles, Installed, Validity, request};
+use super::hosted_cert::{
+    Asked, HostedFiles, Installed, Kind, Validity, own_ui_site, request, site_of,
+};
 use super::runtime::random_16;
 
 const DAY: u64 = 86_400;
@@ -59,18 +61,19 @@ impl State {
     }
 
     /// Keeps what went wrong, and logs it when it is not what went wrong the last time.
-    fn failed(&mut self, site: &str, why: String) {
+    fn failed(&mut self, of: &HostedLoop, why: String) {
         if self.last_error.as_ref() != Some(&why) {
             warn!(
-                site,
-                "cloud: no new certificate for this node's DNS site: {why}"
+                site = of.site,
+                "cloud: {} is not renewed: {why}",
+                of.files.kind().what()
             );
         }
         self.last_error = Some(why);
     }
 }
 
-/// The certificate of this node's DNS site, for as long as the node is linked.
+/// One of the node's two certificates, for as long as the node is linked.
 pub(crate) struct HostedLoop {
     files: HostedFiles,
     site: String,
@@ -127,7 +130,8 @@ impl HostedLoop {
             .and_then(|(asked, key): (Asked, KeyPair)| {
                 // REQ: CLD-929 (ADR-1183 point 8) — written down before it is asked with.
                 self.files.record(&self.site, &key, None, now);
-                let csr = request(&key, &self.site).map_err(|e| e.to_string())?;
+                let csr =
+                    request(self.files.kind(), &key, &self.site).map_err(|e| e.to_string())?;
                 Ok((asked, csr))
             });
         let mut st = self.state();
@@ -141,7 +145,7 @@ impl HostedLoop {
                 })
             }
             Err(why) => {
-                st.failed(&self.site, why);
+                st.failed(self, why);
                 st.wait(now, RETRY);
                 None
             }
@@ -191,7 +195,8 @@ impl HostedLoop {
                     Installed::New => {
                         info!(
                             site = self.site,
-                            "cloud: a new certificate for this node's DNS site is in use"
+                            "cloud: {} is new and in use",
+                            self.files.kind().what()
                         );
                         st.wait(now, REPEAT);
                     }
@@ -200,7 +205,7 @@ impl HostedLoop {
             }
             (_, Some(Err(fault))) => {
                 st.failed(
-                    &self.site,
+                    self,
                     format!("the certificate that came is not used: {fault}"),
                 );
                 st.wait(now, RETRY);
@@ -211,13 +216,13 @@ impl HostedLoop {
             }
             (status::CSR_REFUSED, None) => {
                 st.failed(
-                    &self.site,
+                    self,
                     "the cloud refused the request; a new key follows".into(),
                 );
                 match asked {
                     Asked::Next => {
                         if let Err(e) = self.files.drop_next_key() {
-                            st.failed(&self.site, format!("a refused key can't be deleted: {e}"));
+                            st.failed(self, format!("a refused key can't be deleted: {e}"));
                         }
                     }
                     // The key in use is no good any more to the cloud, so it is time for the next.
@@ -229,25 +234,25 @@ impl HostedLoop {
             }
             (status::NAMES_REFUSED, None) => {
                 st.failed(
-                    &self.site,
+                    self,
                     "the cloud refused the names; its slug may have moved".into(),
                 );
                 st.wait(now, REFUSED);
             }
             (status::NOT_CONFIRMED, None) => {
-                st.failed(&self.site, "the cloud has not confirmed this node".into());
+                st.failed(self, "the cloud has not confirmed this node".into());
                 st.wait(now, REFUSED);
             }
             (status::LIMITED, None) => {
                 st.failed(
-                    &self.site,
+                    self,
                     "the limit for new certificates is reached; it is tried again".into(),
                 );
                 st.wait(now, said_wait);
             }
             (code, None) => {
                 st.failed(
-                    &self.site,
+                    self,
                     format!("the cloud answered {code}; it is tried again"),
                 );
                 st.wait(now, said_wait);
@@ -260,7 +265,7 @@ impl HostedLoop {
     pub(crate) fn report(&self, offered: Option<bool>) -> CloudHostedCertificate {
         let dates = self.dates();
         let st = self.state();
-        let mut r = report_of(&self.site, dates, st.renew_at);
+        let mut r = report_of(self.files.kind(), &self.site, dates, st.renew_at);
         if dates.is_none() && offered == Some(false) {
             "unsupported".clone_into(&mut r.state);
         }
@@ -274,20 +279,38 @@ impl HostedLoop {
     pub(crate) fn health(&self, now: u64) -> Option<HealthReason> {
         let dates = self.dates()?;
         let st = self.state();
-        health_of(dates, st.renew_at, st.last_error.as_deref(), now)
+        health_of(
+            self.files.kind(),
+            dates,
+            st.renew_at,
+            st.last_error.as_deref(),
+            now,
+        )
     }
 }
 
 /// The state from the files alone: in the CLI, and on a node whose tunnel is not running.
-pub(crate) fn report_from_disk(data_dir: &Path, site: &str) -> CloudHostedCertificate {
-    let files = HostedFiles::new(data_dir, std::sync::Arc::default());
-    report_of(site, files.validity_for(site), None)
+pub(crate) fn report_from_disk(files: &HostedFiles, site: &str) -> CloudHostedCertificate {
+    report_of(files.kind(), site, files.validity_for(site), None)
+}
+
+/// REQ: CLD-930 — [`report_from_disk`] for both certificates of the node that is linked as `slug`: the DNS
+/// site's, then the web UI's. The second is `None` when the node's ID can't be read.
+pub(crate) fn reports_from_disk(
+    data_dir: &Path,
+    slug: &str,
+    suffix: &str,
+) -> [Option<CloudHostedCertificate>; 2] {
+    let [dns, ui] = HostedFiles::both(data_dir);
+    [
+        Some(report_from_disk(&dns, &site_of(slug, suffix))),
+        own_ui_site(data_dir, slug, suffix).map(|s| report_from_disk(&ui, &s)),
+    ]
 }
 
 /// [`HostedLoop::health`] from the files alone.
-pub(crate) fn health_from_disk(data_dir: &Path, now: u64) -> Option<HealthReason> {
-    let files = HostedFiles::new(data_dir, std::sync::Arc::default());
-    health_of(files.validity()?, None, None, now)
+pub(crate) fn health_from_disk(files: &HostedFiles, now: u64) -> Option<HealthReason> {
+    health_of(files.kind(), files.validity()?, None, None, now)
 }
 
 fn unix(at: i64) -> u64 {
@@ -301,9 +324,15 @@ fn due(v: Validity, renew_at: Option<u64>) -> u64 {
     renew_at.map_or(by_life, |at| at.min(by_life))
 }
 
-fn report_of(site: &str, dates: Option<Validity>, renew_at: Option<u64>) -> CloudHostedCertificate {
+fn report_of(
+    kind: Kind,
+    site: &str,
+    dates: Option<Validity>,
+    renew_at: Option<u64>,
+) -> CloudHostedCertificate {
     CloudHostedCertificate {
-        site: site.to_owned(),
+        site: kind.main(site).to_owned(),
+        node_site: (kind == Kind::Ui).then(|| site.to_owned()),
         state: if dates.is_some() { "in_use" } else { "waiting" }.to_owned(),
         not_before: dates.map(|v| unix(v.not_before)),
         not_after: dates.map(|v| unix(v.not_after)),
@@ -315,6 +344,7 @@ fn report_of(site: &str, dates: Option<Validity>, renew_at: Option<u64>) -> Clou
 }
 
 fn health_of(
+    kind: Kind,
     v: Validity,
     renew_at: Option<u64>,
     why: Option<&str>,
@@ -325,19 +355,31 @@ fn health_of(
     let why = why
         .map(|w| format!(" The last attempt: {w}."))
         .unwrap_or_default();
+    let (expiring, overdue, who) = match kind {
+        Kind::Dns => (
+            "hosted_certificate_expiring",
+            "hosted_certificate_overdue",
+            "phones that check it refuse this node's DoT and DoH",
+        ),
+        Kind::Ui => (
+            "hosted_ui_certificate_expiring",
+            "hosted_ui_certificate_overdue",
+            "browsers warn at the web UI's names",
+        ),
+    };
     let (level, code, what) = if left == 0 {
-        let what = "ran out. It is served on, but phones that check it refuse this node's DoT and DoH until it is renewed".to_owned();
-        (crate::health::SEVERE, "hosted_certificate_expiring", what)
+        let what = format!("ran out. It is served on, but {who} until it is renewed");
+        (crate::health::SEVERE, expiring, what)
     } else if left <= EXPIRING {
         let days = left.div_ceil(DAY);
         let what = format!("runs out within {days} day(s) and has not been renewed");
-        (crate::health::SEVERE, "hosted_certificate_expiring", what)
+        (crate::health::SEVERE, expiring, what)
     } else if now.saturating_sub(due(v, renew_at)) > OVERDUE {
         let what = format!(
             "should have been renewed more than a day ago; it is good for {} more days",
             left / DAY
         );
-        (crate::health::DEGRADED, "hosted_certificate_overdue", what)
+        (crate::health::DEGRADED, overdue, what)
     } else {
         return None;
     };
@@ -345,7 +387,8 @@ fn health_of(
         level: level.to_owned(),
         code: code.to_owned(),
         summary: format!(
-            "the certificate of this node's DNS site {what}.{why} Check the link to WrenDNS Cloud; plain DNS is not affected"
+            "{} {what}.{why} Check the link to WrenDNS Cloud; plain DNS is not affected",
+            kind.what()
         ),
         node: None,
         link: Some("#/settings?tab=cloud".to_owned()),

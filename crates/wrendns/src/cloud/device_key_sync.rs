@@ -176,6 +176,19 @@ pub(crate) async fn due(
     Ok(stored.state.device_keys.as_ref().map(|s| frames(s, &told)))
 }
 
+/// REQ: CLD-923 (T36.8a AC 8; §6.6) — "Start again from this cluster's policy": the whole set under a new
+/// generation, so that a cluster restored from a backup is heard again.
+pub(crate) fn started_again(k: &KeySetState, now: u64) -> KeySetState {
+    KeySetState {
+        generation: super::view_sync::generation_after(k.generation, k.held_generation, now),
+        // Of nothing: the next look makes the frames anew, with the next numbers.
+        digest: super::view_sync::UNKNOWN.to_owned(),
+        result: None,
+        reason: None,
+        ..k.clone()
+    }
+}
+
 /// The panel's word: `recorded`, `waiting` (not told yet, or the cloud does not see enough of the
 /// cluster's nodes yet), `stale`, `limit` or `refused`; `None` while the cluster never had a key.
 pub(crate) fn state_word(state: &CloudState) -> Option<&'static str> {

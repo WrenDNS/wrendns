@@ -235,13 +235,26 @@ impl Tunnel {
     /// Enqueues an `identity-v1` up request (§4.5, §7.2: bounded at 64, rate-limited at 20/60 s,
     /// re-sent on new full tunnel and every 5 minutes with the same `request_id`).
     pub fn send_identity(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.enqueue(|q| q.push(f))
+    }
+
+    /// REQ: CLD-930 (§4.8) — as [`Self::send_identity`], for the `CertRequest` for the web UI's names. It
+    /// goes only to a broker that lists `hosted-ui-certs-v1`.
+    pub fn send_hosted_ui(&self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        self.enqueue(|q| q.push_hosted_ui(f))
+    }
+
+    fn enqueue(
+        &self,
+        push: impl FnOnce(&mut UpQueue) -> Result<[u8; 16], QueueError>,
+    ) -> Result<[u8; 16], QueueError> {
         let (id, qlen) = {
             let mut q = self
                 .shared
                 .up_queue
                 .lock()
                 .map_err(|_| QueueError::InvalidFrame)?;
-            let id = q.push(f)?;
+            let id = push(&mut q)?;
             (id, q.len())
         };
         self.shared.status.set_identity_queue_len(qlen);
@@ -1176,6 +1189,33 @@ impl Ctl {
                         }
                         sh.emit_identity(IdentityEvent::ClusterKeyResult(r));
                     }
+                    // REQ: CLD-922 (§6.4) — the cloud sends a view's status unasked too, so there is
+                    // nothing to match: its owner knows the views by their hash.
+                    proto::Body::CloudViewStatus(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        sh.emit_identity(IdentityEvent::CloudViewStatus(r));
+                    }
+                    proto::Body::CloudSyncOffResult(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::CloudSyncOffResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
                     // REQ: CLD-923 (§6.6) — the answer to a set of device keys or to a revocation.
                     proto::Body::DeviceKeyResult(r)
                         if sh
@@ -1310,6 +1350,8 @@ impl Ctl {
         sh.status.set_renew_only(false);
         sh.status.clear_all();
         sh.status.set_error("");
+        // Before the state: whoever sees it up sees its number.
+        Metrics::bump(&sh.status.metrics.tunnels);
         sh.status.set_state(State::Up);
         sh.status
             .set_broker(h.features.clone(), h.served_view_revision());
