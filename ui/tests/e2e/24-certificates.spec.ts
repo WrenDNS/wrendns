@@ -107,10 +107,17 @@ test.describe('cld_903 certificates in the UI', () => {
   test('cld_903 a listener can use the certificate instead of files', async ({ browser }) => {
     const page = await open(browser, ADMIN);
     await page.route('**/api/v1/certificates', (r) => r.fulfill({ json: entry({ state: 'valid', notAfter: now + 80 * DAY }) }));
-    let sent = '';
-    await page.route('**/api/v1/guarded/**', (r) => {
-      if (r.request().method() === 'POST') sent += r.request().postData() ?? '';
-      return r.continue();
+    // The suite's server sets its listeners in a file, which locks the card; the preview is stubbed.
+    await page.route('**/api/v1/guarded', async (r) => {
+      const res = await r.fetch();
+      const j = await res.json();
+      for (const x of j.nodes[0].settings) if (x.id === 'listen') x.setByFile = false;
+      await r.fulfill({ response: res, json: j });
+    });
+    let sent: { listeners: { proto: string; tls: unknown }[] } | undefined;
+    await page.route('**/api/v1/guarded/listen/preview', (r) => {
+      sent = r.request().postDataJSON().value;
+      return r.fulfill({ status: 422, json: { code: 'invalid_config', title: 'x', status: 422, detail: 'stubbed' } });
     });
     await page.goto('/#/settings?tab=system');
     const card = page.getByTestId('listeners-card');
@@ -119,7 +126,10 @@ test.describe('cld_903 certificates in the UI', () => {
     await expect(card.getByTestId('listeners-cert')).toHaveCount(0);
     await card.getByTestId('listeners-issued').selectOption('');
     await expect(card.getByTestId('listeners-cert')).toHaveCount(1);
+    await card.getByTestId('listeners-issued').selectOption('cluster');
+    expect(sent, 'nothing is sent before Review').toBeUndefined();
+    await card.getByTestId('guarded-start-listen').click();
+    await expect.poll(() => sent?.listeners.at(-1)).toMatchObject({ proto: 'dot', tls: { certificate: 'cluster' } });
     await page.close();
-    expect(sent, 'nothing is sent before Review').toBe('');
   });
 });

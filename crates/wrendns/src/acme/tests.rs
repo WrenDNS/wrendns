@@ -608,6 +608,18 @@ async fn cld_903_a_listener_added_in_the_ui_has_the_certificate_at_once() {
         "{}",
         e.detail
     );
+    // The same listener with another certificate is a changed one, not one that is kept as it is.
+    r.change(|c| {
+        c.listen.clone_from(&list);
+        c.listen[0].certificate = Some(wrendns_config::SafeString::new("another").unwrap());
+    });
+    let e = judge(&r).err().unwrap();
+    assert!(
+        e.detail.contains("no certificate `added` yet"),
+        "{}",
+        e.detail
+    );
+    r.change(|c| c.listen.clear());
     r.at(0).await;
     judge(&r).unwrap();
     let mut cfg = (*r.h.src.config.load_full()).clone();
