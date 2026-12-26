@@ -33,6 +33,8 @@ mod backup_api_tests;
 mod build_info;
 mod cache_history;
 mod cache_sizing;
+#[cfg(test)]
+mod cache_view_tests;
 mod checks;
 mod client_ids;
 mod client_names;
