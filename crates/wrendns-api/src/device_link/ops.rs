@@ -99,6 +99,12 @@ pub enum LinkOp {
         link: String,
         allow: bool,
     },
+    /// REQ: API-908 (T42.6) - an administrator shows the names on a shared computer, or no longer.
+    ShowNames {
+        device: String,
+        link: String,
+        show: bool,
+    },
     /// An administrator changes the answers about a computer.
     Answers {
         device: String,
@@ -195,6 +201,7 @@ impl LinkWrite {
                 | LinkOp::Remove { .. }
                 | LinkOp::Revoke { .. }
                 | LinkOp::MayStopDns { .. }
+                | LinkOp::ShowNames { .. }
                 | LinkOp::Answers { .. }
                 | LinkOp::ClearInstalls { .. }
                 | LinkOp::Reapply { .. }
@@ -432,6 +439,24 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
                 return Ok(done(rows, link, Vec::new()));
             }
             let what = json!({ "userMayStopDns": { "old": old, "new": allow } });
+            let e = entry("device.link.update", l, link, what);
+            Ok(done(rows, link, vec![e]))
+        }
+        LinkOp::ShowNames { device, link, show } => {
+            of(rows, device, link, now)?;
+            // Off is always possible: a link that became managed keeps no switch that is on.
+            if *show && rows.managed_reason(link).is_some() {
+                return Err(
+                    Problem::invalid("names are shown only on a link that is not managed")
+                        .field("showNames"),
+                );
+            }
+            let l = of(rows, device, link, now)?;
+            let old = std::mem::replace(&mut l.show_names, *show);
+            if old == *show {
+                return Ok(done(rows, link, Vec::new()));
+            }
+            let what = json!({ "showNames": { "old": old, "new": show } });
             let e = entry("device.link.update", l, link, what);
             Ok(done(rows, link, vec![e]))
         }

@@ -205,6 +205,16 @@ impl LogExclusions {
         false
     }
 
+    /// REQ: API-908 - whether the device at `client_ref` is left out by its name.
+    pub fn device(&self, client_ref: u32) -> bool {
+        self.refs.contains(&client_ref)
+    }
+
+    /// REQ: API-908 - whether a logged row of this address and name would be left out now.
+    pub fn row(&self, client_ip: &[u8; 16], name: &[u8]) -> bool {
+        self.by_name_or_net(client_ip, name)
+    }
+
     /// Whether a query is left out by its name or its address.
     fn by_name_or_net(&self, client_ip: &[u8; 16], name: &[u8]) -> bool {
         self.nets
