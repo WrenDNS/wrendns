@@ -767,6 +767,15 @@ fn cld_931_the_web_ui_is_turned_on_for_a_doh_listener() {
     let said = |c: &Checked, what: &str| c.warnings.iter().any(|w| w.contains(what));
     assert!(said(&got, "opens the web UI on 192.168.1.2:443 too"));
     assert!(said(&got, "only once this node has the certificate"));
+    assert!(!said(&got, "works only on port 443"));
+    let mut other = doh(json!(true));
+    other["addr"] = json!("192.168.1.2:9443");
+    let other = run(&cfg, &with(vec![other]), PRIVATE4).unwrap();
+    assert!(
+        said(&other, "works only on port 443"),
+        "{:?}",
+        other.warnings
+    );
     // It is kept as it is by the next change, and turning it off is said and weakens nothing.
     cfg.listen = parse(&on).unwrap();
     assert_eq!(super::listen::to_value(&cfg.listen), on);

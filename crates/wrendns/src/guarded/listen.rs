@@ -777,6 +777,12 @@ pub(crate) fn evaluate(
                 name(l)
             ));
         }
+        if l.ui && l.addr.port() != 443 {
+            warnings.push(format!(
+                "{}: the web UI's name works only on port 443: on this port the node does not answer the name at home.",
+                name(l)
+            ));
+        }
         let explain = if st == "added" {
             running
                 .iter()

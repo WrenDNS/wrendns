@@ -298,6 +298,15 @@ fn cld_931_the_setting_is_refused_where_the_address_is_not_the_clients() {
     let lan = "192.168.1.2:443";
     let ok = load("doh", lan, "", API).unwrap();
     assert!(ok.config.listen[0].ui);
+    // Another port is taken, and said: the name has no port there.
+    let said = |w: &[String]| w.iter().any(|w| w.contains("works only on port 443"));
+    assert!(!said(&ok.warnings), "{:?}", ok.warnings);
+    let other = load("doh", "192.168.1.2:8443", "", API).unwrap();
+    assert!(
+        other.config.listen[0].ui && said(&other.warnings),
+        "{:?}",
+        other.warnings
+    );
     for (proto, addr, more, api, why) in [
         ("dot", "192.168.1.2:853", "", API, "only valid for doh"),
         ("doh3", lan, "", API, "only valid for doh"),

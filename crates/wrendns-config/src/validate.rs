@@ -2338,6 +2338,11 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
                     l.default_gate(host).describe()
                 ));
             }
+            if l.addr.port() != 443 {
+                r.warn(format!(
+                    "{p}.ui: the web UI's name works only on port 443: on this port the node does not answer the name at home"
+                ));
+            }
         }
         // REQ: DNS-901 (T36.2, ADR-1090 points 1 and 2, spec/08 §6) — the startup check: see
         // `gate::listener_warnings` (the node runs the same function on the effective settings).
