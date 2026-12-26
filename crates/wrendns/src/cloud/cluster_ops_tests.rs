@@ -334,6 +334,77 @@ pub(super) async fn recv_matching<T>(
     panic!("timed out waiting for matching control frame");
 }
 
+/// Which of the node's looks sends what a test waits for in vain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Look {
+    Regular,
+    /// The one after a change of the configuration, where the regular ones are an hour apart.
+    AfterAChange,
+}
+
+/// Whether nothing that `pick` names comes from `p`. It waits for no time, but for proof that the node had
+/// its turn: every answer that the test sent was read and dealt with, two looks followed, and
+/// everything that the node sent up to then has arrived here.
+pub(super) async fn silent(
+    p: &NodeHarness,
+    ctrl: &mut Control,
+    now: u64,
+    lease_status: &str,
+    by: Look,
+    mut pick: impl FnMut(&Body) -> bool,
+) -> bool {
+    let end = tokio::time::Instant::now() + Duration::from_secs(60);
+    let i = usize::from(by == Look::AfterAChange);
+    // The number of our acknowledgement that must be read, then the turn, then the heartbeats to come.
+    let (mut ack, mut turn, mut beats) = (None, None, None);
+    loop {
+        assert!(tokio::time::Instant::now() < end, "the node had no turn");
+        let got = ctrl.recv_within(Duration::from_millis(10)).await;
+        let body = match got {
+            Ok(Some(f)) => f.body,
+            Ok(None) => panic!("the tunnel ended"),
+            Err(()) => None,
+        };
+        match body {
+            Some(Body::Heartbeat(hb)) => {
+                ctrl.send(&frame_of_ack(hb.seq, now, lease_status)).await;
+                ack.get_or_insert(ctrl.acks);
+                if let Some(n) = beats.as_mut() {
+                    *n += 1;
+                    if *n == 2 {
+                        return true;
+                    }
+                }
+            }
+            Some(b) if pick(&b) => return false,
+            _ => {}
+        }
+        let read = p.src.cloud.status_snapshot().map_or(0, |s| s.acks);
+        if turn.is_none() && ack.is_some_and(|a| read >= a) {
+            turn = Some(p.src.cloud.turns()[i] + 2);
+        }
+        if let Some(t) = turn
+            && beats.is_none()
+        {
+            if p.src.cloud.turns()[i] >= t {
+                beats = Some(0);
+            } else if by == Look::AfterAChange {
+                p.src.cloud.refresh_config(&p.src.config.load());
+            }
+        }
+    }
+}
+
+fn frame_of_ack(seq: u64, now: u64, lease_status: &str) -> TunnelFrame {
+    TunnelFrame {
+        body: Some(Body::HeartbeatAck(HeartbeatAck {
+            seq,
+            broker_time: now * 1000,
+            lease_status: lease_status.into(),
+        })),
+    }
+}
+
 // ---- Unit tests -----------------------------------------------------------------------------
 
 /// REQ: CLD-902 (`spec/14` §4 "The member's proof of possession") — `verify_ed25519_csr` accepts a

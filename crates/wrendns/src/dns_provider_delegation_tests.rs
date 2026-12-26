@@ -195,11 +195,15 @@ fn answer_for(mode: &Mode, id: u16, qname: &str, qtype: u16, tcp: bool) -> Optio
 }
 
 /// Starts a fake authoritative server on `ip:port` (port 0 picks one) and returns it with the port.
-async fn fake(ip: &str, port: u16, mode: Mode) -> (Fake, u16) {
-    let sock = UdpSocket::bind((ip.parse::<IpAddr>().unwrap(), port))
-        .await
-        .unwrap();
-    let port = sock.local_addr().unwrap().port();
+/// An error when the port is taken, for UDP or for the TCP side of a truncated answer.
+async fn fake(ip: &str, port: u16, mode: Mode) -> std::io::Result<(Fake, u16)> {
+    let ip: IpAddr = ip.parse().unwrap();
+    let sock = UdpSocket::bind((ip, port)).await?;
+    let port = sock.local_addr()?.port();
+    let tcp = match mode {
+        Mode::Truncated(_) => Some(TcpListener::bind((ip, port)).await?),
+        _ => None,
+    };
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
     let udp_mode = mode.clone();
@@ -219,10 +223,7 @@ async fn fake(ip: &str, port: u16, mode: Mode) -> (Fake, u16) {
             }
         }
     });
-    if matches!(mode, Mode::Truncated(_)) {
-        let l = TcpListener::bind((ip.parse::<IpAddr>().unwrap(), port))
-            .await
-            .unwrap();
+    if let Some(l) = tcp {
         tokio::spawn(async move {
             while let Ok((mut s, _)) = l.accept().await {
                 let mode = mode.clone();
@@ -246,7 +247,7 @@ async fn fake(ip: &str, port: u16, mode: Mode) -> (Fake, u16) {
             }
         });
     }
-    (Fake { seen }, port)
+    Ok((Fake { seen }, port))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -356,12 +357,18 @@ async fn store_cf(h: &crate::credential_tests::Harness) {
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
-/// Two servers on 127.0.0.1 and 127.0.0.2 sharing a port.
+/// Two servers on 127.0.0.1 and 127.0.0.2 sharing a port. The free port of the first one can be taken
+/// for TCP or on the second address, by a test that runs beside this one: then another is tried.
 async fn two(a: Mode, b: Mode) -> (Fake, Fake, u16) {
-    let (fa, port) = fake("127.0.0.1", 0, a).await;
-    let (fb, port2) = fake("127.0.0.2", port, b).await;
-    assert_eq!(port, port2);
-    (fa, fb, port)
+    for _ in 0..50 {
+        let Ok((fa, port)) = fake("127.0.0.1", 0, a.clone()).await else {
+            continue;
+        };
+        if let Ok((fb, _)) = fake("127.0.0.2", port, b.clone()).await {
+            return (fa, fb, port);
+        }
+    }
+    panic!("no port is free on both addresses");
 }
 
 async fn verify(h: &crate::credential_tests::Harness) -> (StatusCode, Value) {

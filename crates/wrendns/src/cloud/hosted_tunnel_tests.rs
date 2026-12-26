@@ -30,7 +30,7 @@ use wrendns_tunnel::tls::{CaKey, KeyType, PinSet};
 
 use super::binding::{BindingFile, CloudState, LinkBinding};
 use super::cluster_ops_tests::{
-    NodeHarness, fast_timeouts, join_member, recv_matching, start_primary, wait_until,
+    Look, NodeHarness, fast_timeouts, join_member, recv_matching, silent, start_primary, wait_until,
 };
 use super::hosted_cert::tests::{Ca, SITE, ca, key_of, ui_names};
 use super::hosted_cert::{HostedFiles, Kind};
@@ -118,8 +118,12 @@ async fn next_ask(ctrl: &mut Control, now: u64) -> CertRequest {
     .await
 }
 
-async fn ask_within(ctrl: &mut Control, now: u64, d: Duration) -> bool {
-    tokio::time::timeout(d, next_ask(ctrl, now)).await.is_ok()
+/// No request for a certificate comes, although the node had its turn.
+async fn no_ask(n: &NodeHarness, ctrl: &mut Control, now: u64) -> bool {
+    silent(n, ctrl, now, "ok", Look::Regular, |b| {
+        matches!(b, Body::CertRequest(_))
+    })
+    .await
 }
 
 /// The certificate for `ask`: 90 days, of which 30 are over.
@@ -204,7 +208,6 @@ fn holds(hay: &[u8], needle: &[u8]) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)] // one node's life, told in order
 async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_open() {
-    const QUIET: Duration = Duration::from_millis(500);
     let (n, _) = start_primary("pi-a").await;
     let now = crate::pipeline::unix_now();
     let broker_ca = Arc::new(TestCa::new(KeyType::Ed25519));
@@ -252,7 +255,7 @@ async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_ope
 
     // A cloud that does not offer it is asked nothing, and the state says so.
     let (conn, mut ctrl) = accept(&mut broker, &[], now).await;
-    assert!(!ask_within(&mut ctrl, now, QUIET).await);
+    assert!(no_ask(&n, &mut ctrl, now).await);
     let report = || n.src.cloud.hosted_report(Kind::Dns).unwrap();
     assert_eq!(report().state, "unsupported");
     drop((conn, ctrl));
@@ -268,7 +271,7 @@ async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_ope
         ..CertChain::default()
     })))
     .await;
-    assert!(!ask_within(&mut ctrl, now, QUIET).await, "not before 60 s");
+    assert!(no_ask(&n, &mut ctrl, now).await, "not before 60 s");
     clock.advance(60);
     let again = next_ask(&mut ctrl, now).await;
     let first = issue(&authority, &again, now, now + 100);
@@ -591,9 +594,9 @@ async fn cld_927_the_listeners_at_home_answer_from_the_first_certificate_to_past
         at = day;
         // Some ticks of the loop that asks for a renewal, and answers on both connections meanwhile.
         let before = asking.load(Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let turn = n.src.cloud.turns()[0] + 2;
         wait_until("answers", Duration::from_secs(5), || {
-            asking.load(Ordering::SeqCst) > before + 1
+            n.src.cloud.turns()[0] >= turn && asking.load(Ordering::SeqCst) > before + 1
         })
         .await;
         assert_eq!(said().as_deref(), code, "day {day}");
@@ -700,12 +703,89 @@ async fn ui_head(tls: &mut Relayed, host: &str) -> String {
     text.split("\r\n\r\n").next().unwrap().to_owned()
 }
 
+// REQ: CLD-931 (ADR-1185 point 6) — a relayed stream for a UI name stays a relayed one, though its address is in
+// the home's networks and the admin's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_931_a_relayed_stream_is_never_a_lan_one() {
+    let (n, _) = start_primary("pi-a").await;
+    let now = crate::pipeline::unix_now();
+    let broker_ca = Arc::new(TestCa::new(KeyType::Ed25519));
+    let bo = BrokerOpts::new(broker_ca.clone(), broker_ca.clone(), "tunnel.wrendns.net");
+    let mut broker = FakeBroker::start(bo).await;
+    let ids = enrol(&n, &broker_ca, now);
+
+    // The address that `dial` reports.
+    let home = "203.0.113.0".parse().unwrap();
+    let settings = wrendns_api::auth::Settings {
+        admin_networks: vec![(home, 24)],
+        ..Default::default()
+    };
+    super::ui_at_home::shared().set_networks(vec![wrendns_config::Cidr {
+        addr: home,
+        prefix: 24,
+    }]);
+    let db = wrendns_store::state::State::open(&n.dir.path().join("ui-test.db")).unwrap();
+    let auth = wrendns_api::auth::Auth::new(Arc::new(db), settings);
+    let pass = "correct horse battery";
+    let role = wrendns_api::auth::Role::Admin;
+    auth.create_user("root", pass, role, false, now).unwrap();
+    assert!(n.src.auth.set(Arc::new(auth)).is_ok());
+
+    let authority = ca();
+    let used_ui = Arc::new(HostedCert::default());
+    let files = HostedFiles::with_roots(n.dir.path(), Arc::clone(&used_ui), authority.roots());
+    let (stop, stop_rx) = watch::channel(false);
+    let opts = RuntimeOptions {
+        connect_override: Some(broker.addr.to_string()),
+        table_override: Some(AddressTable::for_tests(vec![])),
+        timeouts: Some(fast_timeouts()),
+        clock: Some(ManualClock::new(now)),
+        hook_tick: Some(Duration::from_millis(50)),
+        hosted_ui: Some(files.for_ui()),
+        ..RuntimeOptions::default()
+    };
+    let cfg = n.src.config.load_full();
+    let started = (n.src.cloud).start_with_options(&n.src, &cfg, opts, stop_rx);
+    assert!(started.unwrap());
+    let (mut conn, mut ctrl) = accept(&mut broker, &[HOSTED_UI_CERTS_V1], now).await;
+    let ask = next_ask(&mut ctrl, now).await;
+    let ui = "example.wrendns.net";
+    let own = format!("{}.{ui}", node_label(&ids.cluster_id, &ids.node_id));
+    let mut chain = issue(&authority, &ask, now, 0);
+    let at = |t: u64| time::OffsetDateTime::from_unix_timestamp(t.cast_signed()).unwrap();
+    chain.certificate_chain = authority.chain(&key_of(&ask.csr), |p| {
+        (p.not_before, p.not_after) = (at(now - 30 * DAY), at(now + 60 * DAY));
+        ui_names(p, &own);
+    });
+    ctrl.send(&frame(Body::CertChain(chain))).await;
+    wait_until("the UI's certificate", Duration::from_secs(5), || {
+        used_ui.is_loaded()
+    })
+    .await;
+
+    let mut tls = dial(&mut conn, &authority, ui, 443).await.unwrap();
+    let body = format!("{{\"username\":\"root\",\"password\":\"{pass}\"}}");
+    let req = format!(
+        "POST /api/v1/auth/login HTTP/1.1\r\nHost: {ui}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tls.write_all(req.as_bytes()).await.unwrap();
+    tls.flush().await.unwrap();
+    let mut all = Vec::new();
+    let _ = tls.read_to_end(&mut all).await;
+    let answer = String::from_utf8_lossy(&all);
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    assert!(answer.contains("remote_not_allowed"), "{answer}");
+    stop.send(true).ok();
+    n.stop.send(true).ok();
+}
+
 // REQ: CLD-930 (T36.7 AC 1 and 2; ADR-1185 points 1 to 4) — a node gets both certificates with two keys, each
 // is served for its own names only, neither waits for the other, and a cloud without the group is not asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)] // one node's life, told in order
 async fn cld_930_a_node_gets_a_certificate_for_the_web_uis_names_beside_the_other() {
-    const QUIET: Duration = Duration::from_millis(500);
     let (n, _) = start_primary("pi-a").await;
     let now = crate::pipeline::unix_now();
     let broker_ca = Arc::new(TestCa::new(KeyType::Ed25519));
@@ -744,7 +824,7 @@ async fn cld_930_a_node_gets_a_certificate_for_the_web_uis_names_beside_the_othe
     let (conn, mut ctrl) = accept(&mut broker, &[HOSTED_CERTS_V1], now).await;
     let dns = next_ask(&mut ctrl, now).await;
     assert!(asks_for(&dns, SITE));
-    assert!(!ask_within(&mut ctrl, now, QUIET).await);
+    assert!(no_ask(&n, &mut ctrl, now).await);
     let state = |k| n.src.cloud.hosted_report(k).unwrap().state;
     assert_eq!(state(Kind::Ui), "unsupported");
     drop((conn, ctrl));
@@ -764,7 +844,14 @@ async fn cld_930_a_node_gets_a_certificate_for_the_web_uis_names_beside_the_othe
         !holds(&for_ui.csr, b"pi-a"),
         "the node's name stays at home"
     );
-    assert!(!holds(&for_ui.csr, b"*."));
+    // Whole names: the key and the signature are random bytes, and two of them can be `*.`.
+    for wildcard in [
+        format!("*.{ui}"),
+        format!("*.{own}"),
+        "*.wrendns.net".into(),
+    ] {
+        assert!(!holds(&for_ui.csr, wildcard.as_bytes()), "{wildcard}");
+    }
     assert!(dial(&mut conn, &authority, ui, 443).await.is_err());
     let mut chain = issue(&authority, &for_ui, now, 0);
     let at = |t: u64| time::OffsetDateTime::from_unix_timestamp(t.cast_signed()).unwrap();

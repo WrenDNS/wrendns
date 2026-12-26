@@ -1352,6 +1352,7 @@ impl Ctl {
         sh.status.set_error("");
         // Before the state: whoever sees it up sees its number.
         Metrics::bump(&sh.status.metrics.tunnels);
+        sh.status.metrics.acks.store(0, Ordering::Relaxed);
         sh.status.set_state(State::Up);
         sh.status
             .set_broker(h.features.clone(), h.served_view_revision());
@@ -1375,6 +1376,7 @@ impl Ctl {
         let now = Instant::now();
         self.last_ack = now;
         st.touch_ack();
+        Metrics::bump(&st.metrics.acks);
         st.clear(health::UNREACHABLE);
         let sent = self
             .sent

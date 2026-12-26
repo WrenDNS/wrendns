@@ -140,6 +140,16 @@ pub(crate) async fn own_certificates_of(
     serde_json::from_slice(&reply).ok()
 }
 
+/// REQ: CLD-931 (T36.7, ADR-1185 point 9) — whether `peer` serves the web UI at home by its hosted names; not
+/// when it does not answer or has an older build.
+pub(crate) async fn serves_ui_at_home(cluster: &Cluster, peer: &str) -> bool {
+    let Ok(body) = serde_json::to_vec(&Read::UiAtHome) else {
+        return false;
+    };
+    let reply = cluster.call(peer, KIND, body, DEADLINE).await;
+    reply.is_ok_and(|r| serde_json::from_slice(&r).unwrap_or(false))
+}
+
 /// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch of `primary`; `None` as above.
 pub(crate) async fn ct_watch_of(
     cluster: &Cluster,
@@ -395,6 +405,8 @@ enum Read {
     DeviceLastSeen,
     /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the DNS site's names at the peer.
     HostedUse,
+    /// REQ: CLD-931 (T36.7, ADR-1185 point 9) — whether the peer serves the web UI at home.
+    UiAtHome,
     /// REQ: CLD-929 (T36.7, ADR-1183) — the certificates of the home as the peer knows them.
     OwnCertificates,
     /// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch as the peer has it; the primary's counts.
@@ -651,6 +663,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         // REQ: DSC-919 (T31.10b, ADR-1118 point 2) - this node's own device last-seen snapshot.
         Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
         Read::HostedUse => serde_json::to_vec(&b.hosted_use()),
+        Read::UiAtHome => serde_json::to_vec(&b.serves_ui_at_home()),
         Read::OwnCertificates => serde_json::to_vec(&b.own_certificates()),
         Read::CtWatch => serde_json::to_vec(&b.ct_watch()),
         // REQ: DSC-919 (T46.1, ADR-1131 point 11) - this node's privacy-filtered inventory alerts.
@@ -742,6 +755,15 @@ pub(crate) fn rpc_handler(
                     return Err("an ephemeral member can't write companions".into());
                 }
                 return crate::companions::handle_cluster_guarded(src, cluster, peer, body).await;
+            }
+            if kind == crate::companion_blocks::KIND_BLOCKS {
+                // REQ: API-912 (T55.2; ADR-1139) — companion block entry write forwarded from a
+                // replica to the primary.
+                if ephemeral {
+                    return Err("an ephemeral member can't write companion blocks".into());
+                }
+                return crate::companion_blocks::handle_cluster_blocks(src, cluster, peer, body)
+                    .await;
             }
             if kind == crate::companion_keys::KIND_KEYS {
                 // REQ: API-906 (T31.21; ADR-1121 point 6) — each full member answers with its own
@@ -1076,7 +1098,7 @@ fn import_elsewhere() -> Problem {
     )
 }
 
-fn no_lease() -> Problem {
+pub(crate) fn no_lease() -> Problem {
     Problem::unavailable("this primary can't reach a majority of voters, so it isn't taking changes")
         .hint("DNS keeps answering. Changes resume when a majority of voters is reachable again; see the Cluster page.")
 }
@@ -4051,6 +4073,10 @@ impl Backend for Federated {
         }
         rows
     }
+    // REQ: CLD-931 (T36.7, ADR-1185 point 9) — each member speaks for itself.
+    fn serves_ui_at_home(&self) -> bool {
+        self.local.serves_ui_at_home()
+    }
     // REQ: CLD-903 (T36.7, ADR-1186) — a phone uses whichever member holds the address, so every one is
     // asked. A member with an older build does not know the question and is named as missing.
     fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
@@ -4973,6 +4999,41 @@ impl Backend for Federated {
     fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
         self.local.companion_delete_pass(id, session_id_hash);
     }
+    fn companion_list_blocks(
+        &self,
+        companion_id: &str,
+        as_companion: bool,
+    ) -> Result<wrendns_api::companions_api::CompanionBlocksList, Problem> {
+        self.local.companion_list_blocks(companion_id, as_companion)
+    }
+    fn companion_put_block(
+        &self,
+        companion_id: String,
+        entry: String,
+        input: wrendns_api::companions_api::CompanionBlockInput,
+        as_companion: bool,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::companions_api::CompanionBlockEntry, Problem>>
+    {
+        self.local
+            .companion_put_block(companion_id, entry, input, as_companion)
+    }
+    fn companion_delete_block(
+        &self,
+        companion_id: String,
+        entry: String,
+        as_companion: bool,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::companions_api::CompanionBlockEntry, Problem>>
+    {
+        self.local
+            .companion_delete_block(companion_id, entry, as_companion)
+    }
+    fn companion_delete_all_blocks(
+        &self,
+        companion_id: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::companions_api::CompanionBlocksRemoved, Problem>>
+    {
+        self.local.companion_delete_all_blocks(companion_id)
+    }
     fn companion_shell_origins_for_csp(
         &self,
         host: &str,
@@ -5536,6 +5597,7 @@ mod bounded_tests {
             crate::guarded::prod::KIND_ENTRY,
             crate::companions::KIND_WRITE,
             crate::companions::KIND_GUARDED,
+            crate::companion_blocks::KIND_BLOCKS,
             crate::secrets::sync::KIND_ADOPT,
             crate::secrets_api::KIND_PUT,
             crate::secrets_api::KIND_DELETE,

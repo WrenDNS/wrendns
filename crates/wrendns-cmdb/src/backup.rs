@@ -569,6 +569,7 @@ fn is_empty(tx: &Tx<'_>) -> Result<bool, BackupError> {
 /// order is the reverse of the load).
 const WIPE: &[&str] = &[
     "idempotency",
+    "agent_plan",
     "companion_alert",
     "ci_attr_history",
     "macd_pending",

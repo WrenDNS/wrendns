@@ -274,7 +274,7 @@ The fork adds these (the assistant, owner request 2026-12-17; ADR-1149; M59; des
 ## Deployment and operations (OPS) — see `08`
 | ID | Pri | Requirement |
 |---|---|---|
-| OPS-001 | P0 | Multi-arch OCI image (linux/amd64, linux/arm64, linux/arm/v7) built `FROM scratch`/distroless with a static musl binary; runs as non-root. Compressed size ≤ 25 MiB per architecture in this fork (ADR-916; upstream 15 MiB). |
+| OPS-001 | P0 | Multi-arch OCI image (linux/amd64, linux/arm64, linux/arm/v7) built `FROM scratch`/distroless with a static musl binary; runs as non-root. Compressed size ≤ 27 MiB per architecture in this fork (ADR-1233; upstream 15 MiB). |
 | OPS-002 | P0 | Helm chart: resolver Deployment/DaemonSet, controller StatefulSet (or all-in-one), Services (UDP+TCP), PDB, HPA, ServiceMonitor, NetworkPolicy, probes, cert-manager integration. |
 | OPS-003 | P0 | Client-IP preservation guidance and defaults (externalTrafficPolicy: Local, hostNetwork option, PROXY protocol). The chart validates and warns when client IPs would be masked. |
 | OPS-004 | P0 | Raspberry Pi / Linux: the same image via Docker/Podman Compose (primary path); a static binary + systemd unit + install script (secondary path). |

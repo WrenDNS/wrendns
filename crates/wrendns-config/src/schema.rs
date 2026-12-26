@@ -604,6 +604,13 @@ pub struct Listener {
     /// but logs a warning at start and at every reload on a public or public-resolving wildcard listener, whether the file or the web UI set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_client_id: Option<bool>,
+    /// REQ: CLD-931 (ADR-1185 point 5) — on a `doh` listener: pass connections for the web UI's hosted names
+    /// (`<slug>.<suffix>` and `<label>.<slug>.<suffix>`) to the web UI, for clients in the home's own
+    /// networks only, so that the address works at home as it does away. Off by default. It needs HTTPS
+    /// on an API listener that is not on loopback, and is not for a listener with `proxy_protocol` or
+    /// `require_client_id`. Without a certificate for the names (WrenDNS Cloud) it has no effect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ui: bool,
 }
 
 /// REQ: DNS-901 (ADR-1090 point 1) — whether a bind address is public, deliberately
@@ -649,6 +656,7 @@ impl Listener {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: None,
+            ui: false,
         }
     }
 }

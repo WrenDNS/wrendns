@@ -179,6 +179,10 @@ pub struct ConflictFilter {
     pub ci_type: Option<String>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub cursor: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -987,9 +991,19 @@ pub fn list_conflicts(tx: &Tx<'_>, filter: &ConflictFilter, now_ms: i64) -> Resu
             .then_with(|| a.ci_name.cmp(&b.ci_name))
             .then_with(|| a.attribute.cmp(&b.attribute))
     });
+    let all_values: Vec<Value> = items
+        .into_iter()
+        .map(|it| serde_json::to_value(it).unwrap_or_else(|_| json!({})))
+        .collect();
+    let total = all_values.len();
+    let cursor = filter.cursor.unwrap_or(0);
+    let limit = filter.limit.unwrap_or(100).clamp(1, 500);
+    let (page_items, next_cursor) = crate::queries::paginate_values(&all_values, cursor, limit);
     let silent = silent_findings(tx, now_ms)?;
     Ok(json!({
-        "items": items,
+        "items": page_items,
+        "next_cursor": next_cursor,
+        "total": total,
         "total_open": total_open,
         "total_muted": total_muted,
         "mute_cap": MAX_CONFLICT_MUTES,

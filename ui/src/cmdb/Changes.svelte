@@ -10,8 +10,11 @@
     newIdemKey,
     postJson,
     when,
+    type AgentPlan,
     type MacdListResponse,
     type MacdRecord,
+    type PlanListResponse,
+    type PlanPreview,
     type Status,
   } from './api';
   import HelpButton from './HelpButton.svelte';
@@ -19,6 +22,13 @@
   let { status, onchange }: { status: Status; onchange: () => void } = $props();
   const canWrite = $derived(status.you.role === 'operator' || status.you.role === 'admin');
   const isAdmin = $derived(status.you.role === 'admin');
+
+  let planStateFilter = $state('pending');
+  let plansData = $state<PlanListResponse | null>(null);
+  let plansErr = $state('');
+  let plansMsg = $state('');
+  let plansMsgBad = $state(false);
+  let planBusyId = $state('');
 
   let stateFilter = $state('open');
   let kindFilter = $state('all');
@@ -65,9 +75,92 @@
     }
   }
 
+  const ciLabel = (name?: string | null, uid?: string | null) =>
+    name && name !== uid ? `${name} (${uid})` : (uid ?? '');
+  const recordLabel = (r: { source_system?: string; source_instance?: string; source_record_id?: string }) =>
+    `${r.source_system}:${r.source_instance}/${r.source_record_id}`;
+  const linkedTo = (uid?: string | null, name?: string | null, state?: string | null) =>
+    uid ? `now on ${ciLabel(name, uid)}${state && state !== 'active' ? `, ${state}` : ''}` : 'not linked now';
+
+  // What the plan changes, in words: each CI and each record it touches, and the values it replaces.
+  function planLines(p: AgentPlan): [string, string][] {
+    const v: PlanPreview = p.preview;
+    const out: [string, string][] = [];
+    if (v.secondary_uid) {
+      out.push(['Merged away', ciLabel(v.secondary_name, v.secondary_uid)]);
+      out.push(['Kept', ciLabel(v.target_name, v.target_uid)]);
+    } else if (v.target_uid) {
+      out.push(['CI', ciLabel(v.target_name, v.target_uid)]);
+    } else if (v.uid) {
+      out.push(['CI', ciLabel(v.ci_name, v.uid)]);
+    }
+    if (v.attribute) {
+      const cur = v.current;
+      out.push(['Attribute', v.attribute]);
+      out.push(['Value now', cur?.value ?? 'none']);
+      if (v.clear_manual) out.push(['Manual value', `${cur?.manual_value ?? 'none'} → cleared`]);
+      else if (v.manual_value != null) out.push(['Manual value', `${cur?.manual_value ?? 'none'} → ${v.manual_value}`]);
+      if (v.clear_pin) out.push(['Pinned source', `${cur?.pin_source ?? 'none'} → cleared`]);
+      else if (v.pin_source != null) out.push(['Pinned source', `${cur?.pin_source ?? 'none'} → ${v.pin_source}`]);
+    }
+    if (v.source_record_id) {
+      const now = p.action === 'link' ? `, ${linkedTo(v.previous_uid, v.previous_name, v.previous_state)}` : '';
+      out.push(['Record', `${recordLabel(v)}${now}`]);
+    }
+    for (const r of v.records ?? []) {
+      out.push(['Record', `${recordLabel(r)}, ${linkedTo(r.current_uid, r.current_name, r.current_state)}`]);
+    }
+    return out;
+  }
+
+  async function loadPlans() {
+    plansErr = '';
+    try {
+      plansData = await getJson<PlanListResponse>(`/api/v1/plans?state=${encodeURIComponent(planStateFilter)}`);
+    } catch (e) {
+      plansErr = e instanceof ApiError ? e.message : String(e);
+    }
+  }
+
+  async function applyPlan(p: AgentPlan) {
+    planBusyId = p.id;
+    plansMsg = '';
+    plansMsgBad = false;
+    try {
+      await postJson(`/api/v1/plans/${encodeURIComponent(p.id)}/apply`, {});
+      plansMsg = `Applied plan ${p.id}.`;
+      await Promise.all([loadPlans(), load()]);
+      onchange();
+    } catch (e) {
+      plansMsgBad = true;
+      plansMsg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      planBusyId = '';
+    }
+  }
+
+  async function discardPlan(p: AgentPlan) {
+    planBusyId = p.id;
+    plansMsg = '';
+    plansMsgBad = false;
+    try {
+      await postJson(`/api/v1/plans/${encodeURIComponent(p.id)}/discard`, {});
+      plansMsg = `Discarded plan ${p.id}.`;
+      await loadPlans();
+      onchange();
+    } catch (e) {
+      plansMsgBad = true;
+      plansMsg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      planBusyId = '';
+    }
+  }
+
   $effect(() => {
     void status.macd_open;
+    void status.plans_pending;
     load();
+    loadPlans();
   });
 
   function canActOn(m: MacdRecord): boolean {
@@ -211,6 +304,76 @@
       Detected change queue reached its cap ({data?.counts.detected_cap ?? 200}); {data?.counts.detected_overflow ?? status.macd_detected_overflow} additional detected change(s) were counted as overflow.
     </p>
   {/if}
+
+  <div class="card" data-testid="cmdb-plans-card">
+    <div class="title-row">
+      <h2>Pending agent plans</h2>
+      <HelpButton id="cmdb-companion-plans" />
+    </div>
+    <div class="filters">
+      <div class="field">
+        <label for="plans-state">State</label>
+        <select id="plans-state" bind:value={planStateFilter} onchange={loadPlans} data-testid="cmdb-plans-state">
+          <option value="pending">Pending</option>
+          <option value="applied">Applied</option>
+          <option value="discarded">Discarded</option>
+          <option value="expired">Expired</option>
+          <option value="all">All</option>
+        </select>
+      </div>
+    </div>
+    {#if plansErr}<p class="notice bad" role="alert">{plansErr}</p>{/if}
+    {#if plansMsg}<p class={plansMsgBad ? 'notice bad' : 'notice ok'} role={plansMsgBad ? 'alert' : 'status'} data-testid="cmdb-plans-msg">{plansMsg}</p>{/if}
+    {#if !plansData?.items.length}
+      <p class="muted" data-testid="cmdb-plans-empty">No {planStateFilter === 'all' ? '' : `${planStateFilter} `}agent plans.</p>
+    {:else}
+      <div class="timeline" data-testid="cmdb-plans-list">
+        {#each plansData.items as p (p.id)}
+          <div class="card" style="margin-bottom: var(--space-2);" data-testid="cmdb-plan-row" data-plan-id={p.id}>
+            <div class="timeline-row">
+              <strong>{p.summary}</strong>
+              <span class="badge">{p.tool}</span>
+              <span class={p.state === 'applied' ? 'badge ok' : p.state === 'pending' ? 'badge warn' : 'badge'}>{p.state}</span>
+            </div>
+            <p class="small muted">
+              Reason: {p.reason} · Proposed by {p.requested_by} · Expires {when(p.expires_at)} · ID <code>{p.id}</code>
+            </p>
+            {#if p.decided_by}
+              <p class="small muted">Decided by {p.decided_by} at {when(p.decided_at ?? null)}</p>
+            {/if}
+            <dl class="kv small" data-testid="cmdb-plan-preview">
+              {#each planLines(p) as [label, value], i (i)}
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              {/each}
+            </dl>
+            <details>
+              <summary class="small muted">Preview as JSON</summary>
+              <pre class="raw-json">{JSON.stringify(p.preview, null, 2)}</pre>
+            </details>
+            {#if p.state === 'pending'}
+              <div class="actions" style="margin-top: var(--space-2); margin-bottom: 0;">
+                <button
+                  type="button"
+                  class="primary"
+                  disabled={!canWrite || planBusyId !== ''}
+                  onclick={() => applyPlan(p)}
+                  data-testid="cmdb-plan-apply"
+                >Apply</button>
+                <button
+                  type="button"
+                  class="danger"
+                  disabled={!canWrite || planBusyId !== ''}
+                  onclick={() => discardPlan(p)}
+                  data-testid="cmdb-plan-discard"
+                >Discard</button>
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
 
   <div class="card">
     <form

@@ -38,7 +38,7 @@ image:
 	docker buildx build --load -t wrendns:dev .
 	deploy/image/smoke.sh wrendns:dev
 
-# All three platforms into an OCI tarball, then the 25 MiB-per-arch size gate (ADR-916).
+# All three platforms into an OCI tarball, then the 27 MiB-per-arch size gate (ADR-1233).
 image-all:
 	docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 --output type=oci,dest=target/wrendns-oci.tar .
 	python3 deploy/image/size.py --oci target/wrendns-oci.tar

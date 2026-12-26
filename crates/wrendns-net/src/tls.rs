@@ -122,6 +122,16 @@ impl HostedCert {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// REQ: CLD-931 — whether there is a certificate, and it is for `sni`.
+    pub fn is_for(&self, sni: &str) -> bool {
+        self.get().is_some_and(|h| h.covers(sni))
+    }
+
+    /// REQ: CLD-931 — its plain names, lowercased; empty while there is none.
+    pub fn names(&self) -> Vec<String> {
+        self.get().map_or_else(Vec::new, |h| h.names.clone())
+    }
+
     /// REQ: CLD-930 (ADR-1185 point 6) — whether a client that asked for `sni` got this certificate and
     /// may believe it at `now` (Unix seconds); `None`: it got another one.
     pub fn valid_for(&self, sni: Option<&str>, now: i64) -> Option<bool> {
@@ -167,6 +177,8 @@ impl HostedCert {
 pub struct CertStore {
     own: Option<Arc<Own>>,
     hosted: Option<Arc<HostedCert>>,
+    /// REQ: CLD-931 — names that get no handshake here.
+    never: Option<Arc<HostedCert>>,
     provider: Arc<CryptoProvider>,
 }
 
@@ -227,6 +239,7 @@ impl CertStore {
         Arc::new(Self {
             own: None,
             hosted: Some(hosted),
+            never: None,
             provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         })
     }
@@ -238,6 +251,19 @@ impl CertStore {
         Arc::new(Self {
             own: self.own.clone(),
             hosted: Some(hosted),
+            never: None,
+            provider: Arc::clone(&self.provider),
+        })
+    }
+
+    /// REQ: CLD-931 (ADR-1185 point 7) — the same store that refuses the handshake for the names of `other`:
+    /// the web UI has no HTTP/3, and a browser that tries it falls back.
+    #[must_use]
+    pub fn never_for(&self, other: Arc<HostedCert>) -> Arc<Self> {
+        Arc::new(Self {
+            own: self.own.clone(),
+            hosted: self.hosted.clone(),
+            never: Some(other),
             provider: Arc::clone(&self.provider),
         })
     }
@@ -252,6 +278,7 @@ impl CertStore {
         Ok(Arc::new(Self {
             own: Some(Arc::new(Own { cert, key, current })),
             hosted,
+            never: None,
             provider,
         }))
     }
@@ -337,7 +364,13 @@ impl CertStore {
 
 impl ResolvesServerCert for CertStore {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.pick(hello.server_name())
+        let sni = hello.server_name();
+        if let (Some(never), Some(name)) = (&self.never, sni)
+            && never.is_for(name)
+        {
+            return None;
+        }
+        self.pick(sni)
     }
 }
 
