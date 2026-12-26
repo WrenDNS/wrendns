@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-901 (spec/14 §2.5, §14.5 "Blobs") — blob offers and streams, with every error rule.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
