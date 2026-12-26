@@ -191,7 +191,7 @@ fn api_908_whole_hours_do_not_tell_the_order() {
 #[test]
 fn api_908_no_mark_above_level_0() {
     let dir = log(&[(row(H * HOUR_US, 1), "ads.example")], 1);
-    assert!(of(dir.path(), PC, false).is_empty());
+    assert_eq!(of(dir.path(), PC, false), []);
 }
 
 // REQ: API-908 (ADR-1225) - a computer that asks for very many names makes no large answer: the newest are given, and
