@@ -355,6 +355,25 @@ async fn cld_923_a_cluster_without_labels_tells_nothing() {
     p.stop.send(true).ok();
 }
 
+// "on each new tunnel": also on the second one, right after the first.
+#[tokio::test]
+async fn cld_923_the_second_tunnel_gets_the_set_again() {
+    let (p, _, s) = node().await;
+    let now = crate::pipeline::unix_now();
+    let clock = ManualClock::new(now);
+    make(&p, &s, PHONE, Transport::Dot);
+    let (mut net, stop) = tunnel_with(&p, &clock, LOOK).await;
+    let (conn, mut ctrl) = accept(&mut net, &[DEVICE_KEYS_V1], now).await;
+    let first = next(&mut ctrl, now).await;
+    answer(&mut ctrl, Broker::default().take(&first)).await;
+    until_word(&p, "recorded").await;
+    drop((conn, ctrl));
+    let (_conn, mut ctrl) = accept(&mut net, &[DEVICE_KEYS_V1], now).await;
+    assert_eq!(next(&mut ctrl, now).await, first);
+    stop.send(true).ok();
+    p.stop.send(true).ok();
+}
+
 // §6.6: a new primary that missed the last push of the cloud state has an older number. Its first set
 // is above all of the earlier primary's by its epoch; without that the cloud would call it stale and
 // nobody would ask again. A node with an old state and no new epoch (a restore) stays stale.

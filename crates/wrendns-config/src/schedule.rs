@@ -88,6 +88,21 @@ pub fn time_zone(name: Option<&str>) -> Result<TimeZone, String> {
     }
 }
 
+/// REQ: CLD-922 (`spec/14` §6.4) — the IANA name of the zone that a schedule without `tz` uses here.
+///
+/// # Errors
+/// The system's zone has no name (it is given as rules, or as a file outside the database). A caller
+/// must not guess one: the windows would be at other hours elsewhere.
+pub fn own_zone_name() -> Result<String, String> {
+    zone_name(&time_zone(None)?)
+}
+
+fn zone_name(tz: &TimeZone) -> Result<String, String> {
+    tz.iana_name()
+        .map(str::to_owned)
+        .ok_or_else(|| "this node's time zone has no name".to_owned())
+}
+
 /// REQ: CLU-014 (owner 2026-10-19) — the day of the month (1 to 7) `node`'s scheduled drill
 /// falls on in `year`/`month`: picked from the three, so it moves around the first week and two
 /// nodes rarely share it.
@@ -315,6 +330,15 @@ mod tests {
         );
         let off = DrillConfig::default();
         assert_eq!(drill_slot(&off, "home-pi", at(day, 3)), None, "off");
+    }
+
+    // REQ: CLD-922 — a zone without a name is an error and never UTC.
+    #[test]
+    fn cld_922_only_a_named_zone_goes_to_the_cloud() {
+        let named = time_zone(Some("Europe/Berlin")).unwrap();
+        assert_eq!(zone_name(&named).as_deref(), Ok("Europe/Berlin"));
+        assert_eq!(zone_name(&TimeZone::UTC).as_deref(), Ok("UTC"));
+        assert!(zone_name(&TimeZone::fixed(jiff::tz::offset(2))).is_err());
     }
 
     #[test]

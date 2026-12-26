@@ -230,6 +230,10 @@ features! {
     /// REQ: DSC-917, CLU-010 (ADR-1231 point 12) - `location`, `router` and `wan` in `[[public_name]]`: older
     /// members refuse the unknown fields.
     PublicWanNames: "public_wan_names", "published names for the home's internet address";
+    /// REQ: CLD-922, CLU-010 (T36.16b, ADR-1176) — `[cloud.sync]`: the section refuses unknown fields, so
+    /// an older member refuses the whole shared configuration. The switch and the ticked lists wait
+    /// until every member announces this.
+    CloudSync: "cloud_sync", "the policy sync of WrenDNS Cloud";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -413,6 +417,7 @@ mod tests {
                 "public_names".to_owned(),
                 "device_link_settings".to_owned(),
                 "public_wan_names".to_owned(),
+                "cloud_sync".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -644,6 +649,18 @@ mod tests {
         );
         let r = check_members(&[], &["pi-c".to_owned()], Feature::Cloud).unwrap_err();
         assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: CLD-922, CLU-010 — the same for `[cloud.sync]`.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_the_cloud_sync() {
+        assert!(knows(&own_features(), Feature::CloudSync));
+        let old = feats(&[Feature::Cloud, Feature::CloudHomeAddresses]);
+        let r = check([("pi-b", "1.6.0", old.as_slice())], Feature::CloudSync).unwrap_err();
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know the policy sync of WrenDNS Cloud; upgrade it first"
+        );
     }
 
     // REQ: CLD-927, CLU-010 — this build announces `cloud_home_addresses`, and a member that knows the

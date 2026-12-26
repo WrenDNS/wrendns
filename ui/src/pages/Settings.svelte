@@ -58,6 +58,7 @@
   import { navigate, route } from '../lib/router.svelte';
   // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud status and guarded LAN-only admin controls.
   import CloudCard from '../lib/components/CloudCard.svelte';
+  import CloudSync from '../lib/components/CloudSync.svelte';
   // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
   import CompanionsCard from '../lib/components/CompanionsCard.svelte';
   import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
@@ -952,6 +953,7 @@
     <AssistantCard />
   {:else if tab === 'cloud'}
     <CloudCard />
+    <CloudSync />
   {:else if tab === 'companions' && can('operator')}
     {#if can('admin')}<CompanionsCard />{/if}
     <CmdbFeedCard />

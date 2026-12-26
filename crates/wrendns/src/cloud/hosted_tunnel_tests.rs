@@ -74,6 +74,7 @@ fn enrol(n: &NodeHarness, broker_ca: &TestCa, now: u64) -> proto::CertIds {
         key_statements: Vec::new(),
         cluster_key: None,
         device_keys: None,
+        view: None,
     };
     id.save_binding(&BindingFile::new(1, 1, state)).unwrap();
     ids

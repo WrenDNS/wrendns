@@ -717,6 +717,8 @@ fn dsc_917_every_writer_of_stored_entries_is_known() {
         ("client_ids.rs", 1),
         ("cmdb_hint.rs", 2),
         ("cloud/api.rs", 1),
+        // `cloud_settings` only, and never for a token.
+        ("cloud/sync_ops.rs", 1),
         ("companion_keys.rs", 1),
         ("companions.rs", 4),
         ("device_keys.rs", 4),

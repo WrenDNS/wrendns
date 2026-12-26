@@ -861,3 +861,98 @@ async fn cld_926_only_the_answer_to_an_open_request_reaches_the_node() {
     assert!(more.is_err(), "{more:?}");
     f.tunnel.stop().await;
 }
+
+// REQ: CLD-922 (§6.4, §7.2) — "sync is off" goes before everything else of its groups and into a full
+// queue, and stays until it is answered; an Accepted statement goes once, the newest only, and its
+// owner sends it again; both only to a broker that lists the group.
+#[test]
+fn cld_922_switching_off_goes_first_and_a_statement_goes_once() {
+    use crate::cloud::{AcceptedStatement, CloudSyncOff};
+    let off = |id: u8| {
+        frame(Body::CloudSyncOff(CloudSyncOff {
+            request_id: vec![id; 16],
+            signed: vec![1],
+            sig: vec![2; 64],
+        }))
+    };
+    let accepted = |v: u8| {
+        frame(Body::AcceptedStatement(AcceptedStatement {
+            signed: vec![v],
+            sig: vec![2; 64],
+        }))
+    };
+    let resend = Duration::from_secs(300);
+    let now = Instant::now();
+    let mut q = UpQueue::default();
+    q.push(accepted(1)).unwrap();
+    q.push(accepted(2)).unwrap();
+    for i in 1..=63u8 {
+        q.push(sample_member_removed(i, i)).unwrap();
+    }
+    assert!(matches!(
+        q.push(sample_member_removed(99, 9)),
+        Err(QueueError::Full)
+    ));
+    q.push(off(200)).unwrap();
+    let out = q.take_due(now, resend);
+    assert_eq!(out[0], off(200));
+    assert!(out.contains(&accepted(2)) && !out.contains(&accepted(1)));
+
+    // The statement has left the queue; the other one goes again on a new tunnel until its answer.
+    let both = ["cloud-view-v1".to_owned()];
+    q.on_new_full_tunnel(&both);
+    let again = q.take_due(now + RATE_WINDOW, resend);
+    assert_eq!(again[0], off(200));
+    assert!(!again.contains(&accepted(2)));
+    assert!(q.ack(&[200; 16]) && !q.ack(&[200; 16]));
+
+    let mut q = UpQueue::default();
+    q.push(off(1)).unwrap();
+    q.push(accepted(1)).unwrap();
+    q.on_new_full_tunnel(&["device-keys-v1".to_owned()]);
+    assert_eq!(q.len(), 0);
+}
+
+// REQ: CLD-922 (§6.4) — a view's status reaches the node also when nothing was asked; the answer to a
+// switching-off only once and only when it was asked.
+#[tokio::test]
+async fn cld_922_the_clouds_word_on_a_view_reaches_the_node() {
+    use crate::cloud::{CLOUD_VIEW_V1, CloudSyncOff, CloudSyncOffResult, CloudViewStatus};
+    let mut f = Fixture::with(Opts {
+        features: vec![IDENTITY_V1.into(), CLOUD_VIEW_V1.into()],
+        ..Opts::default()
+    })
+    .await;
+    let mut events = f.tunnel.identity_events();
+    let (_conn, mut ctrl, _) = up(&mut f).await;
+    let none = CloudViewStatus {
+        result: "view_none".into(),
+        ..CloudViewStatus::default()
+    };
+    let off = frame(Body::CloudSyncOff(CloudSyncOff {
+        request_id: req_id(1),
+        signed: vec![1],
+        sig: vec![2; 64],
+    }));
+    f.tunnel.send_identity(off).unwrap();
+    let done = |id: u8| CloudSyncOffResult {
+        request_id: req_id(id),
+        result: "sync_off_recorded".into(),
+    };
+    ctrl.send(&frame(Body::CloudViewStatus(none.clone()))).await;
+    for id in [9, 1, 1] {
+        ctrl.send(&frame(Body::CloudSyncOffResult(done(id)))).await;
+    }
+    let mut got = Vec::new();
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
+        got.push(e);
+    }
+    assert_eq!(
+        got,
+        [
+            IdentityEvent::CloudViewStatus(none),
+            IdentityEvent::CloudSyncOffResult(done(1)),
+        ]
+    );
+    f.tunnel.stop().await;
+}

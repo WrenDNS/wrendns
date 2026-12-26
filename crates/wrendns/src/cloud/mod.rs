@@ -39,6 +39,19 @@ pub(crate) mod requests;
 #[allow(dead_code)]
 pub(crate) mod runtime;
 pub(crate) mod sync;
+pub(crate) mod sync_ops;
+#[cfg(test)]
+mod sync_ops_tests;
+pub(crate) mod view;
+pub(crate) mod view_send;
+#[cfg(test)]
+mod view_send_tests;
+pub(crate) mod view_source;
+pub(crate) mod view_sync;
+#[cfg(test)]
+mod view_sync_tests;
+#[cfg(test)]
+mod view_tests;
 
 #[cfg(test)]
 mod binding_tests;

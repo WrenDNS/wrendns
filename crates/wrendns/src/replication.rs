@@ -134,6 +134,10 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_home_addresses(&v) {
         out.push(Feature::CloudHomeAddresses);
     }
+    // REQ: CLD-922 — left out at its defaults, as `[cloud]` is.
+    if v.pointer("/cloud/sync").is_some_and(|s| !s.is_null()) {
+        out.push(Feature::CloudSync);
+    }
     if shared_uses_companions(&v) {
         out.push(Feature::Companions);
     }
@@ -1271,6 +1275,21 @@ struct Published {
     /// REQ: CLU-015 (T23.10) — hash of the published node-managed entries.
     #[serde(default)]
     node_managed: String,
+}
+
+/// REQ: CLD-922 (`spec/14` §6.4) — whether the published version `m` holds the configuration `cfg`. It does
+/// not while a canary bakes, during a pin, and between a change and its version. The device IDs and
+/// owners that wait for older members ([`crate::client_ids::strip_shared`]) make no difference.
+pub(crate) fn holds(m: &ClusterManifest, cfg: &Config) -> bool {
+    let is =
+        |v: &serde_json::Value| hash(&serde_json::to_vec(v).unwrap_or_default()) == m.config.hash;
+    let full = shared_part(cfg);
+    let (mut no_owners, mut no_ids) = (full.clone(), full.clone());
+    crate::client_ids::strip_owners(&mut no_owners);
+    crate::client_ids::strip_shared(&mut no_ids);
+    let mut neither = no_owners.clone();
+    crate::client_ids::strip_shared(&mut neither);
+    [&full, &no_owners, &no_ids, &neither].into_iter().any(is)
 }
 
 /// The newest filter snapshot as replicated blobs (its own manifest included).
