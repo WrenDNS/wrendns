@@ -6159,8 +6159,8 @@
         "tags": [
           "config"
         ],
-        "summary": "Let the person stop the app's DNS part, or no longer (admin).",
-        "description": "API-909. Only on a managed link, off by default. The app learns it at its next read. Nothing on the\nnode changes, and the finding about 24 hours of silence stays. Needs a signed-in admin session.\nAudited as `device.link.update` with the old and the new value.",
+        "summary": "Change what a link allows (admin).",
+        "description": "API-909, API-908. One switch in a call, both off by default. `userMayStopDns` (managed links only): the person\nmay stop the app's DNS part. Nothing on the node changes, and the finding about 24 hours of silence\nstays. `showNames` (links that are not managed only): on a computer that several people use, this\nprofile sees the names that were blocked, whoever asked for them. The app learns either at its next\nread. Needs a signed-in admin session. Audited as `device.link.update` with the old and the new value.",
         "operationId": "patch_device_link",
         "parameters": [
           {
@@ -6204,7 +6204,7 @@
             }
           },
           "400": {
-            "description": "Another member in the body, or a link that is not managed.",
+            "description": "Not one switch in the body, or one that this link does not have.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22896,6 +22896,109 @@
         }
       }
     },
+    "/api/v1/self/blocked": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The names blocked for this computer lately (the app on the computer).",
+        "description": "API-908. With the link token, over HTTPS. One row for each name, the latest first. Only what this node and\nthe other members logged for this computer by a matcher that is its alone: a device that shares its\nmatcher, or has none, gets `available: false`. Where more than one person uses the computer, names are\nleft out and times are whole hours, unless an administrator shows them on this link. Counts as one of\nthe 12 reads a minute.",
+        "operationId": "read_self_blocked",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "`-24h` (the default), `-90m`, `-7d`, or an RFC 3339 time: at most 7 days back.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 50, 20 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`nextCursor` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The names, or why there are none to show.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfBlocked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`field`: `from`, `limit` or `cursor`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not accepted. The answer never says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`link_not_active` with `reason` `pending` or `removing`, not a link token, or `insecure_transport`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 12 calls in a minute; `Retry-After` says when.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: identities_stale`: this node has not heard from the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/services": {
       "get": {
         "tags": [
@@ -29248,6 +29351,17 @@
         },
         "additionalProperties": false
       },
+      "BlockedBy": {
+        "type": "string",
+        "description": "What blocked a name.",
+        "enum": [
+          "category",
+          "list",
+          "rule",
+          "service",
+          "schedule"
+        ]
+      },
       "BlockingBody": {
         "type": "object",
         "description": "Body of `POST /api/dns/blocking`.",
@@ -30230,6 +30344,24 @@
           "total": {
             "type": "object",
             "description": "What all of them cost together (distinct sources)."
+          }
+        }
+      },
+      "Category": {
+        "type": "object",
+        "description": "A category of the catalog.",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "adult"
+          },
+          "title": {
+            "type": "string",
+            "example": "Adult content"
           }
         }
       },
@@ -38072,6 +38204,7 @@
           "state",
           "managed",
           "userMayStopDns",
+          "showNames",
           "createdAt",
           "findings"
         ],
@@ -38194,6 +38327,10 @@
             ],
             "description": "In a removal: when the node completes it by itself."
           },
+          "showNames": {
+            "type": "boolean",
+            "description": "An administrator shows this profile the names blocked on a computer that several people use. Only on\na link that is not managed."
+          },
           "sources": {
             "type": "array",
             "items": {
@@ -38291,12 +38428,20 @@
       "DeviceLinkPatch": {
         "type": "object",
         "description": "`PATCH /api/v1/clients/{id}/links/{linkId}`.",
-        "required": [
-          "userMayStopDns"
-        ],
         "properties": {
+          "showNames": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only on a link that is not managed. One of the two in a call."
+          },
           "userMayStopDns": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only on a managed link."
           }
         },
         "additionalProperties": false
@@ -55493,6 +55638,89 @@
           }
         }
       },
+      "SelfBlocked": {
+        "type": "object",
+        "description": "`GET /api/v1/self/blocked`.",
+        "required": [
+          "items",
+          "available",
+          "missingNodes"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "False when the node has nothing that it can show."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelfBlockedItem"
+            }
+          },
+          "missingNodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Members that could not be read."
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`privacy_level`, `querylog_off`, `unmatched` or `shared_attribution`."
+          }
+        }
+      },
+      "SelfBlockedItem": {
+        "type": "object",
+        "description": "A blocked name, for the computer.",
+        "required": [
+          "count",
+          "lastAt",
+          "blockedBy"
+        ],
+        "properties": {
+          "blockedBy": {
+            "$ref": "#/components/schemas/BlockedBy"
+          },
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Category",
+                "description": "Null when no category's list did it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often, in the time that was asked for.",
+            "minimum": 0
+          },
+          "lastAt": {
+            "type": "string",
+            "description": "The last time. When names are hidden: the start of its hour."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In ASCII: any octet but `a-z`, `0-9`, `-` and `_` is `\\DDD`. Null when `read.names` is `hidden`."
+          }
+        }
+      },
       "SelfDevice": {
         "type": "object",
         "description": "The device as its linked computer sees it.",
@@ -55644,6 +55872,9 @@
               "type": "string"
             },
             "example": {
+              "blocked": [
+                1
+              ],
               "link": [
                 1
               ]

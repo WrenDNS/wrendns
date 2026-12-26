@@ -287,6 +287,16 @@
       "docs": "device-keys"
     },
     {
+      "id": "device-link-names",
+      "title": "Blocked names on a shared computer",
+      "term": "Shown and hidden names",
+      "summary": "When more than one person uses a computer, the Wren app on it shows what was blocked without the names: only the category, the count and the hour. WrenDNS sees queries by computer and not by person, so a name could be another person's. This switch shows the names on one profile.",
+      "when": "One person looks after the computer and needs the names, for example to tell you which one to allow.",
+      "example": "Turn it on for the profile of the adult who maintains a family computer, and leave it off for the others.",
+      "caution": "The profile then sees every name that was blocked on that computer, whoever asked for it. A managed link never has this switch.",
+      "docs": "linking-a-computer"
+    },
+    {
       "id": "api-key",
       "title": "The key that linked computers know",
       "term": "API key pin",
