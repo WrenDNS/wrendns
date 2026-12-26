@@ -172,7 +172,7 @@ docker compose up -d
 docker compose exec wrendns wrendns auth setup-token     # then open http://<host>:8053/
 ```
 
-Or one container (`ghcr.io/nbacheller/wrendns`, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`, signed with cosign):
+Or one container (`ghcr.io/wrendns/wrendns`, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`, signed with cosign):
 
 ```sh
 docker run -d --name wrendns --restart unless-stopped \
@@ -180,7 +180,7 @@ docker run -d --name wrendns --restart unless-stopped \
   -p 53:53/udp -p 53:53/tcp -p 8053:8053 -p 9153:9153 \
   -v "$PWD/wrendns.toml:/etc/wrendns/wrendns.toml:ro" \
   -v wrendns-data:/var/lib/wrendns \
-  ghcr.io/nbacheller/wrendns:latest
+  ghcr.io/wrendns/wrendns:latest
 ```
 
 Details, host networking and port 53: [Container image](docs/running.md#container-image) and [Raspberry Pi and Linux](docs/running.md#raspberry-pi-and-linux).
@@ -206,13 +206,13 @@ It asks a few questions on a new install (upstreams, blocklists, the listen addr
 The chart is published with every release as an OCI artifact (Kubernetes 1.26+, amd64 and arm64):
 
 ```sh
-helm install wrendns oci://ghcr.io/nbacheller/charts/wrendns --version <version> \
+helm install wrendns oci://ghcr.io/wrendns/charts/wrendns --version <version> \
   -n wrendns --create-namespace \
   --set service.dns.annotations."metallb\.universe\.tf/loadBalancerIPs"=10.0.0.53
 kubectl -n wrendns get svc wrendns-dns          # point your clients (DHCP) at its EXTERNAL-IP
 ```
 
-It keeps real client addresses (`externalTrafficPolicy: Local`), and offers scaled resolver pods, encrypted listeners with cert-manager, a ServiceMonitor, Prometheus rules, a Grafana dashboard and network policies. Every value: `helm show values oci://ghcr.io/nbacheller/charts/wrendns --version <version>`, [`values.yaml`](deploy/helm/wrendns/values.yaml), or the site's [Helm values](https://www.wrendns.com/helm-values.html). See [Kubernetes (Helm)](docs/running.md#kubernetes-helm).
+It keeps real client addresses (`externalTrafficPolicy: Local`), and offers scaled resolver pods, encrypted listeners with cert-manager, a ServiceMonitor, Prometheus rules, a Grafana dashboard and network policies. Every value: `helm show values oci://ghcr.io/wrendns/charts/wrendns --version <version>`, [`values.yaml`](deploy/helm/wrendns/values.yaml), or the site's [Helm values](https://www.wrendns.com/helm-values.html). See [Kubernetes (Helm)](docs/running.md#kubernetes-helm).
 
 ### Docker Desktop bundle
 
@@ -248,8 +248,8 @@ docker buildx build -t wrendns:dev .        # or the image (cross-compiles, no Q
 `wrendns self-update` and `install.sh` install only a release whose `SHA256SUMS` and `releases.json` are signed with the WrenDNS release key built into the binary (minisign, key ID `4CBF504A8FBF5357`, [`deploy/release/wrendns-release.pub`](deploy/release/wrendns-release.pub); ADR-1034), then check the binary's SHA-256, test-run it, swap it in atomically and keep the previous binary as `wrendns.prev`. Containers never update themselves: pull a new image. A node checks once a day for a new release and shows it in the sidebar and **Settings → System**; `[updates] check = false` turns that off. Verify an image with cosign:
 
 ```sh
-cosign verify ghcr.io/nbacheller/wrendns:<version> \
-  --certificate-identity-regexp '^https://github\.com/nbacheller/wrendns/\.github/workflows/image\.yml@' \
+cosign verify ghcr.io/wrendns/wrendns:<version> \
+  --certificate-identity-regexp '^https://github\.com/WrenDNS/wrendns/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

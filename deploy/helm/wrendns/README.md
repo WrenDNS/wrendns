@@ -7,14 +7,14 @@ Installs **WrenDNS** on Kubernetes (`1.26+`, `amd64` and `arm64`). Full document
 Single pod (`mode: allInOne`, default):
 
 ```sh
-helm install wrendns oci://ghcr.io/nbacheller/charts/wrendns --version <version> \
+helm install wrendns oci://ghcr.io/wrendns/charts/wrendns --version <version> \
   -n wrendns --create-namespace
 ```
 
 Controller + horizontally scaled resolver pods (`mode: scaled`):
 
 ```sh
-helm install wrendns oci://ghcr.io/nbacheller/charts/wrendns --version <version> \
+helm install wrendns oci://ghcr.io/wrendns/charts/wrendns --version <version> \
   -n wrendns --create-namespace \
   --set mode=scaled --set resolvers.replicas=3
 ```

@@ -37,14 +37,14 @@ dig @127.0.0.1 -p 5300 example.com
 Defaults without `[[listen]]`: UDP and TCP port 53 on `0.0.0.0` and `[::]`, with one worker thread per available CPU (container CPU limits are respected). Ports below 1024 need root or `CAP_NET_BIND_SERVICE`. DoT, DoH, DoQ, and DoH3 listeners are described in "[Encrypted DNS for your devices](#encrypted-dns-for-your-devices-dot-doh-and-doq)".
 
 ## Container image
-`ghcr.io/nbacheller/wrendns:latest` is the newest stable release (also `:X.Y.Z`, `:X.Y`, and `:X`; `:edge` is built from every commit on `main`), for `linux/amd64`, `linux/arm64` (Raspberry Pi 3/4/5 with a 64-bit OS), and `linux/arm/v7` (32-bit Pi OS). It contains one static binary, CA certificates, and time-zone data, about 13 MiB compressed, with no shell. It runs as user `65532:65532`.
+`ghcr.io/wrendns/wrendns:latest` is the newest stable release (also `:X.Y.Z`, `:X.Y`, and `:X`; `:edge` is built from every commit on `main`), for `linux/amd64`, `linux/arm64` (Raspberry Pi 3/4/5 with a 64-bit OS), and `linux/arm/v7` (32-bit Pi OS). It contains one static binary, CA certificates, and time-zone data, about 13 MiB compressed, with no shell. It runs as user `65532:65532`.
 ```sh
 docker run -d --name wrendns --restart unless-stopped \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   -p 53:53/udp -p 53:53/tcp -p 8053:8053 -p 9153:9153 \
   -v "$PWD/wrendns.toml:/etc/wrendns/wrendns.toml:ro" \
   -v wrendns-data:/var/lib/wrendns \
-  ghcr.io/nbacheller/wrendns:latest
+  ghcr.io/wrendns/wrendns:latest
 ```
 - The config is read from `/etc/wrendns/wrendns.toml` when it exists; otherwise the built-in defaults apply. `/var/lib/wrendns` is the only path written to.
 - With `-p` (bridge networking), port 53 works with every capability dropped: Docker lets unprivileged users bind low ports inside the container's own network namespace.
@@ -390,8 +390,8 @@ The same build identity, and how the node was installed (`native`, `container`, 
 - **Binaries:** `SHA256SUMS` is signed with the release key (minisign; `install.sh` and `wrendns self-update` check it for you). The public key is `deploy/release/wrendns-release.pub`.
 - **Images** are signed with [cosign](https://docs.sigstore.dev/) through GitHub's keyless signing: the signature names the repository's image workflow, and is in Sigstore's public log.
   ```sh
-  cosign verify ghcr.io/nbacheller/wrendns:0.5.0 \
-    --certificate-identity-regexp '^https://github\.com/nbacheller/wrendns/\.github/workflows/image\.yml@' \
+  cosign verify ghcr.io/wrendns/wrendns:<version> \
+    --certificate-identity-regexp '^https://github\.com/WrenDNS/wrendns/\.github/workflows/image\.yml@' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 - **What's inside:** each binary carries its dependency list (`cargo audit bin wrendns` reads it), and every release has a CycloneDX SBOM per binary (`wrendns-<arch>-linux.cdx.json`, listed in the signed `SHA256SUMS`).
@@ -422,7 +422,7 @@ TelltaleDNS is now **WrenDNS** (T33.2, ADR-1026, ADR-1028). The command, the pat
 | header `X-Telltale-Reason`, `X-Telltale-Client`; cookie `telltale_session` | `X-Wrendns-Reason`, `X-Wrendns-Client`; `wrendns_session` | both are read, so open sessions stay signed in and agent scripts keep working; responses carry both backup headers |
 | Kubernetes label `telltaledns.io/group` | `wrendns.com/group` | read as well while `[kubernetes] label` is the default |
 | `probe.telltale.invalid` | `probe.wrendns.invalid` | both are recognised as the node's own probe |
-| container image `ghcr.io/paimonsoror/telltale` (upstream's) | `ghcr.io/nbacheller/wrendns` | none: pull the new name |
+| container image `ghcr.io/paimonsoror/telltale` (upstream's) | `ghcr.io/wrendns/wrendns` | none: pull the new name |
 
 **A cluster can be upgraded node by node.** The nodes of both versions talk to each other: the cluster certificates keep their names while any node may still be old (and each version accepts the other's), and nothing on the wire between nodes changed spelling. Upgrade replicas first and the primary last, as before. `deploy/cluster3/e2e.sh` checks this with an image from before the rename (check **l**): DNS answers on at least two nodes throughout, and no one signs in again.
 
@@ -457,14 +457,14 @@ The config file inside is `wrendns.toml` (the original is `wrendns.toml.pre-wren
 
 ### Docker Compose
 
-Take the new `compose.yaml` and `wrendns.toml` (the image is `ghcr.io/nbacheller/wrendns`; the project is named `wrendns`). Stop the old project first (`docker compose down` in the old directory) so two projects don't fight over port 53, and keep your `./data` directory: it is mounted at `/var/lib/wrendns` now and is read as it is. A setup that keeps its data in a named volume should copy it once: `docker run --rm -v <old volume>:/from -v wrendns-data:/to busybox cp -a /from/. /to/`.
+Take the new `compose.yaml` and `wrendns.toml` (the image is `ghcr.io/wrendns/wrendns`; the project is named `wrendns`). Stop the old project first (`docker compose down` in the old directory) so two projects don't fight over port 53, and keep your `./data` directory: it is mounted at `/var/lib/wrendns` now and is read as it is. A setup that keeps its data in a named volume should copy it once: `docker run --rm -v <old volume>:/from -v wrendns-data:/to busybox cp -a /from/. /to/`.
 
 ### Helm
 
 The chart is `wrendns` now. Resource names come from the release name and the chart name, so an existing release named `telltale` would get new names (and a new StatefulSet and volumes) unless you keep the old ones. Upgrade in place with the old names pinned:
 
 ```sh
-helm upgrade telltale oci://ghcr.io/nbacheller/charts/wrendns --version <version> --reuse-values \
+helm upgrade telltale oci://ghcr.io/wrendns/charts/wrendns --version <version> --reuse-values \
   --set nameOverride=telltale --set fullnameOverride=telltale
 ```
 
@@ -637,13 +637,13 @@ The chart is published with every release as an OCI artifact (k8s 1.26+, amd64 a
 Use a release version, or `0.1.0-edge.<n>` builds that follow `main`. Its source is in
 `deploy/helm/wrendns`, and `helm install wrendns deploy/helm/wrendns` from a checkout works too:
 ```sh
-helm install wrendns oci://ghcr.io/nbacheller/charts/wrendns --version <version> \
+helm install wrendns oci://ghcr.io/wrendns/charts/wrendns --version <version> \
   -n wrendns --create-namespace \
   --set service.dns.annotations."metallb\.universe\.tf/loadBalancerIPs"=192.168.1.53
 kubectl -n wrendns get svc wrendns-dns          # EXTERNAL-IP: point clients (DHCP) here
 ```
 **Every option** is in the chart's commented values file:
-`helm show values oci://ghcr.io/nbacheller/charts/wrendns --version <version> > values.yaml`
+`helm show values oci://ghcr.io/wrendns/charts/wrendns --version <version> > values.yaml`
 (or [`deploy/helm/wrendns/values.yaml`](../deploy/helm/wrendns/values.yaml); the site's
 [Helm values](https://wrendns.com/helm-values.html) page lists each key
 with its default). Keep only what you change in your own file and install with `-f my-values.yaml`;
@@ -2167,7 +2167,7 @@ The **Devices** tab shows each device's ID with a **Copy** button. Through the A
 A configured device can name the person it belongs to: the **Owner** field of the **Name this device…** form, or `owner = "Alex Example"` in its `[[client]]` entry (at most 128 bytes; a blank one, or one holding hidden or text-direction characters such as zero-width spaces, soft hyphens or bidirectional controls, is a configuration error naming the field). It is shown with the device on the **Devices** tab and in `GET /api/v1/clients` as `owner`, and nothing else reads it: it never names the device in DNS, matches a client, chooses a group or changes a policy. At privacy level 1 and above (`[telemetry.qlog] privacy_level`) the web UI and the API show it as a hashed label, as they show names, with `ownerHidden: true`; the form then leaves it as it is unless you type a new one. Through the API, a `PUT /api/v1/clients/{id}` without `owner` keeps the owner the device has, and `"owner": ""` removes it; at privacy level 1 and above, sending back the hashed label the API showed (a script that reads a device and writes it back whole) keeps it too. Each field is hashed apart: an owner and a hint's name with the same text show different labels. In support packages the owner is replaced by a pseudonym. In a cluster, while a member still runs a version that does not know the field, the primary sends the configuration without owners (that member would refuse it otherwise; a replica promoted meanwhile keeps the stored ones) and refuses to set a new one, naming the member (409 `upgrade_required`).
 
 #### Running the CMDB companion
-The companion (`wrendns-cmdb`, ADR-1118) is published with each release beside the node: the image `ghcr.io/nbacheller/wrendns-cmdb` under the node's tags (12 MiB compressed per architecture at most, its own gate), and the binaries `wrendns-cmdb-<arch>-linux` under the same signed `SHA256SUMS`. It answers on port 8090 (`WRENDNS_CMDB_LISTEN`): the image listens on every address in its container, a native install on `127.0.0.1:8090`. Its API answers nothing without a sign-in through WrenDNS, and that sign-in works only over HTTPS: give the companion its own certificate (below, "The CMDB companion's own HTTPS"), or put a TLS proxy in front of it and declare it. The `https://` address is the one you register in WrenDNS. `wrendns-cmdb health` checks it (the image's healthcheck), and its own pages (a sign-in page, **Status** and **Settings**) are at its address.
+The companion (`wrendns-cmdb`, ADR-1118) is published with each release beside the node, as the binaries `wrendns-cmdb-<arch>-linux` under the same signed `SHA256SUMS`; `install.sh --with-cmdb` installs them. Its container image is not public. For Docker Compose or Kubernetes, build it yourself: in a checkout of the release's tag, run `docker build --target companion -t ghcr.io/wrendns/wrendns-cmdb:latest .` (Compose then finds it on that host), or give it a name in a registry of yours and set `cmdb.image.repository` in the Helm chart. It answers on port 8090 (`WRENDNS_CMDB_LISTEN`): the image listens on every address in its container, a native install on `127.0.0.1:8090`. Its API answers nothing without a sign-in through WrenDNS, and that sign-in works only over HTTPS: give the companion its own certificate (below, "The CMDB companion's own HTTPS"), or put a TLS proxy in front of it and declare it. The `https://` address is the one you register in WrenDNS. `wrendns-cmdb health` checks it (the image's healthcheck), and its own pages (a sign-in page, **Status** and **Settings**) are at its address.
 
 A first start needs nothing but a data directory: unpaired it runs, its pull off, and says why (its log and its **Status** page). Then pair it:
 1. In WrenDNS, register the CMDB in **Settings → Companions**; save the pairing bundle WrenDNS shows, and run `wrendns-cmdb pair --bundle <file>` beside the companion (below).

@@ -95,7 +95,7 @@ sudo wrendns self-update --channel edge --restart  # builds from main</code></pr
 
     <div class="panel" id="up-k8s"><h3>Kubernetes</h3>
       <p>Run <code>helm upgrade</code> with the new chart version and the same values file you installed with, or bump the chart version in your GitOps values (Argo CD, Flux):</p>
-<pre><code>helm upgrade wrendns oci://ghcr.io/nbacheller/charts/wrendns --version &lt;version&gt; \
+<pre><code>helm upgrade wrendns oci://ghcr.io/wrendns/charts/wrendns --version &lt;version&gt; \
   -n wrendns -f my-values.yaml</code></pre>
       <p class="muted">The chart is published with every release, plus <code>1.1.0-edge.&lt;n&gt;</code> builds that follow <code>main</code>. The chart's join secret for resolver pods is kept across upgrades. Every value is on <a href="helm-values.html">Helm values</a>; the rest of the chart is in <a href="guide-kubernetes.html">Run on Kubernetes</a>.</p>
     </div>

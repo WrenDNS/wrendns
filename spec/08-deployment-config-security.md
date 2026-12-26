@@ -65,7 +65,7 @@ service:
 # Pi: compose.yaml
 services:
   wrendns:
-    image: ghcr.io/nbacheller/wrendns:1
+    image: ghcr.io/wrendns/wrendns:1
     network_mode: host                 # real client IPs + MACs, no NAT
     restart: unless-stopped
     cap_add: [NET_BIND_SERVICE]

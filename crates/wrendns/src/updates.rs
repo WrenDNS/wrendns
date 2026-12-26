@@ -112,7 +112,7 @@ pub(crate) fn how(install: &str, channel: &str) -> String {
     let edge = channel == "edge";
     match install {
         "helm" => format!(
-            "Upgrade the chart: helm upgrade <release> oci://ghcr.io/nbacheller/charts/wrendns{} (or bump the chart version in your GitOps values). In a cluster, replicas first.",
+            "Upgrade the chart: helm upgrade <release> oci://ghcr.io/wrendns/charts/wrendns{} (or bump the chart version in your GitOps values). In a cluster, replicas first.",
             if edge { " --devel" } else { "" }
         ),
         "container" => format!(

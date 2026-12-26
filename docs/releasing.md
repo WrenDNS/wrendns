@@ -76,6 +76,8 @@ the same multi-arch image (amd64, arm64, arm/v7); chart `X.Y.Z` has appVersion `
 
 ## When something fails
 
+- **`verify` finds the CMDB companion's image:** it is to stay private (owner decision 2026-12-26). Set the
+  package `wrendns-cmdb` to private again, or change the check when the decision changes.
 - **Preflight fails:** nothing was published. Fix what it names (often: CI hasn't finished,
   or the notes file is missing) and run the workflow again.
 - **The tag's image run fails** (a flaky test, a registry hiccup): re-run the failed jobs on

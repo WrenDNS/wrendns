@@ -286,7 +286,7 @@ export function howFor(n: Pick<S['UpdateNodeInfo'], 'installType' | 'helper' | '
   let key = `how_${n.helper === 'absent' || n.helper === 'units_outdated' || n.helper === 'off' ? n.helper : 'present'}`;
   if (n.installType === 'helm') {
     key = 'how_helm';
-    cmd = `helm upgrade <release> oci://ghcr.io/nbacheller/charts/wrendns${edge ? ' --devel' : ''}`;
+    cmd = `helm upgrade <release> oci://ghcr.io/wrendns/charts/wrendns${edge ? ' --devel' : ''}`;
   } else if (n.installType === 'container') {
     key = 'how_container';
     cmd = 'docker compose pull && docker compose up -d';

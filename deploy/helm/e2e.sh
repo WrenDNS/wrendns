@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 name="${CLUSTER:-wrendns-e2e}"
-image="${IMAGE:-ghcr.io/nbacheller/wrendns:edge}"
+image="${IMAGE:-ghcr.io/wrendns/wrendns:edge}"
 metallb="${METALLB_VERSION:-v0.14.9}"
 ns=wrendns
 

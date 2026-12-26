@@ -9,7 +9,7 @@
 name: wrendns
 services:
   wrendns:
-    image: ghcr.io/nbacheller/wrendns:${WRENDNS_TAG:-latest}
+    image: ghcr.io/wrendns/wrendns:${WRENDNS_TAG:-latest}
     command: ["run", "-c", "/etc/wrendns/wrendns.toml"]
     network_mode: host
     restart: unless-stopped
@@ -68,6 +68,9 @@ services:
   # A renewal is picked up within 30 s, without a restart. Or keep plain HTTP behind your own TLS
   # proxy: WRENDNS_CMDB_BEHIND_TLS_PROXY=1 and WRENDNS_CMDB_TRUSTED_PROXIES=127.0.0.1.
   #
+  # Its image is not public. Build it first, in a checkout of the release's tag:
+  #   docker build --target companion -t ghcr.io/wrendns/wrendns-cmdb:latest .
+  #
   # First run (it starts unpaired, and says so; nothing crash-loops):
   #   mkdir -p cmdb cmdb-secrets && sudo chown 65532:65532 cmdb   # Docker would create ./cmdb as root
   #   docker compose --profile cmdb up -d
@@ -81,7 +84,7 @@ services:
   # token with cmdb:observe and ops:cmdb_export, mode 0400, owned by 65532).
   wrendns-cmdb:
     profiles: ["cmdb"]
-    image: ghcr.io/nbacheller/wrendns-cmdb:${WRENDNS_CMDB_TAG:-${WRENDNS_TAG:-latest}}
+    image: ghcr.io/wrendns/wrendns-cmdb:${WRENDNS_CMDB_TAG:-${WRENDNS_TAG:-latest}}
     command: ["serve"]
     network_mode: host
     restart: unless-stopped
