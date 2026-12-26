@@ -16,11 +16,12 @@ use wrendns_tunnel::fake_broker::server::Control;
 use wrendns_tunnel::fake_broker::wire::contains;
 use wrendns_tunnel::proto::{Body, frame};
 
+use super::binding::KeySetState;
 use super::cluster_key_tests::{accept, stored, tunnel_with};
 use super::cluster_ops_tests::{
     NodeHarness, join_member, recv_matching, start_primary, wait_until,
 };
-use super::device_key_sync::state_word;
+use super::device_key_sync::{answered, started_again, state_word};
 use super::renewal_tests::ManualClock;
 use super::runtime::hex_bytes;
 use crate::device_keys::{self, Made, Transport};
@@ -372,6 +373,60 @@ async fn cld_923_the_second_tunnel_gets_the_set_again() {
     assert_eq!(next(&mut ctrl, now).await, first);
     stop.send(true).ok();
     p.stop.send(true).ok();
+}
+
+// A change makes the node tell the keys at once, before its next regular look. That look is no news about
+// the lease, so the open set does not go a second time; only a lease that was lost and came back
+// sends it again, as the same set.
+#[tokio::test]
+async fn cld_923_an_open_set_goes_again_only_when_the_lease_came_back() {
+    let (p, _, s) = node().await;
+    let now = crate::pipeline::unix_now();
+    let clock = ManualClock::new(now);
+    make(&p, &s, PHONE, Transport::Dot);
+    let look = Duration::from_secs(1);
+    let (mut net, stop) = tunnel_with(&p, &clock, look).await;
+    let (_conn, mut ctrl) = accept(&mut net, &[DEVICE_KEYS_V1], now).await;
+    until_lease(&p, DEVICE_KEYS_V1).await;
+    reload(&p);
+    let first = next(&mut ctrl, now).await;
+    let again = tokio::time::timeout(look * 5 / 2, next(&mut ctrl, now)).await;
+    assert!(again.is_err(), "twice on one lease: {again:?}");
+
+    // The lease is another node's for a while: nothing goes.
+    let lost = recv_matching(&mut ctrl, now, "stale", |b| {
+        matches!(b, Body::DeviceKeyRegistered(_)).then_some(b)
+    });
+    let lost = tokio::time::timeout(look * 5 / 2, lost).await;
+    assert!(lost.is_err(), "without a lease: {lost:?}");
+    assert_eq!(next(&mut ctrl, now).await, first);
+    stop.send(true).ok();
+    p.stop.send(true).ok();
+}
+
+// A late answer to the set from before "Start again" says nothing about the new one.
+#[test]
+fn cld_923_an_answer_counts_only_for_its_own_set() {
+    let old = KeySetState {
+        generation: 100,
+        seq: 6,
+        digest: "a".repeat(64),
+        ..KeySetState::default()
+    };
+    let stale = || DeviceKeyResult {
+        result: "keys_stale".into(),
+        held_generation: 500,
+        ..DeviceKeyResult::default()
+    };
+    let said = answered(&old, (100, 6), stale(), vec![]).unwrap();
+    assert_eq!(said.result.as_deref(), Some("keys_stale"));
+    assert_eq!(answered(&said, (100, 6), stale(), vec![]), None, "no news");
+    let new = started_again(&said, 200);
+    assert_eq!((new.generation, &new.result), (501, &None));
+    assert_eq!(answered(&new, (100, 6), stale(), vec![]), None);
+    // Nor for a set that another key changed.
+    let next = KeySetState { seq: 8, ..old };
+    assert_eq!(answered(&next, (100, 6), stale(), vec![]), None);
 }
 
 // §6.6: a new primary that missed the last push of the cloud state has an older number. Its first set
