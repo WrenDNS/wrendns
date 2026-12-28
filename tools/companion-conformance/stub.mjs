@@ -555,8 +555,8 @@ export async function createCompanionStub({
   }
 
   const httpsServer = createHttps({ key: certs.keyPem, cert: certs.certPem }, (req, res) => {
-    handleRequest(req, res, { isHttps: true }).catch((e) => {
-      if (!res.headersSent) sendJson(res, 500, { error: e.message || 'Internal error.', code: 'internal' });
+    handleRequest(req, res, { isHttps: true }).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { error: 'Internal error.', code: 'internal' });
     });
   });
 
@@ -573,8 +573,8 @@ export async function createCompanionStub({
   let boundPlainPort = null;
   if (plainPort !== null) {
     httpServer = createHttp((req, res) => {
-      handleRequest(req, res, { isHttps: false }).catch((e) => {
-        if (!res.headersSent) sendJson(res, 500, { error: e.message || 'Internal error.', code: 'internal' });
+      handleRequest(req, res, { isHttps: false }).catch(() => {
+        if (!res.headersSent) sendJson(res, 500, { error: 'Internal error.', code: 'internal' });
       });
     });
     await new Promise((resolve, reject) => {

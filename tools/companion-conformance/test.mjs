@@ -1227,7 +1227,10 @@ await test('AC 2a: POST callback Origin/JWS checks, pre-session 8/binding & 60/m
     ]);
     assert.equal(env.state.members.size, 3, 'majority of 2 accepted 3-member list');
     assert.equal(env.state._findKey(rogueKey.kid), null, 'pi-02 cannot inject a key for pi-01');
-    assert.ok(!env.state.frameOrigins.includes('https://evil.example.net'), 'minority Self change ignored');
+    assert.ok(
+      !env.state.frameOrigins.some((o) => o === 'https://evil.example.net'),
+      'minority Self change ignored',
+    );
 
     // Now remove pi-02 by majority of 3 (pi-01 and pi-03 agree).
     const m2 = [m3[0], m3[2]];

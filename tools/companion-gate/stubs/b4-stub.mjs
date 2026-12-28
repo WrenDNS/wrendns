@@ -19,6 +19,7 @@ export const B4_XS_HOST = 'pi-01.local';
 export const B4_EVIL_HOST = 'evil.home.example.test';
 
 const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // Minimal valid WOFF2 font header (small valid OpenType-in-WOFF2 payload built from minimal tables
 // or a clean valid TTF font served as font/ttf so @font-face decodes across all 3 engines).
@@ -248,12 +249,15 @@ export async function startB4Bench({ portBase = 19440 } = {}) {
 
     // Immutable cached asset for BT27.
     if (subpath.startsWith('/immutable/')) {
-      const key = `${passId}:${subpath}`;
+      const name = subpath.slice('/immutable/'.length).replace(/[^0-9a-zA-Z._-]/g, '');
+      const key = `${passId}:/immutable/${name}`;
       assetHits.set(key, (assetHits.get(key) || 0) + 1);
-      res.writeHead(200, sealHeaders(shellOrigin, {
-        contentType: 'application/json',
-        cacheControl: 'public, max-age=28800, immutable',
-      }));
+      res.writeHead(200, {
+        ...sealHeaders(shellOrigin, {
+          cacheControl: 'public, max-age=28800, immutable',
+        }),
+        'Content-Type': 'application/json; charset=utf-8',
+      });
       res.end(JSON.stringify({ hit: assetHits.get(key), key }));
       return;
     }
@@ -376,9 +380,9 @@ export async function startB4Bench({ portBase = 19440 } = {}) {
       companionCsp,
     }));
     res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">
-<base href="${prefix}">
+<base href="${escHtml(prefix)}">
 <title>Stub B4 Companion</title>
-</head><body data-view="${view}" data-prefix="${prefix}" data-shell="${shellOrigin}" data-evil="${evilOrigin}">
+</head><body data-view="${escHtml(view)}" data-prefix="${escHtml(prefix)}" data-shell="${escHtml(shellOrigin)}" data-evil="${escHtml(evilOrigin)}">
 <div id="comp-root"></div>
 <script type="module" src="app.js"></script>
 </body></html>`);
@@ -665,7 +669,7 @@ run().catch((e) => {
   const evilTls = createHttps(httpsOpts, (req, res) => {
     const target = new URL(req.url || '/', O.evil).searchParams.get('frame') || '';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(`<!doctype html><html><body><iframe id="evil-frame" src="${target.replace(/"/g, '&quot;')}"></iframe></body></html>`);
+    res.end(`<!doctype html><html><body><iframe id="evil-frame" src="${escHtml(target)}"></iframe></body></html>`);
   });
 
   // TCP relay stub: forwards raw TLS bytes from :relay to :node (simulating SNI-passthrough tunnel relay).
