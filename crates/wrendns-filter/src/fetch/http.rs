@@ -1211,7 +1211,7 @@ mod tests {
             other @ Response::NotModified => panic!("unexpected {other:?}"),
         }
         let log = seen.lock().unwrap().clone();
-        let want = Some("Basic MTIzNDU6U1VQRVItU0VDUkVULVBX".to_owned());
+        let want = Some(format!("Basic {}", base64_encode(b"12345:SUPER-SECRET-PW")));
         assert_eq!(
             log,
             vec![
