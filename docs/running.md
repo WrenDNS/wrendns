@@ -4744,7 +4744,14 @@ The assistant never writes configuration directly. When a fix fits the reviewed 
 - **Undo and audit:** Cards whose route supports undo show a 10-second Undo toast after Approve (e.g., `DELETE` for a newly added quick rule). Creation, approval, and rejection are audited (`assistant.proposal.create`, `assistant.proposal.reject`, and the replayed write with `via = assistant:<conversation>` and reason `"proposed by the assistant, approved by <user>"`).
 
 ## Users and sign-in
-In a cluster, users, passwords, two-factor settings, API tokens, wall displays and custom roles live on the primary and reach every node within seconds. You can make these changes on any node: a replica sends them to the primary, which checks your role and sign-in again and answers; a new token or recovery codes are shown once, as on the primary. When the primary can't be reached the change is refused with 503 and nothing changes; retry when it is back (DNS keeps working). Agent tokens can't make these changes on any node, and remote (WrenDNS Cloud) sign-ins and HTTP Basic credentials make them on the primary. Until every member runs a version with this, a replica answers 409 and names the primary.
+In a cluster, users, passwords, two-factor settings, API tokens, wall displays and custom roles live on the primary and reach every node within seconds. You can make these changes on any node: a replica sends them to the primary, which checks your role and sign-in again and answers. A new token or recovery codes are shown once, as on the primary. Changing your own password keeps you signed in where you made the change and ends your other sign-ins.
+
+- **503:** the primary can't be reached or didn't take the change. Nothing was changed; retry when it is back (DNS keeps working).
+- **504 `outcome_unknown`:** the change was sent and no answer came back. It may have been applied. Look at the list, or at the audit log on the primary, before you try again. If a new token is there, revoke it: its value can't be shown again. If you changed your password, try the new one first.
+- **401 "this sign-in has ended on the cluster's primary":** your password was changed or your account was disabled, and this node has not heard of it yet. Sign in again.
+- **409:** a member runs a version that can't forward these changes, or you signed in with HTTP Basic or through WrenDNS Cloud. Make the change on the primary, which the message names. A hosted user's own two-factor enrolment is made there too. Approve a waiting hosted sign-in request on the node it came through; if that node is a replica, add the person on any node with their subject ID instead (`PUT /api/v1/cloud/hosted/subjects/{subject}`).
+
+Agent tokens can't make these changes on any node.
 
 There is no default password. On first start the server creates a one-time **setup token** and saves it in `<data_dir>/setup-token` (readable by its owner only). The log says where it is, never the token itself, because logs often end up in shared collectors. Cluster members other than the primary have no setup token: their users come from the primary.
 ```sh
