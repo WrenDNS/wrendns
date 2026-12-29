@@ -1151,3 +1151,110 @@ fn dsc_919_a_file_devices_own_id_reaches_members() {
     crate::node_managed::overlay_blob(&mut member, &held);
     assert_eq!(member.client[0].id.as_deref(), Some(x));
 }
+
+/// REQ: DSC-919 (ADR-1190) - a primary that has not taken over the rows of the version it inherited,
+/// or cannot use that version, gives a file's device no new ID; once it can, the device has the ID
+/// the cluster gave it. At the start and at a reload.
+#[test]
+fn dsc_919_a_primary_that_fell_back_gives_no_new_id() {
+    use wrendns_cluster::sync::{BlobStore, ClusterManifest, blob_ref};
+    const KEPT: &str = "dev_0000000000000000000000000000000a";
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = crate::credential_tests::config(FILE_DEVICES);
+    file.node.data_dir = SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    let name = file.client[0].name.to_string();
+    wrendns_cluster::node::Identity::init(
+        dir.path(),
+        "home",
+        vec!["https://127.0.0.1:1".into()],
+        "lab",
+    )
+    .unwrap();
+    let st = State::open(&dir.path().join("state.db")).unwrap();
+    let conf = serde_json::to_vec(&wrendns_config::shared::shared_part(&file)).unwrap();
+    let rows = {
+        let other = tempfile::tempdir().unwrap();
+        let s = State::open(&other.path().join("state.db")).unwrap();
+        s.put_managed(
+            KIND,
+            &name,
+            &format!("{{\"id\":\"{KEPT}\"}}"),
+            None,
+            None,
+            1,
+            "t",
+        )
+        .unwrap();
+        crate::node_managed::export(&s)
+    };
+    let (conf_ref, rows_ref) = (
+        blob_ref("config.json", &conf),
+        blob_ref(crate::node_managed::BLOB, &rows),
+    );
+    let m = ClusterManifest {
+        seq: 1,
+        config: conf_ref.clone(),
+        node_managed: Some(rows_ref.clone()),
+        ..ClusterManifest::default()
+    };
+    std::fs::write(
+        wrendns_cluster::node::dir_of(dir.path()).join(crate::replication::APPLIED),
+        serde_json::to_vec(&m).unwrap(),
+    )
+    .unwrap();
+    // The CMDB's hints go by the ID too: one of the device, and one of a device that is gone.
+    let gone = "dev_0000000000000000000000000000000b";
+    for id in [KEPT, gone] {
+        st.put_managed("cmdb_hint", id, "{}", None, None, 1, "t")
+            .unwrap();
+    }
+    let hints = || -> Vec<String> {
+        let rows = st.managed("cmdb_hint").unwrap();
+        rows.into_iter().map(|m| m.name).collect()
+    };
+    let builds_without_an_id = |why: &str| {
+        let first = crate::replication::with_device_ids(&file, false);
+        let first = crate::replication::ids_at_start(&file, first, true);
+        let later = crate::replication::with_device_ids(&file, true);
+        for cfg in [first, later] {
+            assert!(cfg.client.iter().any(|c| c.name.as_str() == name), "{why}");
+            assert!(cfg.client.iter().all(|c| c.id.is_none()), "{why}");
+        }
+        assert!(st.managed(KIND).unwrap().is_empty(), "{why}");
+        assert_eq!(hints(), [KEPT, gone], "{why}");
+    };
+    builds_without_an_id("the version cannot be read");
+    let store = BlobStore::open(dir.path()).unwrap();
+    store.put(&conf_ref, &conf).unwrap();
+    builds_without_an_id("the rows are not here yet");
+    store.put(&rows_ref, &rows).unwrap();
+    let cfg = crate::replication::with_device_ids(&file, true);
+    assert_eq!(ids(&cfg)[&name].as_deref(), Some(KEPT));
+    assert!(
+        cfg.client.iter().all(|c| c.id.is_some()),
+        "the others get one now"
+    );
+    assert_eq!(hints(), [KEPT]);
+}
+
+/// REQ: DSC-919 (ADR-1190) - stored IDs that cannot be read are not taken for none.
+#[test]
+fn dsc_919_unreadable_ids_are_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("state.db");
+    let st = State::open(&db).unwrap();
+    let cfg = crate::credential_tests::config(FILE_DEVICES);
+    st.put_managed(KIND, "x", "{}", None, None, 1, "t").unwrap();
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute(
+        "UPDATE managed SET body = x'ff' WHERE kind = 'client_id'",
+        [],
+    )
+    .unwrap();
+    assert!(st.managed(KIND).is_err());
+    assert!(!mint_in(&st, &cfg, dir.path()));
+    raw.execute("DELETE FROM managed WHERE kind = 'client_id'", [])
+        .unwrap();
+    assert_eq!(st.managed(KIND).unwrap().len(), 0);
+    assert!(mint_in(&st, &cfg, dir.path()));
+}

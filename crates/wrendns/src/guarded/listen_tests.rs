@@ -160,7 +160,12 @@ fn api_902_listen_value_rules_and_round_trip() {
     assert!(bad(value(&[l("smtp", "0.0.0.0:25")])).contains("`proto` must be"));
     assert!(bad(value(&[l("udp", "nowhere")])).contains("`addr` must look like"));
     assert!(bad(value(&[l("udp", "0.0.0.0:0")])).contains("port must be 1 to 65535"));
-    assert!(bad(value(&[l("dot", "0.0.0.0:853")])).contains("`tls`"));
+    // REQ: CLD-927 — no files: the certificate of the node's DNS site. The check refuses it while there
+    // is none (`cld_927_a_listener_without_files_is_refused_until_there_is_a_certificate`).
+    for v in [l("dot", "0.0.0.0:853"), dot("0.0.0.0:853", "", " ")] {
+        assert_eq!(parse(&value(&[v])).unwrap()[0].tls, None);
+    }
+    assert!(bad(value(&[dot("0.0.0.0:853", "/c", "")])).contains("`tls.key` must be a path"));
     assert!(bad(value(&[dot("0.0.0.0:853", "", "/k")])).contains("`tls.cert` must be a path"));
     let mut u = l("udp", "0.0.0.0:53");
     u["tls"] = json!({"cert": "/c", "key": "/k"});
@@ -698,6 +703,118 @@ fn api_902_listen_certificate_symlink_refused() {
         &with(vec![dot("192.168.1.2:853", &link.to_string_lossy(), &k)]),
     );
     assert!(d.contains("symbolic link"), "{d}");
+}
+
+// REQ: CLD-927 — a listener with no files can't prove itself while the node has no certificate for its
+// DNS site, so the check refuses it, and takes it once there is one. One that runs already is kept.
+#[test]
+fn cld_927_a_listener_without_files_is_refused_until_there_is_a_certificate() {
+    let _one = crate::gate_host::isolate();
+    let hosted = crate::cloud::hosted_cert::shared();
+    hosted.clear();
+    let bare = l("dot", "192.168.1.2:853");
+    let d = err(&Config::default(), &with(vec![bare.clone()]));
+    assert!(d.contains("no certificate for its DNS site yet"), "{d}");
+    let mut kept = Config::default();
+    kept.listen = parse(&with(vec![bare.clone()])).unwrap();
+    assert!(run(&kept, &with(vec![bare.clone()]), PRIVATE4).is_ok());
+
+    let pki = Pki::new();
+    let (c, k) = pki.pair("hosted", &["example-dns.test"]);
+    let both = pki.dir.path().join("hosted.pem");
+    let read = |p: &str| std::fs::read_to_string(p).unwrap();
+    std::fs::write(&both, format!("{}{}", read(&c), read(&k))).unwrap();
+    hosted.load(&both).unwrap();
+    let ok = run(&Config::default(), &with(vec![bare]), PRIVATE4).unwrap();
+    let mut lines = ok.listeners.iter();
+    let line = lines
+        .find(|x| x.listener == "dot://192.168.1.2:853")
+        .unwrap();
+    assert!(line.certificate.as_deref().unwrap().contains("DNS site"));
+    hosted.clear();
+}
+
+// REQ: CLD-931 (ADR-1185 point 5) — an admin turns the web UI on for a DoH listener here, as a weakening change,
+// and only where the configuration allows it.
+#[test]
+fn cld_931_the_web_ui_is_turned_on_for_a_doh_listener() {
+    let _one = crate::gate_host::isolate();
+    let pki = Pki::new();
+    let (c, k) = pki.pair("fine", &["dns.example"]);
+    let doh = |ui: Value| {
+        let tls = json!({"cert": c, "key": k});
+        json!({"proto": "doh", "addr": "192.168.1.2:443", "tls": tls, "ui": ui})
+    };
+    let mut cfg = Config::default();
+    cfg.api.listen = "127.0.0.1:8053".parse().unwrap();
+    let d = err(&cfg, &with(vec![doh(json!(true))]));
+    assert!(d.contains("`ui`: needs the web UI on the network"), "{d}");
+    let d = err(&cfg, &with(vec![doh(json!("yes"))]));
+    assert!(d.contains("`ui` must be true or false"), "{d}");
+    let mut cfg = Config::default();
+    cfg.api.listen = "0.0.0.0:8053".parse().unwrap();
+    cfg.api.tls = Some(wrendns_config::ApiTls {
+        self_signed: true,
+        ..Default::default()
+    });
+    let mut dot = dot("192.168.1.2:853", &c, &k);
+    dot["ui"] = json!(true);
+    assert!(err(&cfg, &with(vec![dot])).contains("only valid for doh"));
+
+    let on = with(vec![doh(json!(true))]);
+    let got = run(&cfg, &on, PRIVATE4).unwrap();
+    assert!(got.weakening, "{:?}", got.warnings);
+    let said = |c: &Checked, what: &str| c.warnings.iter().any(|w| w.contains(what));
+    assert!(said(&got, "opens the web UI on 192.168.1.2:443 too"));
+    assert!(said(&got, "only once this node has the certificate"));
+    assert!(!said(&got, "works only on port 443"));
+    let mut other = doh(json!(true));
+    other["addr"] = json!("192.168.1.2:9443");
+    let other = run(&cfg, &with(vec![other]), PRIVATE4).unwrap();
+    assert!(
+        said(&other, "works only on port 443"),
+        "{:?}",
+        other.warnings
+    );
+    // It is kept as it is by the next change, and turning it off is said and weakens nothing.
+    cfg.listen = parse(&on).unwrap();
+    assert_eq!(super::listen::to_value(&cfg.listen), on);
+    let same = run(&cfg, &on, PRIVATE4).unwrap();
+    assert!(!same.weakening && same.listeners.iter().all(|l| l.change == "kept"));
+    for off in [json!(false), Value::Null] {
+        let got = run(&cfg, &with(vec![doh(off)]), PRIVATE4).unwrap();
+        assert!(!got.weakening && said(&got, "no longer opens the web UI"));
+        assert!(got.listeners.iter().any(|l| l.change == "changed"));
+    }
+}
+
+// REQ: CLD-931 — a device key that is turned on later, or a web UI that goes back to loopback, ends it, and is
+// not held up by it.
+#[test]
+fn cld_931_a_stored_value_that_takes_the_ui_away_wins() {
+    let mut cfg = Config::default();
+    cfg.api.listen = "0.0.0.0:8053".parse().unwrap();
+    cfg.api.tls = Some(wrendns_config::ApiTls {
+        self_signed: true,
+        ..Default::default()
+    });
+    cfg.listen = parse(&value(&[
+        json!({"proto": "doh", "addr": "192.168.1.2:443", "ui": true}),
+    ]))
+    .unwrap();
+    let mut same = cfg.clone();
+    wrendns_config::settle_listener_ui(&mut same);
+    assert!(same.listen[0].ui);
+    let mut gated = cfg.clone();
+    gated.listen[0].require_client_id = Some(true);
+    let mut local = cfg;
+    local.api.listen = "127.0.0.1:8053".parse().unwrap();
+    for mut c in [gated, local] {
+        assert!(wrendns_config::validate_config(&c).is_err());
+        wrendns_config::settle_listener_ui(&mut c);
+        assert!(!c.listen[0].ui);
+        assert!(wrendns_config::validate_config(&c).is_ok());
+    }
 }
 
 #[test]

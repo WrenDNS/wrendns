@@ -31,7 +31,7 @@ use tokio_rustls::LazyConfigAcceptor;
 use super::pki::{TestCa, ids_of};
 use super::wire::{Capture, Tap, Wire};
 use crate::frame::{Decoder, encode};
-use crate::proto::{CertIds, TunnelFrame};
+use crate::proto::{Body, CertIds, TunnelFrame};
 
 /// What the fake broker saw of one connection.
 #[derive(Debug, Clone, Default)]
@@ -460,6 +460,7 @@ impl BrokerConn {
             tx: Some(tx),
             body: resp.into_body(),
             dec: Decoder::new(),
+            acks: 0,
         }
     }
 
@@ -615,11 +616,16 @@ pub struct Control {
     tx: Option<Sender<Bytes, Infallible>>,
     body: Incoming,
     dec: Decoder,
+    /// How many acknowledgements were sent: compare with the node's `Snapshot::acks`.
+    pub acks: u64,
 }
 
 impl Control {
     /// Sends a frame.
     pub async fn send(&mut self, f: &TunnelFrame) {
+        if matches!(f.body, Some(Body::HeartbeatAck(_))) {
+            self.acks += 1;
+        }
         self.send_raw(encode(f)).await;
     }
 

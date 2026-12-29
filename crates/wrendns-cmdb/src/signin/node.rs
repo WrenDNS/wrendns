@@ -21,7 +21,9 @@ use tokio_rustls::TlsConnector;
 use super::keys::Member;
 
 /// The most bytes of an answer.
-const MAX_ANSWER: usize = 1 << 20;
+// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the pull's pages come this way when paired,
+// so the bound is the pull client's own (4 MiB).
+const MAX_ANSWER: usize = 4 << 20;
 
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,17 @@ struct Target {
     tls: bool,
     host: String,
     port: u16,
+}
+
+/// Whether two addresses name the same scheme, host and port (a default port written or not,
+/// the host's case ignored).
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+    match (target(a), target(b)) {
+        (Some(x), Some(y)) => {
+            x.tls == y.tls && x.port == y.port && x.host.eq_ignore_ascii_case(&y.host)
+        }
+        _ => false,
+    }
 }
 
 fn target(origin: &str) -> Option<Target> {
@@ -102,6 +115,22 @@ impl NodeClient {
         body: Option<Vec<u8>>,
         timeout: Duration,
     ) -> Result<(StatusCode, Bytes), CallError> {
+        let (s, b, _) = self
+            .call_with_retry_after(member, token, method, path, body, timeout)
+            .await?;
+        Ok((s, b))
+    }
+
+    /// One call to `member`: the status, body, and parsed `Retry-After` seconds if present.
+    pub async fn call_with_retry_after(
+        &self,
+        member: &Member,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<(StatusCode, Bytes, Option<u64>), CallError> {
         let tls = super::tls::client_config(&member.tls_pins, &self.extra_ca)
             .map_err(CallError::Transport)?;
         let remembered = self
@@ -153,7 +182,7 @@ impl NodeClient {
         method: &str,
         path: &str,
         body: Option<Vec<u8>>,
-    ) -> Result<(StatusCode, Bytes), CallError> {
+    ) -> Result<(StatusCode, Bytes, Option<u64>), CallError> {
         let t = |e: &dyn std::fmt::Display| CallError::Transport(e.to_string());
         let tg = target(origin).ok_or_else(|| CallError::Transport("a bad address".into()))?;
         let tcp = TcpStream::connect((tg.host.as_str(), tg.port))
@@ -193,7 +222,10 @@ impl NodeClient {
     }
 }
 
-async fn send<I>(io: I, req: Request<Full<Bytes>>) -> Result<(StatusCode, Bytes), CallError>
+async fn send<I>(
+    io: I,
+    req: Request<Full<Bytes>>,
+) -> Result<(StatusCode, Bytes, Option<u64>), CallError>
 where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
@@ -204,13 +236,18 @@ where
     let driver = tokio::spawn(conn);
     let resp = sender.send_request(req).await.map_err(|e| t(&e))?;
     let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let body = Limited::new(resp.into_body(), MAX_ANSWER)
         .collect()
         .await
         .map_err(|e| t(&e))?
         .to_bytes();
     driver.abort();
-    Ok((status, body))
+    Ok((status, body, retry_after))
 }
 
 /// The `code` of an error answer (at most 64 characters), for the reactions of section 7.14.5.

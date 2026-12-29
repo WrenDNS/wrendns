@@ -1,0 +1,306 @@
+{
+  "description": "Tags 76 and 77 (spec/14 6.4): switching off, as an object and as frames.",
+  "format": 1,
+  "frame": "CloudSyncOff, CloudSyncOffResult",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1176",
+      "description": "Well formed and signed by the cluster signing key.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "accept",
+      "frame": "(object)",
+      "id": "cloud_sync_off/accepted",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "4ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "An unknown field number, inside the signed bytes: skipped.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "accept",
+      "frame": "(object)",
+      "id": "cloud_sync_off/unknown_field_appended",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "ad1a9189397b2bde8adadb8a5276cf30a34ec6d3af2715c4c7c0b9e68484b46d40f1c15bdfc56fc775c301782b7b19f8d4986ca74d60246409f03e06d5fa0e0f",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da069a0603010203",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed by another key than the pin.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "bad_signature",
+      "frame": "(object)",
+      "id": "cloud_sync_off/other_key",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "9d94a99ffb3bb367b8b66475a9dfcb385619e82a60184e1564c6c403c1c56d2073addc309265c31dde18235bb33241d64fd430f8b7f49326febda849a7626808",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed under the domain of another object.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "bad_signature",
+      "frame": "(object)",
+      "id": "cloud_sync_off/other_domain",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "41b363126ac09007e710e250f604b55541a826bff5b1c06d7f9239f1ebd3988ab9731ad63555fd9207e18f1157250ae774b205c85e78673dedc31f9ff1f22c0d",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed without a domain, as a cluster manifest is.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "bad_signature",
+      "frame": "(object)",
+      "id": "cloud_sync_off/no_domain",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "2b0a6d56304aa1600f3f1a705b295b4fc927b9e67b73a44334602032da8daa10f1fc513d13589169700328109e3d09c3dd001b3dfe160d799e234d1928153704",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "A good signature over bytes that do not decode.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "malformed",
+      "frame": "(object)",
+      "id": "cloud_sync_off/not_a_message",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "0da1a718931b4d1a8837492d665e9fa568ddf22f76de8e0668301c38d8d3c887a97a292b0f21b59e5c30d7400eaa245967846dc1f5633fde60db076e1057ef0c",
+      "signed_hex": "ffff",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed, and naming another tenant or cluster.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "wrong_identity",
+      "frame": "(object)",
+      "id": "cloud_sync_off/other_tenant",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "3f3e30c4222837e73122316a76317f4c44e2f003b994b22ee1555e017ea7d1be92d5fc5c10c85dde8393cd67e95bec3f5d35ca8c1b108d62a8d8098690dab307",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e2012080123456789abcdef1880a4a7da062090c0a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Signed, and naming another tenant or cluster.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "wrong_identity",
+      "frame": "(object)",
+      "id": "cloud_sync_off/other_cluster",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "15906696f0e20f93907636f5d7a1263ab98640579d2447e1b93cc33cd1479ddfba2c6f0171b550973a55341629bef644a8877308b31b5fa6eaa3d994e6e1a409",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdee1880a4a7da062090c0a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "generation is at least 1.",
+      "direction": "up",
+      "domain": "wrendns-cloud-sync-v1",
+      "expect": "malformed",
+      "frame": "(object)",
+      "id": "cloud_sync_off/generation_zero",
+      "key_spki_der_hex": "302a300506032b657003210066be7e332c7a453332bd9d0a7f7db055f5c5ef1a06ada66d98b39fb6810c473a",
+      "object": "CloudSyncSigned",
+      "sig_hex": "8d7e24854922baf9f48a14fe19983b48bc2e166fdf06354297a4f66ff78ff73fe4701c0a672a31f0d4d2deb066590ceb20cb937d1a7fbabb5adabfbfced3e705",
+      "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef2090c0a7da06",
+      "spec": "6.4"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "A well-formed CloudSyncOff: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "sig_hex": "4ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06"
+      },
+      "frame": "CloudSyncOff",
+      "framed_hex": "00000081e2047e0a100f0e0d0c0b0a0908070605040302010012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "id": "cloud_sync_off/cloud_sync_off_accepted",
+      "payload_hex": "e2047e0a100f0e0d0c0b0a0908070605040302010012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "CloudSyncOff with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "sig_hex": "4ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06"
+      },
+      "frame": "CloudSyncOff",
+      "framed_hex": "00000088e20484010a100f0e0d0c0b0a0908070605040302010012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d73360039a0603010203",
+      "id": "cloud_sync_off/cloud_sync_off_unknown_field_appended",
+      "payload_hex": "e20484010a100f0e0d0c0b0a0908070605040302010012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d73360039a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "signed is at most 256 bytes.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "sig_hex": "4ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+        "signed_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+      },
+      "frame": "CloudSyncOff",
+      "framed_hex": "0000015ce204d8020a100f0e0d0c0b0a090807060504030201001281020a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a1a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "id": "cloud_sync_off/cloud_sync_off_signed_257_bytes",
+      "payload_hex": "e204d8020a100f0e0d0c0b0a090807060504030201001281020a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a1a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "request_id is 16 bytes and not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "00000000000000000000000000000000",
+        "sig_hex": "4ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06"
+      },
+      "frame": "CloudSyncOff",
+      "framed_hex": "00000081e2047e0a100000000000000000000000000000000012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "id": "cloud_sync_off/cloud_sync_off_request_id_zero",
+      "payload_hex": "e2047e0a100000000000000000000000000000000012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "CloudSyncOff in the wrong direction (§2.4 \"Framing faults\"): CloudSyncOff is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "sig_hex": "4ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+        "signed_hex": "0a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da06"
+      },
+      "frame": "CloudSyncOff",
+      "framed_hex": "00000081e2047e0a100f0e0d0c0b0a0908070605040302010012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "id": "cloud_sync_off/cloud_sync_off_wrong_direction",
+      "payload_hex": "e2047e0a100f0e0d0c0b0a0908070605040302010012280a10101112131415161718191a1b1c1d1e1f12080123456789abcdef1880a4a7da062090c0a7da061a404ec09237c520ea5e352bc4c801d3afe089b201ae5eda431d47140d4ce8db520afbbea5f5aa1d91b65ad13d9d388dfebbf0548be693782a6b56415431d7336003",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "A well-formed CloudSyncOffResult: the broker sends it.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "sync_off_recorded"
+      },
+      "frame": "CloudSyncOffResult",
+      "framed_hex": "00000028ea04250a100f0e0d0c0b0a09080706050403020100121173796e635f6f66665f7265636f72646564",
+      "id": "cloud_sync_off/cloud_sync_off_result_accepted",
+      "payload_hex": "ea04250a100f0e0d0c0b0a09080706050403020100121173796e635f6f66665f7265636f72646564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "CloudSyncOffResult with an unknown field number appended: skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "sync_off_recorded"
+      },
+      "frame": "CloudSyncOffResult",
+      "framed_hex": "0000002eea042b0a100f0e0d0c0b0a09080706050403020100121173796e635f6f66665f7265636f726465649a0603010203",
+      "id": "cloud_sync_off/cloud_sync_off_result_unknown_field_appended",
+      "payload_hex": "ea042b0a100f0e0d0c0b0a09080706050403020100121173796e635f6f66665f7265636f726465649a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "Older than what is held: nothing newer is deleted.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "sync_off_stale"
+      },
+      "frame": "CloudSyncOffResult",
+      "framed_hex": "00000025ea04220a100f0e0d0c0b0a09080706050403020100120e73796e635f6f66665f7374616c65",
+      "id": "cloud_sync_off/cloud_sync_off_result_stale",
+      "payload_hex": "ea04220a100f0e0d0c0b0a09080706050403020100120e73796e635f6f66665f7374616c65",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "result is a code.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "CloudSyncOffResult",
+      "framed_hex": "00000015ea04120a100f0e0d0c0b0a09080706050403020100",
+      "id": "cloud_sync_off/cloud_sync_off_result_result_empty",
+      "payload_hex": "ea04120a100f0e0d0c0b0a09080706050403020100",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "request_id is 16 bytes and not all zero.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "00000000000000000000000000000000",
+        "result": "sync_off_recorded"
+      },
+      "frame": "CloudSyncOffResult",
+      "framed_hex": "00000028ea04250a1000000000000000000000000000000000121173796e635f6f66665f7265636f72646564",
+      "id": "cloud_sync_off/cloud_sync_off_result_request_id_zero",
+      "payload_hex": "ea04250a1000000000000000000000000000000000121173796e635f6f66665f7265636f72646564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "CloudSyncOffResult in the wrong direction (§2.4 \"Framing faults\"): CloudSyncOffResult is a node-to-broker or broker-to-node frame only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "sync_off_recorded"
+      },
+      "frame": "CloudSyncOffResult",
+      "framed_hex": "00000028ea04250a100f0e0d0c0b0a09080706050403020100121173796e635f6f66665f7265636f72646564",
+      "id": "cloud_sync_off/cloud_sync_off_result_wrong_direction",
+      "payload_hex": "ea04250a100f0e0d0c0b0a09080706050403020100121173796e635f6f66665f7265636f72646564",
+      "spec": "A"
+    }
+  ]
+}

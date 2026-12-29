@@ -279,7 +279,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -290,6 +290,8 @@ jobs:
       # REQ: AGT-001 (T6.5) — the OpenAPI document is agent-ready (.spectral.yaml).
       - name: OpenAPI lint (spectral)
         run: npx -y @stoplight/spectral-cli@6 lint ../docs/api/openapi.json --ruleset ../.spectral.yaml --fail-severity=warn
+      - name: CMDB companion OpenAPI lint (spectral)
+        run: npx -y @stoplight/spectral-cli@6 lint ../docs/api/cmdb-openapi.json --ruleset ../.spectral.yaml --fail-severity=warn
       - run: npm run check
       # REQ: API-011 — every "?" in the UI has a glossary topic and every topic is used.
       - run: npm run check:help
@@ -372,6 +374,10 @@ jobs:
       # no root or systemd needed).
       - name: pre-rename install migration
         run: sh deploy/systemd/tests/migrate-test.sh
+      # REQ: OBS-006, OBS-017 (T41.3, issue #155) — OTLP metrics, traces and otlp_logs against
+      # the real OpenTelemetry Collector container (JSON, protobuf+gzip, gRPC+gzip).
+      - name: OpenTelemetry Collector E2E
+        run: bash deploy/otel-e2e.sh target/bench-fast/wrendns
 
   # REQ: NFR-005 (ADR-1080) — a pull request that adds or bumps a dependency with a known
   # vulnerability fails here. GitHub's dependency review needs the dependency graph and, on a private
@@ -415,7 +421,7 @@ jobs:
       - run: cargo test -p wrendns-cmdb
       - run: cargo check -p wrendns-cmdb --release
       # REQ: DSC-918 (T31.11c) — the companion's pages against this companion.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -445,7 +451,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm

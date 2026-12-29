@@ -134,6 +134,7 @@ mod tests {
             used_percent: 0.0,
             outside_pool: 0,
             dhcp_pool: None,
+            dns_servers: Vec::new(),
         }
     }
 
@@ -152,6 +153,7 @@ mod tests {
             reserved: false,
             node: None,
             state: None,
+            stale_router_name: None,
         }
     }
 

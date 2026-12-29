@@ -5,8 +5,10 @@
   export type Field = {
     key: string;
     label: string;
-    type: 'text' | 'number' | 'select' | 'multi' | 'lines' | 'bool' | 'secret';
+    type: 'text' | 'number' | 'select' | 'multi' | 'checks' | 'lines' | 'bool' | 'secret';
     options?: string[];
+    /** Options that depend on another field of the entry (for example, sink format by sink type). */
+    optionsFor?: (values: Record<string, unknown>) => string[];
     /** REQ: API-011 (T27.4) — a help topic beside the field (its `?`). */
     helpTopic?: string;
     /** REQ: API-901 (T27.4) — bounds of a `number` field (the server's limits, checked by the form). */
@@ -87,8 +89,8 @@
     guardedId,
     validate,
   }: {
-    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings' | 'cmdb_feed';
-    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings' | 'cmdb-feed-settings';
+    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'edns' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings' | 'cmdb_feed' | 'identify';
+    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'edns-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings' | 'cmdb-feed-settings' | 'identify-settings';
     title: string;
     noun: string;
     fields: Field[];
@@ -174,8 +176,11 @@
   let dirtyFields = $state<Record<string, boolean>>({});
   const anyDirty = $derived(Object.values(dirtyFields).some(Boolean));
   const isAdmin = $derived(can('admin'));
+  function keyFileSet(key: string): boolean {
+    return fileSet.includes(key) || (key.includes('.') && fileSet.includes(key.split('.')[0]));
+  }
   function locked(f: Field): boolean {
-    if (fileSet.includes(f.key)) return true;
+    if (keyFileSet(f.key)) return true;
     if (isAdmin || !f.admin) return false;
     return typeof f.admin === 'function' ? f.admin(original, originalRedacted) : true;
   }
@@ -203,6 +208,7 @@
     slo: 'tuning',
     probe: 'tuning',
     upstream_check: 'tuning',
+    edns: 'tuning',
   };
   const custom = $derived(isCustomRole());
   const permKind = $derived(role === 'admin' ? undefined : PERM_KIND[kind]);
@@ -523,8 +529,8 @@
           {:else if f.type === 'multi'}
             <!-- REQ: UI-901 (T24.34) — choose from the list with the searchable picker. Values chosen
                  earlier that aren't offered now (a node gone) stay visible as chips. -->
-            <div class="mfield">
-              <span class="mlabel">{f.label}</span>
+            <div class="mfield" data-setting={`${kind}.${f.key}`}>
+              <span class="mlabel">{f.label}{#if f.helpTopic} <HelpButton id={f.helpTopic} />{/if}</span>
               <Picker
                 label={f.label}
                 items={[...new Set([...(f.options ?? []), ...(((editing.values[f.key] as string[] | undefined) ?? []))])].map((o) => ({ value: o, label: f.optionLabels?.[o] ?? o }))}
@@ -533,14 +539,40 @@
                 onchange={(v) => (editing!.values[f.key] = v)}
                 maxChips={4}
               />
+              {#if f.help}<span class="help">{f.help}</span>{/if}
             </div>
+          {:else if f.type === 'checks'}
+            {@const chosen = (editing.values[f.key] as string[] | undefined) ?? []}
+            {@const opts = f.optionsFor ? f.optionsFor(editing.values) : f.options ?? []}
+            <fieldset class="checks" data-setting={`${kind}.${f.key}`} disabled={locked(f)}>
+              <legend>{f.label}{#if f.helpTopic} <HelpButton id={f.helpTopic} />{/if}</legend>
+              <div class="check-row">
+                {#each opts as o (o)}
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      checked={chosen.includes(o)}
+                      onchange={(ev) => {
+                        const on = (ev.currentTarget as HTMLInputElement).checked;
+                        const next = new Set(chosen);
+                        if (on) next.add(o);
+                        else next.delete(o);
+                        editing!.values[f.key] = opts.filter((x) => next.has(x));
+                      }}
+                    />
+                    {f.optionLabels?.[o] ?? o}
+                  </label>
+                {/each}
+              </div>
+              {#if f.help}<span class="muted small">{f.help}</span>{/if}
+            </fieldset>
           {:else}
           <label data-setting={`${kind}.${f.key}`}>
             {f.label}
             {#if f.type === 'select'}
               <select bind:value={editing.values[f.key]} aria-label={f.label} disabled={locked(f)}>
                 <option value={undefined}>(default)</option>
-                {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
+                {#each f.optionsFor ? f.optionsFor(editing.values) : f.options ?? [] as o (o)}<option value={o}>{f.optionLabels?.[o] ?? o}</option>{/each}
               </select>
             {:else if f.type === 'lines' && f.fromText}
               <textarea
@@ -573,7 +605,7 @@
                 <datalist id={`sg-${f.key}`}>{#each f.suggest as o (o)}<option value={o}></option>{/each}</datalist>
               {/if}
             {/if}
-            {#if fileSet.includes(f.key)}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{:else if locked(f)}<span class="muted small" data-testid="admin-only">Only an admin can change this.</span> <HelpButton id="credentials-in-forms" />{/if}
+            {#if keyFileSet(f.key)}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{:else if locked(f)}<span class="muted small" data-testid="admin-only">Only an admin can change this.</span> <HelpButton id="credentials-in-forms" />{/if}
             {#if f.help}<span class="muted small">{f.help}</span>{/if}
             {#if f.helpTopic}<HelpButton id={f.helpTopic} />{/if}
           </label>
@@ -660,6 +692,22 @@
     display: inline-flex !important;
     align-items: center;
     gap: 6px;
+  }
+  .checks {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 4px;
+  }
+  .checks legend {
+    padding: 0;
+    margin-bottom: 2px;
+  }
+  .check-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
   }
   .preview {
     border: 1px dashed var(--border);

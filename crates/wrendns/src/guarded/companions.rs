@@ -213,10 +213,16 @@ impl Applier for Companions {
             .iter()
             .filter(|c| crate::companions::is_moved(cx.cfg, c))
             .collect();
-        let hosts = if moved.is_empty() {
-            crate::companions::HostsIndex::default()
+        let (hosts, zones) = if moved.is_empty() {
+            (
+                crate::companions::HostsIndex::default(),
+                crate::companions::ZoneIndex::default(),
+            )
         } else {
-            crate::companions::HostsIndex::read(&candidate)
+            (
+                crate::companions::HostsIndex::read(&candidate),
+                crate::companions::ZoneIndex::read(&candidate),
+            )
         };
         for c in moved {
             if c.record != CompanionRecord::Managed {
@@ -232,6 +238,7 @@ impl Applier for Companions {
                 &file_cfg,
                 Some(c.id.as_str()),
                 &hosts,
+                &zones,
             ) {
                 let mut p = Problem::new(
                     Code::NameTaken,
@@ -280,6 +287,12 @@ impl Applier for Companions {
                 .map(wrendns_config::SafeString::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
+            if c.scopes.iter().any(|s| s.as_str() == "block:write") {
+                warnings.push(format!(
+                    "{}: granted scope `block:write` — this companion can add and remove DNS block rules taking effect at once (up to 500 entries, expiring in at most 30 days).",
+                    c.label
+                ));
+            }
             let dns_text = if c.record == CompanionRecord::Managed {
                 format!(
                     "managed DNS {} -> {}",

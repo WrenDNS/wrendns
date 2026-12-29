@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Size and performance budgets — WrenDNS</title>
-<meta name="description" content="The limits a change to WrenDNS must stay within: the 25 MiB image, the 512 KiB web UI, and the DNS path's speed. What we cut, what we measured and refused, and how to measure without fooling yourself.">
+<meta name="description" content="The limits a change to WrenDNS must stay within: the 27 MiB image, the 512 KiB web UI, and the DNS path's speed. What we cut, what we measured and refused, and how to measure without fooling yourself.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -19,7 +19,7 @@
   <p class="lede">WrenDNS runs on a Raspberry Pi next to other things, so footprint and speed are features with hard limits. This page lists the limits, where the bytes and the microseconds are, what we have already cut, what we measured and refused (so nobody has to measure it again), and how to measure your own change.</p>
   <ul class="onpage">
     <li><a href="#rules">The rules</a></li>
-    <li><a href="#image">The image: 25 MiB</a></li>
+    <li><a href="#image">The image: 27 MiB</a></li>
     <li><a href="#cut">What we cut</a></li>
     <li><a href="#refused">What we measured and refused</a></li>
     <li><a href="#ui">The web UI: 512 KiB</a></li>
@@ -33,15 +33,15 @@
   <ul>
     <li><b>Performance ranks above footprint, and footprint above everything else but speed.</b> If a size saving costs speed on the DNS path, the speed wins. We have refused savings of 0.3 MiB for that reason (below).</li>
     <li><b>Never add allocation, locking, or I/O to the hot path</b> without a benchmark that shows it is within budget. The steady-state cache-hit and blocked-answer paths allocate nothing (NFR-002, checked by an allocation-counting test).</li>
-    <li><b>A new runtime dependency</b> needs a one-line justification and must not push the image past 25 MiB, this project's limit (ADR-916; the project it started from used 15 MiB) (<a href="https://github.com/nbacheller/wrendns/blob/main/AGENTS.md"><code>AGENTS.md</code></a>, rule 8).</li>
+    <li><b>A new runtime dependency</b> needs a one-line justification and must not push the image past 27 MiB, this project's limit (ADR-1233; the project it started from used 15 MiB) (<a href="https://github.com/nbacheller/wrendns/blob/main/AGENTS.md"><code>AGENTS.md</code></a>, rule 8).</li>
     <li><b>Measure, don't assume.</b> Every number in an ADR came from a real build. If you cannot say how you measured it, it is a guess.</li>
   </ul>
 </section>
 
 <section id="image">
-  <h2>The image: 25 MiB per architecture</h2>
+  <h2>The image: 27 MiB per architecture</h2>
   <ul>
-    <li><b>The gate.</b> The <code>image</code> workflow builds every platform, then <a href="https://github.com/nbacheller/wrendns/blob/main/deploy/image/size.py"><code>deploy/image/size.py</code></a> adds up the <i>compressed</i> layer sizes per platform and fails over 25 MiB. Compressed is what a Pi downloads, so how well something compresses matters: the same bytes stored twice cost twice.</li>
+    <li><b>The gate.</b> The <code>image</code> workflow builds every platform, then <a href="https://github.com/nbacheller/wrendns/blob/main/deploy/image/size.py"><code>deploy/image/size.py</code></a> adds up the <i>compressed</i> layer sizes per platform and fails over 27 MiB. Compressed is what a Pi downloads, so how well something compresses matters: the same bytes stored twice cost twice.</li>
     <li><b>Where the bytes are.</b> About 97% of the image is the one static binary. Its largest parts are the DNS and TLS code, SQLite, and the embedded web UI.</li>
     <li><b>Where we are.</b> About 10.6 to 11.1 MiB per architecture on the shipped build (the <a href="performance.html">Performance</a> page has the table). The cuts below were made when the limit was 15 MiB and the image was 14.84, 14.16, and 14.82 MiB. The size gate in the <code>image</code> run prints the real numbers for your commit.</li>
     <li><b>Measure it like CI does.</b> Build the image with BuildKit and OCI output as the <a href="https://github.com/nbacheller/wrendns/blob/main/.github/workflows/image.yml"><code>image</code> workflow</a> does, then run <code>python3 deploy/image/size.py --oci image.tar</code>. A debug build says nothing: the release profile uses fat LTO, one codegen unit, and abort on panic.</li>

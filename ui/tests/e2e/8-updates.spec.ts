@@ -654,7 +654,7 @@ test('api_910 locked off by root is said so', async ({ browser }) => {
 test('api_910 container and helm keep their steps', async ({ browser }) => {
   const { page } = await open(browser, 'admin', manualPlan({ reason: 'helm', installType: 'helm', channel: 'edge' }));
   const dialog = await dialogFromSettings(page);
-  await expect(dialog.getByTestId('update-skip-how')).toContainText('Upgrade the chart: helm upgrade <release> oci://ghcr.io/nbacheller/charts/wrendns --devel');
+  await expect(dialog.getByTestId('update-skip-how')).toContainText('Upgrade the chart: helm upgrade <release> oci://ghcr.io/wrendns/charts/wrendns --devel');
   await page.keyboard.press('Escape');
   // The container's step (and this node's own step, with its command in a copy box on the panel).
   const { page: p2 } = await open(browser, 'admin', {
@@ -867,6 +867,48 @@ test('api_910 the update dialog is a lazy chunk and passes the WCAG checks', asy
   await page.context().close();
 });
 
+// A part that loads on demand has its build in its file name, so a page from before a version change
+// asks for a file that the node has no more.
+for (const [name, upgraded] of [['another version', true], ['the same version', false]] as const) {
+  test(`api_005 a part of the UI that is gone offers a reload, ${name}`, async ({ browser }) => {
+    const { page } = await open(browser, 'admin');
+    const gone = /\/assets\/(UpdateFlow|Map|World)-[^/]*\.js/;
+    await page.route(gone, (route) => route.fulfill({ status: 404 }));
+    const root = (u: URL) => u.pathname === '/';
+    await page.route(root, async (route) => {
+      if (route.request().resourceType() !== 'fetch') return route.fallback();
+      const html = await (await route.fetch()).text();
+      expect(html, 'the entry file is found by this name').toMatch(/\/assets\/index-[\w-]+\.js/);
+      await route.fulfill({ contentType: 'text/html', body: upgraded ? html.replace(/index-[\w-]+\.js/, 'index-0therBld.js') : html });
+    });
+    const says = async (box: ReturnType<Page['locator']>, what: string) => {
+      if (upgraded) {
+        await expect(box).toContainText('WrenDNS now runs a different version');
+        await expect(box).not.toContainText('Error');
+      } else {
+        await expect(box).toContainText(`${what} didn't load.`);
+        await expect(box).not.toContainText('different version');
+      }
+      await expect(box.getByRole('button', { name: 'Reload the page' })).toBeVisible();
+    };
+    for (const [path, what] of [['/#/map', 'The Network map page'], ['/#/world', 'The World view page']]) {
+      await page.goto(path);
+      await says(page.getByRole('main').getByRole('alert'), what);
+    }
+    await page.goto('/#/settings?tab=system');
+    await page.getByTestId('update-open').click();
+    await says(page.getByTestId('update-load-failed'), 'The update view');
+    // After the reload the page and its parts are of one build again.
+    await page.unroute(gone);
+    await page.unroute(root);
+    const loaded = page.waitForEvent('load');
+    await page.getByTestId('load-failed-reload').click();
+    await loaded;
+    await dialogFromSettings(page);
+    await page.context().close();
+  });
+}
+
 // ---- Issue #323: the primary is the source, the by-hand command waits, the check interval is a setting.
 
 test('ops_903 with the helper present the by-hand command waits under Update by hand instead', async ({ browser }) => {
@@ -945,7 +987,7 @@ test('ops_004 the check interval is a setting that saves', async ({ browser }) =
   await page.context().close();
 });
 
-test('api_910 the main bundle and dist stay under 560 KiB gzipped, the update chunk apart', () => {
+test('api_910 the main bundle and dist stay under 600 KiB gzipped, the update chunk apart', () => {
   const dist = resolve(process.cwd(), 'dist');
   const files: { rel: string; size: number }[] = [];
   const walk = (d: string) => {
@@ -962,5 +1004,5 @@ test('api_910 the main bundle and dist stay under 560 KiB gzipped, the update ch
   console.log(`main ${(main / 1024).toFixed(1)} KiB, update chunk ${(chunk / 1024).toFixed(1)} KiB, dist ${(total / 1024).toFixed(1)} KiB gzipped`);
   expect(chunk, 'the update views are their own chunk').toBeGreaterThan(0);
   expect(main).toBeLessThanOrEqual(560 * 1024);
-  expect(total).toBeLessThanOrEqual(560 * 1024); // ADR-1151
+  expect(total).toBeLessThanOrEqual(600 * 1024); // ADR-1200
 });

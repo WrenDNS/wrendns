@@ -48,6 +48,16 @@ fn rfc3339(text: &str) -> Option<u64> {
     rfc3339_parts(text).map(|(s, _)| s)
 }
 
+/// An RFC 3339 time as Unix seconds, and nothing else that [`parse_time`] takes.
+#[must_use]
+pub fn parse_rfc3339(text: &str) -> Option<u64> {
+    let colons = |b: &[u8]| b.get(13) == Some(&b':') && b.get(16) == Some(&b':');
+    colons(text.as_bytes())
+        .then(|| rfc3339_parts(text))
+        .flatten()
+        .map(|(s, _)| s)
+}
+
 /// Unix seconds and the fraction's milliseconds.
 fn rfc3339_parts(text: &str) -> Option<(u64, u64)> {
     let bytes = text.as_bytes();

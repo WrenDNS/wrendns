@@ -397,42 +397,6 @@ endpoint = [
 ]
 
 [[preset]]
-id = "mullvad"
-name = "Mullvad DNS (no filtering)"
-provider = "Mullvad"
-variant = "No filtering"
-note = "Does not block anything. Mullvad says it keeps no logs of your queries. Encrypted only (no plain DNS)."
-simple = true
-homepage = "https://mullvad.net/en/help/dns-over-https-and-dns-over-tls"
-sources = ["technitium"]
-filtering = "none"
-dnssec = true
-ecs = false
-endpoint = [
-  { url = "tls://194.242.2.2", tls_server_name = "dns.mullvad.net" },
-  { url = "https://dns.mullvad.net/dns-query" },
-  { url = "tls://[2a07:e340::2]", tls_server_name = "dns.mullvad.net" },
-]
-
-[[preset]]
-id = "mullvad-adblock"
-name = "Mullvad DNS (ads + trackers)"
-provider = "Mullvad"
-variant = "Ads and trackers"
-note = "Blocks ads and trackers. Mullvad says it keeps no logs of your queries. Encrypted only."
-simple = true
-homepage = "https://mullvad.net/en/help/dns-over-https-and-dns-over-tls"
-sources = ["technitium"]
-filtering = "ads"
-dnssec = true
-ecs = false
-endpoint = [
-  { url = "tls://194.242.2.3", tls_server_name = "adblock.dns.mullvad.net" },
-  { url = "https://adblock.dns.mullvad.net/dns-query" },
-  { url = "tls://[2a07:e340::3]", tls_server_name = "adblock.dns.mullvad.net" },
-]
-
-[[preset]]
 id = "controld-free"
 name = "Control D (free, unfiltered)"
 provider = "Control D"

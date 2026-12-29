@@ -38,7 +38,7 @@ use wrendns_store::qlog;
 use wrendns_telemetry::Status;
 use wrendns_upstream::{Question, Router};
 
-use crate::pipeline::{FilterState, Pipeline, Policy, ScheduleNow};
+use crate::pipeline::{FilterState, Policy, ScheduleNow};
 
 /// Names reported per kind of difference, and devices.
 const TOP_NAMES: usize = 20;
@@ -660,6 +660,7 @@ impl Decider {
             row.ip,
             clients.group_names(ident),
             None,
+            None,
         ) {
             Ok(s) => s,
             Err((outcome, _)) => {
@@ -767,7 +768,9 @@ impl Decider {
             }
             None => {}
         }
-        if let Some(t) = Pipeline::safe_search_target(q, group) {
+        if let Some(t) =
+            wrendns_verdict::safe_search_target(q, group, wrendns_verdict::SafeSearch::builtin())
+        {
             return Verdict::Answered(Arc::from(format!("safe search: {}", t.display())));
         }
         let names = self.policy.clients.group_names(ident);
@@ -778,6 +781,10 @@ impl Decider {
         // REQ: DNS-019 (ADR-904) — domain-needed, as the pipeline's `resolve_or_defer`.
         if special == Some(Special::SingleLabel) && !selection.as_ref().is_some_and(|s| s.routed) {
             return Verdict::Answered(Arc::from("single-label name: NXDOMAIN"));
+        }
+        // REQ: DNS-910
+        if special == Some(Special::Onion) && !selection.as_ref().is_some_and(|s| s.named) {
+            return Verdict::Answered(Arc::from("onion name: NXDOMAIN"));
         }
         Verdict::Resolved {
             allowed_by,

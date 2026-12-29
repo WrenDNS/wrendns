@@ -15,7 +15,7 @@ workspace = true
 # the companion needs none of the node's query-log, telemetry or DHCP code. It depends on SQLite
 # and zstd only (both already in the tree through wrendns-store) and on no other WrenDNS crate.
 [dependencies]
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 zstd = { version = "0.14.0", default-features = false }
 
 [dev-dependencies]

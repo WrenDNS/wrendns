@@ -565,6 +565,7 @@ impl Runtime {
             serving_refused_reason,
             service_impact,
             pools,
+            v6: crate::dhcp6::global().status(&cfg.dhcp.v6, level),
         }
     }
 
@@ -742,6 +743,7 @@ impl Runtime {
                     reserved,
                     node: Some(snap.node_name.clone()),
                     state: Some(state),
+                    stale_router_name: None,
                 }
             })
             .collect()

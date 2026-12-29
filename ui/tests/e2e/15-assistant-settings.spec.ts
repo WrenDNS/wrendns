@@ -7,6 +7,7 @@
 // sentence, the usage view with each person's day, the local allowance and a stale price table. The file
 // runs after the admin exists (`1-ui.spec.ts`) and turns the assistant off again at the end.
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -68,16 +69,15 @@ test('agt_904 an admin turns the assistant on with a monthly cap', async () => {
   expect(v.settings.monthly_cap_usd).toBe(12);
   expect(v.dailyBudgetEffectiveUsd).toBeCloseTo(2.4);
   await expect(card().getByTestId('assistant-daily')).toHaveAttribute('placeholder', /2\.40/);
-  await expect(card().getByTestId('assistant-usage')).toContainText('spent on this node since it started, of $12.00');
-  // Until the cluster-wide count lands, the card says the caps are counted per node.
-  await expect(card().getByTestId('assistant-per-node')).toContainText('on each node separately');
+  await expect(card().getByTestId('assistant-usage')).toContainText('spent this month, of $12.00');
+  await expect(card().getByTestId('assistant-per-node')).toHaveCount(0);
 });
 
 test('agt_904 the card has its help topic', async () => {
   await page.goto('/#/settings?tab=assistant');
   await card().getByRole('button', { name: 'Help: Set up the troubleshooting assistant' }).click();
   await expect(page.getByTestId('help-panel')).toContainText('assistant.anthropic_key');
-  await expect(page.getByTestId('help-panel')).toContainText('counted on each node separately');
+  await expect(page.getByTestId('help-panel')).toContainText('survives a restart and a promotion');
   await page.keyboard.press('Escape');
 });
 
@@ -98,8 +98,7 @@ test('agt_904 the routes refuse an API token', async () => {
 });
 
 test('agt_904 budgets below one call are flagged and refused with the reason', async () => {
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=assistant');
+  await reopen(page, '/#/settings?tab=assistant');
   await expect(card().getByTestId('assistant-floor')).toContainText('$0.8250');
   await expect(card().getByTestId('assistant-enabled')).toBeChecked();
   await expect(card().getByTestId('assistant-floor-warning')).toHaveCount(0);
@@ -121,8 +120,7 @@ test('agt_904 budgets below one call are flagged and refused with the reason', a
 });
 
 test('agt_904 the remote opt-ins are a guarded change on this node', async () => {
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=assistant');
+  await reopen(page, '/#/settings?tab=assistant');
   const box = card().getByTestId('assistant-remote');
   for (const k of ['assistant_remote_chat', 'assistant_remote_approve']) await expect(box.locator(`[data-setting="api.${k}"]`), k).toHaveCount(1);
   await expect(box.getByTestId('assistant-remote-approve')).toBeDisabled();
@@ -151,8 +149,7 @@ test('agt_904 the remote opt-ins are a guarded change on this node', async () =>
   let v = await (await page.request.get('/api/v1/assistant/settings')).json();
   expect([v.status.remoteChat, v.status.remoteApprove]).toEqual([true, true]);
   // Off again: unchecking chat unchecks approval.
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=assistant');
+  await reopen(page, '/#/settings?tab=assistant');
   await expect(box.getByTestId('assistant-remote-chat')).toBeChecked();
   await box.getByTestId('assistant-remote-chat').uncheck();
   await expect(box.getByTestId('assistant-remote-approve')).not.toBeChecked();
@@ -194,8 +191,7 @@ async function mockView(v: Record<string, unknown>, put?: (r: Route) => Promise<
 
 test('agt_904 an operator sees the card read-only', async () => {
   await mockView(view({ canEdit: false }));
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=assistant');
+  await reopen(page, '/#/settings?tab=assistant');
   await expect(card().getByTestId('assistant-readonly')).toBeVisible();
   await expect(card().getByTestId('assistant-save')).toHaveCount(0);
   await expect(card().getByTestId('assistant-cap')).toBeDisabled();
@@ -210,8 +206,7 @@ test('agt_904 a raised cap without a fresh sign-in is refused with the reason', 
       body: JSON.stringify({ type: 'https://wrendns.com/problems/reauth_required', title: 'Recent sign-in needed', status: 403, code: 'reauth_required', detail: 'this needs a sign-in within the last 10 minutes; yours is older' }),
     });
   });
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=assistant');
+  await reopen(page, '/#/settings?tab=assistant');
   await card().getByTestId('assistant-cap').fill('50');
   await card().getByTestId('assistant-save').click();
   await expect(card().getByTestId('assistant-reauth')).toContainText('sign-in from the last 10 minutes');
@@ -226,9 +221,8 @@ test('agt_904 the usage view shows each person, the allowance and a stale table'
     allowanceInUse: true, allowanceSpentUsd: 0.2,
   };
   await mockView(v);
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=assistant');
-  await expect(card().getByTestId('assistant-usage')).toContainText('$3.50 spent on this node since it started, of $10.00');
+  await reopen(page, '/#/settings?tab=assistant');
+  await expect(card().getByTestId('assistant-usage')).toContainText('$3.50 spent this month, of $10.00');
   await expect(card().getByTestId('assistant-usage')).toContainText('$0.4000 reserved by running calls');
   await expect(card().getByTestId('assistant-allowance')).toContainText('local allowance');
   await expect(card().getByTestId('assistant-today')).toContainText('0.7500');

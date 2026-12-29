@@ -182,6 +182,30 @@ pub(crate) fn listener_not_applied_reasons(listeners: &[(String, bool)]) -> Vec<
     )]
 }
 
+/// REQ: CLD-927 (ADR-1180 point 7) — the listeners that have no certificate yet: they use the one of the
+/// node's DNS site, and it has not come.
+pub(crate) fn hosted_certificate_waiting_reasons(
+    listen: &[wrendns_config::Listener],
+) -> Vec<HealthReason> {
+    let waiting: Vec<String> = listen
+        .iter()
+        .filter(|l| crate::cloud::hosted_cert::waits(l))
+        .map(crate::gate_host::key)
+        .collect();
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    vec![reason(
+        DEGRADED,
+        "hosted_certificate_waiting",
+        format!(
+            "the listener(s) {} refuse every connection: they have no `tls` files and use the certificate of this node's DNS site, which has not come yet. They start to answer when it does, without a restart. Link the node to WrenDNS Cloud, or set `tls`; plain DNS is not affected",
+            waiting.join(", ")
+        ),
+        "#/settings?tab=cloud",
+    )]
+}
+
 /// REQ: DSC-906 (T31.2, ADR-1005 section 13) — the CMDB dropping things at a cap, or failing to write, is
 /// degraded. It never makes DNS unhealthy: the CMDB is not on the query path (CLU-004).
 pub(crate) fn cmdb_reasons(s: &wrendns_api::cmdb_api::CmdbStatus) -> Vec<HealthReason> {
@@ -245,22 +269,32 @@ pub(crate) fn feed_reasons(quiet_ms: Option<i64>) -> Vec<HealthReason> {
 /// new devices are then not sent to the companion. One degraded reason, never a DNS one. Its words
 /// name the limit that was hit (T31.9b third review): the snapshot store, which `ring_mib` raises
 /// only above 4 (the store holds at least 4 MiB), or the tracked records, which no setting raises.
+#[cfg(test)]
 pub(crate) fn feed_full_reasons(left_out: Option<crate::cmdb::feed::LeftOut>) -> Vec<HealthReason> {
+    feed_full_reasons_with(left_out, 4, crate::cmdb::feed::MAX_TRACKED)
+}
+
+/// REQ: DSC-918 (T38.10) — [`feed_full_reasons`] using the active feed's snapshot floor (4 or
+/// 8 MiB) and tracked-record cap (16,384 or 20,480).
+pub(crate) fn feed_full_reasons_with(
+    left_out: Option<crate::cmdb::feed::LeftOut>,
+    snapshot_floor_mib: u32,
+    max_tracked: usize,
+) -> Vec<HealthReason> {
     let Some(l) = left_out.filter(|l| l.total() > 0) else {
         return Vec::new();
     };
     let mut why: Vec<String> = Vec::new();
     if l.room > 0 {
         why.push(format!(
-            "{} for want of room in the snapshot store (it holds `[cmdb_feed] ring_mib` and at least 4 MiB, so only a `ring_mib` above 4 adds room)",
+            "{} for want of room in the snapshot store (it holds `[cmdb_feed] ring_mib` and at least {snapshot_floor_mib} MiB, so only a `ring_mib` above {snapshot_floor_mib} adds room)",
             l.room
         ));
     }
     if l.tracked > 0 {
         why.push(format!(
-            "{} because the producer already tracks the most records it keeps ({}; no setting raises it: fewer sources or smaller networks do)",
+            "{} because the producer already tracks the most records it keeps ({max_tracked}; no setting raises it: fewer sources or smaller networks do)",
             l.tracked,
-            crate::cmdb::feed::MAX_TRACKED
         ));
     }
     vec![reason(
@@ -332,6 +366,44 @@ pub(crate) fn dns_provider_reasons(failures: &[(String, String)]) -> Vec<HealthR
         .collect()
 }
 
+/// REQ: DSC-915, CLU-004 (T36.10e) - a location's public address record that the node could not write:
+/// degraded and nothing more. `failures` are the locations with the (credential-free) reason.
+pub(crate) fn dynamic_dns_reasons(failures: &[(String, String)]) -> Vec<HealthReason> {
+    failures
+        .iter()
+        .map(|(location, why)| {
+            reason(
+                DEGRADED,
+                "dynamic_dns_not_written",
+                format!(
+                    "dynamic DNS for the location `{location}` is not up to date: {}. DNS answers are unaffected",
+                    why.trim_end().trim_end_matches('.')
+                ),
+                "#/locations",
+            )
+        })
+        .collect()
+}
+
+/// REQ: DSC-917, CLU-004 (T36.10f) - a published name whose record the node could not write, or that an admin
+/// has to confirm again: the same.
+pub(crate) fn public_name_reasons(failures: &[(String, String)]) -> Vec<HealthReason> {
+    failures
+        .iter()
+        .map(|(name, why)| {
+            reason(
+                DEGRADED,
+                "public_name_not_written",
+                format!(
+                    "the published name `{name}` is not up to date: {}. DNS answers are unaffected",
+                    why.trim_end().trim_end_matches('.')
+                ),
+                "#/locations",
+            )
+        })
+        .collect()
+}
+
 /// REQ: CLD-904 (T36.10b step b5, ADR-1115) - a delegated DNS provider whose CNAME was checked on this
 /// node and is not verified: degraded and nothing more, DNS answers are unaffected. `failures` are
 /// the entry names with the record and the reason.
@@ -361,6 +433,15 @@ pub(crate) fn anchor_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthRe
         .collect()
 }
 
+/// REQ: DNS-909 (T40.8) - the local copy of the root zone is missing, expired or not refreshed:
+/// degraded, DNS unaffected (the root servers are asked). `items` are `RootZone::reasons`.
+pub(crate) fn root_copy_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthReason> {
+    items
+        .into_iter()
+        .map(|(code, text)| reason(DEGRADED, code, text, "#/upstreams"))
+        .collect()
+}
+
 /// REQ: CLD-912 (T36.18, ADR-1062 point 2) — an expired platform key manifest
 /// (`platform_keys_expired`) or stale platform freshness (`platform_stale`): degraded, DNS
 /// unaffected. Never raised on an unlinked offline node on first boot.
@@ -384,7 +465,7 @@ pub(crate) fn cloud_ct_alert_reason(detail: Option<&str>) -> HealthReason {
     reason(SEVERE, "cloud_ct_alert", summary, "#/settings?tab=cloud")
 }
 
-fn reason(level: &str, code: &str, summary: String, link: &str) -> HealthReason {
+pub(crate) fn reason(level: &str, code: &str, summary: String, link: &str) -> HealthReason {
     HealthReason {
         level: level.to_owned(),
         code: code.to_owned(),
@@ -1005,6 +1086,7 @@ mod tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: flag,
+            ui: false,
         };
         let no = wrendns_config::HostFacts {
             public_ipv4: Some(false),
@@ -1077,6 +1159,7 @@ mod tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: flag,
+            ui: false,
         };
         let private = wrendns_config::HostFacts {
             public_ipv4: Some(false),
@@ -1134,6 +1217,7 @@ mod tests {
             route_problem: None,
             source: None,
             source_problem: None,
+            root_copy: None,
         }
     }
 

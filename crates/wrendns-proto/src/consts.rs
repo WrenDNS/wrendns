@@ -99,6 +99,8 @@ pub mod opt {
     pub const ECS: u16 = 8;
     /// DNS Cookie (RFC 7873).
     pub const COOKIE: u16 = 10;
+    /// TCP keepalive (RFC 7828). REQ: DNS-908
+    pub const KEEPALIVE: u16 = 11;
     /// Padding (RFC 7830).
     pub const PADDING: u16 = 12;
     /// Extended DNS Error (RFC 8914).

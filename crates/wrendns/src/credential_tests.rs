@@ -151,9 +151,12 @@ pub(crate) fn harness_toml(
     let mut cfg = config(toml);
     cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
     let (reload, mut reloads) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<bool>>(4);
+    let qlog = (cfg.telemetry.qlog.enabled && cfg.telemetry.qlog.privacy_level < 3)
+        .then(|| Arc::new(wrendns_store::qlog::Stats::default()));
     let src = Arc::new(Sources {
         allowed: arc_swap::ArcSwap::from_pointee(allowed),
         cluster,
+        qlog,
         reload,
         ..crate::http::tests::sources_in(dir.path())
     });
@@ -1216,13 +1219,12 @@ pub(crate) async fn older_primary_and_replica_features(
     primary_features: Option<Vec<String>>,
     replica_features: Option<Vec<String>>,
 ) -> (Arc<wrendns_cluster::net::Cluster>, OlderPrimary) {
-    use wrendns_cluster::net::{Cluster, dial, join, serve};
+    use wrendns_cluster::net::{Cluster, dial, join, serve_on};
     use wrendns_cluster::node::{Identity, JoinRequest, TokenGrants};
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Kept until it is served: a port that is let go in between can be somebody else's.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let url = format!("https://{addr}");
     let pid = Identity::init(pdir.path(), "home", vec![url.clone()], "k8s").unwrap();
     let token = pid
@@ -1261,7 +1263,7 @@ pub(crate) async fn older_primary_and_replica_features(
         })
     }));
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
-    tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
+    tokio::spawn(serve_on(Arc::clone(&primary), listener, stop.clone()));
     // Until the listener accepts, not a fixed wait: on a busy runner the task binds late.
     let mut listening = false;
     for _ in 0..2000 {
@@ -1282,6 +1284,7 @@ pub(crate) async fn older_primary_and_replica_features(
         site: "pi".into(),
         eligible: true,
         version: crate::build_info::VERSION.into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let rid = Identity::save_joined(rdir.path(), &key.key_pem, &resp, "pi", true, vec![]).unwrap();

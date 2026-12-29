@@ -20,8 +20,8 @@ use tracing::{debug, info, warn};
 use wrendns_config::Config;
 
 pub use self::http::{
-    BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response, Streamed,
-    SystemResolver, is_link_local_or_metadata,
+    BasicAuth, BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response,
+    Streamed, SystemResolver, is_link_local_or_metadata,
 };
 pub use self::store::{ListMeta, Store, content_hash, count_lines};
 
@@ -42,7 +42,7 @@ pub enum ListSource {
 impl ListSource {
     /// Identifies the source in stored metadata; a change invalidates the stored copy's
     /// validators. Inline rules are identified by their hash, so editing them re-stores.
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         match self {
             Self::Url(u) => u.clone(),
             Self::UrlMeta { meta_url, .. } => format!("meta:{meta_url}"),

@@ -6,7 +6,7 @@
 //! The rule itself is `wrendns_cluster::gate`; nothing here is on the query path.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use wrendns_cluster::gate::{self, Feature};
@@ -28,7 +28,7 @@ pub(crate) fn forget_held() {
 /// The peers heard from and the full members the identity registry names (this node and removed
 /// nodes left out): a registered member this process has not heard from since it started has
 /// not reported its build, and the gate counts it as not knowing the feature.
-fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::Refusal> {
+pub(crate) fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::Refusal> {
     let Some(c) = cluster else {
         return gate::check_members(&[], &[], f);
     };
@@ -42,6 +42,12 @@ fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::Refusal> {
         .filter(|id| id != own && !removed.contains(id))
         .collect();
     gate::check_members(&c.members(), &registered, f)
+}
+
+/// Whether every member's build knows `f`, for a feature nobody asked for by name: no refusal is
+/// recorded for health.
+pub(crate) fn known(cluster: Option<&Cluster>, f: Feature) -> bool {
+    judge(cluster, f).is_ok()
 }
 
 /// Judges `f` against `cluster`'s members (a standalone node has none, so it passes), records a
@@ -115,6 +121,74 @@ pub(crate) fn enforce_rpz(
     enforce(cluster, Feature::RpzLists)
 }
 
+/// REQ: API-908, CLU-010 (T42.5) - `Ok` unless `after` sets a device link's setting anew (`fixed`,
+/// `display_name`, `resolvers`) while a member's build does not know it. Taking one away never waits.
+pub(crate) fn enforce_device_link_settings(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new_fixed = after.client.iter().any(|c| {
+        !c.fixed.is_empty()
+            && !before
+                .client
+                .iter()
+                .any(|b| b.id == c.id && b.fixed == c.fixed)
+    });
+    let new_name = after.group.iter().any(|g| {
+        g.display_name.is_some()
+            && !before
+                .group
+                .iter()
+                .any(|b| b.name == g.name && b.display_name == g.display_name)
+    });
+    let new_resolvers =
+        !after.clients.resolvers.is_empty() && after.clients.resolvers != before.clients.resolvers;
+    if new_fixed || new_name || new_resolvers {
+        return enforce(cluster, Feature::DeviceLinkSettings);
+    }
+    Ok(())
+}
+
+/// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) - `Ok` unless `after` adds or changes an upstream with
+/// `local_root` while a member's build does not know the field. An upstream only this node keeps
+/// (`node_only`) is not shared, so it waits for no one; turning it off never does.
+pub(crate) fn enforce_local_root(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .upstream
+        .iter()
+        .filter(|u| u.recursive.local_root && !u.node_only)
+        .any(|u| !before.upstream.contains(u));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::LocalRoot)
+}
+
+/// REQ: DNS-908, CLU-010 (T40.7, ADR-1202) - `Ok` unless `after` changes `[edns]` to something
+/// other than its defaults, or adds or changes a shared upstream with `cookies`, while a member's
+/// build knows neither. Turning them off is never held.
+pub(crate) fn enforce_edns_options(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let section = after.edns != before.edns && after.edns != wrendns_config::EdnsConfig::default();
+    let upstream = after
+        .upstream
+        .iter()
+        .filter(|u| u.recursive.cookies && !u.node_only)
+        .any(|u| !before.upstream.contains(u));
+    if !section && !upstream {
+        return Ok(());
+    }
+    enforce(cluster, Feature::EdnsOptions)
+}
+
 /// REQ: CLU-010, OPS-008 (T51.8) - whether a configuration holds any relayed DHCP pool
 /// (`[[dhcp.pool]]` with non-empty `relay_agents`), which an older replica refuses to parse
 /// (`deny_unknown_fields`).
@@ -146,6 +220,59 @@ pub(crate) fn enforce_dhcp_relay(
         return Ok(());
     }
     enforce(cluster, Feature::DhcpRelay)
+}
+
+/// REQ: CLU-010, OPS-906 (T52.2) - `Ok` unless `after` holds a new or changed pool with boot entries
+/// while a cluster member's build does not announce `dhcp_boot`. Removing the entries is never held.
+pub(crate) fn enforce_dhcp_boot(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new = after
+        .dhcp
+        .pool
+        .iter()
+        .any(|p| !p.boot.is_empty() && !before.dhcp.pool.contains(p));
+    if !new {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpBoot)
+}
+
+/// REQ: CLU-010, OPS-907 (T52.3) - the same for vendor entries and `dhcp_vendor`.
+pub(crate) fn enforce_dhcp_vendor(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new = after
+        .dhcp
+        .pool
+        .iter()
+        .any(|p| !p.vendor.is_empty() && !before.dhcp.pool.contains(p));
+    if !new {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpVendor)
+}
+
+/// REQ: CLU-010, OPS-908 (T52.4) - `Ok` unless `[dhcp.v6]` is set or changed while a member's build
+/// does not announce `dhcp_v6`. Setting it back to its defaults is never held.
+pub(crate) fn enforce_dhcp_v6(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if after.dhcp.v6.is_default() || after.dhcp.v6 == before.dhcp.v6 {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpV6)?;
+    // REQ: OPS-908 (T52.5) - what devices get came later than listening.
+    if after.dhcp.v6.has_answer_settings() {
+        return enforce(cluster, Feature::DhcpV6Answers);
+    }
+    Ok(())
 }
 
 /// REQ: DSC-908 (T36.10a) - the gate for the first location: `Ok` unless `after` starts using
@@ -212,10 +339,77 @@ pub(crate) fn enforce_dns_delegation(
     enforce(cluster, Feature::DnsProviderDelegation)
 }
 
+/// REQ: DSC-915, CLU-010 (T36.10e) - whether a configuration uses `[[dynamic_dns]]`, which an older
+/// replica refuses to read.
+pub(crate) fn uses_dynamic_dns(cfg: &wrendns_config::Config) -> bool {
+    !cfg.dynamic_dns.is_empty()
+}
+
+/// REQ: DSC-915, CLU-010 (T36.10e) - the gate for the first dynamic DNS entry, judged as
+/// [`enforce_dns_providers`] is.
+pub(crate) fn enforce_dynamic_dns(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_dynamic_dns(after) || uses_dynamic_dns(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DynamicDns)
+}
+
+/// REQ: DSC-917, CLU-010 (T36.10f) - whether a configuration uses `[[public_name]]`, which an older replica
+/// refuses to read.
+pub(crate) fn uses_public_names(cfg: &wrendns_config::Config) -> bool {
+    !cfg.public_name.is_empty()
+}
+
+/// REQ: DSC-917, CLU-010 (T36.10f) - the gate for the first published name, as above.
+pub(crate) fn enforce_public_names(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_public_names(after) || uses_public_names(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::PublicNames)
+}
+
+/// REQ: DSC-917, CLU-010 (ADR-1231 point 12) - `Ok` unless `after` adds or changes a published name that
+/// stands for a location's WAN address while a member's build does not know those fields.
+pub(crate) fn enforce_public_wan_names(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .public_name
+        .iter()
+        .filter(|d| d.location.is_some())
+        .any(|d| !before.public_name.contains(d));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::PublicWanNames)
+}
+
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
-    !cfg.cloud.lan_networks.is_empty()
+    !cfg.cloud.is_default()
+}
+
+/// REQ: CLD-927 (ADR-1180 point 8) — whether a configuration names the home address of the DNS site,
+/// which a build that knows only the rest of `[cloud]` refuses.
+pub(crate) fn uses_home_addresses(cfg: &wrendns_config::Config) -> bool {
+    !cfg.cloud.home_addresses.is_empty()
+}
+
+/// REQ: CLD-922 (T36.16b) — whether a configuration uses `[cloud.sync]`, which a build that knows only the
+/// rest of `[cloud]` refuses.
+pub(crate) fn uses_cloud_sync(cfg: &wrendns_config::Config) -> bool {
+    !cfg.cloud.sync.is_default()
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the gate for the first `[cloud]` setting: `Ok` unless
@@ -226,10 +420,16 @@ pub(crate) fn enforce_cloud(
     before: &wrendns_config::Config,
     after: &wrendns_config::Config,
 ) -> Result<(), String> {
-    if !uses_cloud(after) || uses_cloud(before) {
-        return Ok(());
+    if uses_cloud(after) && !uses_cloud(before) {
+        enforce(cluster, Feature::Cloud)?;
     }
-    enforce(cluster, Feature::Cloud)
+    if uses_home_addresses(after) && !uses_home_addresses(before) {
+        enforce(cluster, Feature::CloudHomeAddresses)?;
+    }
+    if uses_cloud_sync(after) && !uses_cloud_sync(before) {
+        enforce(cluster, Feature::CloudSync)?;
+    }
+    Ok(())
 }
 
 /// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) - whether a configuration uses `[[companion]]`,
@@ -238,18 +438,29 @@ pub(crate) fn uses_companions(cfg: &wrendns_config::Config) -> bool {
     !cfg.companion.is_empty()
 }
 
-/// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) - the gate for the first companion entry: `Ok`
-/// unless `after` starts using `[[companion]]` (`before` did not) while a member's build does not
-/// announce `companions`. Used by the guarded/API write path and by the file loader on reload.
+/// REQ: API-912, CLU-010 (T55.2; ADR-1139) - whether any companion holds `block:write`, which an
+/// older member rejects as an unknown scope.
+pub(crate) fn uses_companion_blocks(cfg: &wrendns_config::Config) -> bool {
+    cfg.companion
+        .iter()
+        .any(|c| c.scopes.iter().any(|s| s.as_str() == "block:write"))
+}
+
+/// REQ: API-906, API-912, CLU-010 (T31.20, T55.2; ADR-1121 point 2, ADR-1139) - the gate for the
+/// first companion entry and for newly granted `block:write` scopes. Used by the guarded/API write
+/// path and by the file loader on reload.
 pub(crate) fn enforce_companions(
     cluster: Option<&Cluster>,
     before: &wrendns_config::Config,
     after: &wrendns_config::Config,
 ) -> Result<(), String> {
-    if !uses_companions(after) || uses_companions(before) {
-        return Ok(());
+    if uses_companions(after) && !uses_companions(before) {
+        enforce(cluster, Feature::Companions)?;
     }
-    enforce(cluster, Feature::Companions)
+    if uses_companion_blocks(after) && !uses_companion_blocks(before) {
+        enforce(cluster, Feature::CompanionBlocks)?;
+    }
+    Ok(())
 }
 
 /// REQ: FLT-005, OBS-903, CLU-010 (T58.3; ADR-1148 point 4) - whether a configuration uses a match
@@ -273,15 +484,141 @@ pub(crate) fn enforce_match_kinds(
     enforce(cluster, Feature::MatchKinds)
 }
 
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — `Ok` unless `after` adds or changes non-default
+/// `[probe.network_dns]` or a `dns_down` / `dns_slow` / `dns_local` alert rule while a cluster
+/// member does not announce `network_dns_checks`.
+pub(crate) fn enforce_network_dns_checks(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed_probe = !after.probe.network_dns.is_default()
+        && after.probe.network_dns != before.probe.network_dns;
+    let is_net_dns_rule = |r: &wrendns_config::AlertRule| {
+        matches!(
+            r.when,
+            wrendns_config::AlertWhen::DnsDown
+                | wrendns_config::AlertWhen::DnsSlow
+                | wrendns_config::AlertWhen::DnsLocal
+        )
+    };
+    let changed_rule = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| is_net_dns_rule(r))
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed_probe && !changed_rule {
+        return Ok(());
+    }
+    enforce(cluster, Feature::NetworkDnsChecks)
+}
+
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — whether any configured SNMP agent opts into a
+/// milestone B health table (`if_counters`, `etherlike`, `host_resources`, `entity_sensor`).
+pub(crate) fn uses_snmp_health_tables(cfg: &wrendns_config::Config) -> bool {
+    cfg.discovery
+        .snmp_agents
+        .iter()
+        .any(|a| a.tables.iter().any(|t| t.is_health_table()))
+}
+
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — `Ok` unless `after` adds or modifies an SNMP agent
+/// carrying a health table not identically present in `before` while a cluster member does not
+/// announce `snmp_health_tables`. Removing health tables is always allowed.
+pub(crate) fn enforce_snmp_health_tables(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .discovery
+        .snmp_agents
+        .iter()
+        .filter(|a| a.tables.iter().any(|t| t.is_health_table()))
+        .any(|a| !before.discovery.snmp_agents.iter().any(|b| b == a));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::SnmpHealthTables)
+}
+
+/// REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — `Ok` unless `after` adds or modifies a
+/// `device_quiet` alert rule (or a rule carrying `quiet_after_hours`) not identically present in
+/// `before` while a cluster member does not announce `device_quiet`.
+pub(crate) fn enforce_device_quiet(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let is_quiet_rule = |r: &wrendns_config::AlertRule| {
+        r.when == wrendns_config::AlertWhen::DeviceQuiet || r.quiet_after_hours.is_some()
+    };
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| is_quiet_rule(r))
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DeviceQuiet)
+}
+
+/// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — `Ok` unless `after` adds or modifies any M46
+/// node alert rule (`is_network_alert_rule()`) not identically present in `before` while a cluster
+/// member does not announce `network_alert_rules`.
+pub(crate) fn enforce_network_alert_rules(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| r.when.is_network_alert_rule())
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::NetworkAlertRules)
+}
+
+/// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — `Ok` unless `after` adds or modifies a
+/// `cmdb_companion` alert rule not identically present in `before` while a cluster member does not
+/// announce `cmdb_companion`.
+pub(crate) fn enforce_cmdb_companion(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| r.when == wrendns_config::AlertWhen::CmdbCompanion)
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::CmdbCompanion)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
-/// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
+/// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 5] = [
+pub(crate) const HOLDABLE: [Feature; 9] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
     Feature::Cloud,
     Feature::Companions,
+    Feature::DynamicDns,
+    Feature::CloudHomeAddresses,
+    Feature::PublicNames,
+    Feature::CloudSync,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -291,7 +628,11 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::DnsProviders => uses_dns_providers(cfg),
         Feature::DnsProviderDelegation => uses_dns_delegation(cfg),
         Feature::Cloud => uses_cloud(cfg),
+        Feature::CloudHomeAddresses => uses_home_addresses(cfg),
+        Feature::CloudSync => uses_cloud_sync(cfg),
         Feature::Companions => uses_companions(cfg),
+        Feature::DynamicDns => uses_dynamic_dns(cfg),
+        Feature::PublicNames => uses_public_names(cfg),
         _ => false,
     }
 }
@@ -304,24 +645,43 @@ pub(crate) fn features_used(cfg: &wrendns_config::Config) -> Vec<Feature> {
 /// Takes the entries of `f` out of `cfg`.
 pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
     match f {
-        Feature::Locations => strip_locations(cfg),
-        Feature::DnsProviders => cfg.dns_provider.clear(),
+        // A dynamic DNS entry names a location and a provider: it goes when either table does. So does a
+        // published name (REQ: DSC-917): without the locations nobody knows which names are private.
+        Feature::Locations => {
+            strip_locations(cfg);
+            cfg.dynamic_dns.clear();
+            cfg.public_name.clear();
+        }
+        Feature::DnsProviders => {
+            cfg.dns_provider.clear();
+            cfg.dynamic_dns.clear();
+            cfg.public_name.clear();
+        }
+        Feature::DynamicDns => cfg.dynamic_dns.clear(),
+        Feature::PublicNames => cfg.public_name.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
-        Feature::Cloud => cfg.cloud.lan_networks.clear(),
+        Feature::Cloud => cfg.cloud = wrendns_config::CloudConfig::default(),
+        Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
+        Feature::CloudSync => cfg.cloud.sync = wrendns_config::CloudSync::default(),
         Feature::Companions => cfg.companion.clear(),
         _ => {}
     }
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16).
-const fn bit(f: Feature) -> u8 {
+/// companions 16, dynamic DNS 32, the home address 64, published names 128, the policy sync
+/// 256). The set is this process's own and is never stored or sent.
+const fn bit(f: Feature) -> u16 {
     match f {
         Feature::Locations => 1,
         Feature::DnsProviders => 2,
         Feature::DnsProviderDelegation => 4,
         Feature::Cloud => 8,
         Feature::Companions => 16,
+        Feature::DynamicDns => 32,
+        Feature::CloudHomeAddresses => 64,
+        Feature::PublicNames => 128,
+        Feature::CloudSync => 256,
         _ => 0,
     }
 }
@@ -339,7 +699,7 @@ pub(crate) struct Hold {
     /// Entries are held out.
     active: AtomicBool,
     /// The features held out, as bits (see [`bit`]); meaningful while `active`.
-    features: AtomicU8,
+    features: AtomicU16,
     /// A release reload is running: it builds the configuration with the entries, and the hold
     /// stays on (the blob stays stripped) until that reload has applied them.
     releasing: AtomicBool,
@@ -356,7 +716,7 @@ impl Hold {
     pub(crate) const fn new() -> Self {
         Self {
             active: AtomicBool::new(false),
-            features: AtomicU8::new(0),
+            features: AtomicU16::new(0),
             releasing: AtomicBool::new(false),
             reload_failed: AtomicBool::new(false),
             lost: Mutex::new(None),
@@ -558,8 +918,29 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
             cfg.cloud.lan_networks.join(", ")
         ));
     }
+    if !cfg.cloud.home_addresses.is_empty() {
+        parts.push(format!(
+            "home addresses: {}",
+            cfg.cloud.home_addresses.join(", ")
+        ));
+    }
+    if uses_cloud_sync(cfg) {
+        parts.push("the policy sync of WrenDNS Cloud".to_owned());
+    }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));
+    }
+    if !cfg.public_name.is_empty() {
+        let names: Vec<&str> = cfg.public_name.iter().map(|d| d.name.as_str()).collect();
+        parts.push(format!("published names: {}", names.join(", ")));
+    }
+    if !cfg.dynamic_dns.is_empty() {
+        let names: Vec<&str> = cfg
+            .dynamic_dns
+            .iter()
+            .map(|d| d.location.as_str())
+            .collect();
+        parts.push(format!("dynamic DNS: {}", names.join(", ")));
     }
     if parts.is_empty() {
         return "none known".to_owned();
@@ -657,6 +1038,22 @@ async fn release_loop_inner(
                 HOLD.resume();
                 wait = next_wait(wait, false);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOLDABLE, bit};
+
+    // REQ: CLU-010 — two features with one bit would be held back and let through together.
+    #[test]
+    fn clu_010_every_holdable_feature_has_its_own_bit() {
+        let mut seen = 0;
+        for f in HOLDABLE {
+            assert_eq!(bit(f).count_ones(), 1, "{f:?}");
+            assert_eq!(seen & bit(f), 0, "{f:?} shares its bit");
+            seen |= bit(f);
         }
     }
 }

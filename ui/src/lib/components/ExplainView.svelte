@@ -74,6 +74,9 @@
       {:else if x.special === 'resolver_arpa'}
         <p>resolver.arpa is answered here and never forwarded (RFC 9462). Its switch is the encrypted DNS name in Settings.</p>
         <p><a href={href('/settings', { tab: 'queries' })}>Special names in Settings</a></p>
+      {:else if x.special === 'onion'}
+        <!-- REQ: DNS-910 -->
+        <p>A Tor name. It is answered here and never forwarded (RFC 7686), unless a record, a zone, a rewrite or a route covers it.</p>
       {:else}
         <p>A special-use name, answered without forwarding.</p>
       {/if}

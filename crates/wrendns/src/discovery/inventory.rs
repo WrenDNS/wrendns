@@ -28,6 +28,8 @@ pub(crate) const MAX_ADDRS: usize = 4;
 /// How long a conflict holds after the last competing current claim (ADR-923). Above two poll
 /// intervals, so one missed poll does not clear it.
 pub(crate) const CONFLICT_HOLD_SECS: u64 = 900;
+/// REQ: DSC-919 (T46.1) — rolling window (10 minutes) for `new_devices_burst`.
+pub(crate) const NEW_DEVICES_BURST_WINDOW_SECS: u64 = 600;
 /// Display names per entry.
 pub(crate) const MAX_NAMES: usize = 4;
 /// Open TCP ports per entry, from imports (ADR-910).
@@ -140,6 +142,8 @@ pub(crate) enum NameKind {
     RouterAlias,
     /// A Home Assistant integration's name.
     HaIntegration,
+    /// REQ: DSC-925 (T44.7) - a device's own DHCP hostname from WrenDNS's DHCP server.
+    DhcpHostname,
     /// A passive mDNS name.
     Mdns,
     /// SNMP sysName or a printer name (labelled with its source).
@@ -161,10 +165,11 @@ impl NameKind {
             Self::DnsPtr => 4,
             Self::RouterAlias => 5,
             Self::HaIntegration => 6,
-            Self::Mdns => 7,
-            Self::Snmp => 8,
-            Self::Import => 9,
-            Self::History => 10,
+            Self::DhcpHostname => 7,
+            Self::Mdns => 8,
+            Self::Snmp => 9,
+            Self::Import => 10,
+            Self::History => 11,
         }
     }
 
@@ -174,6 +179,7 @@ impl NameKind {
             Self::ClientName => Source::Config,
             Self::HaUser | Self::HaIntegration => Source::HomeAssistant,
             Self::RouterAlias => Source::Router,
+            Self::DhcpHostname => Source::Dhcp,
             Self::LocalRecord | Self::DnsPtr => Source::Dns,
             Self::Mdns => Source::Mdns,
             Self::Snmp => Source::Snmp,
@@ -220,6 +226,33 @@ pub(crate) struct NameEntry {
     /// REQ: DSC-925 - when this source last reported the name (Unix seconds); 0: not known.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) seen: u64,
+    /// REQ: DSC-925 (T44.7) - when this name was last explicitly confirmed (Unix seconds), apart
+    /// from routine polls (`seen`). 0: not separately confirmed (or an older build's entry).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) confirmed: u64,
+}
+
+impl NameEntry {
+    /// REQ: DSC-925 (T44.7) - when this name was last confirmed: the later of `confirmed` and
+    /// `changed`, so a newly set or changed name is confirmed at that time, while routine polls
+    /// (`seen`) do not refresh it.
+    pub(crate) const fn confirmed_at(&self) -> u64 {
+        if self.confirmed > self.changed {
+            self.confirmed
+        } else {
+            self.changed
+        }
+    }
+}
+
+/// REQ: DSC-925 (T44.7) - a router name (`router_alias`) contradicted by a newer DHCP hostname
+/// or mDNS name for the same non-randomised MAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StaleRouterName<'a> {
+    /// The newer name from the device itself (`DhcpHostname` or `Mdns`), shown instead.
+    pub(crate) shown: &'a NameEntry,
+    /// The contradicted `RouterAlias`, kept beside it with `confirmed_at()`.
+    pub(crate) router: &'a NameEntry,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
@@ -309,9 +342,16 @@ pub(crate) struct Entry {
     /// claim and cleared only after this time, so a flag survives the polls in between (ADR-923).
     #[serde(default)]
     pub(crate) conflict_until: u64,
+    /// REQ: DSC-919 (T46.1) — the IP address involved in the active `ip_conflict`, cleared when
+    /// the conflict expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conflict_ip: Option<IpAddr>,
     /// The `new_device` finding has been raised for this entry.
     #[serde(default)]
     pub(crate) new_device: bool,
+    /// REQ: DSC-919 (T46.1) — Unix seconds when `new_device` was raised (0 for legacy entries).
+    #[serde(default)]
+    pub(crate) new_device_at: u64,
 }
 
 impl Entry {
@@ -336,7 +376,9 @@ impl Entry {
             last_seen: seen,
             conflict: false,
             conflict_until: 0,
+            conflict_ip: None,
             new_device: false,
+            new_device_at: 0,
         }
     }
 
@@ -353,21 +395,74 @@ impl Entry {
         self.addrs.first()
     }
 
-    /// The name shown: the best rank.
+    /// The name shown: the newer DHCP hostname or mDNS name when a router name is stale (DSC-925
+    /// T44.7), else the best rank.
     pub(crate) fn display_name(&self) -> Option<&NameEntry> {
+        if let Some(stale) = self.stale_router_name() {
+            return Some(stale.shown);
+        }
         self.names.first()
     }
 
-    /// REQ: DSC-925 (T44.0) - the name conflict: the name shown and the first name from another
-    /// source that differs from it ([`same_name`]), or `None` when the sources agree. UniFi's
-    /// client history is history, not a current name, so it takes no part. Nothing is stored:
-    /// the mark clears by itself once the sources agree.
+    /// REQ: DSC-925 (T44.7) - a router name (`router_alias`) whose only source is the router is
+    /// stale when a newer DHCP hostname or mDNS name exists for the same non-randomised MAC.
+    pub(crate) fn stale_router_name(&self) -> Option<StaleRouterName<'_>> {
+        if !matches!(self.key, Key::Mac(_)) || self.randomized {
+            return None;
+        }
+        let top = self.names.first()?;
+        if top.kind != NameKind::RouterAlias {
+            return None;
+        }
+        if self.names.iter().skip(1).any(|n| {
+            n.kind != NameKind::History
+                && n.kind.source() != Source::Router
+                && same_name(&n.label, &top.label)
+        }) {
+            return None;
+        }
+        let router_confirmed = self
+            .names
+            .iter()
+            .filter(|n| n.kind == NameKind::RouterAlias && same_name(&n.label, &top.label))
+            .map(NameEntry::confirmed_at)
+            .max()
+            .unwrap_or(0);
+        let shown = self
+            .names
+            .iter()
+            .filter(|n| matches!(n.kind, NameKind::DhcpHostname | NameKind::Mdns))
+            .filter(|n| n.changed > router_confirmed && !same_name(&n.label, &top.label))
+            .max_by(|a, b| {
+                a.changed
+                    .cmp(&b.changed)
+                    .then_with(|| b.kind.rank().cmp(&a.kind.rank()))
+            })?;
+        Some(StaleRouterName { shown, router: top })
+    }
+
+    /// REQ: DSC-925 (T44.7) - explicitly confirms this entry's router name(s) at `at`.
+    pub(crate) fn confirm_router_name(&mut self, at: u64) -> bool {
+        let mut changed = false;
+        for n in &mut self.names {
+            if n.kind == NameKind::RouterAlias && at > n.confirmed_at() {
+                n.confirmed = at;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// REQ: DSC-925 (T44.0, T44.7) - the name conflict: the name shown and the first name from
+    /// another source that differs from it ([`same_name`]), or `None` when the sources agree.
+    /// UniFi's client history is history, not a current name, so it takes no part. Nothing is
+    /// stored: the mark clears by itself once the sources agree.
     pub(crate) fn name_conflict(&self) -> Option<(&NameEntry, &NameEntry)> {
-        let shown = self.names.first()?;
+        let shown = self.display_name()?;
         if shown.kind == NameKind::History {
             return None;
         }
-        let other = self.names.iter().skip(1).find(|n| {
+        let other = self.names.iter().find(|n| {
             n.kind != NameKind::History
                 && n.kind.source() != shown.kind.source()
                 && !same_name(&n.label, &shown.label)
@@ -462,7 +557,11 @@ impl Entry {
         self.last_seen = self.last_seen.max(other.last_seen);
         self.conflict |= other.conflict;
         self.conflict_until = self.conflict_until.max(other.conflict_until);
+        if self.conflict_ip.is_none() {
+            self.conflict_ip = other.conflict_ip;
+        }
         self.new_device |= other.new_device;
+        self.new_device_at = self.new_device_at.max(other.new_device_at);
         self.randomized |= other.randomized;
         self.normalize();
     }
@@ -504,6 +603,12 @@ pub(crate) struct ImportRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Hint {
     pub(crate) serial: Option<String>,
+    /// REQ: DSC-918, DSC-920 (T31.9d) — ranked serials (e.g. SNMP ENTITY-MIB), transient and not
+    /// persisted in `inventory.json`.
+    pub(crate) serials: Vec<wrendns_observation::Serial>,
+    /// REQ: DSC-918, DSC-920 (T31.9d) — stack-level identifier (e.g. `stack(11)` serial or
+    /// `lldpLocChassisId` MAC when a `stack(11)` entity is reported), transient.
+    pub(crate) stack_id: Option<String>,
     /// A key that survives a MAC change, as the source spells it. The CMDB scopes it with the
     /// source instance (`<source>|<id>`, R4).
     pub(crate) device_key: Option<String>,
@@ -514,6 +619,14 @@ pub(crate) struct Hint {
     /// Where a client plugs in: the switch's device key (as `device_key`) and the port as the source
     /// names it.
     pub(crate) port_ref: Option<(String, String)>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — transient Wi-Fi association facts (feed only).
+    pub(crate) ap_mac: Option<String>,
+    pub(crate) ssid: Option<String>,
+    pub(crate) band: Option<String>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — transient SNMP ARP router device key and ifIndex
+    /// (feed only).
+    pub(crate) arp_owner: Option<String>,
+    pub(crate) arp_if_index: Option<u32>,
 }
 
 /// One claim from a source, ready to merge.
@@ -526,6 +639,9 @@ pub(crate) struct Observation {
     pub(crate) name: Option<(NameKind, String)>,
     /// The `[[router]]` that named it, for router aliases.
     pub(crate) name_origin: Option<String>,
+    /// REQ: DSC-925 (T44.7) - whether this observation explicitly confirmed the name (distinct
+    /// from a routine poll refreshing `seen`).
+    pub(crate) name_confirmed: bool,
     pub(crate) vlan: Option<u16>,
     pub(crate) port: Option<String>,
     /// Open TCP ports (imports).
@@ -559,6 +675,7 @@ impl Observation {
             ip: None,
             name: None,
             name_origin: None,
+            name_confirmed: false,
             vlan: None,
             port: None,
             ports: Vec::new(),
@@ -888,6 +1005,7 @@ impl Inventory {
             if e.conflict && e.conflict_until < now {
                 e.conflict = false;
                 e.conflict_until = 0;
+                e.conflict_ip = None;
                 changed = true;
             }
         }
@@ -912,6 +1030,31 @@ impl Inventory {
     /// the configuration's map ([`super::local_names::LocalNames`]). It never creates an entry and
     /// adds no address.
     pub(crate) fn set_local_names(&mut self, lookup: &dyn Fn(IpAddr) -> Option<String>, now: u64) {
+        self.set_dns_names(NameKind::LocalRecord, lookup, now);
+    }
+
+    /// REQ: DSC-925 (T44.8) - fills `dns_ptr` from cached PTR answers for each MAC entry's current
+    /// address, clearing it when the cache no longer holds a fresh answer. Never creates an entry
+    /// and adds no address.
+    pub(crate) fn set_ptr_names(&mut self, lookup: &dyn Fn(IpAddr) -> Option<String>, now: u64) {
+        self.set_dns_names(NameKind::DnsPtr, lookup, now);
+    }
+
+    /// REQ: DSC-925 (T44.8) - the best current (class 1–3) address of each MAC entry.
+    pub(crate) fn current_mac_ips(&self) -> Vec<IpAddr> {
+        self.entries
+            .values()
+            .filter(|e| matches!(e.key, Key::Mac(_)))
+            .filter_map(|e| e.addrs.iter().find(|b| b.is_current()).map(|b| b.ip))
+            .collect()
+    }
+
+    fn set_dns_names(
+        &mut self,
+        kind: NameKind,
+        lookup: &dyn Fn(IpAddr) -> Option<String>,
+        now: u64,
+    ) {
         let mut changed = false;
         for e in self.entries.values_mut() {
             if !matches!(e.key, Key::Mac(_)) {
@@ -924,13 +1067,14 @@ impl Inventory {
                 .and_then(|b| lookup(b.ip))
                 .map(|n| sanitize(&n, NAME_MAX))
                 .filter(|n| !n.is_empty());
-            let at = e.names.iter().position(|n| n.kind == NameKind::LocalRecord);
+            let at = e.names.iter().position(|n| n.kind == kind);
             match (name, at) {
                 (Some(label), Some(i)) => {
                     if let Some(n) = e.names.get_mut(i) {
                         if n.label != label {
                             n.label = label;
                             n.changed = now;
+                            n.confirmed = 0;
                             changed = true;
                         }
                         n.seen = n.seen.max(now);
@@ -938,11 +1082,12 @@ impl Inventory {
                 }
                 (Some(label), None) => {
                     e.names.push(NameEntry {
-                        kind: NameKind::LocalRecord,
+                        kind,
                         label,
                         origin: None,
                         changed: now,
                         seen: now,
+                        confirmed: 0,
                     });
                     e.normalize();
                     changed = true;
@@ -958,6 +1103,24 @@ impl Inventory {
         if changed {
             self.dirty = true;
         }
+    }
+
+    /// REQ: DSC-925 (T44.7) - explicitly confirms an entry's router name(s) at `at`.
+    ///
+    /// This is the persisted explicit-confirmation seam for T25.12 (device-page confirmation) and
+    /// T44.3b (verified gateway write). Routine router polls intentionally leave `confirmed`
+    /// unchanged because UniFi and OPNsense carry no per-name modification timestamp; confirming on
+    /// routine polls would clear the stale mark after one poll cycle.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn confirm_router_name(&mut self, key: &Key, at: u64) -> bool {
+        let Some(e) = self.entries.get_mut(key) else {
+            return false;
+        };
+        let changed = e.confirm_router_name(at);
+        if changed {
+            self.dirty = true;
+        }
+        changed
     }
 
     /// Whether a current (class 1–3) binding has `ip`, so SNMP may poll it (ADR-907, DSC-005).
@@ -986,7 +1149,7 @@ impl Inventory {
         out
     }
 
-    fn muted(&self, key: &Key, kind: FindingKind, now: u64) -> bool {
+    pub(crate) fn muted(&self, key: &Key, kind: FindingKind, now: u64) -> bool {
         self.mutes
             .iter()
             .any(|m| m.key == *key && m.kind == kind && m.until.is_none_or(|u| u > now))
@@ -1112,6 +1275,7 @@ impl Inventory {
             && o.source != Source::History
         {
             entry.new_device = true;
+            entry.new_device_at = now;
             report.new_devices.push(key);
         }
         self.fold(&mut entry, o, import_bit, ip);
@@ -1239,8 +1403,10 @@ impl Inventory {
             };
             entry.conflict = true;
             entry.conflict_until = entry.conflict_until.max(hold);
+            entry.conflict_ip = Some(a);
             other.conflict = true;
             other.conflict_until = other.conflict_until.max(hold);
+            other.conflict_ip = Some(a);
             if o.seen >= other_seen {
                 other.addrs.retain(|b| !(b.ip == a && b.is_current()));
                 other.normalize();
@@ -1260,7 +1426,8 @@ fn fold_name(entry: &mut Entry, o: &Observation) {
     }
     let origin = o.name_origin.as_deref().map(|s| sanitize(s, NAME_MAX));
     // REQ: DSC-008 — a name from the same kind and origin replaces the old one.
-    // REQ: DSC-925 - it keeps when its value last changed, apart from when it was last seen.
+    // REQ: DSC-925 (T44.0, T44.7) - keep when its value last changed and when it was last
+    // explicitly confirmed, apart from routine polls (`seen`).
     match entry
         .names
         .iter_mut()
@@ -1270,6 +1437,9 @@ fn fold_name(entry: &mut Entry, o: &Observation) {
             if n.label != label {
                 n.label = label;
                 n.changed = o.seen;
+                n.confirmed = 0;
+            } else if o.name_confirmed {
+                n.confirmed = n.confirmed.max(o.seen);
             }
             n.seen = n.seen.max(o.seen);
         }
@@ -1279,6 +1449,7 @@ fn fold_name(entry: &mut Entry, o: &Observation) {
             origin,
             changed: o.seen,
             seen: o.seen,
+            confirmed: 0,
         }),
     }
 }

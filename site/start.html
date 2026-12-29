@@ -99,7 +99,7 @@ docker compose ps        # STATUS shows "healthy" within a minute</code></pre></
 <pre><code>dig @192.168.1.2 example.com          # an address: it resolves
 dig @192.168.1.2 doubleclick.net      # 0.0.0.0 or NXDOMAIN: the blocklist works</code></pre>
           On Windows: <code>nslookup example.com 192.168.1.2</code>.</li>
-        <li><b>Create the admin account.</b> Print the one-time setup token and open the UI at <code>http://&lt;pi&gt;:8053/</code>:
+        <li><b>Create the admin account.</b> Print the one-time setup token and open the UI at <code>https://&lt;pi&gt;:8053/</code> (accept the self-signed certificate configured in <code>wrendns.toml</code>; stored secrets are encrypted with <code>./data/secrets.key</code> or <code>WRENDNS_NODE_SECRETS_KEY_FILE</code>):
 <pre><code>docker compose exec wrendns wrendns auth setup-token</code></pre></li>
       </ol>
       <p class="muted">Updating: <code>docker compose pull &amp;&amp; docker compose up -d</code>. Editing the config: change <code>wrendns.toml</code>, then <code>docker compose kill -s HUP</code> applies it without dropping a query. On an SD card, the starter config keeps the query log for 7 days; a USB SSD is better for longer history.</p>
@@ -113,7 +113,7 @@ sudo sh install.sh                 # the latest release; --edge: builds from mai
 sudo -u wrendns wrendns auth setup-token -c /etc/wrendns/wrendns.toml</code></pre>
       <ul>
         <li>It asks first: press Enter for the recommended settings, or <b>walk me through the options</b> to pick upstreams (encrypted presets or your own server), starting blocklists (or none), the listen address, the first admin (a setup token, or a password now), and the query log's retention and privacy. Every step shows its default; Enter keeps it. Piped or automated runs (and <code>--yes</code>) ask nothing.</li>
-        <li>It creates a <code>wrendns</code> user, writes the config to <code>/etc/wrendns/wrendns.toml</code> (never overwriting yours), and keeps data in <code>/var/lib/wrendns</code>.</li>
+        <li>It creates a <code>wrendns</code> user, writes the config to <code>/etc/wrendns/wrendns.toml</code> (never overwriting yours), creates <code>/var/lib/wrendns/secrets.key</code> owned by <code>wrendns</code> (mode <code>0600</code>) on fresh installs, and keeps data in <code>/var/lib/wrendns</code>.</li>
         <li>If systemd-resolved holds port 53 (Ubuntu, some Debian setups), it offers to turn the stub listener off (<code>--disable-resolved-stub</code> does it without asking).</li>
         <li>Updates: <code>sudo wrendns self-update --restart</code> (add <code>--channel edge</code> if you installed with <code>--edge</code>). The previous binary is kept as <code>wrendns.prev</code>.</li>
         <li>Logs: <code>journalctl -u wrendns -f</code>. Reload after editing the config: <code>sudo systemctl reload wrendns</code>.</li>
@@ -126,7 +126,7 @@ sudo -u wrendns wrendns auth setup-token -c /etc/wrendns/wrendns.toml</code></pr
   -p 53:53/udp -p 53:53/tcp -p 8053:8053 -p 9153:9153 \
   -v "$PWD/wrendns.toml:/etc/wrendns/wrendns.toml:ro" \
   -v wrendns-data:/var/lib/wrendns \
-  ghcr.io/nbacheller/wrendns:latest
+  ghcr.io/wrendns/wrendns:latest
 docker exec wrendns wrendns auth setup-token</code></pre>
       <p class="muted">amd64, arm64, and arm/v7; about 13 MiB compressed, web UI included; runs as a non-root user. Published ports can hide each device's own address behind Docker's (the UI warns if they do): on a home network, <code>--network host</code> (or the Pi Compose bundle) makes sure each device shows up as itself. A starter config is in <a href="#configure">step 2</a>.</p>
     </div>
@@ -154,14 +154,14 @@ docker exec wrendns wrendns auth setup-token</code></pre>
           <text x="777" y="148" text-anchor="middle" fill="#e8eef6" font-size="12">ServiceMonitor · alerts</text>
         </svg>
       </figure>
-<pre><code>helm install wrendns oci://ghcr.io/nbacheller/charts/wrendns \
+<pre><code>helm install wrendns oci://ghcr.io/wrendns/charts/wrendns \
   -n wrendns --create-namespace \
   --set service.dns.annotations."metallb\.universe\.tf/loadBalancerIPs"=192.168.1.53
 kubectl -n wrendns get svc wrendns-dns     # EXTERNAL-IP: your DNS server address
 kubectl -n wrendns exec wrendns-0 -- /usr/local/bin/wrendns auth setup-token \
   -c /etc/wrendns/00-chart.toml -c /etc/wrendns/10-values.toml</code></pre>
       <ul>
-        <li><b>Every option:</b> <code>helm show values oci://ghcr.io/nbacheller/charts/wrendns &gt; values.yaml</code> prints the chart's commented values file; the <a href="helm-values.html">Helm values reference</a> lists each key with its default and meaning. Keep what you change in your own file and pass it with <code>-f</code>.</li>
+        <li><b>Every option:</b> <code>helm show values oci://ghcr.io/wrendns/charts/wrendns &gt; values.yaml</code> prints the chart's commented values file; the <a href="helm-values.html">Helm values reference</a> lists each key with its default and meaning. Keep what you change in your own file and pass it with <code>-f</code>.</li>
         <li><b>Chart versions:</b> without <code>--version</code>, Helm installs the newest stable release (chart and image versions match). Builds from main publish <code>X.Y.Z-edge.N</code> charts with the <code>:edge</code> image: add <code>--devel</code> for the newest, or pin one with <code>--version</code>.</li>
         <li><b>Keep <code>externalTrafficPolicy: Local</code></b> (the default): with <code>Cluster</code>, every query looks like it came from a node, and WrenDNS shows a "client IPs appear masked" banner.</li>
         <li>Your settings go in <code>config:</code> (TOML, the same keys as the <a href="config.html">configuration reference</a>); secrets come from existing Secrets.</li>
@@ -184,8 +184,8 @@ dig @127.0.0.1 example.com</code></pre>
 
   <div class="callout" id="verify">
     <p><b>Check what you run.</b> Release binaries come with a signed <code>SHA256SUMS</code> (the installer and <code>wrendns self-update</code> check it for you), and images are signed with cosign through GitHub's keyless signing:</p>
-<pre><code>cosign verify ghcr.io/nbacheller/wrendns:&lt;version&gt; \
-  --certificate-identity-regexp '^https://github\.com/nbacheller/wrendns/\.github/workflows/image\.yml@' \
+<pre><code>cosign verify ghcr.io/wrendns/wrendns:&lt;version&gt; \
+  --certificate-identity-regexp '^https://github\.com/WrenDNS/wrendns/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com</code></pre>
     <p>Each binary carries its dependency list (<code>cargo audit bin wrendns</code> reads it), every release has a CycloneDX SBOM per binary, and two builds of the same commit are byte for byte identical. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#versions-and-updates">How to rebuild and compare</a>.</p>
   </div>

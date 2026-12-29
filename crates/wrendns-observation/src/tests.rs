@@ -608,6 +608,72 @@ fn dsc_918_reader_rules() {
     assert_eq!(o.name_kind, None);
 }
 
+/// REQ: DSC-918 (ADR-1131 point 2, T38.10) — `attrs` keeps bounded arrays of numbers and flat
+/// token-keyed objects (for `port_macs` and `neighbours`) while dropping top-level objects,
+/// deeply nested objects, invalid nested keys, and capping arrays at `MAX_ATTR_LIST`.
+#[test]
+fn dsc_918_attrs_arrays_of_objects_and_numbers() {
+    let mut o = Observation::new(
+        SourceSystem::new("snmp").unwrap(),
+        "c1/sw1",
+        "node-a",
+        "snmp:sw1|device|if3",
+        10,
+        0,
+        Kind::Full,
+    );
+    o.attrs.insert("top_obj".to_owned(), json!({"a": 1}));
+    o.attrs.insert(
+        "port_macs".to_owned(),
+        json!([
+            {
+                "mac": "02:00:00:00:00:01",
+                "vlans": [10, 20, null, true, {"bad": 1}],
+                "randomised": true,
+                "BadKey": "dropped",
+                "deep": {"nested": "dropped"},
+                "n": null
+            },
+            null,
+            true,
+            {"BadOnly": "dropped"}
+        ]),
+    );
+    let many_neighbours: Vec<Value> = (0..20)
+        .map(|i| {
+            json!({
+                "mac": format!("02:00:00:00:01:{i:02x}"),
+                "address": "192.0.2.10",
+                "chassis_name": format!("sw\n{i}"),
+                "sys_name": "core-sw",
+                "remote_port": "eth0",
+                "remote_port_subtype": 5,
+                "alias": "uplink"
+            })
+        })
+        .collect();
+    o.attrs
+        .insert("neighbours".to_owned(), Value::Array(many_neighbours));
+    o.attrs.insert("vlans".to_owned(), json!([10, 20, 30]));
+    let done = o.finish().unwrap();
+    assert!(!done.attrs.contains_key("top_obj"));
+    assert_eq!(
+        done.attrs["port_macs"],
+        json!([{
+            "mac": "02:00:00:00:00:01",
+            "vlans": [10, 20],
+            "randomised": true
+        }])
+    );
+    let neigh = done.attrs["neighbours"].as_array().unwrap();
+    assert_eq!(neigh.len(), record::MAX_ATTR_LIST);
+    assert_eq!(neigh[0]["chassis_name"], json!("sw0"));
+    assert_eq!(done.attrs["vlans"], json!([10, 20, 30]));
+    let back: Observation = serde_json::from_value(serde_json::to_value(&done).unwrap()).unwrap();
+    assert_eq!(back.attrs, done.attrs);
+    assert_eq!(back.body_hash, done.body_hash);
+}
+
 /// DSC-918 — the limits of section 3.1 hold on a record that exceeds them.
 #[test]
 fn dsc_918_limits() {

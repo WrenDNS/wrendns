@@ -12,9 +12,10 @@
 //! Each read is optional and capped: 4 MiB and 8,192 rows (Home Assistant: 1 MiB). A read that the
 //! console refuses or that fails is reported once per change, never on every poll.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwap;
 use serde_json::Value;
@@ -22,8 +23,13 @@ use tokio::sync::mpsc;
 use wrendns_api::model::DiscoveryRead;
 use wrendns_config::{DiscoveryConfig, RouterConfig};
 
-use super::inventory::{Inventory, NameKind, Observation, Source};
+use super::inventory::{Inventory, NameKind, Observation, Source, is_randomized};
+use super::snmp_tables::Mac;
 use super::sources::{ha_observations, parse_mac};
+use super::topology::{
+    DeviceFact, NeighbourFact, PortFact, PortMacFact, TopologyDrops, TopologyFacts, cap_facts,
+    norm_remote_port, norm_topo_name, wifi_band,
+};
 use crate::routers::{
     Shared, SharedHa, SharedUnifi, call_capped, first_name, first_str, http_client, mac_key,
 };
@@ -111,6 +117,14 @@ pub(crate) struct ReadsInput {
     pub(crate) resolver: Option<Arc<dyn wrendns_filter::fetch::Resolve>>,
     /// REQ: DSC-902 (T31.2) — the CMDB sink: each read is pushed there as its own feed.
     pub(crate) cmdb: Option<Arc<crate::cmdb::inbox::SinkSlot>>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — true while discovery and `[cmdb_feed] enabled` are on.
+    pub(crate) topology_feed: Option<Arc<AtomicBool>>,
+    /// Current Wi-Fi client MACs from the inventory (for `wifi_mac_count` on ports over 8).
+    pub(crate) wifi_macs: Option<Arc<ArcSwap<HashSet<Mac>>>>,
+    /// UniFi infrastructure MACs published for SNMP uplink/infra detection.
+    pub(crate) unifi_infra_macs: Option<Arc<ArcSwap<HashSet<Mac>>>>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — bounded, in-memory network health store.
+    pub(crate) health: Option<Arc<super::health_store::HealthStore>>,
 }
 
 // -- parsing (pure) --------------------------------------------------------------------------
@@ -128,6 +142,89 @@ fn num(v: &Value, key: &str) -> Option<u64> {
                 .filter(|f| *f >= 0.0 && f.is_finite())
                 .map(|f| f as u64)
         })
+}
+
+/// A signed integer field (such as Wi-Fi RSSI in dBm), accepting int, finite float, or numeric string.
+#[allow(clippy::cast_possible_truncation)]
+fn signed_i16(v: &Value, key: &str) -> Option<i16> {
+    let x = v.get(key)?;
+    x.as_i64()
+        .and_then(|n| i16::try_from(n).ok())
+        .or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
+        .or_else(|| {
+            x.as_f64()
+                .filter(|f| f.is_finite() && *f >= f64::from(i16::MIN) && *f <= f64::from(i16::MAX))
+                .map(|f| f as i16)
+        })
+}
+
+/// A finite floating-point metric field (such as CPU, memory, or temperature).
+#[allow(clippy::cast_possible_truncation)]
+fn opt_f32(v: &Value, key: &str) -> Option<f32> {
+    let x = v.get(key)?;
+    x.as_f64()
+        .or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|f| f.is_finite())
+        .map(|f| f as f32)
+}
+
+/// REQ: DSC-004 (T45.1) — highest volume utilisation percentage from UniFi `storage[]`, falling
+/// back to `system-stats.storage`, rounded to 0.1%.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn unifi_storage_pct(d: &Value) -> Option<f32> {
+    if let Some(arr) = d.get("storage").and_then(Value::as_array) {
+        let mut best: Option<f64> = None;
+        for entry in arr {
+            let Some(size) = num(entry, "size").filter(|s| *s > 0) else {
+                continue;
+            };
+            let Some(used) = num(entry, "used") else {
+                continue;
+            };
+            let pct = (used.min(size) as f64 / size as f64) * 100.0;
+            if pct.is_finite() {
+                best = Some(best.map_or(pct, |cur| cur.max(pct)));
+            }
+        }
+        if let Some(pct) = best {
+            return Some(((pct * 10.0).round() / 10.0) as f32);
+        }
+    }
+    d.get("system-stats")
+        .and_then(|s| opt_f32(s, "storage"))
+        .filter(|v| (0.0..=100.0).contains(v))
+}
+
+/// REQ: DSC-004 (T45.1) — device temperature from `general_temperature`, else the maximum valid
+/// entry in `temperatures[]` (in -50.0..=200.0 °C).
+fn unifi_temp_c(d: &Value) -> Option<f32> {
+    if let Some(t) = opt_f32(d, "general_temperature").filter(|v| (-50.0..=200.0).contains(v)) {
+        return Some(t);
+    }
+    let arr = d.get("temperatures").and_then(Value::as_array)?;
+    let mut best: Option<f32> = None;
+    for entry in arr {
+        if let Some(v) = opt_f32(entry, "value").filter(|t| (-50.0..=200.0).contains(t)) {
+            best = Some(best.map_or(v, |cur| cur.max(v)));
+        }
+    }
+    best
+}
+
+/// REQ: DSC-004 (T45.1) — `PoE` draw in centiwatts from `port_table[].poe_power`, skipping disabled
+/// ports and unpowered `"0.00"` rows where neither `poe_enable` nor `poe_good` is true.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn unifi_poe_cw(p: &Value) -> Option<u16> {
+    let poe_enable = p.get("poe_enable").and_then(Value::as_bool);
+    if poe_enable == Some(false) {
+        return None;
+    }
+    let watts = opt_f32(p, "poe_power").filter(|w| (0.0..=655.34).contains(w))?;
+    let poe_good = p.get("poe_good").and_then(Value::as_bool);
+    if watts == 0.0 && poe_enable != Some(true) && poe_good != Some(true) {
+        return None;
+    }
+    Some(((watts * 100.0).round() as u16).min(u16::MAX.saturating_sub(1)))
 }
 
 /// The row objects of a UniFi answer: `data`, or a bare array.
@@ -166,6 +263,14 @@ pub(crate) struct Parsed {
     pub(crate) truncated: bool,
     /// UniFi's own devices by MAC, for the names of access points and switches.
     pub(crate) device_names: HashMap<String, String>,
+    /// Infrastructure MACs (device MAC, `ethernet_table` MACs, BSSIDs) seen in `stat/device`.
+    pub(crate) infra_macs: HashSet<Mac>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — bounded topology facts when collected.
+    pub(crate) topology: Option<TopologyFacts>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — device health samples (always collected).
+    pub(crate) health_devices: Vec<super::health_store::HealthDeviceSample>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — port health samples (always collected).
+    pub(crate) health_ports: Vec<super::health_store::HealthPortSample>,
 }
 
 /// REQ: DSC-009 (`client_fields`) — more of what `stat/sta` says about each connected client: wired
@@ -173,11 +278,25 @@ pub(crate) struct Parsed {
 /// router first saw it (`rest/user` knows it too). No address: the router poll already supplies
 /// those, and this only adds fields to the entries it made. `device_names` maps a switch's or an
 /// access point's MAC to its name (from the `devices` read); without it the MAC stands.
+#[cfg(test)]
 pub(crate) fn client_fields(
     sta: &Value,
     users: Option<&Value>,
     device_names: &HashMap<String, String>,
     now: u64,
+) -> Parsed {
+    client_fields_with_topology(sta, users, device_names, now, false)
+}
+
+/// REQ: DSC-009, DSC-918 (T38.10, ADR-1131 point 2) — `client_fields`, optionally adding transient
+/// Wi-Fi association attributes (`ap_mac`, `ssid`, `band`) for the observation feed when
+/// `collect_topology` is true. Signal and channel stay out of the feed (live route only).
+pub(crate) fn client_fields_with_topology(
+    sta: &Value,
+    users: Option<&Value>,
+    device_names: &HashMap<String, String>,
+    now: u64,
+    collect_topology: bool,
 ) -> Parsed {
     let first_seen: HashMap<[u8; 6], u64> = users
         .map(|u| {
@@ -213,6 +332,14 @@ pub(crate) fn client_fields(
             }
         } else if let Some(ap) = r.get("ap_mac").and_then(Value::as_str) {
             o.ap = Some(named(ap));
+            if collect_topology {
+                let h = o.hint_mut();
+                if let Some(ap_m) = parse_mac(ap).filter(|m| Mac(*m).is_unicast()) {
+                    h.ap_mac = Some(mac_text(ap_m));
+                }
+                h.ssid = first_str(r, &["essid", "ssid"]);
+                h.band = first_str(r, &["radio"]).and_then(|s| wifi_band(&s).map(str::to_owned));
+            }
         }
         o.vlan = num(r, "vlan")
             .filter(|v| *v > 0)
@@ -225,6 +352,45 @@ pub(crate) fn client_fields(
         out.rows = out.rows.saturating_add(1);
     }
     out
+}
+
+/// Wireless client MACs currently reported by UniFi `stat/sta` (for `wifi_mac_count`).
+fn wifi_macs_from_sta(sta: &Value) -> HashSet<Mac> {
+    rows(sta)
+        .iter()
+        .take(MAX_ROWS)
+        .filter(|r| r.get("is_wired").and_then(Value::as_bool) != Some(true))
+        .filter_map(|r| mac_of(r, "mac").map(Mac))
+        .collect()
+}
+
+/// REQ: DSC-918, DSC-004 (T38.11) — extracts Wi-Fi client radio health samples from UniFi
+/// `stat/sta`. `ap_mac` is passed only so [`super::health_store::HealthStore`] can compute an
+/// ephemeral keyed tag for roam counts; it is never stored.
+pub(crate) fn wifi_health_from_sta(sta: &Value) -> Vec<super::health_store::HealthWifiSample> {
+    rows(sta)
+        .iter()
+        .take(MAX_ROWS)
+        .filter(|r| r.get("is_wired").and_then(Value::as_bool) != Some(true))
+        .filter_map(|r| {
+            let mac = mac_of(r, "mac")?;
+            let ap_mac = r
+                .get("ap_mac")
+                .and_then(Value::as_str)
+                .and_then(parse_mac)
+                .filter(|m| Mac(*m).is_unicast());
+            let signal_dbm = signed_i16(r, "signal").filter(|s| *s != i16::MIN);
+            let channel = num(r, "channel")
+                .filter(|c| *c > 0)
+                .and_then(|c| u16::try_from(c).ok());
+            Some(super::health_store::HealthWifiSample {
+                mac,
+                ap_mac,
+                signal_dbm,
+                channel,
+            })
+        })
+        .collect()
 }
 
 /// REQ: DSC-009 (`all_users`) — clients UniFi has seen within the window, as history: class 5, the
@@ -270,75 +436,316 @@ struct Place {
     seen: u64,
 }
 
+/// Parses a UniFi `stat/device` device's own MACs (`mac`, `ethernet_table[].mac`) and BSSIDs
+/// (`vap_table[].bssid`).
+fn unifi_own_macs(d: &Value, dev_mac: [u8; 6]) -> (Vec<[u8; 6]>, Vec<[u8; 6]>) {
+    let mut own = vec![dev_mac];
+    if let Some(eths) = d.get("ethernet_table").and_then(Value::as_array) {
+        for e in eths {
+            if let Some(m) = mac_of(e, "mac").filter(|m| Mac(*m).is_unicast()) {
+                own.push(m);
+            }
+        }
+    }
+    let mut bssids = Vec::new();
+    if let Some(vaps) = d.get("vap_table").and_then(Value::as_array) {
+        for v in vaps {
+            if let Some(m) = mac_of(v, "bssid").filter(|m| Mac(*m).is_unicast()) {
+                bssids.push(m);
+                own.push(m);
+            }
+        }
+    }
+    bssids.sort_unstable();
+    bssids.dedup();
+    own.sort_unstable();
+    own.dedup();
+    (own, bssids)
+}
+
 /// REQ: DSC-009 (`devices`) — `stat/device`: UniFi's own devices as infrastructure (class 1, with
 /// their LLDP neighbours), and where each client plugs in, from the switch ports' MAC tables.
 /// A port that is an uplink, or whose table holds more than [`MAX_PORT_MACS`] MACs, gives no
 /// location; static entries are not evidence; a MAC learned on two ports takes the one with the
 /// smaller table.
-#[allow(clippy::too_many_lines)] // one pass over the devices, then their ports
+#[cfg(test)]
 pub(crate) fn devices(v: &Value, router: &str, now: u64) -> Parsed {
+    devices_with_topology(v, router, now, false, &HashSet::new(), &HashSet::new())
+}
+
+/// REQ: DSC-009, DSC-918 (T38.10, ADR-1131 points 2-3) — `devices`, optionally collecting bounded
+/// topology facts while discovery and `[cmdb_feed] enabled` are both on.
+#[allow(clippy::too_many_lines)] // one pass over the devices, then their ports
+pub(crate) fn devices_with_topology(
+    v: &Value,
+    router: &str,
+    now: u64,
+    collect_topology: bool,
+    extra_infra_macs: &HashSet<Mac>,
+    wifi_macs: &HashSet<Mac>,
+) -> Parsed {
+    type OwnMacs = (Vec<[u8; 6]>, Vec<[u8; 6]>);
     let all = rows(v);
     let mut out = Parsed {
         truncated: all.len() > MAX_ROWS,
         ..Parsed::default()
     };
     let all: Vec<&Value> = all.iter().take(MAX_ROWS).collect();
-    // The names first: a switch's and an access point's name is how a place is spelled.
+    let mut all_infra_macs: HashSet<Mac> = extra_infra_macs.clone();
+    let mut known_infra_names: HashSet<String> = HashSet::new();
+    let mut own_by_dev: Vec<OwnMacs> = Vec::with_capacity(all.len());
+    // The names and own MACs first: a switch's and an access point's name spells a place, and
+    // infrastructure MACs never receive a client `parent` link (A1 AC 7).
     for d in &all {
-        if let Some(mac) = d.get("mac").and_then(Value::as_str) {
+        if let Some(mac_str) = d.get("mac").and_then(Value::as_str) {
             let name =
-                first_name(d, &["name", "hostname", "model"]).unwrap_or_else(|| mac_key(mac));
-            out.device_names.insert(mac_key(mac), name);
+                first_name(d, &["name", "hostname", "model"]).unwrap_or_else(|| mac_key(mac_str));
+            out.device_names.insert(mac_key(mac_str), name);
+        }
+        if let Some(n) = first_str(d, &["name", "hostname"]).and_then(|s| norm_topo_name(&s)) {
+            known_infra_names.insert(n);
+        }
+        if let Some(dev_mac) = mac_of(d, "mac") {
+            let (own, bssids) = unifi_own_macs(d, dev_mac);
+            for m in &own {
+                out.infra_macs.insert(Mac(*m));
+                all_infra_macs.insert(Mac(*m));
+            }
+            own_by_dev.push((own, bssids));
+        } else {
+            own_by_dev.push((Vec::new(), Vec::new()));
         }
     }
     let mut places: HashMap<[u8; 6], Place> = HashMap::new();
-    for d in &all {
+    let mut topo_devices: Vec<DeviceFact> = Vec::new();
+    let mut topo_ports: Vec<PortFact> = Vec::new();
+    for (idx_d, d) in all.iter().enumerate() {
         out.rows = out.rows.saturating_add(1);
         let Some(dev_mac) = mac_of(d, "mac") else {
             continue;
         };
+        let (dev_own_macs, dev_bssids) = own_by_dev
+            .get(idx_d)
+            .cloned()
+            .unwrap_or_else(|| (vec![dev_mac], Vec::new()));
+        let dev_own_set: HashSet<[u8; 6]> = dev_own_macs.iter().copied().collect();
         let dev_name = out
             .device_names
             .get(&mac_text(dev_mac))
             .cloned()
             .unwrap_or_else(|| mac_text(dev_mac));
+        let dev_ip = v4_of(d, &["ip"]).map(IpAddr::V4);
         // The device itself: infrastructure at its address.
         let mut o = Observation::new(Source::Router, now);
         o.mac = Some(dev_mac);
-        o.ip = v4_of(d, &["ip"]).map(IpAddr::V4);
+        o.ip = dev_ip;
         o.name = Some((NameKind::RouterAlias, dev_name.clone()));
         o.name_origin = Some(router.to_owned());
         o.router_lldp = Some(lldp_list(d));
         // REQ: DSC-903, DSC-902 (T31.2) — UniFi's own device: its serial, its stable id (never a
         // client's `_id`: UniFi keys a client by MAC), model, type and firmware.
         let key = unifi_device_key(d, dev_mac);
+        let model = first_str(d, &["model"]);
+        let role = first_str(d, &["type"]);
         {
             let h = o.hint_mut();
             h.device_key = Some(key.clone());
             h.serial = first_str(d, &["serial"]);
-            h.model = first_str(d, &["model"]);
-            h.role = first_str(d, &["type"]);
+            h.model.clone_from(&model);
+            h.role.clone_from(&role);
             h.firmware = first_str(d, &["version"]);
         }
         out.observations.push(o);
+        // REQ: DSC-918, DSC-004 (T38.11, T45.1) — health samples are always collected while discovery
+        // is on, regardless of `[cmdb_feed] enabled` (`collect_topology`).
+        let stats = d.get("system-stats");
+        out.health_devices
+            .push(super::health_store::HealthDeviceSample {
+                device_id: key.clone(),
+                cpu_pct: stats.and_then(|s| opt_f32(s, "cpu")),
+                mem_pct: stats.and_then(|s| opt_f32(s, "mem")),
+                storage_pct: unifi_storage_pct(d),
+                temp_c: unifi_temp_c(d),
+            });
+        if collect_topology {
+            let sys_name = first_str(d, &["name", "hostname"]).and_then(|s| norm_topo_name(&s));
+            topo_devices.push(DeviceFact {
+                device_key: key.clone(),
+                primary_mac: Some(dev_mac),
+                macs: dev_own_macs,
+                bssids: dev_bssids,
+                addresses: dev_ip.into_iter().collect(),
+                sys_name,
+                model,
+                role,
+            });
+        }
         let uplink_port = d
             .get("uplink")
             .and_then(|u| num(u, "port_idx"))
             .filter(|p| *p > 0);
+        let mut wan_ports: HashSet<u64> = HashSet::new();
+        for wkey in ["wan1", "wan2"] {
+            if let Some(pidx) = d
+                .get(wkey)
+                .and_then(|w| num(w, "port_idx"))
+                .filter(|p| *p > 0)
+            {
+                wan_ports.insert(pidx);
+            }
+        }
+        let mut lldp_by_port: BTreeMap<u64, Vec<NeighbourFact>> = BTreeMap::new();
+        if collect_topology && let Some(table) = d.get("lldp_table").and_then(Value::as_array) {
+            for n in table {
+                let Some(lp) = num(n, "local_port_idx").filter(|p| *p > 0) else {
+                    continue;
+                };
+                let (mut mac, mut address, mut chassis_name) = (None, None, None);
+                if let Some(cid) = first_str(n, &["chassis_id"]) {
+                    if let Some(m) = parse_mac(&cid).filter(|m| Mac(*m).is_unicast()) {
+                        mac = Some(m);
+                    } else if let Ok(ip) = cid.trim().parse::<IpAddr>() {
+                        address = Some(ip.to_canonical());
+                    } else {
+                        chassis_name = norm_topo_name(&cid);
+                    }
+                }
+                // REQ: DSC-918 (design section 2.3 item 3, section 4.2) — `chassis_descr` is never
+                // used as a name and is not sent.
+                let sys_name =
+                    first_str(n, &["chassis_name", "system_name"]).and_then(|s| norm_topo_name(&s));
+                let remote_port = first_str(n, &["port_id"]).and_then(|s| norm_remote_port(&s));
+                let alias = first_str(n, &["port_descr"]);
+                lldp_by_port.entry(lp).or_default().push(NeighbourFact {
+                    mac,
+                    address,
+                    chassis_name,
+                    sys_name,
+                    remote_port,
+                    remote_port_subtype: None,
+                    alias,
+                });
+            }
+        }
         let Some(ports) = d.get("port_table").and_then(Value::as_array) else {
             continue;
         };
+        let mut seen_port_idxs: HashSet<u64> = HashSet::new();
         for p in ports {
             let Some(idx) = num(p, "port_idx").filter(|i| *i > 0) else {
                 continue;
             };
-            let is_uplink = p.get("is_uplink").and_then(Value::as_bool) == Some(true)
+            seen_port_idxs.insert(idx);
+            let oper = p
+                .get("up")
+                .and_then(Value::as_bool)
+                .map(|u| if u { "up" } else { "down" });
+            let speed_mbps = num(p, "speed").filter(|s| *s > 0);
+            let full_duplex = p.get("full_duplex").and_then(Value::as_bool);
+            out.health_ports
+                .push(super::health_store::HealthPortSample {
+                    device_id: key.clone(),
+                    port_id: format!("port{idx}"),
+                    oper,
+                    speed_mbps,
+                    full_duplex,
+                    rx_octets: num(p, "rx_bytes"),
+                    tx_octets: num(p, "tx_bytes"),
+                    rx_errors: num(p, "rx_errors"),
+                    tx_errors: num(p, "tx_errors"),
+                    poe_cw: unifi_poe_cw(p),
+                });
+            let is_unifi_uplink = p.get("is_uplink").and_then(Value::as_bool) == Some(true)
                 || uplink_port == Some(idx);
             let table = p
                 .get("mac_table")
                 .and_then(Value::as_array)
                 .map_or(&[][..], Vec::as_slice);
-            if is_uplink || table.len() > MAX_PORT_MACS {
+            if collect_topology {
+                let mut mac_map: BTreeMap<[u8; 6], BTreeSet<u16>> = BTreeMap::new();
+                for row in table {
+                    if row.get("static").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    let Some(mac) = mac_of(row, "mac").filter(|m| Mac(*m).is_unicast()) else {
+                        continue;
+                    };
+                    if dev_own_set.contains(&mac) {
+                        continue;
+                    }
+                    let vlans = mac_map.entry(mac).or_default();
+                    if let Some(vlan) = num(row, "vlan")
+                        .filter(|v| *v > 0)
+                        .and_then(|v| u16::try_from(v).ok())
+                    {
+                        vlans.insert(vlan);
+                    }
+                }
+                let neighbours = lldp_by_port.remove(&idx).unwrap_or_default();
+                let has_infra_lldp = neighbours.iter().any(|nf| {
+                    nf.mac.is_some_and(|m| all_infra_macs.contains(&Mac(m)))
+                        || nf
+                            .sys_name
+                            .as_deref()
+                            .is_some_and(|n| known_infra_names.contains(n))
+                        || nf
+                            .chassis_name
+                            .as_deref()
+                            .is_some_and(|n| known_infra_names.contains(n))
+                });
+                let mac_count = u32::try_from(mac_map.len()).unwrap_or(u32::MAX);
+                let wifi_mac_count = u32::try_from(
+                    mac_map
+                        .keys()
+                        .filter(|m| wifi_macs.contains(&Mac(**m)))
+                        .count(),
+                )
+                .unwrap_or(u32::MAX);
+                let uplink_reason = if is_unifi_uplink {
+                    Some("unifi_uplink")
+                } else if has_infra_lldp {
+                    Some("lldp_infra")
+                } else if mac_map.len() > MAX_PORT_MACS {
+                    Some("mac_count")
+                } else {
+                    None
+                };
+                let port_macs: Vec<PortMacFact> = mac_map
+                    .into_iter()
+                    .map(|(m, vlans)| PortMacFact {
+                        mac: m,
+                        vlans: vlans.into_iter().collect(),
+                        randomised: is_randomized(m),
+                        is_infra: all_infra_macs.contains(&Mac(m)),
+                    })
+                    .collect();
+                let wan = p.get("is_wan").and_then(Value::as_bool) == Some(true)
+                    || p.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("wan"))
+                    || wan_ports.contains(&idx);
+                let port_idx = u32::try_from(idx).unwrap_or(u32::MAX);
+                topo_ports.push(PortFact {
+                    device_key: key.clone(),
+                    port_id: format!("port{idx}"),
+                    port_index: port_idx,
+                    if_index: u32::try_from(idx).ok(),
+                    if_name: first_str(p, &["ifname"]).and_then(|s| norm_topo_name(&s)),
+                    // REQ: DSC-918 (ADR-1131 point 3) — UniFi port name travels only in `alias`.
+                    alias: first_str(p, &["name"]),
+                    mac: mac_of(p, "mac").filter(|m| Mac(*m).is_unicast()),
+                    oper,
+                    speed_mbps,
+                    wan,
+                    uplink: uplink_reason.is_some(),
+                    uplink_reason,
+                    mac_count,
+                    wifi_mac_count,
+                    port_macs,
+                    neighbours,
+                });
+            }
+            if is_unifi_uplink || table.len() > MAX_PORT_MACS {
                 continue;
             }
             for row in table {
@@ -353,10 +760,13 @@ pub(crate) fn devices(v: &Value, router: &str, now: u64) -> Parsed {
                 let Some(mac) = mac_of(row, "mac") else {
                     continue;
                 };
+                if all_infra_macs.contains(&Mac(mac)) {
+                    continue;
+                }
                 let seen = now.saturating_sub(num(row, "age").unwrap_or(0));
                 let place = Place {
                     port: format!("{dev_name} port {idx}"),
-                    owner: unifi_device_key(d, dev_mac),
+                    owner: key.clone(),
                     raw: format!("port{idx}"),
                     vlan: num(row, "vlan")
                         .filter(|v| *v > 0)
@@ -372,6 +782,36 @@ pub(crate) fn devices(v: &Value, router: &str, now: u64) -> Parsed {
                 }
             }
         }
+        // Any LLDP neighbours on a port absent from `port_table` still produce a port fact.
+        if collect_topology {
+            for (lp, neighbours) in lldp_by_port {
+                if seen_port_idxs.contains(&lp) {
+                    continue;
+                }
+                let has_infra_lldp = neighbours.iter().any(|nf| {
+                    nf.mac.is_some_and(|m| all_infra_macs.contains(&Mac(m)))
+                        || nf
+                            .sys_name
+                            .as_deref()
+                            .is_some_and(|n| known_infra_names.contains(n))
+                        || nf
+                            .chassis_name
+                            .as_deref()
+                            .is_some_and(|n| known_infra_names.contains(n))
+                });
+                let port_idx = u32::try_from(lp).unwrap_or(u32::MAX);
+                topo_ports.push(PortFact {
+                    device_key: key.clone(),
+                    port_id: format!("port{lp}"),
+                    port_index: port_idx,
+                    if_index: u32::try_from(lp).ok(),
+                    uplink: has_infra_lldp,
+                    uplink_reason: has_infra_lldp.then_some("lldp_infra"),
+                    neighbours,
+                    ..PortFact::default()
+                });
+            }
+        }
     }
     // A stable order, so the same answer gives the same observations.
     let mut ordered: Vec<([u8; 6], Place)> = places.into_iter().collect();
@@ -384,6 +824,15 @@ pub(crate) fn devices(v: &Value, router: &str, now: u64) -> Parsed {
         o.vlan = place.vlan;
         out.observations.push(o);
     }
+    if collect_topology {
+        let mut facts = TopologyFacts {
+            devices: topo_devices,
+            ports: topo_ports,
+            drops: TopologyDrops::default(),
+        };
+        cap_facts(&mut facts);
+        out.topology = Some(facts);
+    }
     out
 }
 
@@ -395,6 +844,7 @@ fn unifi_device_key(d: &Value, mac: [u8; 6]) -> String {
 }
 
 /// A device's LLDP neighbours as short labels: who it is, and the remote port.
+/// REQ: DSC-918 (design section 2.3 item 3, section 4.2) — `chassis_descr` is never used as a name.
 fn lldp_list(d: &Value) -> Vec<String> {
     let Some(table) = d.get("lldp_table").and_then(Value::as_array) else {
         return Vec::new();
@@ -402,7 +852,7 @@ fn lldp_list(d: &Value) -> Vec<String> {
     table
         .iter()
         .filter_map(|n| {
-            let remote = first_str(n, &["chassis_name", "system_name", "chassis_descr"])
+            let remote = first_str(n, &["chassis_name", "system_name"])
                 .or_else(|| first_str(n, &["chassis_id"]))?;
             let remote_port = first_str(n, &["port_id", "port_descr"]);
             let local = num(n, "local_port_idx").filter(|p| *p > 0);
@@ -463,6 +913,14 @@ struct Outcome {
     /// REQ: DSC-902 (T31.2) — the same observations by read (devices, history, fields), for
     /// the CMDB: each read is its own source instance.
     feeds: Vec<(&'static str, Vec<Observation>)>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — bounded topology facts from UniFi `stat/device`.
+    topology: Option<TopologyFacts>,
+    /// Infrastructure MACs learned from UniFi `stat/device`.
+    infra_macs: HashSet<Mac>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — device health samples from UniFi `stat/device`.
+    health_devices: Vec<super::health_store::HealthDeviceSample>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — port health samples from UniFi `stat/device`.
+    health_ports: Vec<super::health_store::HealthPortSample>,
 }
 
 /// REQ: DSC-009 — a refused or failed read is reported once per change. [`Reported::changed`] says
@@ -508,6 +966,10 @@ pub(crate) struct Reader {
     state: HashMap<String, RouterState>,
     /// Home Assistant's polls already merged into the inventory (router → poll time).
     ha_applied: HashMap<String, u64>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — UniFi `stat/sta` polls already recorded into health store.
+    unifi_wifi_applied: HashMap<String, u64>,
+    /// UniFi infrastructure MACs per router, published as a union for SNMP uplink/infra detection.
+    unifi_infra_by_router: HashMap<String, HashSet<Mac>>,
     reported: Reported,
     statuses: BTreeMap<(String, &'static str), DiscoveryRead>,
 }
@@ -525,9 +987,23 @@ impl Reader {
             rx,
             state: HashMap::new(),
             ha_applied: HashMap::new(),
+            unifi_wifi_applied: HashMap::new(),
+            unifi_infra_by_router: HashMap::new(),
             reported: Reported::default(),
             statuses: BTreeMap::new(),
         }
+    }
+
+    fn publish_unifi_infra(&self) {
+        let Some(slot) = &self.input.unifi_infra_macs else {
+            return;
+        };
+        let union: HashSet<Mac> = self
+            .unifi_infra_by_router
+            .values()
+            .flat_map(|s| s.iter().copied())
+            .collect();
+        slot.store(Arc::new(union));
     }
 
     /// One step of the thread's loop: merges what finished reads brought, merges Home Assistant's
@@ -540,6 +1016,32 @@ impl Reader {
             merged |= !out.observations.is_empty();
             inv.apply(&out.observations, now);
             self.push_to_cmdb(&out, now);
+            if !out.router.starts_with("ha:")
+                && let Some(dev_res) = out.results.iter().find(|r| r.read == READ_DEVICES)
+            {
+                match &dev_res.ended {
+                    Ended::Ok { .. } => {
+                        self.unifi_infra_by_router
+                            .insert(out.router.clone(), out.infra_macs.clone());
+                        self.publish_unifi_infra();
+                        if let Some(health) = &self.input.health {
+                            let src = crate::cmdb::model::SourceId::named("unifi", &out.router);
+                            health.record_source_poll(
+                                &src,
+                                &out.health_devices,
+                                &out.health_ports,
+                                now,
+                            );
+                        }
+                    }
+                    Ended::Failed(_) | Ended::Refused(_) => {
+                        if let Some(health) = &self.input.health {
+                            let src = crate::cmdb::model::SourceId::named("unifi", &out.router);
+                            health.record_source_poll_failed(&src, None, now);
+                        }
+                    }
+                }
+            }
             if let Some(s) = self.state.get_mut(&out.router) {
                 s.in_flight = false;
                 s.consumed_at = s.consumed_at.max(out.at);
@@ -554,6 +1056,18 @@ impl Reader {
         let mut live: HashSet<String> = HashSet::new();
         for su in &shared.unifi {
             live.insert(su.name.clone());
+            // REQ: DSC-918, DSC-004 (T38.11) — fill Wi-Fi radio health once per new `su.at` even
+            // when `unifi_reads.client_fields` is false or the feed is off.
+            if let (Some(health), Some(raw)) = (&self.input.health, &su.raw)
+                && self.unifi_wifi_applied.get(&su.name).copied() != Some(su.at)
+            {
+                self.unifi_wifi_applied.insert(su.name.clone(), su.at);
+                let wifi = wifi_health_from_sta(&raw.sta);
+                if !wifi.is_empty() {
+                    let at = if su.at > 0 { su.at.min(now) } else { now };
+                    health.record_wifi_samples(&wifi, at);
+                }
+            }
             if cfg.any_unifi() {
                 self.start_unifi(su, now);
             }
@@ -566,10 +1080,28 @@ impl Reader {
                 self.start_ha(h, now);
             }
         }
-        // Gone routers: their state and results go with them.
+        // Gone routers: their state, health store entries, and results go with them.
+        if let Some(health) = &self.input.health {
+            let gone: HashSet<String> = self
+                .state
+                .keys()
+                .chain(self.unifi_wifi_applied.keys())
+                .filter(|n| !n.starts_with("ha:") && !live.contains(*n))
+                .cloned()
+                .collect();
+            for name in gone {
+                health.remove_source(&crate::cmdb::model::SourceId::named("unifi", &name));
+            }
+        }
         let before = self.statuses.len();
+        let before_infra = self.unifi_infra_by_router.len();
         self.state.retain(|n, _| live.contains(n));
         self.ha_applied.retain(|n, _| live.contains(n));
+        self.unifi_wifi_applied.retain(|n, _| live.contains(n));
+        self.unifi_infra_by_router.retain(|n, _| live.contains(n));
+        if self.unifi_infra_by_router.len() != before_infra {
+            self.publish_unifi_infra();
+        }
         self.statuses.retain(|(n, _), _| live.contains(n));
         self.reported.forget(&live);
         changed |= self.statuses.len() != before;
@@ -632,14 +1164,26 @@ impl Reader {
         for (feed, obs) in &out.feeds {
             // REQ: DSC-906, DSC-918 (T31.9b sixth review) - the router's name and the feed as parts,
             // so the privacy rule never parses them out of the composed key.
+            let is_ha = out.router.starts_with("ha:");
             let origin = match out.router.strip_prefix("ha:") {
                 Some(name) => crate::cmdb::model::SourceId::named("home_assistant", name),
                 None => crate::cmdb::model::SourceId::named("unifi", &out.router),
             }
             .with_feed(feed);
-            s.push(crate::cmdb::adapters::batch_from_observations(
-                obs, origin, at,
-            ));
+            if !is_ha && *feed == "devices" {
+                s.push(
+                    crate::cmdb::adapters::batch_from_observations_with_topology(
+                        obs,
+                        out.topology.as_ref(),
+                        origin,
+                        at,
+                    ),
+                );
+            } else {
+                s.push(crate::cmdb::adapters::batch_from_observations(
+                    obs, origin, at,
+                ));
+            }
         }
     }
 
@@ -653,14 +1197,26 @@ impl Reader {
         }
         st.in_flight = true;
         st.last_start = now;
-        let (su, cfg, tx, resolver) = (
+        let (su, cfg, tx, resolver, topology_feed, wifi_macs, unifi_infra_macs) = (
             su.clone(),
             self.input.cfg,
             self.tx.clone(),
             Arc::clone(&self.resolver),
+            self.input.topology_feed.clone(),
+            self.input.wifi_macs.clone(),
+            self.input.unifi_infra_macs.clone(),
         );
         tokio::spawn(async move {
-            let out = read_unifi_extras(&su, cfg, now, &resolver).await;
+            let out = read_unifi_extras(
+                &su,
+                cfg,
+                now,
+                &resolver,
+                topology_feed.as_ref(),
+                wifi_macs.as_ref(),
+                unifi_infra_macs.as_ref(),
+            )
+            .await;
             let _ = tx.send(out);
         });
     }
@@ -760,11 +1316,15 @@ fn ended_of(p: &Parsed) -> Ended {
 
 /// The extra UniFi reads for one router, in order: devices (their names spell the places), history,
 /// then the client fields from the poll's own answers.
+#[allow(clippy::too_many_lines)]
 async fn read_unifi_extras(
     su: &SharedUnifi,
     cfg: ReadsConfig,
     now: u64,
     resolver: &Arc<dyn wrendns_filter::fetch::Resolve>,
+    topology_feed: Option<&Arc<AtomicBool>>,
+    wifi_macs: Option<&Arc<ArcSwap<HashSet<Mac>>>>,
+    unifi_infra_macs: Option<&Arc<ArcSwap<HashSet<Mac>>>>,
 ) -> Outcome {
     let mut out = Outcome {
         router: su.name.clone(),
@@ -772,6 +1332,10 @@ async fn read_unifi_extras(
         observations: Vec::new(),
         results: Vec::new(),
         feeds: Vec::new(),
+        topology: None,
+        infra_macs: HashSet::new(),
+        health_devices: Vec::new(),
+        health_ports: Vec::new(),
     };
     let client = match http_client(&su.config, resolver) {
         Ok(c) => c,
@@ -791,13 +1355,38 @@ async fn read_unifi_extras(
     let api = format!("{}/api/s/{}", su.session.root, su.session.site);
     let auth = &su.session.auth;
     let mut device_names: HashMap<String, String> = HashMap::new();
+    let collect_topology = topology_feed.is_some_and(|f| f.load(Ordering::Relaxed));
+    let mut wifi_set: HashSet<Mac> = if collect_topology {
+        wifi_macs
+            .map(|slot| (**slot.load()).clone())
+            .unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
+    if collect_topology && let Some(raw) = &su.raw {
+        wifi_set.extend(wifi_macs_from_sta(&raw.sta));
+    }
+    let extra_infra: HashSet<Mac> = unifi_infra_macs
+        .map(|slot| (**slot.load()).clone())
+        .unwrap_or_default();
     if cfg.devices {
         let url = format!("{api}/stat/device");
         let ended = match unifi_get(&client, auth.get(&url), &url).await {
             Ok(v) => {
-                let p = devices(&v, &su.name, now);
+                let p = devices_with_topology(
+                    &v,
+                    &su.name,
+                    now,
+                    collect_topology,
+                    &extra_infra,
+                    &wifi_set,
+                );
                 let ended = ended_of(&p);
                 device_names = p.device_names;
+                out.infra_macs = p.infra_macs;
+                out.topology = p.topology;
+                out.health_devices = p.health_devices;
+                out.health_ports = p.health_ports;
                 out.feeds.push(("devices", p.observations.clone()));
                 out.observations.extend(p.observations);
                 ended
@@ -834,7 +1423,13 @@ async fn read_unifi_extras(
     if cfg.client_fields
         && let Some(raw) = &su.raw
     {
-        let p = client_fields(&raw.sta, raw.users.as_deref(), &device_names, now);
+        let p = client_fields_with_topology(
+            &raw.sta,
+            raw.users.as_deref(),
+            &device_names,
+            now,
+            collect_topology,
+        );
         out.results.push(ReadResult {
             read: READ_CLIENT_FIELDS,
             ended: ended_of(&p),
@@ -858,6 +1453,10 @@ async fn read_ha_entityless(
         observations: Vec::new(),
         results: Vec::new(),
         feeds: Vec::new(),
+        topology: None,
+        infra_macs: HashSet::new(),
+        health_devices: Vec::new(),
+        health_ports: Vec::new(),
     };
     let ended = match ha_get(&h.config, &h.token, resolver).await {
         Ok(v) => {

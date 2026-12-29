@@ -4,7 +4,9 @@
 //! needs no forwarder: `url = "recursive://"` makes it an upstream like any other.
 //! - **QNAME minimization** (RFC 9156, relaxed): each server sees only one more label than
 //!   it needs (`com` for the root, `example.com` for `com`), asked as `A`; a minimized query
-//!   that fails (NXDOMAIN, errors) falls back to the full name.
+//!   that fails (unsigned NXDOMAIN, errors) falls back to the full name. When the validator
+//!   supplies an [`NxDomainProver`], a DNSSEC-proven NXDOMAIN ends the walk (RFC 8020,
+//!   T40.12, ADR-1170).
 //! - **Spoofing defenses:** a random port and ID per query (RFC 5452), records accepted only
 //!   in the answering server's bailiwick, glue only for server names under the referring
 //!   zone, and optional 0x20 letter-case randomization (servers that don't echo the case are
@@ -33,8 +35,14 @@
 //!   referral that goes nowhere has its smoothed RTT worsened like a timeout, so a fast lame
 //!   server stops coming first.
 //!
+//! - **A local copy of the root zone** (DNS-909, RFC 8806, off by default): while a verified
+//!   copy is in its [`rootzone::RootSlot`], it answers in the root servers' place, and no root
+//!   server is asked. Without one, or once it has expired, the root servers are asked as always.
+//!
 //! DNSSEC: with DO set, signatures, DS sets, and NSEC/NSEC3 proofs are passed through, so the
-//! validator above (DNS-011) checks the chain from the root's trust anchor.
+//! validator above (DNS-011) checks the chain from the root's trust anchor. When the validator
+//! passes an [`NxDomainProver`], minimised queries also ask with DO=1 so a DNSSEC-proven NXDOMAIN
+//! ends the walk without asking the full name (RFC 8020, T40.12, ADR-1170).
 
 // REQ: NFR-003 — no unsafe outside wrendns-net.
 #![forbid(unsafe_code)]
@@ -43,6 +51,7 @@ mod cache;
 pub mod msg;
 mod net;
 mod observe;
+pub mod rootzone;
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -57,6 +66,41 @@ use crate::msg::{Outcome, Rr};
 pub use net::NetError;
 pub use observe::{Exchange, ExchangeTap, StatsSnapshot, TraceStep, set_exchange_observer};
 use observe::{Stats, TraceLog};
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — callback supplied by the DNSSEC validator
+/// above this crate so a minimised NXDOMAIN can be proven cryptographically without linking
+/// validation into `wrendns-recursor`.
+pub trait ProveNxDomain: Send + Sync {
+    /// Returns `true` only when `response_wire` is a DNSSEC-proven NXDOMAIN for `qname` that also
+    /// proves nothing exists below `qname` (not an empty non-terminal, not an NSEC3 opt-out span,
+    /// not above the soft iteration limit, and not under a negative trust anchor).
+    fn prove<'a>(
+        &'a self,
+        qname: NameBuf,
+        response_wire: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+}
+
+/// Shared handle to a [`ProveNxDomain`] implementation.
+pub type NxDomainProver = std::sync::Arc<dyn ProveNxDomain>;
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — quick syntactic pre-filter before calling
+/// the prover: at least one NSEC/NSEC3 record and at least one RRSIG in the authority section.
+fn has_dnssec_denial(authority: &[Rr]) -> bool {
+    let mut has_denial = false;
+    let mut has_sig = false;
+    for r in authority {
+        match r.rtype {
+            rtype::NSEC | rtype::NSEC3 => has_denial = true,
+            rtype::RRSIG => has_sig = true,
+            _ => {}
+        }
+        if has_denial && has_sig {
+            return true;
+        }
+    }
+    false
+}
 
 /// The root servers (IANA root hints, `named.root`): IPv4, then IPv6.
 pub const ROOT_HINTS_V4: [[u8; 4]; 13] = [
@@ -98,6 +142,8 @@ const MAX_QUERIES: u32 = 96;
 const MAX_MINIMIZE: usize = 10;
 /// Servers tried for one question before giving up.
 const MAX_TRIES: usize = 4;
+/// REQ: DNS-908 — the extended RCODE of RFC 7873 §8.
+const BADCOOKIE: u16 = 23;
 /// Zones whose refused server lists are remembered (REQ: DNS-902).
 const REFUSALS_KEPT: usize = 16;
 
@@ -132,6 +178,8 @@ pub struct Settings {
     /// under a stub zone, not a CNAME target or a server-name lookup outside it (on by
     /// default; only tests whose whole fixture tree is on loopback turn it off).
     pub scope_local_to_stubs: bool,
+    /// REQ: DNS-908 — send DNS cookies to authoritative servers (off by default).
+    pub cookies: bool,
     /// REQ: DNS-903 — how long what is known of a server (its RTT, its notes) is kept after
     /// its last answer or failure (Unbound's `infra-host-ttl`, 900 s).
     pub infra_ttl: Duration,
@@ -146,6 +194,8 @@ pub struct Settings {
     /// REQ: DNS-904, OBS-007 — shown every exchange with an authoritative server (dnstap's
     /// resolver messages); without one, the process-wide observer (`set_exchange_observer`).
     pub tap: Option<ExchangeTap>,
+    /// REQ: DNS-909 — where the local copy of the root zone is, when this resolver uses one.
+    pub root_copy: Option<std::sync::Arc<rootzone::RootSlot>>,
 }
 
 /// REQ: DNS-903, UPS-013 — where the recursor's sockets are bound: an address this node holds,
@@ -186,11 +236,13 @@ impl Default for Settings {
             allow_local_servers: false,
             allow_private_servers: false,
             scope_local_to_stubs: true,
+            cookies: false,
             infra_ttl: Duration::from_mins(15),
             infra_probe: Duration::from_secs(10),
             infra_max_hosts: 20_000,
             source: None,
             tap: None,
+            root_copy: None,
         }
     }
 }
@@ -345,12 +397,60 @@ impl Recursor {
         self.stats.snapshot(self.caches.zones())
     }
 
+    /// REQ: DNS-909 — the local copy of the root zone, while it may be used. A stub zone at the
+    /// root has its own servers, so the copy is not for it.
+    fn root_copy(&self) -> Option<std::sync::Arc<rootzone::RootCopy>> {
+        let slot = self.settings.root_copy.as_ref()?;
+        if self.settings.stubs.iter().any(|s| s.zone.is_root()) {
+            return None;
+        }
+        slot.usable()
+    }
+
+    /// REQ: DNS-909 — what the local copy answers to a question for the root's servers.
+    fn ask_copy(
+        &self,
+        qn: &NameBuf,
+        qt: u16,
+        dnssec_ok: bool,
+        trace: Option<&TraceLog>,
+    ) -> Option<Outcome> {
+        let t0 = Instant::now();
+        let o = self.root_copy()?.outcome(qn, qt, dnssec_ok)?;
+        if let Some(slot) = &self.settings.root_copy {
+            slot.count();
+        }
+        if trace.is_some() {
+            let (outcome, detail) = describe(None, Some(&o));
+            observe::push(
+                trace,
+                TraceStep {
+                    kind: "query",
+                    zone: NameBuf::default().display().to_string(),
+                    server: None,
+                    qname: qn.display().to_string(),
+                    qtype: qt,
+                    outcome,
+                    detail,
+                    transport: "local",
+                    micros: u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX),
+                },
+            );
+        }
+        Some(o)
+    }
+
     /// How a query to `server` is sent: its transport and EDNS notes, the source address.
     fn how(&self, dnssec_ok: bool, mix_case: bool, server: &cache::Server) -> net::How<'_> {
         net::How {
             dnssec_ok,
             mix_case,
             edns: !server.no_edns,
+            cookie: self.settings.cookies.then(|| {
+                let source = self.settings.source.as_ref();
+                self.caches
+                    .cookie(server.ip, source.and_then(|s| s.current().ok()))
+            }),
             tcp: server.tcp,
             source: self.settings.source.as_deref(),
             stats: &self.stats,
@@ -374,7 +474,11 @@ impl Recursor {
     /// the root zone cut. Quiet on failure: the hints keep working.
     async fn prime(&self, work: &mut Work) {
         let root = NameBuf::default();
-        if !self.settings.prime || self.caches.closest(&root, false).is_some() {
+        if !self.settings.prime
+            || self.caches.closest(&root, false).is_some()
+            // REQ: DNS-909 — the local copy answers for the root: no server to look for.
+            || self.root_copy().is_some()
+        {
             return;
         }
         {
@@ -549,6 +653,16 @@ impl Recursor {
     /// Answers the client `query` (wire format: one question, maybe OPT): the full response,
     /// with the query's ID and question, RA set.
     pub async fn answer(&self, query: &[u8]) -> Result<Vec<u8>, Error> {
+        self.answer_with_prover(query, None).await
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — like [`Recursor::answer`], with an
+    /// optional DNSSEC prover that allows a proven minimised NXDOMAIN to end the walk early.
+    pub async fn answer_with_prover(
+        &self,
+        query: &[u8],
+        prover: Option<&NxDomainProver>,
+    ) -> Result<Vec<u8>, Error> {
         let mut name = NameBuf::default();
         let end = wrendns_proto::read_name_uncompressed(query, HEADER_LEN, &mut name)
             .map_err(|_| Error::Question)?;
@@ -566,7 +680,7 @@ impl Recursor {
             self.prime(&mut work).await;
         }
         let r = self
-            .lookup(name, qtype, dnssec_ok, &mut work, 0)
+            .lookup(name, qtype, dnssec_ok, &mut work, 0, prover)
             .await
             .map_err(|e| work.explain(e))?;
         msg::encode(query, r.rcode, &r.answer, &r.authority).ok_or(Error::Question)
@@ -579,11 +693,23 @@ impl Recursor {
         qtype: u16,
         dnssec_ok: bool,
     ) -> Result<Resolved, Error> {
+        self.resolve_with_prover(name, qtype, dnssec_ok, None).await
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — like [`Recursor::resolve`], with an
+    /// optional DNSSEC prover that allows a proven minimised NXDOMAIN to end the walk early.
+    pub async fn resolve_with_prover(
+        &self,
+        name: NameBuf,
+        qtype: u16,
+        dnssec_ok: bool,
+        prover: Option<&NxDomainProver>,
+    ) -> Result<Resolved, Error> {
         let mut work = Work::default();
         if self.stub_for(&name, false).is_none() {
             self.prime(&mut work).await;
         }
-        self.lookup(name, qtype, dnssec_ok, &mut work, 0)
+        self.lookup(name, qtype, dnssec_ok, &mut work, 0, prover)
             .await
             .map_err(|e| work.explain(e))
     }
@@ -608,7 +734,8 @@ impl Recursor {
             if self.stub_for(&name, false).is_none() {
                 self.prime(&mut work).await;
             }
-            self.lookup(name, qtype, dnssec_ok, &mut work, 0).await
+            self.lookup(name, qtype, dnssec_ok, &mut work, 0, None)
+                .await
         };
         let r = match tokio::time::timeout(budget, walk).await {
             Ok(r) => r.map_err(|e| work.explain(e)),
@@ -626,8 +753,14 @@ impl Recursor {
         dnssec_ok: bool,
         work: &'a mut Work,
         depth: u8,
+        prover: Option<&'a NxDomainProver>,
     ) -> Boxed<'a, Result<Resolved, Error>> {
         Box::pin(async move {
+            // REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — only top-level queries with DO=1
+            // (and never DNSKEY/DS chain-of-trust fetches) may end a minimized walk via the prover.
+            let active_prover = prover.filter(|_| {
+                dnssec_ok && depth == 0 && qtype != rtype::DNSKEY && qtype != rtype::DS
+            });
             let mut answer: Vec<Rr> = Vec::new();
             let mut current = name;
             let mut hops = 0u32;
@@ -672,10 +805,8 @@ impl Recursor {
                     } else {
                         (suffix(&current, labels), rtype::A)
                     };
-                    let outcome = match self
-                        .ask(&servers, &qn, qt, dnssec_ok && full, &zone, work)
-                        .await
-                    {
+                    let ask_do = dnssec_ok && (full || active_prover.is_some());
+                    let outcome = match self.ask(&servers, &qn, qt, ask_do, &zone, work).await {
                         Ok((o, _)) => o,
                         Err(Error::Limit) => return Err(Error::Limit),
                         // Relaxed mode: servers that fail a minimized query get the full one.
@@ -730,7 +861,37 @@ impl Recursor {
                                         labels + 1
                                     };
                                 }
-                                // Relaxed mode: NXDOMAIN or anything odd → ask the full name.
+                                // REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — RFC 8020:
+                                // if DNSSEC proves NXDOMAIN for the minimised name (and not an
+                                // empty non-terminal, opt-out span, or CNAME chain), stop now.
+                                Outcome::NxDomain { chain, authority }
+                                    if chain.is_empty()
+                                        && has_dnssec_denial(&authority)
+                                        && let Some(p) = active_prover =>
+                                {
+                                    if let Some(wire) = msg::encode_synthetic(
+                                        &qn,
+                                        qt,
+                                        rcode::NXDOMAIN,
+                                        &[],
+                                        &authority,
+                                    ) && p.prove(qn, wire).await
+                                    {
+                                        debug!(
+                                            minimized = %qn.display(),
+                                            full = %current.display(),
+                                            "harden-below-nxdomain: ending minimised walk"
+                                        );
+                                        return Ok(Resolved {
+                                            rcode: rcode::NXDOMAIN,
+                                            answer,
+                                            authority,
+                                        });
+                                    }
+                                    // Unproven (unsigned, bogus, opt-out, ENT): ADR-074 fallback.
+                                    minimize = false;
+                                }
+                                // Relaxed mode: unsigned NXDOMAIN or anything odd → ask the full name.
                                 _ => minimize = false,
                             }
                         }
@@ -799,6 +960,9 @@ impl Recursor {
                 {
                     break;
                 }
+                // REQ: DNS-909 — the local copy answers for the root (its servers stay the
+                // fallback, should the copy expire on the way).
+                Some((zone, _)) if zone.is_root() && self.root_copy().is_some() => break,
                 Some((zone, d)) => {
                     if !d.addrs.is_empty() {
                         let a = self.usable(&d.addrs, &zone, work);
@@ -916,7 +1080,7 @@ impl Recursor {
                 &[rtype::A]
             };
             for &t in types {
-                if let Ok(r) = self.lookup(*n, t, false, work, depth + 1).await {
+                if let Ok(r) = self.lookup(*n, t, false, work, depth + 1, None).await {
                     let ttl = r.answer.iter().map(|x| x.ttl).min().unwrap_or(300);
                     let a: Vec<IpAddr> = r.answer.iter().filter_map(Rr::addr).collect();
                     if !a.is_empty() {
@@ -944,6 +1108,12 @@ impl Recursor {
         zone: &NameBuf,
         work: &mut Work,
     ) -> Result<(Outcome, IpAddr), Error> {
+        // REQ: DNS-909 — the root's part of a lookup comes from the local copy.
+        if zone.is_root()
+            && let Some(o) = self.ask_copy(qn, qt, dnssec_ok, work.trace.as_ref())
+        {
+            return Ok((o, IpAddr::from([0, 0, 0, 0])));
+        }
         let servers = self.permit(servers, zone, work);
         let Some(servers) = self.reachable(servers) else {
             return Err(Error::NoServer(zone.display().to_string()));
@@ -1066,6 +1236,23 @@ impl Recursor {
             // first leg's).
         }
         let mut parsed = res.as_ref().ok().and_then(|r| msg::parse(r));
+        // REQ: DNS-908 — the server's cookie is kept for the next question; BADCOOKIE with a new
+        // one means "ask again with this" (RFC 7873 §5.3), over TCP if that is refused too.
+        if let (Some(sent), Ok(r)) = (how.cookie, &res)
+            && let Some(got) = net::cookie_of(r)
+        {
+            self.caches.learn_cookie(ip, got);
+            if parsed.as_ref().is_some_and(|p| p.rcode == BADCOOKIE) && got != sent.as_slice() {
+                how.cookie = Some(sent.with_theirs(got.get(8..).unwrap_or_default()));
+                res = self.exchange(addr, qn, qt, how, timeout).await;
+                parsed = res.as_ref().ok().and_then(|r| msg::parse(r));
+                if !how.tcp && parsed.as_ref().is_some_and(|p| p.rcode == BADCOOKIE) {
+                    how.tcp = true;
+                    res = self.exchange(addr, qn, qt, how, timeout).await;
+                    parsed = res.as_ref().ok().and_then(|r| msg::parse(r));
+                }
+            }
+        }
         // REQ: DNS-903 — FORMERR or NOTIMP to a query with EDNS: once more without it; a
         // server that then answers is remembered as one that takes no EDNS.
         // A server seen answering EDNS is not downgraded by one FORMERR (a glitch, or a

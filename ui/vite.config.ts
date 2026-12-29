@@ -35,8 +35,8 @@ export default defineConfig({
     // The binary serves these files under a strict CSP: never inline anything.
     assetsInlineLimit: 0,
     // Keep all eagerly-loaded JS in the entry chunk so gzip shares one dictionary instead of
-    // splitting a second synchronous shared chunk, while Map, World, and UpdateFlow (plus their
-    // CSS files) stay lazy-loaded.
+    // splitting a second synchronous shared chunk, while Map, World, UpdateFlow, and Assistant
+    // (plus their CSS files) stay lazy-loaded.
     rolldownOptions: {
       output: {
         codeSplitting: {
@@ -46,6 +46,9 @@ export default defineConfig({
               test: (id: string) =>
                 !id.includes('/pages/Map.svelte') &&
                 !id.includes('/pages/World.svelte') &&
+                !id.includes('/pages/Assistant.svelte') &&
+                !id.includes('/lib/assistant-md.ts') &&
+                !id.includes('/components/SafeMarkdown.svelte') &&
                 !id.includes('/lib/map.ts') &&
                 !id.includes('/lib/world-core.ts') &&
                 !id.includes('/lib/world-atlas') &&

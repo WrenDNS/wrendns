@@ -14,40 +14,41 @@ use serde::{Deserialize, Serialize};
 pub const RING_MIN_MIB: u32 = 1;
 /// REQ: DSC-918 — `ring_mib`: largest.
 pub const RING_MAX_MIB: u32 = 16;
-/// REQ: DSC-918 — `ring_mib`: default (design section 3.3; owner question 4).
+/// REQ: DSC-918 — `ring_mib`: default without topology (design section 3.3; owner question 4).
 pub const RING_DEFAULT_MIB: u32 = 2;
-
-fn d_ring() -> u32 {
-    RING_DEFAULT_MIB
-}
+/// REQ: DSC-918 — `ring_mib`: default while topology is on (ADR-1131 point 2, D16 (a)).
+pub const RING_TOPOLOGY_DEFAULT_MIB: u32 = 4;
 
 /// REQ: DSC-918 — the observation feed (`[cmdb_feed]`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct CmdbFeedConfig {
     /// Turn the observation feed on, for a paired CMDB companion. Off by default: nothing is
     /// produced and nothing is kept. It sends device names and addresses, so it cannot be on at
     /// `telemetry.qlog.privacy_level` 2 or 3 (at 1 names are hashed).
     pub enabled: bool,
-    /// The memory the producer keeps unread observations in, in MiB (1 to 16). When it is full
-    /// the oldest go and the companion takes a snapshot. Nothing is written to disk.
-    #[serde(default = "d_ring")]
-    pub ring_mib: u32,
-}
-
-impl Default for CmdbFeedConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            ring_mib: RING_DEFAULT_MIB,
-        }
-    }
+    /// The memory the producer keeps unread observations in, in MiB (1 to 16). When omitted, it
+    /// defaults to 4 MiB while discovery and the feed are both on (ADR-1131 point 2) and 2 MiB
+    /// otherwise. When it is full the oldest go and the companion takes a snapshot. Nothing is
+    /// written to disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_mib: Option<u32>,
 }
 
 impl CmdbFeedConfig {
     /// True when the section is left at its defaults (it is then not serialized, CLU-010).
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The ring size in MiB to allocate: the configured value, or 4 MiB when `topology` is on
+    /// and 2 MiB otherwise (ADR-1131 point 2, D16 (a)).
+    pub fn effective_ring_mib(&self, topology: bool) -> u32 {
+        self.ring_mib.unwrap_or(if topology {
+            RING_TOPOLOGY_DEFAULT_MIB
+        } else {
+            RING_DEFAULT_MIB
+        })
     }
 }
 
@@ -60,12 +61,14 @@ mod tests {
         Loader::new().toml_str("t", toml).load().map(|l| l.config)
     }
 
-    /// REQ: DSC-918 — off by default, a 2 MiB ring, and not serialized at its defaults (CLU-010).
+    /// REQ: DSC-918 — off by default, effective 2 MiB (4 MiB with topology), and not serialized at its defaults (CLU-010).
     #[test]
     fn dsc_918_feed_is_off_by_default() {
         let c = Config::default();
         assert!(!c.cmdb_feed.enabled);
-        assert_eq!(c.cmdb_feed.ring_mib, 2);
+        assert_eq!(c.cmdb_feed.ring_mib, None);
+        assert_eq!(c.cmdb_feed.effective_ring_mib(false), 2);
+        assert_eq!(c.cmdb_feed.effective_ring_mib(true), 4);
         assert!(c.cmdb_feed.is_default());
         let v = serde_json::to_value(&c).unwrap();
         assert!(
@@ -80,7 +83,9 @@ mod tests {
     fn dsc_918_feed_settings_are_checked() {
         let c = load("[cmdb_feed]\nenabled = true\nring_mib = 16\n").unwrap();
         assert!(c.cmdb_feed.enabled);
-        assert_eq!(c.cmdb_feed.ring_mib, 16);
+        assert_eq!(c.cmdb_feed.ring_mib, Some(16));
+        assert_eq!(c.cmdb_feed.effective_ring_mib(false), 16);
+        assert_eq!(c.cmdb_feed.effective_ring_mib(true), 16);
         let back: CmdbFeedConfig = toml::from_str(&toml::to_string(&c.cmdb_feed).unwrap()).unwrap();
         assert_eq!(back, c.cmdb_feed);
         for bad in ["0", "17"] {

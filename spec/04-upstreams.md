@@ -58,7 +58,7 @@ stub_servers = ["10.0.0.53", "10.0.0.54"]
 Common options per upstream: `timeout_ms`, `tls_server_name`, `tls_ca`, `tls_client_cert`/`tls_client_key` (mTLS), `tls_insecure_skip_verify` (with a loud warning), `spki_pins`, `headers` (DoH), `ecs = "strip"|"pass"|"<cidr>"`, `edns_payload`, `pool_size`, `idle_timeout`, `weight`, `labels`.
 
 ## 3. Preset catalog (UPS-004)
-- Ship `presets/upstreams.toml` as data. It must include **all Pi-hole UI presets**: Google, OpenDNS, Level3, Comodo, Quad9 (filtered, unfiltered, filtered+ECS), Cloudflare (incl. DNSSEC), each with v4 and v6 addresses. It must also include the major encrypted resolvers Technitium users commonly pick: Cloudflare (+family/security), Google, Quad9, AdGuard (default/family/unfiltered), NextDNS (templated with profile ID), Mullvad, and ControlD (templated), with DoT, DoH, and DoQ URLs where offered.
+- Ship `presets/upstreams.toml` as data. It must include **all Pi-hole UI presets**: Google, OpenDNS, Level3, Comodo, Quad9 (filtered, unfiltered, filtered+ECS), Cloudflare (incl. DNSSEC), each with v4 and v6 addresses. It must also include the major encrypted resolvers Technitium users commonly pick: Cloudflare (+family/security), Google, Quad9, AdGuard (default/family/unfiltered), NextDNS (templated with profile ID), and ControlD (templated), with DoT, DoH, and DoQ URLs where offered.
 - In the UI, a preset is one click and expands into explicit upstream entries (so config stays explicit).
 
 ## 4. Strategies (UPS-005)

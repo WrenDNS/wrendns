@@ -27,6 +27,7 @@ pub(crate) mod assertion;
 pub(crate) mod cli;
 pub(crate) mod companions;
 pub(crate) mod dhcp;
+mod dhcp6;
 pub(crate) mod dns_proof;
 pub(crate) mod dnstap;
 #[cfg(feature = "e2e")]
@@ -42,6 +43,8 @@ pub(crate) mod trusted_proxies;
 
 #[cfg(test)]
 mod api_tests;
+#[cfg(test)]
+mod assertion_keys_tests;
 #[cfg(test)]
 mod listen_tests;
 #[cfg(test)]

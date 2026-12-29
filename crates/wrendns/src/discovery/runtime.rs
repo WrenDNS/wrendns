@@ -130,6 +130,18 @@ pub(crate) struct Runtime {
     /// REQ: DSC-925 (T44.0) - the configured local names, read again at every reload, so the running
     /// thread sees a changed record without a restart.
     local_names: Arc<ArcSwap<super::local_names::LocalNames>>,
+    /// REQ: DSC-925 (T44.8) - read-only handle to the node's DNS cache for filling `dns_ptr`.
+    cache: ArcSwap<Option<Arc<wrendns_cache::Cache>>>,
+    /// REQ: DSC-925 (T44.7) - read-only handle to the running inventory snapshot.
+    inventory: ArcSwap<Option<Arc<ArcSwap<super::inventory::Inventory>>>>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — true while discovery and `[cmdb_feed] enabled` are on.
+    topology_feed: Arc<AtomicBool>,
+    /// Shared Wi-Fi client MAC set refreshed from the inventory for `wifi_mac_count`.
+    wifi_macs: Arc<ArcSwap<std::collections::HashSet<super::snmp_tables::Mac>>>,
+    /// Shared UniFi infrastructure MAC set published by UniFi `stat/device` reads.
+    unifi_infra_macs: Arc<ArcSwap<std::collections::HashSet<super::snmp_tables::Mac>>>,
+    /// REQ: DSC-918, DSC-004 (T38.11; ADR-1131 point 2) — bounded, in-memory network health store.
+    health: Arc<super::health_store::HealthStore>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -155,7 +167,70 @@ impl Default for Runtime {
             local_names: Arc::new(ArcSwap::from_pointee(
                 super::local_names::LocalNames::default(),
             )),
+            cache: ArcSwap::from_pointee(None),
+            inventory: ArcSwap::from_pointee(None),
+            topology_feed: Arc::new(AtomicBool::new(false)),
+            wifi_macs: Arc::new(ArcSwap::from_pointee(std::collections::HashSet::new())),
+            unifi_infra_macs: Arc::new(ArcSwap::from_pointee(std::collections::HashSet::new())),
+            health: Arc::new(super::health_store::HealthStore::default()),
         }
+    }
+}
+
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — builds a privacy-filtered snapshot of unmuted
+/// active `ip_conflict` findings and the count of unmuted `new_device` entries raised within
+/// the last 10 minutes (`NEW_DEVICES_BURST_WINDOW_SECS`). Kept in `runtime.rs` so `inventory.rs`
+/// stays standalone for the `inventory_merge` fuzz target.
+pub(crate) fn inventory_alerts_snapshot(
+    inv: &super::inventory::Inventory,
+    level: u8,
+    now: u64,
+) -> wrendns_api::model::InventoryAlertsSnapshot {
+    use super::inventory::{FindingKind, Key, NEW_DEVICES_BURST_WINDOW_SECS};
+    if level >= 2 {
+        return wrendns_api::model::InventoryAlertsSnapshot {
+            enabled: false,
+            privacy_level: level,
+            ..wrendns_api::model::InventoryAlertsSnapshot::default()
+        };
+    }
+    let mut ip_conflicts = Vec::new();
+    let mut new_devices_10m: u32 = 0;
+    for e in inv.entries() {
+        if e.conflict
+            && (e.conflict_until == 0 || e.conflict_until >= now)
+            && !inv.muted(&e.key, FindingKind::IpConflict, now)
+        {
+            let key = match e.key {
+                Key::Mac(m) => super::topology::fmt_mac(m),
+                Key::Ip(ip) => ip.to_string(),
+            };
+            let address = e
+                .conflict_ip
+                .or_else(|| e.current().map(|b| b.ip))
+                .map(|ip| ip.to_string());
+            let name = (level == 0)
+                .then(|| e.display_name().map(|n| n.label.clone()))
+                .flatten();
+            ip_conflicts.push(wrendns_api::model::InventoryConflictEntry { key, address, name });
+        }
+        if e.new_device && !inv.muted(&e.key, FindingKind::NewDevice, now) {
+            let at = if e.new_device_at > 0 {
+                e.new_device_at
+            } else {
+                e.first_seen
+            };
+            if at > 0 && now.saturating_sub(at) <= NEW_DEVICES_BURST_WINDOW_SECS {
+                new_devices_10m = new_devices_10m.saturating_add(1);
+            }
+        }
+    }
+    ip_conflicts.sort_by(|a, b| a.address.cmp(&b.address).then_with(|| a.key.cmp(&b.key)));
+    wrendns_api::model::InventoryAlertsSnapshot {
+        enabled: true,
+        privacy_level: level,
+        ip_conflicts,
+        new_devices_10m,
     }
 }
 
@@ -170,6 +245,27 @@ impl Runtime {
         self.dhcp.store(Arc::new(Some(dhcp)));
     }
 
+    /// REQ: DSC-925 (T44.8) — tells the inventory where the node's DNS cache lives (read-only).
+    pub(crate) fn set_cache(&self, cache: Arc<wrendns_cache::Cache>) {
+        self.cache.store(Arc::new(Some(cache)));
+    }
+
+    /// REQ: DSC-925 (T44.7) — read-only snapshot of the running inventory, when active here.
+    pub(crate) fn inventory(&self) -> Option<Arc<super::inventory::Inventory>> {
+        self.inventory
+            .load()
+            .as_ref()
+            .as_ref()
+            .map(|s| s.load_full())
+    }
+
+    /// REQ: DSC-925 (T44.7) — sets a static inventory snapshot for unit tests.
+    #[cfg(test)]
+    pub(crate) fn set_inventory_for_tests(&self, inv: super::inventory::Inventory) {
+        self.inventory
+            .store(Arc::new(Some(Arc::new(ArcSwap::from_pointee(inv)))));
+    }
+
     /// The status the API shows: enabled, designated, and each worker.
     pub(crate) fn status(&self) -> DiscoveryStatus {
         let h = self.header.load();
@@ -182,6 +278,55 @@ impl Runtime {
             agents: self.agents.snapshot(),
             reads: (**self.reads.load()).clone(),
         }
+    }
+
+    /// REQ: DSC-918, DSC-004 (T38.11) — shared handle to the in-memory health store.
+    pub(crate) fn health(&self) -> Arc<super::health_store::HealthStore> {
+        Arc::clone(&self.health)
+    }
+
+    /// REQ: DSC-004, API-901 (T38.11) — builds the local `DiscoveryHealthResponse` read model.
+    /// Returns an empty snapshot with `enabled: false` when discovery is off or privacy level >= 2,
+    /// or refuses (returns empty at `min_level` check) if this node's level is below `min_level`.
+    pub(crate) fn discovery_health(
+        &self,
+        min_level: u8,
+        node_clear: &str,
+    ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        let h = self.header.load();
+        let level = h.level.max(min_level);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let node = Some(crate::cmdb::privacy::node_label(node_clear, level));
+        let enabled = h.enabled && h.designated && h.level < 2;
+        self.health.snapshot_discovery(enabled, node, level, now)
+    }
+
+    /// REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — builds the privacy-filtered local
+    /// `InventoryAlertsSnapshot` read model for the primary's alert engine.
+    pub(crate) fn inventory_alerts(
+        &self,
+        min_level: u8,
+        now: u64,
+    ) -> wrendns_api::model::InventoryAlertsSnapshot {
+        let h = self.header.load();
+        let level = h.level.max(min_level);
+        if !h.enabled || !h.designated || level >= 2 {
+            return wrendns_api::model::InventoryAlertsSnapshot {
+                enabled: false,
+                privacy_level: level,
+                ..wrendns_api::model::InventoryAlertsSnapshot::default()
+            };
+        }
+        self.inventory().map_or_else(
+            || wrendns_api::model::InventoryAlertsSnapshot {
+                enabled: true,
+                privacy_level: level,
+                ..wrendns_api::model::InventoryAlertsSnapshot::default()
+            },
+            |inv| inventory_alerts_snapshot(&inv, level, now),
+        )
     }
 
     /// The worker board, for tests.
@@ -258,6 +403,11 @@ impl Runtime {
         *applied = generation;
         let me = own.me();
         let want = gate::should_run(&cfg.discovery, me) && cfg.telemetry.qlog.privacy_level < 2;
+        // REQ: DSC-918 (ADR-1131 point 2, T38.10) — update topology_feed on every reload before the
+        // `r.section == cfg.discovery` early return so toggling `[cmdb_feed] enabled` takes effect
+        // without restarting the inventory thread.
+        self.topology_feed
+            .store(want && cfg.cmdb_feed.enabled, Ordering::Relaxed);
         let designated = gate::designated(&cfg.discovery, me);
         self.header.store(Arc::new(Header {
             enabled: cfg.discovery.enabled,
@@ -280,11 +430,13 @@ impl Runtime {
             return;
         }
         if let Some(r) = running.take() {
+            self.inventory.store(Arc::new(None));
             stop_running(r, &self.board, &self.reads);
         }
         self.agents.clear();
         self.test_ctx.store(Arc::new(None));
         if !want {
+            self.health.clear();
             return;
         }
         // REQ: DSC-004 - the poller's configuration and the agents' board, set before the thread
@@ -295,6 +447,10 @@ impl Runtime {
         let snmp = (!ctx.agents.is_empty()).then(|| SnmpSetup {
             ctx: Arc::clone(&ctx),
             board: Arc::clone(&self.agents),
+            topology_feed: Arc::clone(&self.topology_feed),
+            wifi_macs: Arc::clone(&self.wifi_macs),
+            unifi_infra_macs: Arc::clone(&self.unifi_infra_macs),
+            health: Some(Arc::clone(&self.health)),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let providers = Providers {
@@ -315,17 +471,25 @@ impl Runtime {
             workers_stop: Arc::clone(&stop),
             snmp,
             cmdb: (**self.cmdb.load()).clone(),
+            wifi_macs: Some(Arc::clone(&self.wifi_macs)),
             local_names: Some(Arc::clone(&self.local_names)),
+            cache: (**self.cache.load()).clone(),
             reads: shared.map(|share| super::reads::ReadsInput {
                 cmdb: (**self.cmdb.load()).clone(),
                 share,
                 cfg: super::reads::ReadsConfig::of(&cfg.discovery),
                 status: Arc::clone(&self.reads),
                 resolver: None,
+                topology_feed: Some(Arc::clone(&self.topology_feed)),
+                wifi_macs: Some(Arc::clone(&self.wifi_macs)),
+                unifi_infra_macs: Some(Arc::clone(&self.unifi_infra_macs)),
+                health: Some(Arc::clone(&self.health)),
             }),
         };
         match thread::spawn(data_dir.to_path_buf(), providers) {
             Ok(handle) => {
+                self.inventory
+                    .store(Arc::new(Some(Arc::clone(&handle.shared))));
                 tracing::info!(node = %own.node_id, "network inventory started on this node");
                 *running = Some(Running {
                     handle,
@@ -341,6 +505,9 @@ impl Runtime {
 
     /// Stops the inventory, if it runs (shutdown).
     pub(crate) fn stop(&self) {
+        self.topology_feed.store(false, Ordering::Relaxed);
+        self.health.clear();
+        self.inventory.store(Arc::new(None));
         self.agents.clear();
         self.test_ctx.store(Arc::new(None));
         let r = self

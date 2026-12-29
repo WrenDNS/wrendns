@@ -18,13 +18,23 @@
   import { STATE_WORDS, errorWord, when, size, percent, EDITIONS } from '../geoip';
   import { ensureUiData } from '../ui-data.svelte';
   import GeoipEdition from './GeoipEdition.svelte';
+  import SecretField from './SecretField.svelte';
 
   type Status = S['GeoipStatus'];
+  type Provider = 'dbip_lite' | 'maxmind' | 'url' | 'file';
+  type EditionStrings = { country?: string | null; city?: string | null; network_owner?: string | null };
   type Geo = {
     enabled?: boolean;
+    provider?: Provider;
     source_url?: string | null;
     sha256?: string | null;
     home_country?: string | null;
+    account_id?: string | null;
+    license_key_ref?: string | null;
+    maxmind_editions?: EditionStrings;
+    url?: EditionStrings;
+    path?: EditionStrings;
+    attribution?: string | null;
     max_size?: string | number;
     min_free?: string | number | null;
     keep_previous?: string;
@@ -75,9 +85,23 @@
 
   // ---- the form (admin)
   let enabled = $state(false);
+  let provider = $state<Provider>('dbip_lite');
   let url = $state('');
   let sha = $state('');
   let home = $state('');
+  let accountId = $state('');
+  let licenseKeyRef = $state<string | undefined>(undefined);
+  let keyDirty = $state(false);
+  let mmCountry = $state('');
+  let mmCity = $state('');
+  let mmOwner = $state('');
+  let urlCountry = $state('');
+  let urlCity = $state('');
+  let urlOwner = $state('');
+  let pathCountry = $state('');
+  let pathCity = $state('');
+  let pathOwner = $state('');
+  let attributionInput = $state('');
   // REQ: OBS-902 (T26.9) - the limits, as text ("2GiB"); an empty reserve and folder mean the defaults.
   let maxSize = $state('2GiB');
   let minFree = $state('');
@@ -90,13 +114,30 @@
   let dbOwner = $state(false);
   let dirty = $state(false);
   let seeded = $state(false);
+  let uploading = $state(false);
+  let uploadLoaded = $state(0);
+  let uploadTotal = $state(0);
+  let uploadInput = $state<HTMLInputElement>();
   // Seed the form from what is in effect, once, and again after a save or when nothing is being edited.
   $effect(() => {
-    if (map && (!seeded || !dirty)) {
+    if (map && (!seeded || (!dirty && !keyDirty))) {
       enabled = current.enabled === true;
+      provider = current.provider ?? 'dbip_lite';
       url = current.source_url ?? '';
       sha = current.sha256 ?? '';
       home = current.home_country ?? '';
+      accountId = current.account_id ?? '';
+      licenseKeyRef = current.license_key_ref ?? undefined;
+      mmCountry = current.maxmind_editions?.country ?? '';
+      mmCity = current.maxmind_editions?.city ?? '';
+      mmOwner = current.maxmind_editions?.network_owner ?? '';
+      urlCountry = current.url?.country ?? '';
+      urlCity = current.url?.city ?? '';
+      urlOwner = current.url?.network_owner ?? '';
+      pathCountry = current.path?.country ?? '';
+      pathCity = current.path?.city ?? '';
+      pathOwner = current.path?.network_owner ?? '';
+      attributionInput = current.attribution ?? '';
       maxSize = String(current.max_size ?? '2GiB');
       minFree = current.min_free == null ? '' : String(current.min_free);
       keepPrev = current.keep_previous ?? 'auto';
@@ -136,6 +177,14 @@
     navigate(route.path, rest, true);
   });
 
+  function packEditions(c: string, ci: string, o: string): EditionStrings | undefined {
+    const out: EditionStrings = {};
+    if (c.trim()) out.country = c.trim();
+    if (ci.trim()) out.city = ci.trim();
+    if (o.trim()) out.network_owner = o.trim();
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
   async function save() {
     if (!map) return;
     busy = true;
@@ -146,12 +195,53 @@
       const fresh = ((await api.geoipSettings()).definition as Record<string, unknown> | null) ?? {};
       // Start from what is in effect, so a field this form does not show is kept as it is.
       const geoip: Geo = { ...geoOf(fresh), enabled };
-      const setOrDrop = (key: 'source_url' | 'sha256' | 'home_country' | 'min_free' | 'dir', v: string) => {
+      const setOrDrop = (key: 'source_url' | 'sha256' | 'home_country' | 'min_free' | 'dir' | 'account_id' | 'license_key_ref' | 'attribution', v: string) => {
         if (v) geoip[key] = v;
         else delete geoip[key];
       };
-      setOrDrop('source_url', url.trim());
-      setOrDrop('sha256', sha.trim().toLowerCase());
+      // Leave default provider unset so N-1 clusters without `geoip_providers` stay happy.
+      if (provider === 'dbip_lite') delete geoip.provider;
+      else geoip.provider = provider;
+      if (provider === 'dbip_lite') {
+        setOrDrop('source_url', url.trim());
+        setOrDrop('sha256', sha.trim().toLowerCase());
+        delete geoip.account_id;
+        delete geoip.license_key_ref;
+        delete geoip.maxmind_editions;
+        delete geoip.url;
+        delete geoip.path;
+      } else if (provider === 'maxmind') {
+        delete geoip.source_url;
+        delete geoip.sha256;
+        delete geoip.url;
+        delete geoip.path;
+        setOrDrop('account_id', accountId.trim());
+        setOrDrop('license_key_ref', licenseKeyRef?.trim() ?? '');
+        const mm = packEditions(mmCountry, mmCity, mmOwner);
+        if (mm) geoip.maxmind_editions = mm;
+        else delete geoip.maxmind_editions;
+      } else if (provider === 'url') {
+        delete geoip.source_url;
+        delete geoip.account_id;
+        delete geoip.license_key_ref;
+        delete geoip.maxmind_editions;
+        delete geoip.path;
+        setOrDrop('sha256', sha.trim().toLowerCase());
+        const urls = packEditions(urlCountry, urlCity, urlOwner);
+        if (urls) geoip.url = urls;
+        else delete geoip.url;
+      } else {
+        delete geoip.source_url;
+        delete geoip.sha256;
+        delete geoip.account_id;
+        delete geoip.license_key_ref;
+        delete geoip.maxmind_editions;
+        delete geoip.url;
+        const paths = packEditions(pathCountry, pathCity, pathOwner);
+        if (paths) geoip.path = paths;
+        else delete geoip.path;
+      }
+      setOrDrop('attribution', attributionInput.trim());
       setOrDrop('home_country', home.trim().toUpperCase());
       setOrDrop('min_free', minFree.trim());
       setOrDrop('dir', dirPath.trim());
@@ -163,13 +253,42 @@
       dirty = false;
       checked = null;
       onsaved?.();
-      notice = enabled ? 'Saved. This node starts fetching the database in the background.' : 'Saved. Nothing is fetched while this is off.';
+      notice = !enabled
+        ? 'Saved. Nothing is fetched while this is off.'
+        : provider === 'file'
+          ? 'Saved. This node reads the placed files in the background.'
+          : 'Saved. This node starts fetching the database in the background.';
       error = null;
       await load();
     } catch (e) {
       error = e;
     } finally {
       busy = false;
+    }
+  }
+
+  async function onUploadFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    uploading = true;
+    uploadLoaded = 0;
+    uploadTotal = file.size;
+    notice = '';
+    try {
+      status = await api.geoipUpload('country', file, (loaded, total) => {
+        uploadLoaded = loaded;
+        uploadTotal = total;
+      });
+      checked = null;
+      error = null;
+      notice = `Uploaded and verified ${file.name}.`;
+      await load();
+    } catch (err) {
+      error = err;
+    } finally {
+      uploading = false;
     }
   }
 
@@ -222,6 +341,7 @@
 
   const editionOf = (id: 'city' | 'network_owner') => status?.editions?.find((e) => e.edition === id);
   const KEEP_WORDS: Record<string, string> = { auto: 'keep it up to 256 MiB', always: 'always keep it', never: 'never keep it' };
+  const PROVIDER_WORDS: Record<Provider, string> = { dbip_lite: 'DB-IP Lite', maxmind: 'MaxMind', url: 'Custom URL', file: 'Local file' };
 </script>
 
 <section class="card geoip" class:marked data-testid="geoip-card" aria-label="GeoIP database">
@@ -324,18 +444,105 @@
           <p class="muted small">The city file also answers the country, so the country file may be switched off when the city file is on. Each file is its own download, with its own check, status and delete.</p>
         </fieldset>
         <label>
-          Source URL <span class="muted small">(optional; HTTPS only; the country file's CSV)</span>
-          <input type="text" inputmode="url" bind:value={url} oninput={touch} placeholder="https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.csv.gz" data-testid="geoip-url" autocomplete="off" />
+          <span>Provider<HelpButton id="geoip-provider" /></span>
+          <select bind:value={provider} onchange={touch} data-testid="geoip-provider">
+            <option value="dbip_lite">DB-IP Lite (free monthly download)</option>
+            <option value="maxmind">MaxMind (GeoLite / GeoIP2, account + licence key)</option>
+            <option value="url">Custom HTTPS URLs (per edition)</option>
+            <option value="file">Local files already placed on disk</option>
+          </select>
         </label>
-        <label>
-          Pinned SHA-256 <span class="muted small">(optional)</span>
-          <input type="text" bind:value={sha} oninput={touch} placeholder="64 hexadecimal digits" data-testid="geoip-sha" autocomplete="off" spellcheck="false" />
-        </label>
-        <p class="muted small">
-          The publisher's monthly file changes digest every month, so a pin is only useful with a fixed mirror URL whose content you control; with the
-          default source leave it empty. Without a URL, this month's file is fetched, or last month's if it isn't published yet. The checks guard
-          against a truncated or tampered file, they don't prove who made it.
-        </p>
+        {#if provider === 'dbip_lite'}
+          <label>
+            Source URL <span class="muted small">(optional; HTTPS only; the country file's CSV)</span>
+            <input type="text" inputmode="url" bind:value={url} oninput={touch} placeholder="https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.csv.gz" data-testid="geoip-url" autocomplete="off" />
+          </label>
+          <label>
+            Pinned SHA-256 <span class="muted small">(optional)</span>
+            <input type="text" bind:value={sha} oninput={touch} placeholder="64 hexadecimal digits" data-testid="geoip-sha" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="muted small">
+            The publisher's monthly file changes digest every month, so a pin is only useful with a fixed mirror URL whose content you control; with the
+            default source leave it empty. Without a URL, this month's file is fetched, or last month's if it isn't published yet. The checks guard
+            against a truncated or tampered file, they don't prove who made it.
+          </p>
+        {:else if provider === 'maxmind'}
+          <fieldset class="limits" data-testid="geoip-maxmind-fields">
+            <legend>MaxMind account</legend>
+            <label>
+              Account ID
+              <input type="text" bind:value={accountId} oninput={touch} placeholder="123456" data-testid="geoip-account-id" autocomplete="off" spellcheck="false" />
+            </label>
+            <SecretField
+              label="MaxMind licence key"
+              testid="geoip-license-key"
+              defaultName="geoip.maxmind.license-key"
+              reference={licenseKeyRef}
+              onreference={(name) => { licenseKeyRef = name; touch(); }}
+              canSet={isAdmin}
+              ondirty={(d) => (keyDirty = d)}
+            />
+            <label>
+              Country edition ID <span class="muted small">(optional; default GeoLite2-Country)</span>
+              <input type="text" bind:value={mmCountry} oninput={touch} placeholder="GeoLite2-Country" data-testid="geoip-mm-country" autocomplete="off" spellcheck="false" />
+            </label>
+            <label>
+              City edition ID <span class="muted small">(optional; default GeoLite2-City)</span>
+              <input type="text" bind:value={mmCity} oninput={touch} placeholder="GeoLite2-City" data-testid="geoip-mm-city" autocomplete="off" spellcheck="false" />
+            </label>
+            <label>
+              Network owner edition ID <span class="muted small">(optional; default GeoLite2-ASN)</span>
+              <input type="text" bind:value={mmOwner} oninput={touch} placeholder="GeoLite2-ASN" data-testid="geoip-mm-owner" autocomplete="off" spellcheck="false" />
+            </label>
+            <p class="muted small">
+              MaxMind downloads use HTTP Basic Auth, verify the companion <code>.sha256</code>, and strip <code>Authorization</code> on cross-origin redirects.
+              Old <code>.prev</code> copies are deleted automatically after 7 days regardless of the setting below.
+            </p>
+          </fieldset>
+        {:else if provider === 'url'}
+          <fieldset class="limits" data-testid="geoip-url-fields">
+            <legend>Custom HTTPS URLs</legend>
+            <label>
+              Country URL <span class="muted small">(HTTPS only; .mmdb, .mmdb.gz or .tar.gz)</span>
+              <input type="text" inputmode="url" bind:value={urlCountry} oninput={touch} placeholder="https://mirror.example.org/geoip/country.mmdb.gz" data-testid="geoip-url-country" autocomplete="off" />
+            </label>
+            <label>
+              City URL <span class="muted small">(HTTPS only; .mmdb, .mmdb.gz or .tar.gz)</span>
+              <input type="text" inputmode="url" bind:value={urlCity} oninput={touch} placeholder="https://mirror.example.org/geoip/city.mmdb.gz" data-testid="geoip-url-city" autocomplete="off" />
+            </label>
+            <label>
+              Network owner URL <span class="muted small">(HTTPS only; .mmdb, .mmdb.gz or .tar.gz)</span>
+              <input type="text" inputmode="url" bind:value={urlOwner} oninput={touch} placeholder="https://mirror.example.org/geoip/asn.mmdb.gz" data-testid="geoip-url-owner" autocomplete="off" />
+            </label>
+            <label>
+              Pinned SHA-256 <span class="muted small">(optional)</span>
+              <input type="text" bind:value={sha} oninput={touch} placeholder="64 hexadecimal digits" data-testid="geoip-sha" autocomplete="off" spellcheck="false" />
+            </label>
+          </fieldset>
+        {:else}
+          <fieldset class="limits" data-testid="geoip-file-fields">
+            <legend>Placed files on disk</legend>
+            <label>
+              Country file path <span class="muted small">(absolute path; no ..)</span>
+              <input type="text" bind:value={pathCountry} oninput={touch} placeholder="/srv/geoip/country.mmdb" data-testid="geoip-path-country" autocomplete="off" spellcheck="false" />
+            </label>
+            <label>
+              City file path <span class="muted small">(absolute path; no ..)</span>
+              <input type="text" bind:value={pathCity} oninput={touch} placeholder="/srv/geoip/city.mmdb" data-testid="geoip-path-city" autocomplete="off" spellcheck="false" />
+            </label>
+            <label>
+              Network owner file path <span class="muted small">(absolute path; no ..)</span>
+              <input type="text" bind:value={pathOwner} oninput={touch} placeholder="/srv/geoip/asn.mmdb" data-testid="geoip-path-owner" autocomplete="off" spellcheck="false" />
+            </label>
+            <p class="muted small">Each placed file is copied into the GeoIP folder through the same size, space and MMDB verification checks, so later in-place edits do not disturb the live copy.</p>
+          </fieldset>
+        {/if}
+        {#if provider !== 'dbip_lite'}
+          <label>
+            Attribution <span class="muted small">(optional; plain text shown in the card and world view footer)</span>
+            <input type="text" bind:value={attributionInput} oninput={touch} maxlength="256" placeholder={provider === 'maxmind' ? 'Default MaxMind GeoLite attribution' : 'Source attribution'} data-testid="geoip-attribution-input" autocomplete="off" />
+          </label>
+        {/if}
         <!-- REQ: OBS-902, NFR-001 (T26.9) - the limits of a download, each a setting under [map.geoip]. -->
         <fieldset class="limits" data-testid="geoip-limits">
           <legend>Limits <HelpButton id="geoip-limits" /></legend>
@@ -375,12 +582,17 @@
         <input type="text" bind:value={home} oninput={touch} bind:this={homeInput} maxlength="2" placeholder="NL" data-testid="geoip-home" autocomplete="off" />
       </label>
       <div class="row">
-        <button type="submit" class="primary" disabled={busy || !dirty} data-testid="geoip-save">Save</button>
+        <button type="submit" class="primary" disabled={busy || uploading || !dirty || keyDirty} data-testid="geoip-save">Save</button>
         {#if status}
-          <button type="button" disabled={busy || checking || !status.enabled || status.state === 'off' || status.state === 'downloading' || dirty} onclick={check} data-testid="geoip-check-btn">Check size</button>
-          <button type="button" disabled={busy || !status.enabled || status.state === 'off' || status.state === 'downloading' || !checked?.ok || dirty} onclick={updateNow} data-testid="geoip-update" title={checked?.ok ? '' : 'Check the size first'}>Download</button>
+          <button type="button" disabled={busy || checking || uploading || !status.enabled || status.state === 'off' || status.state === 'downloading' || dirty || keyDirty} onclick={check} data-testid="geoip-check-btn">Check size</button>
+          <button type="button" disabled={busy || uploading || !status.enabled || status.state === 'off' || status.state === 'downloading' || !checked?.ok || dirty || keyDirty} onclick={updateNow} data-testid="geoip-update" title={checked?.ok ? '' : 'Check the size first'}>Download</button>
+          <button type="button" disabled={busy || uploading || !status.enabled || status.state === 'off' || status.state === 'downloading'} onclick={() => uploadInput?.click()} data-testid="geoip-upload-btn">Upload file</button>
+          <input type="file" accept=".mmdb,.gz,.tar.gz,.tgz" bind:this={uploadInput} onchange={onUploadFile} hidden data-testid="geoip-upload-input" />
+          {#if uploading}
+            <span class="small muted" data-testid="geoip-upload-progress">{size(uploadLoaded)} of {size(uploadTotal)} ({percent(uploadLoaded, uploadTotal)}%)</span>
+          {/if}
           {#if !confirmDelete}
-            <button type="button" disabled={busy || status.sizeBytes === 0 || status.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid="geoip-delete">Delete database</button>
+            <button type="button" disabled={busy || uploading || status.sizeBytes === 0 || status.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid="geoip-delete">Delete database</button>
           {:else}
             <span class="row" role="group" aria-label="Confirm deleting the database">
               <span class="small">Delete the database on this node? The world view stops placing answers until you fetch it again.</span>
@@ -393,7 +605,7 @@
     </form>
   {:else if status && !isAdmin}
     <p class="small" data-testid="geoip-readonly">
-      {current.enabled ? 'On' : 'Off'}, databases: {[(current.databases?.country ?? true) && 'country', current.databases?.city && 'city', current.databases?.network_owner && 'network owner'].filter(Boolean).join(', ') || 'none'}{current.source_url ? `, source ${current.source_url}` : ''}{current.home_country ? `, home country ${current.home_country}` : ''}.
+      {current.enabled ? 'On' : 'Off'}, provider: {PROVIDER_WORDS[current.provider ?? 'dbip_lite'] ?? 'DB-IP Lite'}, databases: {[(current.databases?.country ?? true) && 'country', current.databases?.city && 'city', current.databases?.network_owner && 'network owner'].filter(Boolean).join(', ') || 'none'}{current.source_url ? `, source ${current.source_url}` : ''}{current.home_country ? `, home country ${current.home_country}` : ''}.
       Only an admin changes this, fetches the database or deletes it.
     </p>
     <p class="small" data-testid="geoip-limits-readonly">
@@ -402,8 +614,14 @@
     </p>
   {/if}
   <p class="small muted" data-testid="geoip-attribution">
-    IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP.com</a>, IP to Country Lite (and IP to City Lite and IP to ASN Lite when switched on), under
-    <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+    {#if !status?.attribution || status.attribution.includes('DB-IP.com')}
+      IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP.com</a>, IP to Country Lite (and IP to City Lite and IP to ASN Lite when switched on), under
+      <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+    {:else if status.attribution.includes('https://www.maxmind.com')}
+      This product includes GeoLite Data created by MaxMind, available from <a href="https://www.maxmind.com" target="_blank" rel="noopener noreferrer">https://www.maxmind.com</a>.
+    {:else}
+      {status.attribution}
+    {/if}
   </p>
 </section>
 

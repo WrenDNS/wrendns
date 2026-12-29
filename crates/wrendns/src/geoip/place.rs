@@ -194,15 +194,20 @@ impl GeoIp {
         } else {
             None
         };
+        let country_mmdb = if g.databases.country && country.is_none() {
+            self.edition_db(EditionId::Country, g)
+        } else {
+            None
+        };
         let city = self.edition_db(EditionId::City, g);
         let owner = self.edition_db(EditionId::NetworkOwner, g);
-        if country.is_none() && city.is_none() && owner.is_none() {
+        if country.is_none() && country_mmdb.is_none() && city.is_none() && owner.is_none() {
             return Err(Unavailable::Missing);
         }
         let mut out = Placed {
             places: vec![None; ips.len()],
             cut: false,
-            country_known: country.is_some() || city.is_some(),
+            country_known: country.is_some() || country_mmdb.is_some() || city.is_some(),
             has_city: city.is_some(),
             has_owner: owner.is_some(),
         };
@@ -234,9 +239,30 @@ impl GeoIp {
                 }
             }
         }
-        // The city file, then the network owner file, through one page set (bound to one database
-        // at a time) that refuses new reads when the time is up.
+        // Country MMDB (when used instead of country.ttgeo), city file, then network owner file,
+        // through one page set (bound to one database at a time) that refuses new reads when the
+        // time is up.
         let mut pages = Pages::with_budget(budget.saturating_sub(started.elapsed()));
+        if let Some(db) = &country_mmdb {
+            let label = label_of(&db.meta.database_type, db.meta.build_epoch);
+            for (i, ip) in ips.iter().enumerate() {
+                match db.lookup(*ip, &mut pages) {
+                    Ok(Some(l)) => {
+                        if let Some(cc) = l.country {
+                            slots[i].country = Some(cc);
+                            if slots[i].db.is_empty() {
+                                label.clone_into(&mut slots[i].db);
+                            }
+                        }
+                    }
+                    Err(super::mmdb::Error::Budget) => {
+                        out.cut = true;
+                        break;
+                    }
+                    Ok(None) | Err(_) => {}
+                }
+            }
+        }
         for (db, is_city) in [(&city, true), (&owner, false)] {
             let Some(db) = db else { continue };
             let label = label_of(&db.meta.database_type, db.meta.build_epoch);

@@ -84,8 +84,18 @@ Same-host tail latency isn't trustworthy (the client's scheduling shows up in it
 ## DHCP flood vs DNS latency (T51.3 AC7)
 `bench/dhcp_flood.py` (`make bench-dhcp-flood`) drives line-rate DHCPv4 `DISCOVER`, `REQUEST` (rotating MACs) and malformed packets against the DHCP UDP port while running alternating quiet and flood `cache-hot` DNS windows via `dnsperf`. It verifies zero DNS loss, zero `SERVFAIL`, and unchanged DNS p50/p99 latency under the flood (CLU-004).
 
+dnsperf runs here on one core, so it sleeps between queries (`-O qps-threshold-wait=1`). By default its sending thread spins, which keeps its receiving thread off that core: the latency it then reports is its own waiting. Compared with packet timestamps on the same run, the spinning client reported a p99 of 1.9 to 2.6 ms where the node's was about 0.1 ms: more than the effect this check looks for, so a good node could fail. With the sleeping client a good node passes every time, and one whose DHCP thread runs at normal priority fails every time (flood p99 about 0.7 ms against 0.15). Results from before this change are not comparable.
+
 ```sh
 make bench-dhcp-flood
+```
+
+## Traffic flows spike (M48 E0, T48.1, ADR-1169)
+`bench/flow_spike.py` generates synthetic NetFlow v9 and IPFIX captures, runs the standalone `wrendns-flows` worker pinned to CPU 0 (replayer on CPU 1 when `taskset` is available), and reports steady `VmRSS`, peak `VmHWM`, single-core CPU%, UDP loss, SQLite flush latency, and DB size at 1,000 and 10,000 flows/s, the 65,536-conversation cap, privacy levels 0–2, 1:100 sampling, and an unpaced ceiling burst.
+
+```sh
+cargo build --profile bench-fast -p wrendns-flows
+python3 bench/flow_spike.py --bin target/bench-fast/wrendns-flows
 ```
 
 ## Where memory goes (T10.2)

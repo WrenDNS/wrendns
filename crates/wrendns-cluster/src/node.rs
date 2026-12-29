@@ -99,6 +99,10 @@ pub struct NodeRecord {
     /// A Kubernetes resolver pod (CLU-009): dropped when no longer heard from.
     #[serde(default)]
     pub ephemeral: bool,
+    /// REQ: API-902, CLU-001 (T27.19; ADR-1163) — this node's raw 32-byte Ed25519 guarded-assertion
+    /// public key as 64 lowercase hex characters (empty only for N-1 members that predate T27.19).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assertion_key: String,
 }
 
 impl NodeRecord {
@@ -150,6 +154,10 @@ pub struct JoinRequest {
     /// Joins as an ephemeral member (CLU-009).
     #[serde(default)]
     pub ephemeral: bool,
+    /// REQ: API-902, CLU-001 (T27.19; ADR-1163) — the joining node's raw 32-byte Ed25519
+    /// guarded-assertion public key as 64 hex characters (empty only from an N-1 joining node).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assertion_key: String,
 }
 
 /// What it gets back.
@@ -167,6 +175,10 @@ pub struct JoinResponse {
     #[serde(skip)]
     pub issuer: String,
 }
+
+/// REQ: API-902, CLU-001 (T27.19; ADR-1163) — this node's private guarded-assertion Ed25519 key
+/// (PKCS#8 PEM, mode 0600); never shared in `KeyShare` and never leaves this node.
+const ASSERTION_KEY_FILE: &str = "assertion.key";
 
 /// REQ: CLU-001, CLU-005 (ADR-1143; upstream 402a41be4) — the file beside `ca.crt` that says
 /// which manifest this node last took its trusted CAs from ([`TrustVersion`]).
@@ -204,6 +216,9 @@ impl TrustVersion {
 pub enum TrustStep {
     /// The bundle is this node's trust now (`ca.crt` was replaced).
     Changed,
+    /// The signing CA switched to a newly promoted CA (retiring the previous one); resets
+    /// same-epoch order pinning.
+    Switched,
     /// This node trusts that bundle already (or the bundle holds no certificate).
     Unchanged,
     /// The manifest is older than the one this node last took its CAs from: nothing changed.
@@ -374,13 +389,84 @@ impl Identity {
         !matches!(self.dir.join("nodes.json").try_exists(), Ok(false))
     }
 
+    /// REQ: API-902, CLU-001 (T27.19; ADR-1163) — this node's private guarded-assertion Ed25519
+    /// key (PKCS#8 PEM), read from `<data_dir>/cluster/assertion.key`.
+    pub fn assertion_key_pem(&self) -> Result<String, String> {
+        std::fs::read_to_string(self.dir.join(ASSERTION_KEY_FILE))
+            .map_err(|e| format!("{ASSERTION_KEY_FILE}: {e}"))
+    }
+
+    /// REQ: API-902, CLU-001 (T27.19; ADR-1163) — this node's raw 32-byte Ed25519 assertion public
+    /// key as 64 lowercase hex characters, derived from `assertion.key`.
+    pub fn assertion_public_key(&self) -> Option<String> {
+        let pem = self.assertion_key_pem().ok()?;
+        let raw = crate::sync::public_of(&pem).ok()?;
+        Some(pki::hex(&raw))
+    }
+
+    /// REQ: API-902, CLU-001, CLU-010 (T27.19; ADR-1163) — ensures an upgraded pre-T27.19 primary
+    /// has a local `assertion.key` when its own `NodeRecord.assertion_key` is still empty.
+    ///
+    /// Fails closed if `nodes.json` already registers a non-empty `assertion_key` for this node
+    /// while `assertion.key` is missing on disk (no silent overwrite; rejoin to rotate).
+    /// Returns `Ok(true)` if a new key was generated.
+    pub fn ensure_primary_assertion_key(&self) -> Result<bool, String> {
+        if !self.is_primary() {
+            return Ok(false);
+        }
+        let lock = key_files_lock(&self.dir);
+        let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = self.dir.join(ASSERTION_KEY_FILE);
+        let nodes_path = self.dir.join("nodes.json");
+        let existing: Option<Vec<NodeRecord>> = std::fs::read(&nodes_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        if path.exists() {
+            if let Some(pk) = self.assertion_public_key()
+                && let Some(mut nodes) = existing
+                && let Some(me) = nodes.iter_mut().find(|n| n.node_id == self.meta.node_id)
+                && me.assertion_key.is_empty()
+            {
+                me.assertion_key = pk;
+                self.save_registry(&nodes)?;
+            }
+            return Ok(false);
+        }
+        if let Some(nodes) = &existing
+            && nodes
+                .iter()
+                .any(|n| n.node_id == self.meta.node_id && !n.assertion_key.is_empty())
+        {
+            return Err(
+                "this node's registered assertion.key is missing on disk; rejoin to rotate it"
+                    .into(),
+            );
+        }
+        let ak = pki::new_assertion_key().map_err(|e| e.to_string())?;
+        write(&path, ak.key_pem.as_bytes(), true).map_err(|e| e.to_string())?;
+        if let Some(mut nodes) = existing
+            && let Some(me) = nodes.iter_mut().find(|n| n.node_id == self.meta.node_id)
+        {
+            me.assertion_key = ak.public_hex;
+            self.save_registry(&nodes)?;
+        }
+        Ok(true)
+    }
+
     /// The member registry this node keeps (the primary's `nodes.json`), this node included.
     pub fn registry(&self) -> Vec<NodeRecord> {
         let mut v: Vec<NodeRecord> = std::fs::read(self.dir.join("nodes.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        if !v.iter().any(|n| n.node_id == self.meta.node_id) {
+        let own_key = self.assertion_public_key();
+        if let Some(me) = v.iter_mut().find(|n| n.node_id == self.meta.node_id) {
+            if me.assertion_key.is_empty()
+                && let Some(pk) = own_key
+            {
+                me.assertion_key = pk;
+            }
+        } else {
             v.insert(
                 0,
                 NodeRecord {
@@ -391,6 +477,7 @@ impl Identity {
                     joined: 0,
                     witness: self.meta.witness,
                     ephemeral: false,
+                    assertion_key: own_key.unwrap_or_default(),
                 },
             );
         }
@@ -494,24 +581,72 @@ impl Identity {
         at: &TrustVersion,
         floor: Option<(u64, u64)>,
     ) -> Result<TrustStep, String> {
+        self.adopt_trust_with_switch(bundle, at, floor, false)
+    }
+
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — like [`Self::adopt_trust`], but when `switch` is
+    /// `true` and the caller verified the manifest's signature against a newly promoted CA
+    /// (`mine[1..]`, not in `ca.retired`), allows same-epoch `at.seq < mark.seq` so a retiring CA
+    /// key cannot pin the trust mark within the current epoch, overwrites `ca.version`, and
+    /// returns [`TrustStep::Switched`].
+    #[allow(clippy::too_many_lines)] // one atomic key-file-lock trust step (order, switch, key rotation, retire, write)
+    pub(crate) fn adopt_trust_with_switch(
+        &self,
+        bundle: &str,
+        at: &TrustVersion,
+        floor: Option<(u64, u64)>,
+        switch: bool,
+    ) -> Result<TrustStep, String> {
         // REQ: CLU-001, CLU-005 — one change of the key files at a time (see `key_files_lock`).
         // The mark is read and written under the same lock.
         let lock = key_files_lock(&self.dir);
         let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
         // A mark another cluster left in this directory is no mark.
         let mark = self.trust_mark().filter(|m| m.cluster_id == at.cluster_id);
-        if mark.as_ref().is_some_and(|m| at.order() < m.order()) {
-            return Ok(TrustStep::Older);
-        }
-        // REQ: CLU-001, CLU-005 (ADR-1143) — with no mark (a fresh join, an upgrade, a file lost)
-        // the version this node already applied is the floor: nothing older than what it runs is
-        // taken. The mark starts from the first manifest taken.
-        if mark.is_none() && floor.is_some_and(|f| at.order() < f) {
-            return Ok(TrustStep::Older);
+        let me = self.reload();
+        let mine = pki::certs_of(&me.ca_pem);
+        let new = pki::certs_of(bundle);
+        // REQ: CLU-001 (ADR-1143) - a CA that signed here and was replaced never signs again, and
+        // is never trusted again once dropped, whatever manifest says so.
+        let hex_of = |c: &str| pki::fingerprint(c).ok().map(|f| pki::hex(&f));
+        let mut retired_opt = None;
+        let is_switch = if switch && !new.is_empty() {
+            // An unreadable list is not an empty one: trust doesn't move while it can't be read.
+            let retired = self.retired_cas()?;
+            let mine_fps: Vec<Option<String>> = mine.iter().map(|c| hex_of(c)).collect();
+            let first_new = hex_of(&new[0]);
+            let ok = first_new.as_ref().is_some_and(|h| {
+                mine_fps.first() != Some(&Some(h.clone()))
+                    && mine_fps
+                        .iter()
+                        .skip(1)
+                        .any(|f| f.as_deref() == Some(h.as_str()))
+                    && !retired.contains(h)
+            });
+            retired_opt = Some(retired);
+            ok
+        } else {
+            false
+        };
+        if is_switch {
+            if mark.as_ref().is_some_and(|m| at.epoch < m.epoch) {
+                return Ok(TrustStep::Older);
+            }
+            if mark.is_none() && floor.is_some_and(|f| at.epoch < f.0) {
+                return Ok(TrustStep::Older);
+            }
+        } else {
+            if mark.as_ref().is_some_and(|m| at.order() < m.order()) {
+                return Ok(TrustStep::Older);
+            }
+            // REQ: CLU-001, CLU-005 (ADR-1143) — with no mark (a fresh join, an upgrade, a file lost)
+            // the version this node already applied is the floor: nothing older than what it runs is
+            // taken. The mark starts from the first manifest taken.
+            if mark.is_none() && floor.is_some_and(|f| at.order() < f) {
+                return Ok(TrustStep::Older);
+            }
         }
         let moves_on = mark.as_ref().is_none_or(|m| at.order() > m.order());
-        let me = self.reload();
-        let new = pki::certs_of(bundle);
         if new.is_empty() {
             return Ok(TrustStep::Unchanged);
         }
@@ -521,15 +656,12 @@ impl Identity {
             }
             return Ok(TrustStep::Unchanged);
         }
-        // REQ: CLU-001 (ADR-1143) - a CA that signed here and was replaced never signs again, and
-        // is never trusted again once dropped, whatever manifest says so.
-        let hex_of = |c: &str| pki::fingerprint(c).ok().map(|f| pki::hex(&f));
         // An unreadable list is not an empty one: trust doesn't move while it can't be read.
-        let retired = self.retired_cas()?;
-        let trusted_now: Vec<Option<String>> = pki::certs_of(&me.ca_pem)
-            .iter()
-            .map(|c| hex_of(c))
-            .collect();
+        let retired = match retired_opt {
+            Some(r) => r,
+            None => self.retired_cas()?,
+        };
+        let trusted_now: Vec<Option<String>> = mine.iter().map(|c| hex_of(c)).collect();
         if new.iter().enumerate().any(|(i, c)| {
             hex_of(c).is_some_and(|h| {
                 retired.contains(&h) && (i == 0 || !trusted_now.contains(&Some(h.clone())))
@@ -537,7 +669,7 @@ impl Identity {
         }) {
             return Ok(TrustStep::Older);
         }
-        let old: Vec<[u8; 32]> = pki::certs_of(&me.ca_pem)
+        let old: Vec<[u8; 32]> = mine
             .iter()
             .filter_map(|c| pki::fingerprint(c).ok())
             .collect();
@@ -602,10 +734,14 @@ impl Identity {
         self.retire_replaced(&me.ca_pem, &new[0])?;
         write(&self.dir.join("ca.crt"), new.concat().as_bytes(), false)
             .map_err(|e| e.to_string())?;
-        if moves_on {
+        if is_switch || moves_on {
             self.save_trust_mark(at);
         }
-        Ok(TrustStep::Changed)
+        Ok(if is_switch {
+            TrustStep::Switched
+        } else {
+            TrustStep::Changed
+        })
     }
 
     /// REQ: CLU-001 (ADR-1143) - the CA that signed until now is retired by a step that makes
@@ -828,10 +964,15 @@ impl Identity {
     /// Persists a new role and epoch (promotion or fencing).
     pub fn save_role(&mut self, role: Role, epoch: u64) -> Result<(), String> {
         let _guard = META_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        self.meta.role = Some(role);
-        self.meta.epoch = epoch;
-        let b = serde_json::to_string_pretty(&self.meta).map_err(|e| e.to_string())?;
-        write(&self.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())
+        // REQ: CLU-005 (#39) — reload inside META_LOCK so concurrent updates (failover mode,
+        // live_primary_urls, authority) are never clobbered by a stale Identity copy.
+        let mut id = self.reload();
+        id.meta.role = Some(role);
+        id.meta.epoch = epoch;
+        let b = serde_json::to_string_pretty(&id.meta).map_err(|e| e.to_string())?;
+        write(&id.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())?;
+        self.meta = id.meta;
+        Ok(())
     }
 
     /// Signs a node's CSR with the cluster key (renewal, T5.4c): `(node_id, cert_pem)`.
@@ -907,6 +1048,7 @@ impl Identity {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let ca = pki::new_ca(name).map_err(|e| e.to_string())?;
         let key = pki::new_node_key().map_err(|e| e.to_string())?;
+        let ak = pki::new_assertion_key().map_err(|e| e.to_string())?;
         let (node_id, cert) =
             pki::issue(&ca, &key.csr_pem, &hosts(&advertise)).map_err(|e| e.to_string())?;
         let meta = Meta {
@@ -934,6 +1076,7 @@ impl Identity {
         write(&dir.join("ca.crt"), ca.cert_pem.as_bytes(), false).map_err(e)?;
         write(&dir.join("node.key"), key.key_pem.as_bytes(), true).map_err(e)?;
         write(&dir.join("node.crt"), cert.as_bytes(), false).map_err(e)?;
+        write(&dir.join(ASSERTION_KEY_FILE), ak.key_pem.as_bytes(), true).map_err(e)?;
         write(&dir.join("tokens.json"), b"[]", true).map_err(e)?;
         write(
             &dir.join("cluster.json"),
@@ -1088,9 +1231,27 @@ impl Identity {
                 return Err("this join token can't bring a witness: create one with `wrendns cluster token create --witness`".into());
             }
         }
+        // REQ: API-902, CLU-001 (T27.19; ADR-1163) — validate a supplied assertion key (64 hex
+        // chars, never matching any CA key in the trust bundle).
+        let assertion_key = if req.assertion_key.is_empty() {
+            String::new()
+        } else {
+            let norm = pki::normalize_assertion_key_hex(&req.assertion_key)?;
+            if crate::sync::matches_any_ca_key(&norm, &self.ca_pem) {
+                return Err("the node's assertion key may not be the cluster CA key".into());
+            }
+            norm
+        };
         let (node_id, cert_pem) =
             pki::issue(&ca, &req.csr_pem, &hosts(&req.advertise)).map_err(|e| e.to_string())?;
         let mut nodes = self.registry();
+        if assertion_key.is_empty()
+            && nodes
+                .iter()
+                .any(|n| n.node_id == node_id && !n.assertion_key.is_empty())
+        {
+            return Err("cannot clear a registered assertion key on rejoin".into());
+        }
         nodes.retain(|n| n.node_id != node_id);
         nodes.push(NodeRecord {
             node_id: node_id.clone(),
@@ -1100,6 +1261,7 @@ impl Identity {
             joined: t,
             witness: req.witness && !ephemeral,
             ephemeral,
+            assertion_key,
         });
         self.save_registry(&nodes)?;
         let mut primary_urls = self.meta.advertise.clone();
@@ -1119,6 +1281,20 @@ impl Identity {
     pub fn save_joined(
         data_dir: &Path,
         key_pem: &str,
+        r: &JoinResponse,
+        site: &str,
+        eligible: bool,
+        advertise: Vec<String>,
+    ) -> Result<Self, String> {
+        Self::save_joined_with_assertion_key(data_dir, key_pem, None, r, site, eligible, advertise)
+    }
+
+    /// REQ: API-902, CLU-001 (T27.19; ADR-1163) — stores what a successful join returned, writing
+    /// the node's local `assertion.key` (mode 0600) when provided.
+    pub fn save_joined_with_assertion_key(
+        data_dir: &Path,
+        key_pem: &str,
+        assertion_key_pem: Option<&str>,
         r: &JoinResponse,
         site: &str,
         eligible: bool,
@@ -1158,6 +1334,14 @@ impl Identity {
         write(&dir.join("ca.crt"), r.ca_pem.as_bytes(), false).map_err(e)?;
         write(&dir.join("node.key"), key_pem.as_bytes(), true).map_err(e)?;
         write(&dir.join("node.crt"), r.cert_pem.as_bytes(), false).map_err(e)?;
+        match assertion_key_pem {
+            Some(ak_pem) => {
+                write(&dir.join(ASSERTION_KEY_FILE), ak_pem.as_bytes(), true).map_err(e)?;
+            }
+            None => {
+                let _ = std::fs::remove_file(dir.join(ASSERTION_KEY_FILE));
+            }
+        }
         write(
             &dir.join("cluster.json"),
             serde_json::to_string_pretty(&meta)
@@ -1311,6 +1495,7 @@ mod tests {
             site: "k8s".into(),
             eligible: true,
             version: "0.1.0".into(),
+            assertion_key: String::new(),
         };
         let resp = p.accept_join(&req, None).unwrap();
         assert_eq!(resp.primary_urls, ["https://10.30.3.2:8443"]);
@@ -1373,6 +1558,7 @@ mod tests {
                     site: "r".into(),
                     eligible: false,
                     version: "0.1.0".into(),
+                    assertion_key: String::new(),
                 },
                 None,
             )
@@ -1576,6 +1762,7 @@ mod tests {
             site: "r".into(),
             eligible: false,
             version: "0.1.0".into(),
+            assertion_key: String::new(),
         };
         let resp = p.accept_join(&req, None).unwrap();
         let r = Identity::save_joined(b.path(), &key.key_pem, &resp, "r", false, vec![]).unwrap();
@@ -1620,6 +1807,7 @@ mod tests {
             site: "r".into(),
             eligible: false,
             version: "0.1.0".into(),
+            assertion_key: String::new(),
         };
         let mut resp = p.accept_join(&req, None).unwrap();
         resp.issuer = "0123456789abcdef".into();
@@ -1670,6 +1858,7 @@ mod tests {
             site: "r".into(),
             eligible: false,
             version: "0.1.0".into(),
+            assertion_key: String::new(),
         };
         let mut resp = p.accept_join(&req, None).unwrap();
         assert_eq!(resp.issuer, "", "the answering side sets none");
@@ -1700,5 +1889,213 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         p.save_registry(&p.registry()).unwrap();
         assert!(p.has_registry(), "a list that was saved");
+    }
+
+    // REQ: CLU-005 (#39) — saving a role from a stale `Identity` handle must not revert
+    // concurrent `failover` or `live_primary_urls` updates in `cluster.json`.
+    #[test]
+    fn clu_005_save_role_preserves_concurrent_failover_mode() {
+        let a = tempfile::tempdir().unwrap();
+        let mut stale =
+            Identity::init(a.path(), "home", vec!["https://p:8443".into()], "x").unwrap();
+        let fresh = stale.reload();
+        fresh.save_failover("auto").unwrap();
+        let urls = vec!["https://new-p:8443".to_owned()];
+        assert!(fresh.save_primary_urls(&urls).unwrap());
+
+        stale.save_role(Role::Replica, 4).unwrap();
+        let after = stale.reload();
+        assert_eq!(after.meta.role, Some(Role::Replica));
+        assert_eq!(after.meta.epoch, 4);
+        assert_eq!(after.meta.failover, "auto");
+        assert_eq!(after.meta.live_primary_urls, urls);
+        assert_eq!(stale.meta.failover, "auto");
+        assert_eq!(stale.meta.live_primary_urls, urls);
+    }
+
+    // REQ: API-902, CLU-001 (T27.19; ADR-1163) — init and join write distinct owner-only
+    // assertion.key files, validate supplied public keys, reject the CA key, and refuse
+    // clearing a registered key on rejoin.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn clu_001_t27_19_init_and_join_register_distinct_assertion_keys() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let p =
+            Identity::init(a.path(), "home", vec!["https://127.0.0.1:8443".into()], "p").unwrap();
+        let p_pub = p
+            .assertion_public_key()
+            .expect("init creates assertion.key");
+        assert_eq!(p_pub.len(), 64);
+        assert_eq!(
+            p.registry()
+                .iter()
+                .find(|n| n.node_id == p.meta.node_id)
+                .unwrap()
+                .assertion_key,
+            p_pub
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(p.dir.join(ASSERTION_KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "assertion.key must be 0600");
+        }
+
+        let t = p
+            .create_token_for(
+                60,
+                None,
+                TokenGrants {
+                    eligible: true,
+                    witness: false,
+                },
+            )
+            .unwrap();
+        let nk = pki::new_node_key().unwrap();
+        let ak = pki::new_assertion_key().unwrap();
+        // Invalid hex rejected.
+        let bad_hex = JoinRequest {
+            secret: t.secret.clone(),
+            csr_pem: nk.csr_pem.clone(),
+            advertise: vec![],
+            site: "r".into(),
+            eligible: true,
+            version: "1.1.0".into(),
+            witness: false,
+            ephemeral: false,
+            assertion_key: "not-hex".into(),
+        };
+        assert!(p.accept_join(&bad_hex, None).is_err());
+
+        // CA public key rejected as an assertion key.
+        let ca_pub_hex = pki::hex(&crate::sync::ca_public_key(&p.ca_pem).unwrap());
+        let ca_reuse = JoinRequest {
+            assertion_key: ca_pub_hex,
+            ..bad_hex.clone()
+        };
+        assert!(
+            p.accept_join(&ca_reuse, None)
+                .unwrap_err()
+                .contains("CA key")
+        );
+
+        // Uppercase valid hex is normalized lowercase on registration.
+        let ok_req = JoinRequest {
+            assertion_key: ak.public_hex.to_ascii_uppercase(),
+            ..bad_hex
+        };
+        let resp = p.accept_join(&ok_req, None).unwrap();
+        let r = Identity::save_joined_with_assertion_key(
+            b.path(),
+            &nk.key_pem,
+            Some(&ak.key_pem),
+            &resp,
+            "r",
+            true,
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(
+            r.assertion_public_key().as_deref(),
+            Some(ak.public_hex.as_str())
+        );
+        assert_ne!(p_pub, ak.public_hex);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(r.dir.join(ASSERTION_KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "joined assertion.key must be 0600");
+        }
+        let rec = p
+            .registry()
+            .into_iter()
+            .find(|n| n.node_id == resp.node_id)
+            .unwrap();
+        assert_eq!(rec.assertion_key, ak.public_hex);
+
+        // Rejoining with the same CSR and an empty assertion_key is refused (no downgrade).
+        let downgrade = JoinRequest {
+            assertion_key: String::new(),
+            ..ok_req.clone()
+        };
+        assert!(
+            p.accept_join(&downgrade, None)
+                .unwrap_err()
+                .contains("cannot clear")
+        );
+
+        // Rejoining with a fresh assertion_key rotates the registered key and invalidates the old.
+        let ak2 = pki::new_assertion_key().unwrap();
+        let rotate = JoinRequest {
+            assertion_key: ak2.public_hex.clone(),
+            ..ok_req
+        };
+        let resp2 = p.accept_join(&rotate, None).unwrap();
+        assert_eq!(resp2.node_id, resp.node_id);
+        let rec2 = p
+            .registry()
+            .into_iter()
+            .find(|n| n.node_id == resp.node_id)
+            .unwrap();
+        assert_eq!(rec2.assertion_key, ak2.public_hex);
+        let sig_old = crate::sync::sign_bytes(b"payload", &ak.key_pem).unwrap();
+        let sig_new = crate::sync::sign_bytes(b"payload", &ak2.key_pem).unwrap();
+        assert!(!crate::sync::verify_ed25519_hex(
+            b"payload",
+            &sig_old,
+            &rec2.assertion_key
+        ));
+        assert!(crate::sync::verify_ed25519_hex(
+            b"payload",
+            &sig_new,
+            &rec2.assertion_key
+        ));
+    }
+
+    // REQ: API-902, CLU-001, CLU-010 (T27.19; ADR-1163) — an upgraded pre-T27.19 primary without
+    // assertion.key and with an empty registry entry generates one; if a key is already registered
+    // while assertion.key is missing on disk, it fails closed instead of silently rotating.
+    #[test]
+    fn clu_001_t27_19_ensure_primary_assertion_key_upgrade_and_fail_closed() {
+        let a = tempfile::tempdir().unwrap();
+        let p =
+            Identity::init(a.path(), "home", vec!["https://127.0.0.1:8443".into()], "p").unwrap();
+        let key_path = p.dir.join(ASSERTION_KEY_FILE);
+        // Simulate a pre-T27.19 primary: no assertion.key, empty NodeRecord.assertion_key.
+        std::fs::remove_file(&key_path).unwrap();
+        let mut reg = p.registry();
+        reg[0].assertion_key.clear();
+        p.save_registry(&reg).unwrap();
+        assert!(p.ensure_primary_assertion_key().unwrap());
+        let generated = p.assertion_public_key().unwrap();
+        assert_eq!(generated.len(), 64);
+        assert_eq!(
+            p.registry()
+                .iter()
+                .find(|n| n.node_id == p.meta.node_id)
+                .unwrap()
+                .assertion_key,
+            generated
+        );
+        // Calling again is a no-op.
+        assert!(!p.ensure_primary_assertion_key().unwrap());
+        assert_eq!(
+            p.assertion_public_key().as_deref(),
+            Some(generated.as_str())
+        );
+
+        // Now remove assertion.key while nodes.json still holds the registered key -> fail closed.
+        std::fs::remove_file(&key_path).unwrap();
+        let err = p.ensure_primary_assertion_key().unwrap_err();
+        assert!(err.contains("missing on disk"), "{err}");
+        assert!(!key_path.exists(), "must not silently overwrite");
     }
 }

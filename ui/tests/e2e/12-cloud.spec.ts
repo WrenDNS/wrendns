@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -112,8 +113,7 @@ test('cld_902_api_901 admin edits and persists LAN networks and relay opt-ins li
   await expect(card().getByTestId('cloud-relay-policy')).toContainText('Remote admin: on · Remote guarded: off');
 
   // Navigate away and back to confirm persistence from the real backend.
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=cloud');
+  await reopen(page, '/#/settings?tab=cloud');
   await expect(card().getByTestId('cloud-configured-lan')).toContainText('192.0.2.0/24', { timeout: 15_000 });
   await expect(card().getByTestId('cloud-lan-input')).toHaveValue('192.0.2.0/24, 2001:db8:1::/48');
   await expect(card().getByTestId('cloud-remote-admin')).toBeChecked();
@@ -187,7 +187,12 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     renewOnly: true,
     healthReasons: ['cloud_node_removed'],
     keyFingerprint: FINGERPRINT,
+    signingKeyFingerprint: FINGERPRINT,
+    signingKeyState: 'pending',
+    deviceKeysState: 'stale',
     certNotBefore: now - 86_400 * 20,
+    // REQ: CLD-930 — the web UI's names, before the cloud offers their certificate.
+    hostedUiCertificate: { site: 'home-lab.wrendns.net', nodeSite: 'n-yl4ylhz6.home-lab.wrendns.net', state: 'unsupported' },
     certNotAfter: now + 86_400 * 10,
     renewAt: now + 86_400 * 2,
     leaseStatus: 'ok',
@@ -253,6 +258,22 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
       },
     });
   });
+  // REQ: CLD-903 (T36.7 AC 7) — the unlink question lists the devices that use the hosted names.
+  await page.route('**/api/v1/cloud/hosted-devices', (route) =>
+    route.fulfill({
+      json: {
+        site: 'example-dns.wrendns.net',
+        worksUntil: 1_900_000_000,
+        known: true,
+        since: 1_760_000_000,
+        devices: [
+          { key: 'dev_00000000000000000000000000000001', name: 'Kim <b>phone</b>', lastAtHome: 1_764_000_000, lastAway: 1_764_000_500 },
+          { key: 'ip:192.0.2.77', address: '192.0.2.77', lastAtHome: 1_763_000_000 },
+        ],
+        missingNodes: ['pi-b'],
+      },
+    }),
+  );
   await page.route('**/api/v1/cloud/unlink', async (route) => {
     unlinkCalls += 1;
     await route.fulfill({
@@ -266,8 +287,7 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
   });
 
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=cloud');
+    await reopen(page, '/#/settings?tab=cloud');
 
     await expect(card().getByTestId('cloud-tunnel-badge')).toHaveText('Stopped', { timeout: 15_000 });
     await expect(card().getByTestId('cloud-nonprod-banner')).toContainText('staging.wrendns.com');
@@ -278,6 +298,10 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     await expect(card().getByTestId('cloud-tenant')).toHaveText('0123456789abcdef0123456789abcdef');
     await expect(card().getByTestId('cloud-tunnel-host')).toHaveText('tunnel.wrendns.net');
     await expect(card().getByTestId('cloud-fingerprint')).toHaveText(FINGERPRINT);
+    // REQ: CLD-921 — the cluster key waits for the portal, and the panel says so.
+    await expect(card().getByTestId('cloud-signing-key')).toHaveText(`${FINGERPRINT} · confirm in the portal`);
+    // REQ: CLD-923 — a set that the cloud calls old is told in words.
+    await expect(card().getByTestId('cloud-device-keys')).toContainText('restored from a backup');
     await expect(card().getByTestId('cloud-cert')).toContainText('Expires');
 
     // Cluster members, node names, and removals render cleanly.
@@ -326,6 +350,17 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     await card().getByTestId('cloud-unlink-btn').click();
     const unlinkBox = card().getByTestId('cloud-unlink-confirm-box');
     await expect(unlinkBox).toContainText('Disconnect');
+    const moving = unlinkBox.getByTestId('cloud-hosted-devices');
+    // REQ: CLD-930 (ADR-1185 point 11) — bookmarks and passkeys of the hosted name end with the link.
+    await expect(unlinkBox).toContainText('Bookmarks to home-lab.wrendns.net stop working');
+    await expect(card().getByTestId('cloud-ui-names')).toContainText('this node: n-yl4ylhz6.home-lab.wrendns.net · no certificate: not offered yet');
+    // REQ: CLD-926 (ADR-1188) — an unlink takes no certificate back.
+    await expect(moving).toContainText('The certificate stays good until then.');
+    await expect(moving).toContainText('example-dns.wrendns.net');
+    await expect(moving.locator('li')).toHaveCount(2);
+    await expect(moving.locator('li').first()).toContainText('Kim <b>phone</b> · at home');
+    await expect(moving.locator('li').last()).toContainText('192.0.2.77');
+    await expect(moving).toContainText('Not asked: pi-b.');
     await unlinkBox.getByTestId('cloud-unlink-confirm').click();
     await expect(card().getByTestId('cloud-notice')).toContainText('Cluster marked as unlinking.');
     expect(unlinkCalls).toBe(1);
@@ -335,6 +370,7 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     await page.unroute('**/api/v1/cloud/retry');
     await page.unroute('**/api/v1/cloud/key/new');
     await page.unroute('**/api/v1/cloud/unlink');
+    await page.unroute('**/api/v1/cloud/hosted-devices');
   }
 });
 
@@ -387,8 +423,7 @@ test('cld_902 device-code link flow polls cleanly, cancels cleanly, and complete
   });
 
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=cloud');
+    await reopen(page, '/#/settings?tab=cloud');
 
     // Flow 1: start device code, wait for one poll, then cancel cleanly.
     await card().getByTestId('cloud-link-btn').click();
@@ -413,5 +448,62 @@ test('cld_902 device-code link flow polls cleanly, cancels cleanly, and complete
   } finally {
     await page.unroute('**/api/v1/cloud/link/start');
     await page.unroute('**/api/v1/cloud/link/poll/*');
+  }
+});
+
+// REQ: CLD-929 (T36.7, ADR-1183) — the certificate watch: what it found, as text only, and one certificate
+// acknowledged by its own button.
+test('cld_929 the certificate watch lists what it found and acknowledges one certificate', async () => {
+  const cert = (id: string, level: string, reason: string, name: string) => ({
+    id,
+    certificateSha256: id.repeat(32),
+    keySha256: id.repeat(32),
+    names: [name],
+    issuer: 'CN=Test',
+    notBefore: 1_764_000_000,
+    notAfter: 1_772_000_000,
+    firstSeen: 1_764_000_000,
+    level,
+    reason,
+  });
+  const watch = {
+    state: 'failing',
+    lastAnswer: 1_764_000_000,
+    lastError: 'it answered HTTP 503',
+    certificates: [
+      cert('aa', 'alarm', 'ui_name', '<b>example</b>.wrendns.net'),
+      { ...cert('bb', 'severe', 'unexplained', 'example-dns.wrendns.net'), beforeRecord: true },
+      { ...cert('cc', 'known', 'member', 'example-dns.wrendns.net'), node: 'pi-a' },
+    ] as Record<string, unknown>[],
+  };
+  const acks: string[][] = [];
+  await page.route('**/api/v1/cloud/ct-watch', (route) => route.fulfill({ json: watch }));
+  await page.route('**/api/v1/cloud/ct-watch/ack', async (route) => {
+    acks.push((route.request().postDataJSON() as { ids: string[] }).ids);
+    Object.assign(watch.certificates[0], { acknowledgedAt: 1_764_100_000, acknowledgedBy: 'alice' });
+    await route.fulfill({ json: watch });
+  });
+  try {
+    await reopen(page, '/#/settings?tab=cloud');
+    const panel = page.getByTestId('ct-watch');
+    await expect(panel.getByTestId('ct-watch-state')).toHaveText('failing', { timeout: 15_000 });
+    await expect(panel.getByTestId('ct-watch-error')).toContainText('HTTP 503');
+    const terms = panel.getByTestId('ct-watch-terms');
+    await expect(terms).toContainText('opt out by email');
+    await expect(terms.getByRole('link')).toHaveAttribute('href', 'https://sslmate.com/policies/tos');
+    const rows = panel.getByTestId('ct-watch-row');
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText('<b>example</b>.wrendns.net');
+    await expect(rows.nth(0)).toContainText('Remote sign-in is blocked');
+    await expect(rows.nth(1)).toContainText("may be this home's own");
+    await expect(rows.nth(2)).toContainText('pi-a');
+    await expect(rows.nth(2).getByTestId('ct-watch-ack')).toHaveCount(0);
+    await rows.nth(0).getByTestId('ct-watch-ack').click();
+    await expect(rows.nth(0)).toContainText('Acknowledged by alice');
+    expect(acks).toEqual([['aa']]);
+    await expect(panel.getByTestId('ct-watch-ack')).toHaveCount(1);
+  } finally {
+    await page.unroute('**/api/v1/cloud/ct-watch');
+    await page.unroute('**/api/v1/cloud/ct-watch/ack');
   }
 });

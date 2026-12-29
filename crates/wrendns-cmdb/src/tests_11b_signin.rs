@@ -189,7 +189,7 @@ const SID: &str = "FgPKnu6FD7d0q9OO8jwtsA";
 const ORIGIN: &str = "https://cmdb.example.test";
 
 /// The companion's credential at the fake node, and an agent's limited one (made at run time).
-fn companion_cred() -> String {
+pub(crate) fn companion_cred() -> String {
     "c".repeat(28)
 }
 fn agent_cred() -> String {
@@ -200,7 +200,7 @@ fn tt(c: char) -> String {
     format!("tt_{}_{}", "B".repeat(16), c.to_string().repeat(43))
 }
 /// The token the fake node rotates the companion's to.
-fn rotated_cred() -> String {
+pub(crate) fn rotated_cred() -> String {
     "n".repeat(28)
 }
 fn auth(cred: &str) -> String {
@@ -415,6 +415,7 @@ async fn rig_with(transport: crate::transport::Transport) -> Rig {
     let app = crate::api::App {
         db: db.clone(),
         dev_token: None,
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: Some(signin.clone()),
         // The sign-in endpoints answer only over HTTPS (T31.24): the rig's server is plain TCP
@@ -423,6 +424,7 @@ async fn rig_with(transport: crate::transport::Transport) -> Rig {
             transport,
             ..Default::default()
         }),
+        feed: None,
     };
     let addr = serve(crate::api::router(app)).await;
     Rig {
@@ -1271,14 +1273,18 @@ async fn dsc_918_failing_counts_from_the_new_run_of_sessions() {
 }
 
 /// A sign-in whose members are `members` (each with its own addresses), on the rig's fake node.
-fn signin_with(dir: &std::path::Path, members: Vec<Member>, keys: Vec<Jwk>) -> Arc<Signin> {
+pub(crate) fn signin_with(
+    dir: &std::path::Path,
+    members: Vec<Member>,
+    keys: Vec<Jwk>,
+) -> Arc<Signin> {
     let b = bundle(members, keys);
     signin::pair(dir, &serde_json::to_string(&b).unwrap()).unwrap();
     let db = Arc::new(Db::open(&dir.join("cmdb.db")).unwrap());
     Signin::load(dir, db, Vec::new()).unwrap().unwrap()
 }
 
-fn member_at(n: &str, addrs: &[std::net::SocketAddr]) -> Member {
+pub(crate) fn member_at(n: &str, addrs: &[std::net::SocketAddr]) -> Member {
     Member {
         node: n.into(),
         api: addrs.iter().map(|a| format!("http://{a}")).collect(),
@@ -1371,6 +1377,10 @@ async fn dsc_918_token_already_pulled_reads_the_token_again() {
     }
     r.signin.refresh_keys(now).await;
     assert!(r.signin.pairing_needed());
+    let (st, _, h) = call(r.addr, "GET", crate::api::HEALTH_PATH, &[], "").await;
+    assert_eq!(st, 200);
+    assert_eq!(h["status"], "degraded");
+    assert_eq!(h["reason"], crate::api::REASON_PAIRING_NEEDED);
 }
 
 /// REQ: DSC-918 (section 7.14.5) - the key refresh waits at most 2 s for a member in all (not
@@ -1589,9 +1599,11 @@ async fn dsc_918_a_paired_companion_on_plain_http_has_no_signin() {
     let app = crate::api::App {
         db: r.db.clone(),
         dev_token: None,
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: Some(r.signin.clone()),
         settings: std::sync::Arc::default(),
+        feed: None,
     };
     let addr = serve(crate::api::router(app)).await;
     let own = [("Origin", "https://cmdb.example.test")];

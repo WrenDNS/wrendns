@@ -173,11 +173,12 @@ async fn api_016_sink_added_without_restart() {
     let (hook, dir) = (Collector::new(), tempfile::tempdir().unwrap());
     let (m, rx) = Manager::new();
     let rt = tokio::runtime::Handle::current();
-    m.apply(&config_with(dir.path(), &[]), &rt, None);
+    m.apply(&config_with(dir.path(), &[]), None, &rt, None);
     assert!(latest(&rx).is_empty(), "no sink yet");
     let a = webhook("hook", &hook.url(), "");
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -204,7 +205,7 @@ async fn api_016_sink_added_without_restart() {
         "name = \"second\"\ntype = \"file\"\npath = \"{}\"\n",
         file.display()
     ));
-    m.apply(&config_with(dir.path(), &[a, b]), &rt, None);
+    m.apply(&config_with(dir.path(), &[a, b]), None, &rt, None);
     let outs2 = latest(&rx);
     assert_eq!(outs2.len(), 2);
     assert!(
@@ -238,6 +239,7 @@ async fn api_016_removed_sink_flushes_then_stops() {
     ));
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -259,7 +261,7 @@ async fn api_016_removed_sink_flushes_then_stops() {
     let rt2 = rt.clone();
     let dir_path = dir.path().to_owned();
     let m2 = Arc::clone(&m);
-    tokio::task::spawn_blocking(move || m2.apply(&config_with(&dir_path, &[]), &rt2, None))
+    tokio::task::spawn_blocking(move || m2.apply(&config_with(&dir_path, &[]), None, &rt2, None))
         .await
         .unwrap();
     assert!(
@@ -300,7 +302,7 @@ async fn api_016_failing_sink_build_isolated() {
     ));
     let (m, rx) = Manager::new();
     let rt = tokio::runtime::Handle::current();
-    m.apply(&config_with(dir.path(), &[bad, good]), &rt, None);
+    m.apply(&config_with(dir.path(), &[bad, good]), None, &rt, None);
     let states = m.states();
     assert_eq!(states.len(), 2);
     let bad_state = states.iter().find(|s| s.name == "bad").unwrap();
@@ -335,6 +337,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     let a = webhook("hook", dead, "spill_max_bytes = \"1MiB\"\n");
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -345,6 +348,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     let a2 = webhook("hook", dead, "spill_max_bytes = \"1MiB\"\n").tap_batch(2);
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a2)),
+        None,
         &rt,
         None,
     );
@@ -357,6 +361,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     tokio::task::spawn_blocking(move || {
         m2.apply(
             &config_with(&dir_path, std::slice::from_ref(&b)),
+            None,
             &rt2,
             None,
         );
@@ -378,7 +383,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     let m3 = Arc::clone(&m);
     let (rt3, dir_path) = (rt.clone(), dir.path().to_owned());
     tokio::task::spawn_blocking(move || {
-        m3.apply(&config_with(&dir_path, &[]), &rt3, None);
+        m3.apply(&config_with(&dir_path, &[]), None, &rt3, None);
     })
     .await
     .unwrap();
@@ -409,6 +414,7 @@ async fn nfr_007_sink_drops_counted_across_reload() {
     let rt = tokio::runtime::Handle::current();
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -423,6 +429,7 @@ async fn nfr_007_sink_drops_counted_across_reload() {
     ));
     m.apply(
         &config_with(dir.path(), &[a.clone(), other.clone()]),
+        None,
         &rt,
         None,
     );
@@ -430,14 +437,14 @@ async fn nfr_007_sink_drops_counted_across_reload() {
     // A change to its settings restarts it; the counter is the same one.
     let mut changed = a.clone();
     changed.keep = 9;
-    m.apply(&config_with(dir.path(), &[changed, other]), &rt, None);
+    m.apply(&config_with(dir.path(), &[changed, other]), None, &rt, None);
     let outs = latest(&rx);
     out(&outs, "d").dropped.fetch_add(3, Ordering::Relaxed);
     assert_eq!(m.drops()[0], ("d".to_owned(), 10));
     // Removed, then back: not reset.
-    m.apply(&config_with(dir.path(), &[]), &rt, None);
+    m.apply(&config_with(dir.path(), &[]), None, &rt, None);
     assert!(m.drops().is_empty(), "no sink, nothing to report");
-    m.apply(&config_with(dir.path(), &[a]), &rt, None);
+    m.apply(&config_with(dir.path(), &[a]), None, &rt, None);
     assert_eq!(m.drops(), vec![("d".to_owned(), 10)]);
 }
 
@@ -451,7 +458,7 @@ async fn api_016_ephemeral_member_skips_sinks_that_need_stored_secrets() {
     let mut cfg = config_with(dir.path(), &[needs, plain]);
     cfg.cluster.ephemeral = true;
     let (m, rx) = Manager::new();
-    m.apply(&cfg, &tokio::runtime::Handle::current(), None);
+    m.apply(&cfg, None, &tokio::runtime::Handle::current(), None);
     let states = m.states();
     let needs = states.iter().find(|s| s.name == "needs").unwrap();
     assert!(!needs.running);
@@ -501,6 +508,7 @@ async fn api_016_sink_token_ref_read_per_batch() {
     let (m, rx) = Manager::new();
     m.apply(
         &cfg,
+        None,
         &tokio::runtime::Handle::current(),
         Some(&h.src.secrets),
     );
@@ -561,6 +569,7 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
     let a = webhook("hole", &url, "spill_max_bytes = \"1MiB\"\n");
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -581,6 +590,7 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
     tokio::task::spawn_blocking(move || {
         m2.apply(
             &config_with(&dir_path, std::slice::from_ref(&b)),
+            None,
             &rt2,
             None,
         );
@@ -610,4 +620,546 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
     );
     let (events, _) = spill.take(100);
     assert_eq!(events, vec!["{\"mine\":1}".to_owned()]);
+}
+
+/// REQ: OBS-006 (T41.3, issue #155) — `otlp_logs` webhook sinks attach `wrendns.cluster.name`
+/// and `[telemetry.otlp] resource_attributes` via `Manager::set_otlp_resource` (the post-
+/// `cluster::start` hook) and `Manager::apply` (reload), without restarting the sink thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn obs_006_otlp_logs_sink_carries_cluster_and_resource_attributes() {
+    let (hook, dir) = (Collector::new(), tempfile::tempdir().unwrap());
+    let s = webhook(
+        "otel-logs",
+        &format!("{}/v1/logs", hook.url_base()),
+        "format = \"otlp_logs\"\n",
+    );
+    let mut cfg = config_with(dir.path(), &[s]);
+    cfg.node.name = wrendns_config::SafeString::new("pi-a").unwrap();
+    cfg.telemetry.otlp.resource_attributes.insert(
+        wrendns_config::SafeString::new("deployment.environment").unwrap(),
+        wrendns_config::SafeString::new("home").unwrap(),
+    );
+    cfg.telemetry.otlp.resource_attributes.insert(
+        wrendns_config::SafeString::new("team").unwrap(),
+        wrendns_config::SafeString::new("net").unwrap(),
+    );
+    let (m, rx) = Manager::new();
+    let rt = tokio::runtime::Handle::current();
+    // Simulate `sinks::start` before `cluster::start`: no cluster name yet.
+    m.apply(&cfg, None, &rt, None);
+    let outs = latest(&rx);
+    let first_ctl = Arc::clone(&m.inner.lock().unwrap().running[0].ctl);
+    let ev = r#"{"time":"t","tsUnixMicros":1700000000000000,"client":"192.168.1.5","name":"ads.example","qtype":"A","status":"blocked","rcode":"NOERROR","proto":"udp","list":"ads","totalMs":0.2}"#;
+    outs[0].tx.try_send(ev.to_owned()).unwrap();
+    assert!(wait_for(|| !hook.requests().is_empty(), 5));
+
+    let attr = |doc: &serde_json::Value, key: &str| {
+        doc["resourceLogs"][0]["resource"]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["key"] == key)
+            .and_then(|a| a["value"]["stringValue"].as_str())
+            .map(str::to_owned)
+    };
+    let doc0: serde_json::Value = serde_json::from_str(&hook.requests()[0].body).unwrap();
+    assert_eq!(attr(&doc0, "service.name").as_deref(), Some("wrendns"));
+    assert_eq!(attr(&doc0, "host.name").as_deref(), Some("pi-a"));
+    assert_eq!(attr(&doc0, "service.instance.id").as_deref(), Some("pi-a"));
+    assert_eq!(attr(&doc0, "wrendns.cluster.name"), None);
+    assert_eq!(
+        attr(&doc0, "deployment.environment").as_deref(),
+        Some("home")
+    );
+    assert_eq!(attr(&doc0, "team").as_deref(), Some("net"));
+
+    // Simulate `server.rs` calling `set_otlp_resource` right after `cluster::start`.
+    m.set_otlp_resource(&cfg, Some("home-cluster"));
+    assert!(
+        Arc::ptr_eq(&first_ctl, &m.inner.lock().unwrap().running[0].ctl),
+        "set_otlp_resource must not restart the sink thread"
+    );
+    outs[0].tx.try_send(ev.to_owned()).unwrap();
+    assert!(wait_for(|| hook.requests().len() >= 2, 5));
+    let doc1: serde_json::Value = serde_json::from_str(&hook.requests()[1].body).unwrap();
+    assert_eq!(
+        attr(&doc1, "wrendns.cluster.name").as_deref(),
+        Some("home-cluster")
+    );
+    assert_eq!(
+        attr(&doc1, "deployment.environment").as_deref(),
+        Some("home")
+    );
+    assert_eq!(attr(&doc1, "team").as_deref(), Some("net"));
+    let rec1 = &doc1["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+    assert!(
+        rec1["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["key"] == "dns.question.name" && a["value"]["stringValue"] == "ads.example")
+    );
+
+    // Update resource_attributes and re-apply (as `sinks::run` does after `notify_telemetry_changed`).
+    cfg.telemetry.otlp.resource_attributes.clear();
+    cfg.telemetry.otlp.resource_attributes.insert(
+        wrendns_config::SafeString::new("deployment.environment").unwrap(),
+        wrendns_config::SafeString::new("staging").unwrap(),
+    );
+    m.apply(&cfg, Some("home-cluster"), &rt, None);
+    assert!(
+        Arc::ptr_eq(&first_ctl, &m.inner.lock().unwrap().running[0].ctl),
+        "updating resource_attributes must not restart the sink thread"
+    );
+    outs[0].tx.try_send(ev.to_owned()).unwrap();
+    assert!(wait_for(|| hook.requests().len() >= 3, 5));
+    let doc2: serde_json::Value = serde_json::from_str(&hook.requests()[2].body).unwrap();
+    assert_eq!(
+        attr(&doc2, "wrendns.cluster.name").as_deref(),
+        Some("home-cluster")
+    );
+    assert_eq!(
+        attr(&doc2, "deployment.environment").as_deref(),
+        Some("staging")
+    );
+    assert_eq!(attr(&doc2, "team"), None);
+}
+
+/// REQ: OBS-905 (T55.1, ADR-1139) — CEF, LEEF 2.0, and ECS webhooks send expected content types
+/// and valid single-line bodies.
+#[test]
+fn obs_905_webhook_cef_leef_ecs_content_types_and_bodies() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let cef_col = Collector::new();
+    let leef_col = Collector::new();
+    let ecs_col = Collector::new();
+    let cfg = config_with(
+        d.path(),
+        &[
+            webhook(
+                "c",
+                &cef_col.url(),
+                "format = \"cef\"\nevents = [\"audit\"]\n",
+            ),
+            webhook(
+                "l",
+                &leef_col.url(),
+                "format = \"leef\"\nevents = [\"audit\"]\n",
+            ),
+            webhook(
+                "e",
+                &ecs_col.url(),
+                "format = \"ecs\"\nevents = [\"audit\"]\n",
+            ),
+        ],
+    );
+    let (m, _rx) = Manager::new();
+    m.apply(&cfg, None, rt.handle(), None);
+    let state = wrendns_store::state::State::in_memory().unwrap();
+    let mgr = Arc::clone(&m);
+    state.set_audit_hook(Arc::new(move |entry| mgr.on_audit(entry)));
+    state
+        .audit_append(&wrendns_store::state::NewAudit {
+            ts: 1_797_940_800,
+            actor: "alice",
+            actor_kind: "session",
+            remote: Some("192.0.2.5"),
+            action: "user.create",
+            target: "bob",
+            detail: "{}",
+            reason: Some("onboarding"),
+        })
+        .unwrap();
+
+    assert!(wait_for(|| !cef_col.requests().is_empty(), 5));
+    assert!(wait_for(|| !leef_col.requests().is_empty(), 5));
+    assert!(wait_for(|| !ecs_col.requests().is_empty(), 5));
+
+    let cr = &cef_col.requests()[0];
+    assert!(
+        cr.head.contains("content-type: text/plain; charset=utf-8"),
+        "{}",
+        cr.head
+    );
+    assert!(cr.body.starts_with("CEF:0|WrenDNS|WrenDNS|"), "{}", cr.body);
+    assert!(cr.body.contains("|Audit: user.create|5|"), "{}", cr.body);
+
+    let lr = &leef_col.requests()[0];
+    assert!(
+        lr.head.contains("content-type: text/plain; charset=utf-8"),
+        "{}",
+        lr.head
+    );
+    assert!(
+        lr.body.starts_with("LEEF:2.0|WrenDNS|WrenDNS|"),
+        "{}",
+        lr.body
+    );
+    assert!(lr.body.contains("^sev=5^"), "{}", lr.body);
+
+    let er = &ecs_col.requests()[0];
+    assert!(
+        er.head.contains("content-type: application/x-ndjson"),
+        "{}",
+        er.head
+    );
+    let v: serde_json::Value = serde_json::from_str(er.body.trim()).unwrap();
+    assert_eq!(v["ecs"]["version"], "8.11.0");
+    assert_eq!(v["event"]["severity"], 5);
+    assert_eq!(v["event"]["action"], "user.create");
+}
+
+/// REQ: OBS-905, OBS-906 (T55.1) — file and TCP syslog sinks emit CEF, LEEF 2.0, and ECS lines.
+#[test]
+fn obs_905_file_and_syslog_sinks_emit_cef_leef_ecs() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let got = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (g2, s2) = (Arc::clone(&got), Arc::clone(&stop));
+    let server = std::thread::spawn(move || {
+        while !s2.load(Ordering::Relaxed) {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let _ = conn.set_nonblocking(false);
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = conn.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    g2.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+
+    let cef_file = d.path().join("audit.cef");
+    let leef_file = d.path().join("audit.leef");
+    let ecs_file = d.path().join("audit.ecs");
+    let cfg = config_with(
+        d.path(),
+        &[
+            sink(&format!(
+                "name = \"fc\"\ntype = \"file\"\npath = \"{}\"\nformat = \"cef\"\nevents = [\"audit\"]\n",
+                cef_file.display()
+            )),
+            sink(&format!(
+                "name = \"fl\"\ntype = \"file\"\npath = \"{}\"\nformat = \"leef\"\nevents = [\"audit\"]\n",
+                leef_file.display()
+            )),
+            sink(&format!(
+                "name = \"fe\"\ntype = \"file\"\npath = \"{}\"\nformat = \"ecs\"\nevents = [\"audit\"]\n",
+                ecs_file.display()
+            )),
+            sink(&format!(
+                "name = \"sl\"\ntype = \"syslog\"\naddress = \"tcp://{addr}\"\nformat = \"cef\"\nevents = [\"audit\"]\n"
+            )),
+        ],
+    );
+    let (m, _rx) = Manager::new();
+    m.apply(&cfg, None, rt.handle(), None);
+    let state = wrendns_store::state::State::in_memory().unwrap();
+    let mgr = Arc::clone(&m);
+    state.set_audit_hook(Arc::new(move |entry| mgr.on_audit(entry)));
+    state
+        .audit_append(&wrendns_store::state::NewAudit {
+            ts: 1_797_940_800,
+            actor: "admin",
+            actor_kind: "session",
+            remote: Some("192.0.2.8"),
+            action: "auth.lockout",
+            target: "admin",
+            detail: "{}",
+            reason: None,
+        })
+        .unwrap();
+
+    assert!(wait_for(
+        || cef_file.exists() && leef_file.exists() && ecs_file.exists(),
+        5
+    ));
+    assert!(wait_for(
+        || String::from_utf8_lossy(&got.lock().unwrap()).contains("CEF:0|WrenDNS|WrenDNS|"),
+        5
+    ));
+    stop.store(true, Ordering::Relaxed);
+    m.apply(&config_with(d.path(), &[]), None, rt.handle(), None);
+    let _ = server.join();
+
+    let cf = std::fs::read_to_string(&cef_file).unwrap();
+    assert!(
+        cf.starts_with("CEF:0|WrenDNS|WrenDNS|") && cf.contains("|6|"),
+        "{cf}"
+    );
+    let lf = std::fs::read_to_string(&leef_file).unwrap();
+    assert!(
+        lf.starts_with("LEEF:2.0|WrenDNS|WrenDNS|") && lf.contains("^sev=6^"),
+        "{lf}"
+    );
+    let ef: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(&ecs_file).unwrap().trim()).unwrap();
+    assert_eq!(ef["event"]["severity"], 6);
+    let sl = String::from_utf8_lossy(&got.lock().unwrap()).into_owned();
+    assert!(
+        sl.contains("wrendns - audit - CEF:0|WrenDNS|WrenDNS|"),
+        "{sl}"
+    );
+    // RFC 5424 PRI: facility 16 * 8 + severity 4 (warning for audit sev 6) = 132.
+    assert!(sl.contains("<132>1 "), "{sl}");
+}
+
+fn test_query_event(ip: [u8; 4], status: Status) -> QueryEvent {
+    QueryEvent {
+        ts_us: 1_797_940_800_000_000,
+        client_ip: std::net::Ipv4Addr::from(ip).to_ipv6_mapped().octets(),
+        client_ref: 0,
+        numbered: 0,
+        group: 0,
+        qtype: 1,
+        qclass: 1,
+        rcode: Some(if status == Status::Blocked { 3 } else { 0 }),
+        status,
+        proto: wrendns_telemetry::Proto::Udp,
+        flags: 0,
+        rule: None,
+        upstream: 0,
+        attempts: 0,
+        t_total_us: 1000,
+        t_upstream_us: 0,
+        resp_size: 64,
+        answers: 1,
+    }
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — audit events are off by default, and `events` routes
+/// query, block, and audit independently.
+#[test]
+fn obs_906_audit_events_off_by_default_and_routed_when_enabled() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let f_default = d.path().join("default.jsonl");
+    let f_audit = d.path().join("audit.jsonl");
+    let f_ba = d.path().join("block_audit.jsonl");
+    let cfg = config_with(
+        d.path(),
+        &[
+            sink(&format!(
+                "name = \"def\"\ntype = \"file\"\npath = \"{}\"\n",
+                f_default.display()
+            )),
+            sink(&format!(
+                "name = \"aud\"\ntype = \"file\"\npath = \"{}\"\nevents = [\"audit\"]\n",
+                f_audit.display()
+            )),
+            sink(&format!(
+                "name = \"ba\"\ntype = \"file\"\npath = \"{}\"\nevents = [\"block\", \"audit\"]\n",
+                f_ba.display()
+            )),
+        ],
+    );
+    let pipeline = Arc::new(crate::pipeline::Pipeline::new(
+        crate::pipeline::Settings::default(),
+        Arc::new(wrendns_cache::Cache::new(
+            wrendns_cache::CachePolicy::default(),
+        )),
+        Arc::new(wrendns_upstream::Router::default()),
+        crate::pipeline::Policy::default(),
+    ));
+    let (mut es, m) = start(&cfg, &pipeline, rt.handle(), None);
+    let state = wrendns_store::state::State::in_memory().unwrap();
+    let mgr = Arc::clone(&m);
+    state.set_audit_hook(Arc::new(move |entry| mgr.on_audit(entry)));
+
+    let mk = |status: Status| {
+        Record::Query(
+            test_query_event([192, 0, 2, 10], status),
+            wrendns_telemetry::event::Name::from_wire(b"\x07example\x03com\x00"),
+            wrendns_telemetry::event::Answer::default(),
+        )
+    };
+    es.record(&mk(Status::Forwarded));
+    es.record(&mk(Status::Blocked));
+    state
+        .audit_append(&wrendns_store::state::NewAudit {
+            ts: 1_797_940_800,
+            actor: "alice",
+            actor_kind: "session",
+            remote: None,
+            action: "cache.flush",
+            target: "all",
+            detail: "{}",
+            reason: None,
+        })
+        .unwrap();
+
+    assert!(wait_for(
+        || f_default.exists() && f_audit.exists() && f_ba.exists(),
+        5
+    ));
+    m.apply(&config_with(d.path(), &[]), None, rt.handle(), None);
+
+    let def_lines: Vec<String> = std::fs::read_to_string(&f_default)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(def_lines.len(), 2, "{def_lines:?}");
+    assert!(def_lines.iter().all(|l| !l.contains("\"event\":\"audit\"")));
+
+    let aud_lines: Vec<String> = std::fs::read_to_string(&f_audit)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(aud_lines.len(), 1, "{aud_lines:?}");
+    assert!(aud_lines[0].contains("\"event\":\"audit\""));
+
+    let ba_lines: Vec<String> = std::fs::read_to_string(&f_ba)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(ba_lines.len(), 2, "{ba_lines:?}");
+    assert!(
+        ba_lines
+            .iter()
+            .any(|l| l.contains("\"status\":\"blocked\""))
+    );
+    assert!(ba_lines.iter().any(|l| l.contains("\"event\":\"audit\"")));
+    assert!(
+        ba_lines
+            .iter()
+            .all(|l| !l.contains("\"status\":\"forwarded\""))
+    );
+}
+
+/// REQ: OBS-906 (T55.1 AC 3) — a full sink buffer drops and counts audit events without delaying
+/// `State::audit_append` or losing committed audit rows.
+#[test]
+fn obs_906_full_sink_buffer_drops_and_counts_audit_without_delay() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap();
+    drop(free);
+    let cfg = config_with(
+        d.path(),
+        &[sink(&format!(
+            "name = \"slow\"\ntype = \"syslog\"\naddress = \"tcp://{addr}\"\nmax_buffer = 100\nformat = \"cef\"\nevents = [\"audit\"]\n"
+        ))],
+    );
+    let (m, _rx) = Manager::new();
+    m.apply(&cfg, None, rt.handle(), None);
+    let state = wrendns_store::state::State::in_memory().unwrap();
+    let mgr = Arc::clone(&m);
+    state.set_audit_hook(Arc::new(move |entry| mgr.on_audit(entry)));
+
+    let t0 = Instant::now();
+    for i in 0..250u64 {
+        state
+            .audit_append(&wrendns_store::state::NewAudit {
+                ts: 1_797_940_800 + i,
+                actor: "alice",
+                actor_kind: "session",
+                remote: None,
+                action: "cache.flush",
+                target: "all",
+                detail: "{}",
+                reason: None,
+            })
+            .unwrap();
+    }
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "audit writes were delayed by full sink buffer: {elapsed:?}"
+    );
+    assert_eq!(state.audit_verify().unwrap().entries, 250);
+    let dropped: u64 = m
+        .drops()
+        .into_iter()
+        .find(|(n, _)| n == "slow")
+        .map_or(0, |(_, n)| n);
+    assert!(dropped > 0, "expected dropped audit events, got 0");
+    m.apply(&config_with(d.path(), &[]), None, rt.handle(), None);
+}
+
+/// REQ: OBS-905 (T55.1 AC 4) — privacy levels 1 and 2 hold end to end across CEF, LEEF, and ECS.
+#[test]
+fn obs_905_privacy_levels_1_and_2_end_to_end() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let p_cef = d.path().join("p.cef");
+    let p_leef = d.path().join("p.leef");
+    let p_ecs = d.path().join("p.ecs");
+    let mut cfg = config_with(
+        d.path(),
+        &[
+            sink(&format!(
+                "name = \"c\"\ntype = \"file\"\npath = \"{}\"\nformat = \"cef\"\n",
+                p_cef.display()
+            )),
+            sink(&format!(
+                "name = \"l\"\ntype = \"file\"\npath = \"{}\"\nformat = \"leef\"\n",
+                p_leef.display()
+            )),
+            sink(&format!(
+                "name = \"e\"\ntype = \"file\"\npath = \"{}\"\nformat = \"ecs\"\n",
+                p_ecs.display()
+            )),
+        ],
+    );
+    cfg.telemetry.qlog.privacy_level = 1;
+    let pipeline = Arc::new(crate::pipeline::Pipeline::new(
+        crate::pipeline::Settings::default(),
+        Arc::new(wrendns_cache::Cache::new(
+            wrendns_cache::CachePolicy::default(),
+        )),
+        Arc::new(wrendns_upstream::Router::default()),
+        crate::pipeline::Policy::default(),
+    ));
+    let (mut es, m) = start(&cfg, &pipeline, rt.handle(), None);
+    let rec = Record::Query(
+        test_query_event([192, 0, 2, 77], Status::Forwarded),
+        wrendns_telemetry::event::Name::from_wire(b"\x06secret\x07example\x03com\x00"),
+        wrendns_telemetry::event::Answer::default(),
+    );
+    es.record(&rec);
+    m.set_privacy(2);
+    es.record(&rec);
+
+    assert!(wait_for(
+        || {
+            std::fs::read_to_string(&p_cef).is_ok_and(|s| s.lines().count() == 2)
+                && std::fs::read_to_string(&p_leef).is_ok_and(|s| s.lines().count() == 2)
+                && std::fs::read_to_string(&p_ecs).is_ok_and(|s| s.lines().count() == 2)
+        },
+        5
+    ));
+    m.apply(&config_with(d.path(), &[]), None, rt.handle(), None);
+
+    for path in [&p_cef, &p_leef, &p_ecs] {
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            !text.contains("secret.example.com"),
+            "raw name leaked in {text}"
+        );
+        assert!(
+            lines[0].contains("192.0.2.77"),
+            "privacy 1 keeps client: {}",
+            lines[0]
+        );
+        assert!(
+            !lines[1].contains("192.0.2.77"),
+            "privacy 2 leaked client: {}",
+            lines[1]
+        );
+    }
 }

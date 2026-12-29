@@ -70,6 +70,11 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<crate::auth::Auth>) -> Rou
         )
         .route("/api/v1/map/geoip", axum::routing::delete(delete_geoip))
         .route("/api/v1/map/geoip/check", axum::routing::post(check_geoip))
+        // REQ: OBS-902, NFR-001 (T26.11) - streamed upload bounded by `[map.geoip] max_size` on disk.
+        .route(
+            "/api/v1/map/geoip/file",
+            axum::routing::put(upload_geoip).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .with_state((backend, auth))
 }
 
@@ -444,6 +449,136 @@ pub(crate) async fn delete_geoip(
         Backend::geoip_delete,
     )
     .await
+}
+
+// Match GeoIP download bounds so a stalled or drip-fed upload cannot hold `busy` and `.upload.part` indefinitely.
+const UPLOAD_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const UPLOAD_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_hours(6);
+
+/// Upload a GeoIP database file.
+///
+/// Streams a `.mmdb`, `.mmdb.gz`, or `.tar.gz` database straight to disk on this node (bounded
+/// by `[map.geoip] max_size`, never buffered in memory), checks the tree and records, and swaps it
+/// in atomically. Over-limit uploads are rejected with `413 body_too_large`; invalid files are
+/// rejected without replacing the database in use. Admin only (never an agent); audited as
+/// `map.geoip.upload`.
+#[utoipa::path(put, path = "/api/v1/map/geoip/file", tag = "map", params(EditionParam),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "Raw `.mmdb`, `.mmdb.gz`, or `.tar.gz` database file."),
+    responses(
+        (status = 200, body = crate::model::GeoipStatus, description = "The status after the upload."),
+        (status = 400, body = Problem, description = "Invalid edition or database file."),
+        (status = 404, body = Problem, description = "This node keeps no GeoIP database (a resolver pod)."),
+        (status = 409, body = Problem, description = "GeoIP or the edition is off, not enough free space, or another install is running."),
+        (status = 413, body = Problem, description = "`body_too_large`: exceeds `[map.geoip] max_size`.")))]
+#[allow(clippy::too_many_lines)] // auth, streaming backpressure, idle/total timeouts, finish, audit
+pub(crate) async fn upload_geoip(
+    State((backend, auth)): State<(Shared, Arc<crate::auth::Auth>)>,
+    Query(q): Query<EditionParam>,
+    headers: axum::http::HeaderMap,
+    ext: axum::http::Extensions,
+    body: axum::body::Body,
+) -> Response {
+    use crate::auth::routes::{principal, reason, remote};
+    use futures_util::StreamExt as _;
+    let p = match principal(&ext) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let edition = match q.word() {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
+    let announced = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let session = tokio::task::spawn_blocking({
+        let b = Arc::clone(&backend);
+        let ed = edition.clone();
+        move || b.geoip_upload_begin(&ed, announced)
+    })
+    .await
+    .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))));
+    let mut session = match session {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+
+    // Bounded channel streams body frames to a single blocking worker with TCP backpressure.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(4);
+    let (err_tx, mut err_rx) = tokio::sync::oneshot::channel::<Problem>();
+    let worker = tokio::task::spawn_blocking(move || {
+        while let Some(chunk) = rx.blocking_recv() {
+            if let Err(e) = session.chunk(&chunk) {
+                let _ = err_tx.send(e);
+                return Err(());
+            }
+        }
+        Ok(session)
+    });
+    let total_deadline = tokio::time::Instant::now() + UPLOAD_TOTAL_TIMEOUT;
+    let mut stream = body.into_data_stream();
+    let mut stream_err: Option<Problem> = None;
+    loop {
+        let wait = UPLOAD_IDLE_TIMEOUT
+            .min(total_deadline.saturating_duration_since(tokio::time::Instant::now()));
+        if wait.is_zero() {
+            stream_err = Some(Problem::invalid(
+                "timeout: upload exceeded the 6 hour limit",
+            ));
+            break;
+        }
+        let next = match tokio::time::timeout(wait, stream.next()).await {
+            Ok(Some(item)) => item,
+            Ok(None) => break,
+            Err(_) => {
+                stream_err = Some(Problem::invalid(
+                    "timeout: upload received no data for 60 seconds",
+                ));
+                break;
+            }
+        };
+        match next {
+            Ok(bytes) => {
+                if bytes.is_empty() {
+                    continue;
+                }
+                if tx.send(bytes).await.is_err() {
+                    break;
+                }
+            }
+            Err(e) => {
+                stream_err = Some(Problem::invalid(format!("upload stream failed: {e}")));
+                break;
+            }
+        }
+    }
+    drop(tx);
+    let worker_res = worker.await.unwrap_or_else(|_| Err(()));
+    if let Ok(problem) = err_rx.try_recv() {
+        return problem.into_response();
+    }
+    if let Some(e) = stream_err {
+        return e.into_response();
+    }
+    let Ok(session) = worker_res else {
+        return Problem::internal("upload worker stopped unexpectedly").into_response();
+    };
+    let status = tokio::task::spawn_blocking(move || session.finish())
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))));
+    let status = match status {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    let a2 = Arc::clone(&auth);
+    let detail = serde_json::json!({ "edition": edition, "state": status.state });
+    let _ = tokio::task::spawn_blocking(move || {
+        a2.record(&actor, "map.geoip.upload", "geoip", &detail);
+    })
+    .await;
+    (axum::http::StatusCode::OK, Json(status)).into_response()
 }
 
 async fn geoip_action(

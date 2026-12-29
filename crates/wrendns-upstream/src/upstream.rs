@@ -171,6 +171,25 @@ pub fn set_node_tag(tag: u64) {
     let _ = NODE_TAG.set(tag.to_be_bytes());
 }
 
+static PAD_QUERIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// REQ: DNS-908 — pads queries to `tls://`, `https://`, `h3://` and `quic://` upstreams to
+/// multiples of 128 bytes (RFC 8467 §4.1), so their size says less about the name.
+pub fn set_query_padding(on: bool) {
+    PAD_QUERIES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The query's length after padding: a multiple of 128 for an encrypted `protocol`, as it was
+/// for any other.
+fn pad_query(protocol: Protocol, buf: &mut [u8], len: usize) -> usize {
+    match protocol {
+        Protocol::Tls | Protocol::Https | Protocol::H3 | Protocol::Quic => {
+            wrendns_proto::add_padding(buf, len, 128).unwrap_or(len)
+        }
+        _ => len,
+    }
+}
+
 /// True if `q` carries this node's loop tag (`spec/04` §7).
 pub fn is_own_loop_tag(q: &wrendns_proto::Query<'_>) -> bool {
     match (NODE_TAG.get(), q.edns.and_then(|e| e.loop_tag())) {
@@ -1259,8 +1278,25 @@ impl Upstream {
         q: &Question,
         timeout: Duration,
     ) -> Result<Vec<u8>, ExchangeError> {
+        self.exchange_with_prover(q, timeout, None).await
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — true for `recursive://` upstreams.
+    #[must_use]
+    pub(crate) fn is_recursive(&self) -> bool {
+        matches!(self.transport, Transport::Recursive(_))
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — like [`Self::exchange`], passing an
+    /// optional DNSSEC NXDOMAIN prover to `recursive://` transports (ignored by all others).
+    pub(crate) async fn exchange_with_prover(
+        &self,
+        q: &Question,
+        timeout: Duration,
+        prover: Option<&wrendns_recursor::NxDomainProver>,
+    ) -> Result<Vec<u8>, ExchangeError> {
         let start = Instant::now();
-        let result = self.exchange_inner(q, timeout).await;
+        let result = self.exchange_inner(q, timeout, prover).await;
         // REQ: UPS-006, OBS-011 — what went wrong, not only that something did.
         let outcome = match &result {
             Ok(resp) => match summarize(resp).map_or(rcode::SERVFAIL, |s| s.rcode) {
@@ -1292,6 +1328,7 @@ impl Upstream {
         &self,
         q: &Question,
         timeout: Duration,
+        prover: Option<&wrendns_recursor::NxDomainProver>,
     ) -> Result<Vec<u8>, ExchangeError> {
         // DoH uses ID 0 (RFC 8484 §4.1, cache-friendly) and DoQ must (RFC 9250 §4.2.1); the
         // stream identifies the response.
@@ -1316,6 +1353,12 @@ impl Upstream {
             .unwrap_or_default();
         let len = encode_query_with(q, id, &mut buf, ecs, !self.self_probe)
             .ok_or(ExchangeError::BadResponse)?;
+        // REQ: DNS-908 — only inside encryption: in clear, padding would hide nothing.
+        let len = if PAD_QUERIES.load(std::sync::atomic::Ordering::Relaxed) {
+            pad_query(self.endpoint.protocol, &mut buf, len)
+        } else {
+            len
+        };
         let query = &buf[..len];
         // REQ: OBS-007 (T9.19) — dnstap's forwarder messages, when observed (not for our own
         // resolver, whose queries go to many servers).
@@ -1323,7 +1366,7 @@ impl Upstream {
             .get()
             .filter(|_| !self.self_probe && !matches!(self.transport, Transport::Recursive(_)));
         let sent = observer.map(|_| std::time::SystemTime::now());
-        let result = self.send(query, id, timeout).await;
+        let result = self.send(query, id, timeout, prover).await;
         if let (Some(obs), Some(sent)) = (observer, sent) {
             let addr = match &self.transport {
                 Transport::Plugin(..) => None,
@@ -1351,6 +1394,7 @@ impl Upstream {
         query: &[u8],
         id: u16,
         timeout: Duration,
+        prover: Option<&wrendns_recursor::NxDomainProver>,
     ) -> Result<Vec<u8>, ExchangeError> {
         let resp = match &self.transport {
             Transport::Udp { tcp, relay } => {
@@ -1391,13 +1435,15 @@ impl Upstream {
                 let bound = budget.saturating_mul(2).saturating_add(timeout);
                 timed(tokio::time::timeout(bound, d.exchange(query, timeout, budget)).await)?
             }
-            Transport::Recursive(r) => tokio::time::timeout(timeout, r.answer(query))
-                .await
-                .map_err(|_| ExchangeError::Timeout)?
-                .map_err(|e| {
-                    tracing::debug!(error = %e, "recursion failed");
-                    ExchangeError::BadResponse
-                })?,
+            Transport::Recursive(r) => {
+                tokio::time::timeout(timeout, r.answer_with_prover(query, prover))
+                    .await
+                    .map_err(|_| ExchangeError::Timeout)?
+                    .map_err(|e| {
+                        tracing::debug!(error = %e, "recursion failed");
+                        ExchangeError::BadResponse
+                    })?
+            }
         };
         Ok(resp)
     }
@@ -1532,6 +1578,40 @@ mod tests {
             assert_eq!(client_subnet(private.parse().unwrap()), 0, "{private}");
         }
         assert!(ecs_for_client(0).is_none());
+    }
+
+    /// REQ: DNS-908 — AC (4), queries: multiples of 128 bytes to encrypted upstreams, unchanged
+    /// to the others.
+    #[test]
+    fn dns_908_queries_are_padded_to_encrypted_upstreams() {
+        for name in [
+            "a.example",
+            "a-much-longer-name.with.many.labels.example.com",
+        ] {
+            let q = Question {
+                name: NameBuf::from_presentation(name).unwrap(),
+                qtype: 1,
+                qclass: 1,
+                dnssec_ok: true,
+                checking_disabled: false,
+                client_subnet: 0,
+            };
+            for (p, sealed) in [
+                (Protocol::Tls, true),
+                (Protocol::Https, true),
+                (Protocol::H3, true),
+                (Protocol::Quic, true),
+                (Protocol::Udp, false),
+                (Protocol::Tcp, false),
+            ] {
+                let mut buf = [0u8; 512];
+                let len = encode_query(&q, 7, &mut buf).unwrap();
+                let n = pad_query(p, &mut buf, len);
+                assert_eq!(n.is_multiple_of(128), sealed, "{p:?} {name}");
+                assert_eq!(n == len, !sealed, "{p:?} {name}");
+                assert!(wrendns_proto::parse_query(&buf[..n]).is_ok());
+            }
+        }
     }
 
     #[test]

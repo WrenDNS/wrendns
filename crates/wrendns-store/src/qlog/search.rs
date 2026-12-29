@@ -98,10 +98,13 @@ pub struct Row {
     /// (v4-mapped, rendered as `client` is): none for another question type, a blocked or
     /// truncated answer, privacy, `record_answers` off, or a row from before version 2.
     pub answer: Option<[u8; 16]>,
+    /// REQ: OBS-003 (#202) — stable position of this row within this node's query log.
+    pub pos: Option<Cursor>,
 }
 
-/// Where a page ended: continue strictly after (older than) this row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a page ended: continue strictly after (older than) this row, or strictly after (newer
+/// than) this row for forward searches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cursor {
     pub segment: SegmentId,
     pub block: u32,
@@ -148,8 +151,16 @@ pub struct SearchStats {
 #[derive(Debug, Clone, Default)]
 pub struct Page {
     pub rows: Vec<Row>,
-    /// Pass back to get the next (older) page; `None` when there is nothing older.
+    /// Pass back to get the next page; `None` when there is nothing older (backward search). For
+    /// forward searches this holds the same value as [`Self::high_water`].
     pub next: Option<Cursor>,
+    /// REQ: OBS-003 (#202) — forward search watermark: pass back as `after` on the next poll to
+    /// resume strictly after every block/row already examined (or after the last returned row when
+    /// [`Self::has_more`] is `true`).
+    pub high_water: Option<Cursor>,
+    /// REQ: OBS-003 (#202) — whether a forward search stopped early at `limit` with more matching
+    /// rows already present.
+    pub has_more: bool,
     pub stats: SearchStats,
 }
 
@@ -359,6 +370,87 @@ pub fn search_with(
         return Ok(page);
     }
     parallel(&segments, &plan, limit, cursor, opts, threads, page)
+}
+
+/// REQ: OBS-003 (#202) — searches `dir` oldest first strictly after `after`, returning up to
+/// `limit` rows and a watermark (`high_water` / `next`) for subsequent polling.
+pub fn search_forward(
+    dir: &Path,
+    f: &Filter,
+    limit: usize,
+    after: Option<Cursor>,
+) -> io::Result<Page> {
+    search_forward_with(dir, f, limit, after, &Options::default())
+}
+
+/// REQ: OBS-003 (#202) — searches `dir` oldest first strictly after `after` with `opts`.
+pub fn search_forward_with(
+    dir: &Path,
+    f: &Filter,
+    limit: usize,
+    after: Option<Cursor>,
+    _opts: &Options,
+) -> io::Result<Page> {
+    if limit == 0 {
+        return Ok(Page {
+            next: after,
+            high_water: after,
+            has_more: false,
+            ..Page::default()
+        });
+    }
+    let name = f.name.as_ref().map(NamePred::new).transpose()?;
+    let (keys, any_keys) = bloom_keys(f, name.as_ref());
+    let plan = Plan {
+        f,
+        to_us: if f.to_us == 0 { u64::MAX } else { f.to_us },
+        name,
+        keys,
+        any_keys,
+        answer_keys: f.answer_any.iter().map(format::answer_key).collect(),
+        cols: predicate_columns(f),
+    };
+    let mut segments: Vec<(SegmentId, std::path::PathBuf)> = list_segments(dir)?
+        .into_iter()
+        .filter(|(id, _)| {
+            // Rows can be up to an hour older than their segment's hour (late events).
+            let seg_from = id.hour.saturating_sub(1) * 3_600_000_000;
+            let seg_to = (id.hour + 1) * 3_600_000_000;
+            after.is_none_or(|c| *id >= c.segment) && seg_to > f.from_us && seg_from < plan.to_us
+        })
+        .collect();
+    segments.sort_by_key(|s| s.0);
+    let mut page = Page::default();
+    let mut scratch = Scratch::default();
+    for (id, path) in &segments {
+        let Ok(mut seg) = Segment::open(path) else {
+            continue;
+        };
+        page.stats.segments += 1;
+        page.stats.blocks_total += seg.blocks.len();
+        if search_segment_forward(&mut seg, *id, &plan, limit, after, &mut page, &mut scratch)? {
+            break;
+        }
+    }
+    if !page.has_more {
+        page.high_water = page
+            .high_water
+            .max(after)
+            .max(page.rows.last().and_then(|r| r.pos));
+        page.next = page.high_water;
+    }
+    Ok(page)
+}
+
+/// Cursor at the last row of the last block whose `max_ts` falls strictly below `to_us`.
+fn segment_tip_cursor(id: SegmentId, seg: &Segment, to_us: u64) -> Option<Cursor> {
+    seg.blocks.iter().enumerate().rev().find_map(|(b, (_, h))| {
+        (h.rows > 0 && h.max_ts < to_us).then(|| Cursor {
+            segment: id,
+            block: u32::try_from(b).unwrap_or(u32::MAX),
+            row: h.rows.saturating_sub(1),
+        })
+    })
 }
 
 /// One worker's result for one segment: its rows (at most the room left when it started)
@@ -652,7 +744,7 @@ fn search_segment(
             plan,
             ids,
             (min_ts, max_ts),
-            end_row,
+            0..end_row,
             &mut cols,
             &mut s.sel,
         )? {
@@ -697,6 +789,144 @@ fn search_segment(
             return Ok(true);
         }
     }
+    Ok(false)
+}
+
+/// REQ: OBS-003 (#202) — searches one segment oldest first strictly after `after`; returns true
+/// when the page hit `limit` with more matching rows remaining.
+#[allow(clippy::too_many_lines)]
+fn search_segment_forward(
+    seg: &mut Segment,
+    id: SegmentId,
+    plan: &Plan<'_>,
+    limit: usize,
+    after: Option<Cursor>,
+    page: &mut Page,
+    s: &mut Scratch,
+) -> io::Result<bool> {
+    let f = plan.f;
+    let seg_tip = segment_tip_cursor(id, seg, plan.to_us);
+    // Segments before version 2 hold no answer addresses.
+    if !f.answer_any.is_empty() && !seg.has_answers() {
+        page.high_water = page.high_water.max(seg_tip);
+        return Ok(false);
+    }
+    if let (Some(key), Some(filter)) = (
+        plan.name
+            .as_ref()
+            .filter(|_| !f.not.name)
+            .and_then(NamePred::bloom_key),
+        &seg.names,
+    ) && !filter.may_contain(key)
+    {
+        page.high_water = page.high_water.max(seg_tip);
+        return Ok(false);
+    }
+    let start_block = match after {
+        Some(c) if c.segment == id => (c.block as usize).min(seg.blocks.len()),
+        _ => 0,
+    };
+    let candidates: Vec<usize> = (start_block..seg.blocks.len())
+        .filter(|&i| {
+            let h = &seg.blocks[i].1;
+            block_may_match(h, f, plan.to_us)
+                && plan.keys.iter().all(|&k| h.bloom_may_contain(k))
+                && (plan.any_keys.is_empty()
+                    || plan.any_keys.iter().any(|&k| h.bloom_may_contain(k)))
+                && (plan.answer_keys.is_empty()
+                    || plan.answer_keys.iter().any(|&k| h.bloom_may_contain(k)))
+        })
+        .collect();
+    if candidates.is_empty() {
+        page.high_water = page.high_water.max(seg_tip);
+        return Ok(false);
+    }
+    let mut dict: Option<Dictionary> = None;
+    let (mut names, mut clients, mut answers): (IdSet, IdSet, IdSet) = (None, None, None);
+    if plan.name.is_some()
+        || f.client_ip.is_some()
+        || !f.client_any.is_empty()
+        || !f.answer_any.is_empty()
+    {
+        let mut d = seg.dictionary()?;
+        if !f.answer_any.is_empty() {
+            seg.add_answers(&mut d)?;
+        }
+        page.stats.dictionaries += 1;
+        (names, clients, answers) = id_sets(&d, plan, &mut s.dotted);
+        if !any(&names) || !any(&clients) || !any(&answers) {
+            page.high_water = page.high_water.max(seg_tip);
+            return Ok(false);
+        }
+        dict = Some(d);
+    }
+    for i in candidates {
+        let (rows, min_ts, max_ts) = {
+            let h = &seg.blocks[i].1;
+            (h.rows as usize, h.min_ts, h.max_ts)
+        };
+        let start_row = match after {
+            Some(c) if c.segment == id && c.block as usize == i => {
+                (c.row as usize).saturating_add(1).min(rows)
+            }
+            _ => 0,
+        };
+        if start_row >= rows {
+            continue;
+        }
+        let mut cols = Columns::new(rows);
+        page.stats.blocks_read += 1;
+        page.stats.rows_scanned += rows - start_row;
+        let ids = (&names, &clients, &answers);
+        if !select(
+            seg,
+            i,
+            plan,
+            ids,
+            (min_ts, max_ts),
+            start_row..rows,
+            &mut cols,
+            &mut s.sel,
+        )? {
+            continue;
+        }
+        seg.load(i, &mut cols, seg.columns())?;
+        let room = limit - page.rows.len();
+        let picked: Vec<usize> = (start_row..rows)
+            .filter(|&r| s.sel.get(r).copied().unwrap_or(false))
+            .take(room + 1)
+            .collect();
+        let ids = |col| picked.iter().map(|&r| cols.get(col, r)).collect::<Vec<_>>();
+        let answer_ids: Vec<u64> = if dict.as_ref().is_some_and(|d| !d.answers.is_empty()) {
+            Vec::new()
+        } else {
+            ids(Col::AnswerId)
+                .into_iter()
+                .filter_map(|a| a.checked_sub(1))
+                .collect()
+        };
+        let lookup = if dict.is_none() || !answer_ids.is_empty() {
+            let (n, c) = if dict.is_none() {
+                (ids(Col::NameId), ids(Col::ClientId))
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            Some(seg.lookup(&n, &c, &answer_ids)?)
+        } else {
+            None
+        };
+        let names = Names {
+            dict: dict.as_ref(),
+            lookup: lookup.as_ref(),
+        };
+        if push_rows_forward(&picked, room, (id, i, min_ts), &cols, &names, page) {
+            return Ok(true);
+        }
+    }
+    page.high_water = page
+        .high_water
+        .max(seg_tip)
+        .max(page.rows.last().and_then(|r| r.pos));
     Ok(false)
 }
 
@@ -757,14 +987,50 @@ fn push_rows(
         let (name, client) = names.get(cols.get(Col::NameId, r), cols.get(Col::ClientId, r));
         let ts = min_ts + cols.get(Col::Ts, r);
         let answer = names.answer(cols.get(Col::AnswerId, r));
+        let pos = Some(Cursor {
+            segment: id,
+            block: u32::try_from(block).unwrap_or(u32::MAX),
+            row: u32::try_from(r).unwrap_or(u32::MAX),
+        });
         page.rows
-            .push(row(cols, r, ts, id.node, name, client, answer));
+            .push(row(cols, r, ts, id.node, name, client, answer, pos));
         s.pos.push((block, r));
     }
     false
 }
 
-/// Fills `sel` (one flag per row below `end_row`) by filtering one predicate column at a
+/// Appends the picked rows (oldest first) until `room` rows are added; if another row matched
+/// after `room`, marks `has_more` and sets `high_water` / `next` to the last returned row.
+fn push_rows_forward(
+    picked: &[usize],
+    room: usize,
+    (id, block, min_ts): (SegmentId, usize, u64),
+    cols: &Columns,
+    names: &Names<'_>,
+    page: &mut Page,
+) -> bool {
+    for (n, &r) in picked.iter().enumerate() {
+        if n == room {
+            page.has_more = true;
+            page.high_water = page.rows.last().and_then(|x| x.pos);
+            page.next = page.high_water;
+            return true;
+        }
+        let (name, client) = names.get(cols.get(Col::NameId, r), cols.get(Col::ClientId, r));
+        let ts = min_ts + cols.get(Col::Ts, r);
+        let answer = names.answer(cols.get(Col::AnswerId, r));
+        let pos = Some(Cursor {
+            segment: id,
+            block: u32::try_from(block).unwrap_or(u32::MAX),
+            row: u32::try_from(r).unwrap_or(u32::MAX),
+        });
+        page.rows
+            .push(row(cols, r, ts, id.node, name, client, answer, pos));
+    }
+    false
+}
+
+/// Fills `sel` (one flag per row in `row_range`) by filtering one predicate column at a
 /// time. Returns whether any row survived.
 #[allow(clippy::too_many_arguments)]
 fn select(
@@ -773,13 +1039,16 @@ fn select(
     plan: &Plan<'_>,
     (names, clients, answers): (&IdSet, &IdSet, &IdSet),
     (min_ts, max_ts): (u64, u64),
-    end_row: usize,
+    row_range: std::ops::Range<usize>,
     cols: &mut Columns,
     sel: &mut Vec<bool>,
 ) -> io::Result<bool> {
     let f = plan.f;
     sel.clear();
-    sel.resize(end_row, true);
+    sel.resize(row_range.end, false);
+    if let Some(slice) = sel.get_mut(row_range.start..row_range.end) {
+        slice.fill(true);
+    }
     let mut keep = |seg: &mut Segment, cols: &mut Columns, col: Col, pred: &dyn Fn(u64) -> bool| {
         seg.load(i, cols, &[col])?;
         let mut alive = false;
@@ -923,7 +1192,7 @@ fn block_may_match(h: &BlockHeader, f: &Filter, to_us: u64) -> bool {
     f.min_total_us.is_none_or(|m| h.max_total_us >= m)
 }
 
-#[allow(clippy::cast_possible_truncation)] // columns were written from these widths
+#[allow(clippy::cast_possible_truncation, clippy::too_many_arguments)] // columns were written from these widths
 fn row(
     c: &Columns,
     r: usize,
@@ -932,6 +1201,7 @@ fn row(
     name: Option<&[u8]>,
     client: Option<[u8; 16]>,
     answer: Option<[u8; 16]>,
+    pos: Option<Cursor>,
 ) -> Row {
     let name = name.map_or_else(String::new, wrendns_telemetry::event::dotted);
     let client_ip = client.unwrap_or([0; 16]);
@@ -974,5 +1244,6 @@ fn row(
         resp_size: c.get(Col::RespSize, r) as u16,
         answers: c.get(Col::Answers, r) as u16,
         answer,
+        pos,
     }
 }

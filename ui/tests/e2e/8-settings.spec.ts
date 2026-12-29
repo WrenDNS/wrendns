@@ -3,7 +3,9 @@
 // shows as pending restart, a viewer reads it only), the drill schedule, the DNSSEC mode and trust
 // anchors, the list limits, the support and update switches, and the backup's query-history choice.
 // It runs after 1-ui.spec.ts (which creates the admin) and shares the e2e server.
+import { createSocket } from 'node:dgram';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { DNS_PORT } from './ports';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -225,6 +227,47 @@ test.describe('settings from T27.11', () => {
       await card.getByRole('button', { name: 'Apply' }).click();
       await expect(card.getByTestId('dnssec-values')).toContainText('lab.example');
     } finally {
+      await page.context().close();
+    }
+  });
+
+  test('dns_908 cookies, padding and keepalive are switched on and reach DNS', async ({ browser }) => {
+    // REQ: DNS-908 (T40.7) — all three are off; the form turns cookies on, a real query then gets a
+    // server cookie back, and a revert takes it away again.
+    const page = await signedIn(browser, ADMIN, 'settings?tab=queries');
+    // `example.com A` over UDP with a client cookie; the length of the cookie that comes back.
+    const cookie = () =>
+      new Promise<number>((ok, fail) => {
+        const s = createSocket('udp4');
+        const timer = setTimeout(() => (s.close(), fail(new Error('no answer'))), 5000);
+        s.on('message', (m) => {
+          clearTimeout(timer);
+          s.close();
+          const at = m.indexOf(Buffer.from('000a0018c0c1c2c3c4c5c6c7', 'hex'));
+          ok(at < 0 ? 0 : m.readUInt16BE(at + 2));
+        });
+        const q = '424201000001000000000001076578616d706c6503636f6d0000010001';
+        s.send(Buffer.from(`${q}00002904d000000000000c000a0008c0c1c2c3c4c5c6c7`, 'hex'), DNS_PORT, '127.0.0.1');
+      });
+    try {
+      const card = page.getByTestId('edns-card');
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await card.getByTestId('tuning-edns').locator('summary').click();
+      const editor = card.getByTestId('editor-edns');
+      await expect(editor).toContainText('All off.', { timeout: 10_000 });
+      expect(await cookie()).toBe(0);
+      await editor.getByTestId('entry-row').getByRole('button', { name: 'Edit' }).click();
+      for (const l of ['Give DNS cookies', 'Pad encrypted messages', 'Tell how long a connection stays open'])
+        await expect(page.getByRole('switch', { name: l })).not.toBeChecked();
+      await page.getByRole('switch', { name: 'Give DNS cookies' }).click();
+      await page.getByRole('button', { name: 'Check', exact: true }).click();
+      await expect(page.getByTestId('entry-preview')).toBeVisible();
+      await page.getByRole('button', { name: 'Apply', exact: true }).click();
+      await expect(editor).toContainText('On: cookies.');
+      await expect.poll(cookie, { timeout: 15_000 }).toBe(24);
+    } finally {
+      const csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+      await page.request.delete('/api/v1/edns-settings/default', { headers: { 'x-csrf-token': csrf } });
       await page.context().close();
     }
   });

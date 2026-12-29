@@ -764,6 +764,15 @@ impl Engine {
         id: &str,
         req: GuardedPreviewRequest,
     ) -> Result<GuardedPreview, Problem> {
+        // REQ: API-906, API-902, CLU-002 (#399) — `companions` is cluster-wide: on a replica,
+        // forward the dry run to the primary so checks, preview state, and the confirmation phrase
+        // all target the primary (matching ordinary saves).
+        if id == wrendns_config::guarded::COMPANIONS {
+            if !self.host.is_primary() {
+                return self.host.forward_companions_preview(c, req).await;
+            }
+            return self.preview_local(c, id, &req);
+        }
         match self.resolve(req.node.as_deref()) {
             Err(e) => Err(e),
             Ok(Target::Remote(m)) => {
@@ -774,7 +783,7 @@ impl Engine {
         }
     }
 
-    fn preview_local(
+    pub(crate) fn preview_local(
         &self,
         c: &GuardedCaller,
         id: &str,
@@ -1072,6 +1081,14 @@ impl Engine {
         id: &str,
         req: GuardedApplyRequest,
     ) -> Result<GuardedApplied, Problem> {
+        // REQ: API-906, API-902, CLU-002 (#399) — `companions` is cluster-wide: on a replica,
+        // forward apply to the primary (where preview state, validation, write, and audit live).
+        if id == wrendns_config::guarded::COMPANIONS {
+            if !self.host.is_primary() {
+                return self.host.forward_companions_apply(c, req).await;
+            }
+            return self.apply_local(c, id, req).await;
+        }
         match self.resolve(req.node.as_deref()) {
             Err(e) => Err(e),
             Ok(Target::Remote(m)) => {
@@ -1086,7 +1103,7 @@ impl Engine {
         }
     }
 
-    async fn apply_local(
+    pub(crate) async fn apply_local(
         self: &Arc<Self>,
         c: &GuardedCaller,
         id: &str,

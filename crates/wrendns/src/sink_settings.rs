@@ -406,6 +406,17 @@ fn plan_sink(
     });
     let (body, stored_body) = if let Some(v) = &w.body {
         let s = parse_sink(&name, v)?;
+        // REQ: OBS-905, OBS-906, CLU-010 (T55.1, ADR-1139) — SIEM formats and `events` wait until
+        // every member knows them (older members refuse unknown `SinkFormat` variants or `events`).
+        if s.uses_siem_features()
+            && let Err(why) = crate::upgrade_gate::enforce(
+                src.cluster.as_deref(),
+                wrendns_cluster::gate::Feature::SiemSinks,
+            )
+        {
+            return Err(Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then make this change again."));
+        }
         if before.is_none() && entries.sinks.len() >= MAX_SINKS {
             return Err(Problem::new(
                 Code::InvalidConfig,
@@ -432,35 +443,14 @@ fn plan_sink(
         Some(b) => secret_references(src, w, &name, &before_cfg, b)?,
         None => None,
     };
-    let mut warnings = wrendns_config::validate_config(&merged).unwrap_or_default();
-    if src.cluster.is_some() {
-        // REQ: CLU-010 - a member older than this feature ignores the blob.
-        warnings.push(
-            "members older than this version ignore event sinks made in the UI until they're upgraded."
-                .to_owned(),
-        );
-        if body
-            .as_ref()
-            .is_some_and(|b| b.get("token_ref").is_some_and(|t| !t.is_null()))
-        {
-            warnings.push(
-                "resolver pods hold no stored secrets: a sink that names a stored token isn't started on them."
-                    .to_owned(),
-            );
-        }
-    }
-    if by_file && src.cluster.is_some() {
-        // REQ: API-016, CLU-003 (ADR-1129) - the telemetry settings are node-local: the stored row
-        // is hidden only on the nodes whose files define the name.
-        warnings.push(format!(
-            "On this node the file's sink stays. Members whose configuration files do not define `{name}` run this stored sink: there it stops and its kept batches are deleted."
-        ));
-    }
-    if redirect.is_some() {
-        warnings.push(format!(
-            "This points `{name}`'s token at a secret another entry uses: the change is audited as credential.redirect and raises the credential_redirected alert."
-        ));
-    }
+    let warnings = sink_warnings(
+        src,
+        &merged,
+        &name,
+        body.as_ref(),
+        by_file,
+        redirect.is_some(),
+    );
     Ok(ManagedPlan {
         name,
         before,
@@ -480,6 +470,43 @@ fn plan_sink(
         node: None,
         hidden_by_file: by_file,
     })
+}
+
+fn sink_warnings(
+    src: &Sources,
+    merged: &Config,
+    name: &str,
+    body: Option<&serde_json::Value>,
+    by_file: bool,
+    redirect: bool,
+) -> Vec<String> {
+    let mut warnings = wrendns_config::validate_config(merged).unwrap_or_default();
+    if src.cluster.is_some() {
+        // REQ: CLU-010 - a member older than this feature ignores the blob.
+        warnings.push(
+            "members older than this version ignore event sinks made in the UI until they're upgraded."
+                .to_owned(),
+        );
+        if body.is_some_and(|b| b.get("token_ref").is_some_and(|t| !t.is_null())) {
+            warnings.push(
+                "resolver pods hold no stored secrets: a sink that names a stored token isn't started on them."
+                    .to_owned(),
+            );
+        }
+    }
+    if by_file && src.cluster.is_some() {
+        // REQ: API-016, CLU-003 (ADR-1129) - the telemetry settings are node-local: the stored row
+        // is hidden only on the nodes whose files define the name.
+        warnings.push(format!(
+            "On this node the file's sink stays. Members whose configuration files do not define `{name}` run this stored sink: there it stops and its kept batches are deleted."
+        ));
+    }
+    if redirect {
+        warnings.push(format!(
+            "This points `{name}`'s token at a secret another entry uses: the change is audited as credential.redirect and raises the credential_redirected alert."
+        ));
+    }
+    warnings
 }
 
 fn plan_otlp(

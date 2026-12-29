@@ -7,6 +7,7 @@
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import CtWatch from './CtWatch.svelte';
   import HostedAuthCard from './HostedAuthCard.svelte';
 
   const isAdmin = $derived(can('admin'));
@@ -28,6 +29,7 @@
   let pollSeq = 0;
 
   let confirmAction = $state<'unlink' | 'new-key' | null>(null);
+  let hosted = $state<S['CloudHostedDevices'] | null>(null);
 
   const TUNNEL: Record<string, [string, string]> = {
     up: ['ok', 'Tunnel up'],
@@ -94,7 +96,6 @@
         ['State', s.linked ? 'Linked' : 'Not linked', 'cloud-link-state', ''],
         s.linked && !!s.slug && ['Slug', s.suffix ? `${s.slug} (${s.slug}.${s.suffix})` : s.slug, 'cloud-slug', 'mono'],
         s.linked && !!s.tenantId && ['Tenant ID', s.tenantId, 'cloud-tenant', M],
-        s.linked && !!s.suffix && ['Suffix', s.suffix, 'cloud-suffix', 'mono'],
         s.linked && !!s.tunnelHost && ['Tunnel host', s.tunnelHost, 'cloud-tunnel-host', M],
         s.linked && !!s.portalBase && ['Portal', s.portalBase, 'cloud-portal', M],
         s.linked && [
@@ -104,11 +105,36 @@
           S,
         ],
         !!s.keyFingerprint && ['Cloud key fingerprint', s.keyFingerprint, 'cloud-fingerprint', M],
+        !!s.signingKeyFingerprint && ['Cluster key', join([s.signingKeyFingerprint, s.signingKeyState === 'pending' ? 'confirm in the portal' : s.signingKeyState]), 'cloud-signing-key', M],
+        !!s.deviceKeysState && [
+          'Device keys',
+          {
+            waiting: 'waiting for the cloud to take them',
+            stale: 'the cloud holds a newer set: was this node restored from a backup?',
+            limit: 'the cloud takes no more keys of this cluster',
+            unsupported: 'this cloud does not take them yet',
+          }[s.deviceKeysState] ?? s.deviceKeysState,
+          'cloud-device-keys',
+          '',
+        ],
         s.certNotAfter != null && [
           'Certificate',
           join([`Expires ${dateTime(s.certNotAfter)} (${ago(s.certNotAfter)})`, s.certNotBefore != null && `issued ${dateTime(s.certNotBefore)}`, s.renewAt != null && `renews ${dateTime(s.renewAt)}`]),
           'cloud-cert',
           S,
+        ],
+        !!s.hostedUiCertificate && [
+          'Web UI names',
+          join([
+            s.hostedUiCertificate.site,
+            s.hostedUiCertificate.nodeSite && `this node: ${s.hostedUiCertificate.nodeSite}`,
+            s.hostedUiCertificate.notAfter != null
+              ? `certificate until ${dateTime(s.hostedUiCertificate.notAfter)}`
+              : s.hostedUiCertificate.state === 'unsupported' ? 'no certificate: not offered yet' : 'waiting for a certificate',
+            s.members.length > 1 && 'each node accepts only the passkeys made on it',
+          ]),
+          'cloud-ui-names',
+          M,
         ],
         !!p && [
           'Platform keys',
@@ -228,7 +254,7 @@
       const pb = portalBase.trim();
       const r = await api.cloudLinkStart(pb ? { portalBase: pb } : {});
       linkStart = { ...r, expiresAt: Math.round(Date.now() / 1000) + r.expiresIn };
-      linkPoll = { attemptId: r.attemptId, status: 'pending', notice: 'waiting for confirmation in the portal', offersNewKey: false };
+      linkPoll = { attemptId: r.attemptId, status: 'pending', offersNewKey: false };
       const seq = ++pollSeq;
       const ms = Math.max(1, r.interval || 5) * 1000;
       pollTimer = setTimeout(() => void runLinkPoll(r.attemptId, ms, seq), ms);
@@ -243,6 +269,17 @@
   const retry = () => void run(async () => (await api.cloudRetry()).message);
   const move = (moveId: string, decision: 'confirm' | 'decline') =>
     void run(async () => (await api.cloudMoveSlug({ moveId, decision })).message);
+  // REQ: CLD-903 (ADR-1186) — the devices to move come with the question.
+  const askUnlink = () => {
+    hosted = null;
+    confirmAction = 'unlink';
+    void run(async () => {
+      hosted = await api.cloudHostedDevices();
+      return '';
+    });
+  };
+  const used = (d: S['CloudHostedDevice']) =>
+    [d.name ?? d.address ?? d.key, d.lastAtHome && `at home ${ago(d.lastAtHome)}`, d.lastAway && `away ${ago(d.lastAway)}`].filter(Boolean).join(' · ');
   const confirmRun = () => {
     const act = confirmAction;
     if (!act) return;
@@ -279,7 +316,7 @@
     if (s.linked || s.keyFingerprint || linkPoll?.offersNewKey)
       out.push(['Make a new cloud key', 'danger', 'cloud-new-key-btn', busy, () => (confirmAction = 'new-key')]);
     if (s.linked && !s.pendingDisconnect)
-      out.push(['Unlink', 'danger', 'cloud-unlink-btn', busy, () => (confirmAction = 'unlink')]);
+      out.push(['Unlink', 'danger', 'cloud-unlink-btn', busy, askUnlink]);
     return out;
   });
 </script>
@@ -356,7 +393,7 @@
         {@const uri = linkStart.verificationUriComplete.startsWith('https://') ? linkStart.verificationUriComplete : linkStart.verificationUri.startsWith('https://') ? linkStart.verificationUri : '#'}
         <div class="notice my2" role="status" data-testid="cloud-link-flow">
           <div><strong>Confirm in portal:</strong> <code class="mono" data-testid="cloud-link-code">{linkStart.userCode}</code> · <a href={uri} target="_blank" rel="noreferrer" data-testid="cloud-link-uri">{linkStart.verificationUri}</a></div>
-          <div class="small muted">Expires {dateTime(linkStart.expiresAt)} ({linkStart.expiresIn} s) · Key: <code class="mono break-all">{linkStart.fingerprint}</code></div>
+          <div class="small muted">Expires {dateTime(linkStart.expiresAt)} ({linkStart.expiresIn} s) · Key: <code class="mono break-all">{linkStart.fingerprint}</code> · Cluster key: <code class="mono break-all">{linkStart.signingKeyFingerprint}</code></div>
           {#each linkStart.members as m (m.nodeId)}<div class="small mono break-all">{m.nodeId} ({m.name || 'no valid name'}): {m.fingerprint ?? 'no key'}</div>{/each}
           <div class="small mt2" class:bad-text={pollFailed} data-testid="cloud-link-poll-status">{pollText}</div>
           <div class="row mt2"><button type="button" onclick={cancelLink} data-testid="cloud-link-cancel">{linkPoll?.status === 'pending' ? 'Cancel' : 'Dismiss'}</button></div>
@@ -366,6 +403,20 @@
       {#if confirmAction}
         <div class="notice warn my2" role="alert" data-testid="cloud-{confirmAction}-confirm-box">
           <div>{CONFIRM[confirmAction][1]}</div>
+          {#if confirmAction === 'unlink' && hosted}
+            <div class="mt2" data-testid="cloud-hosted-devices">
+              {#if hosted.site}<div><code class="mono">{hosted.site}</code> stops working away at once, and at home {hosted.worksUntil ? `on ${dateTime(hosted.worksUntil)}` : 'when the certificate ends'}. The certificate stays good until then.</div>{/if}
+              {#if !hosted.known}<div>The privacy level keeps no list of devices. Check each phone and laptop for that name.</div>
+              {:else if hosted.devices.length}
+                <div>Move these devices to another DNS setting first (used since {dateTime(hosted.since)}):</div>
+                <ul>{#each hosted.devices as d (d.key)}<li>{used(d)}</li>{/each}</ul>
+              {:else}<div>No device used these names since {dateTime(hosted.since)}.</div>{/if}
+              {#if hosted.missingNodes?.length}<div>Not asked: {hosted.missingNodes.join(', ')}.</div>{/if}
+            </div>
+          {/if}
+          {#if confirmAction === 'unlink' && status?.slug}
+            <div class="mt2">Bookmarks to <code class="mono">{status.slug}.{status.suffix}</code> stop working too, and a passkey made there works under no other name.</div>
+          {/if}
           <div class="row mt2">
             <button type="button" class="danger" disabled={busy} onclick={confirmRun} data-testid="cloud-{confirmAction}-confirm">{CONFIRM[confirmAction][0]}</button>
             <button type="button" disabled={busy} onclick={() => (confirmAction = null)} data-testid="cloud-{confirmAction}-cancel">Cancel</button>
@@ -387,4 +438,5 @@
     {/if}
   {/if}
 </section>
+<CtWatch />
 <HostedAuthCard allowRemoteAdmin={status?.allowRemoteAdmin ?? false} onRemoteAdminSave={saveRemoteAdmin} />

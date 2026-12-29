@@ -11,9 +11,11 @@
   import HelpButton from './HelpButton.svelte';
 
   let list = $state<S['CompanionsList'] | null>(null);
+  let origins = $state<S['CompanionOriginsStatus'] | null>(null);
   let error = $state<unknown>(null);
   let adding = $state(false);
   let removing = $state<S['CompanionEntry'] | null>(null);
+  let reissuing = $state<S['CompanionEntry'] | null>(null);
   let keepRecord = $state(false);
   let busy = $state(false);
   let pairingBundle = $state<S['CompanionPairingBundle'] | null>(null);
@@ -32,7 +34,11 @@
   let pages = $state<S['CompanionPageInfo'][]>([{ id: 'home', label: 'Overview', path: '/' }]);
   let product = $state('');
   let allowRelay = $state(false);
+  let allowBlockWrite = $state(false);
   let adoptExisting = $state(false);
+  let blocksFor = $state<string | null>(null);
+  let blocksList = $state<S['CompanionBlocksList'] | null>(null);
+  let blocksBusy = $state(false);
   let discovery = $state<S['CompanionDiscovery'] | null>(null);
   let discoverBusy = $state(false);
   // REQ: DSC-918 (T31.24) — the CMDB preset: the registry entry `cmdb` in section Devices with its four scopes.
@@ -47,7 +53,7 @@
   // guarded change, and a red mark shows where it widens (the node decides at the preview).
   type Item = ReturnType<typeof toConfigItem>;
   let editing = $state<S['CompanionEntry'] | null>(null);
-  let ed = $state({ addr: '', pin: '', pg: '', dns: false, days: '', up: '' } as Record<string, any>);
+  let ed = $state({ addr: '', pin: '', pg: '', dns: false, blockWrite: false, days: '', up: '' } as Record<string, any>);
   const ROLES = ['viewer', 'operator', 'admin'];
   const SECTIONS = ['Companions', 'Monitor', 'Devices', 'Filtering & DNS', 'System'];
   const words = (t: string) => t.split(/[\s,]+/).filter(Boolean);
@@ -74,14 +80,16 @@
       pin: o.tls_pin.join(', '),
       pg: o.pages.map((p) => `${p.id} | ${p.label} | ${p.path}`).join('\n'),
       dns: o.scopes.includes('dns:queries:read'),
+      blockWrite: o.scopes.includes('block:write'),
       days: o.cert_warn_days ?? '',
       enabled: enable || o.enabled,
     };
   }
   const draft = $derived.by(() => {
     if (!editing) return null;
-    const scopes = ed.scopes.filter((x: string) => x !== 'dns:queries:read');
+    const scopes = ed.scopes.filter((x: string) => x !== 'dns:queries:read' && x !== 'block:write');
     if (ed.dns) scopes.push('dns:queries:read');
+    if (ed.blockWrite) scopes.push('block:write');
     const n: Record<string, unknown> = {
       ...ed,
       label: ed.label.trim(),
@@ -96,7 +104,7 @@
         .filter((p: string[]) => p.length === 3 && p[0])
         .map(([id, label, path]: string[]) => ({ id, label, path })),
     };
-    for (const k of ['addr', 'pin', 'pg', 'dns', 'days']) delete n[k];
+    for (const k of ['addr', 'pin', 'pg', 'dns', 'blockWrite', 'days']) delete n[k];
     if (String(ed.days).trim()) n.cert_warn_days = Number(ed.days);
     else delete n.cert_warn_days;
     return n as Item;
@@ -154,15 +162,23 @@
     }
   }
 
+  async function refreshList() {
+    try {
+      const res = await api.companions();
+      list = res;
+      error = null;
+      window.dispatchEvent(new CustomEvent('wrendns:companions-changed'));
+    } catch (e) {
+      error = e;
+    }
+  }
+
   function load() {
+    void refreshList();
     api
-      .companions()
-      .then((res) => {
-        list = res;
-        error = null;
-        window.dispatchEvent(new CustomEvent('wrendns:companions-changed'));
-      })
-      .catch((e) => (error = e));
+      .companionOrigins()
+      .then((res) => (origins = res))
+      .catch(() => (origins = null));
     api
       .cloudStatus()
       .then((res) => {
@@ -245,7 +261,10 @@
       min_role: minRole,
       claims: allowRelay ? ['name', 'address'] : ['name'],
       // The four CMDB scopes are for the registry entry `cmdb` only (the node refuses them elsewhere).
-      scopes: cmdbPreset && id.trim() === 'cmdb' ? CMDB_SCOPES : ['companion:self'],
+      scopes: [
+        ...(cmdbPreset && id.trim() === 'cmdb' ? CMDB_SCOPES : ['companion:self']),
+        ...(allowBlockWrite ? ['block:write'] : []),
+      ],
       allow_relay: allowRelay,
       ...(product.trim() ? { product: product.trim() } : {}),
       enabled: true,
@@ -310,6 +329,10 @@
     error = null;
     try {
       await api.deleteCompanion(removing.id, keepRecord);
+      if (blocksFor === removing.id) {
+        blocksFor = null;
+        blocksList = null;
+      }
       removing = null;
       keepRecord = false;
       load();
@@ -320,21 +343,76 @@
     }
   }
 
+  async function openBlocks(companionId: string) {
+    blocksFor = companionId;
+    blocksList = null;
+    blocksBusy = true;
+    error = null;
+    try {
+      blocksList = await api.companionBlocks(companionId);
+    } catch (e) {
+      error = e;
+    } finally {
+      blocksBusy = false;
+    }
+  }
+
+  async function removeOneBlock(companionId: string, entry: string) {
+    blocksBusy = true;
+    error = null;
+    try {
+      await api.deleteCompanionBlock(companionId, entry);
+      blocksList = await api.companionBlocks(companionId);
+      await refreshList();
+    } catch (e) {
+      error = e;
+    } finally {
+      blocksBusy = false;
+    }
+  }
+
+  async function removeAllBlocks(companionId: string) {
+    blocksBusy = true;
+    error = null;
+    try {
+      await api.deleteAllCompanionBlocks(companionId);
+      if (blocksFor === companionId) {
+        blocksList = await api.companionBlocks(companionId);
+      }
+      await refreshList();
+    } catch (e) {
+      error = e;
+    } finally {
+      blocksBusy = false;
+    }
+  }
+
   function resetAdd() {
     adding = false;
     discovery = null;
     upstream = addressText = id = label = product = '';
     cmdbPreset = false;
+    allowBlockWrite = false;
     adoptExisting = false;
     pages = [{ id: 'home', label: 'Overview', path: '/' }];
+  }
+
+  function requestPairing(c: S['CompanionEntry']) {
+    if (c.paired && (c.state === 'available' || c.state === 'degraded') && c.reason !== 'pairing_needed') {
+      reissuing = c;
+      return;
+    }
+    void issuePairing(c);
   }
 
   async function issuePairing(c: S['CompanionEntry']) {
     busy = true;
     error = null;
     rotatedNote = '';
+    reissuing = null;
     try {
       pairingBundle = await api.issueCompanionToken(c.id);
+      await refreshList();
     } catch (e) {
       error = e;
     } finally {
@@ -382,18 +460,67 @@
     Registered companions appear in the navigation and open under their own trusted HTTPS hostname. DNS never waits on a companion.
   </p>
   <ErrorNote {error} />
+  {#if origins && window.location.protocol === 'https:' && (!origins.consoleOrigins.some((o) => o.origin === window.location.origin) || !origins.consoleOrigins.some((o) => o.resolves))}
+    <div class="notice warn small" role="region" data-testid="companion-origins-warn">
+      {#if !origins.consoleOrigins.some((o) => o.origin === window.location.origin)}
+        This console address (<code>{window.location.origin}</code>) is not in the companion shell origins (wildcard certificate SANs are excluded). Companions may refuse to be framed or point sign-in elsewhere.
+      {:else}
+        None of the companion shell origins currently resolves from this node.
+      {/if}
+      <a href="#/settings?tab=system">Set <code>[api] public_url</code> in Settings → System</a>.
+    </div>
+  {/if}
   {#if rotatedNote}
     <div class="notice ok small" data-testid="companion-key-rotated">{rotatedNote}</div>
   {/if}
   {#if pairingBundle}
+    {@const grantedScopes = list?.companions.find((x) => x.id === pairingBundle?.companion_id)?.scopes ?? ['companion:self']}
     <div class="notice ok" data-testid="companion-pairing-bundle">
       <strong>Pairing bundle for {pairingBundle.label} — shown once; store as a secret on the companion.</strong>
+      <p class="small">
+        Frame origins:
+        {#if pairingBundle.frame_origins.length > 0}
+          <code>{pairingBundle.frame_origins.join(', ')}</code>
+        {:else}
+          none (set <code>[api] public_url</code> on this node)
+        {/if}
+      </p>
+      <p class="small" data-testid="companion-pairing-scopes">
+        Scopes: <code>{grantedScopes.join(', ')}</code>
+        {#if grantedScopes.includes('block:write')}
+          <span class="badge bad">can add DNS block rules</span>
+        {/if}
+      </p>
       <div class="row">
         <button class="small" onclick={() => navigator.clipboard?.writeText(JSON.stringify(pairingBundle, null, 2))}>Copy JSON</button>
         <button class="small" onclick={downloadBundle}>Download JSON</button>
         <button class="link small" onclick={() => (pairingBundle = null)}>Done</button>
       </div>
       <pre class="mono small">{JSON.stringify(pairingBundle, null, 2)}</pre>
+    </div>
+  {/if}
+
+  {#if reissuing}
+    <div class="notice warn" role="region" data-testid="companion-reissue-confirm">
+      <p>
+        Issue a new pairing bundle for <strong>{reissuing.label}</strong>? Its current token will stop working immediately until the new bundle is imported on the companion.
+      </p>
+      {#if origins?.frameOrigins[reissuing.id]}
+        <p class="small">
+          Frame origins:
+          {#if origins.frameOrigins[reissuing.id].length > 0}
+            <code>{origins.frameOrigins[reissuing.id].join(', ')}</code>
+          {:else}
+            none (set <code>[api] public_url</code> in <a href="#/settings?tab=system">Settings → System</a>)
+          {/if}
+        </p>
+      {/if}
+      <div class="row">
+        <button class="danger small" disabled={busy} onclick={() => reissuing && issuePairing(reissuing)} data-testid="companion-reissue-go">
+          Issue new bundle
+        </button>
+        <button class="small" disabled={busy} onclick={() => (reissuing = null)}>Cancel</button>
+      </div>
     </div>
   {/if}
 
@@ -463,6 +590,7 @@
         {/each}
         {@render mark('claims')}
         <label><input type="checkbox" bind:checked={ed.dns} data-testid="companion-edit-dns" /> Token reads the query log</label>
+        <label><input type="checkbox" bind:checked={ed.blockWrite} data-testid="companion-edit-block-write" /> Allow adding DNS block rules (block:write) <HelpButton id="companion-blocks" /></label>
         {@render mark('scopes')}
         <label><input type="checkbox" bind:checked={ed.allow_relay} /> Allow through WrenDNS Cloud relay</label>
         {@render mark('allow_relay')}
@@ -570,6 +698,10 @@
           <input type="checkbox" bind:checked={allowRelay} data-testid="companion-allow-relay" />
           Allow through WrenDNS Cloud relay
         </label>
+        <label class="small">
+          <input type="checkbox" bind:checked={allowBlockWrite} data-testid="companion-block-write" />
+          Allow adding DNS block rules (block:write) <HelpButton id="companion-blocks" />
+        </label>
       </div>
       <div class="row">
         <button class="small" onclick={usePreset} data-testid="companion-preset-cmdb">Use the CMDB preset</button>
@@ -613,7 +745,22 @@
             <tr data-testid={`companion-row-${c.id}`}>
               <td>
                 <strong>{c.label}</strong> <span class="muted small mono">({c.id})</span>
-                <div class="muted small">{c.section} · {c.minRole ?? 'viewer'}+{#if c.product} · product <code>{c.product}</code>{/if}</div>
+                <div class="muted small">
+                  {c.section} · {c.minRole ?? 'viewer'}+{#if c.product} · product <code>{c.product}</code>{/if}
+                  {#if c.scopes?.includes('block:write')} · <span class="badge bad">block:write</span>{/if}
+                </div>
+                {#if (c.activeBlocks ?? 0) > 0}
+                  <div class="notice warn small" data-testid={`companion-active-blocks-banner-${c.id}`}>
+                    {c.activeBlocks} active block {c.activeBlocks === 1 ? 'entry' : 'entries'} from {c.label}
+                    <HelpButton id="companion-blocks" />
+                    <button class="link small" disabled={blocksBusy} onclick={() => openBlocks(c.id)} data-testid={`companion-view-blocks-${c.id}`}>
+                      View blocks
+                    </button>
+                    <button class="link small" disabled={blocksBusy} onclick={() => removeAllBlocks(c.id)} data-testid={`companion-remove-all-blocks-${c.id}`}>
+                      Remove all
+                    </button>
+                  </div>
+                {/if}
               </td>
               <td class="small">
                 <div class="mono">{c.upstream ?? c.origin}</div>
@@ -631,19 +778,24 @@
               </td>
               <td class="small">
                 <span class="badge">{c.enabled === false ? 'disabled' : c.state}</span>
-                {#if c.reason}<div class="muted">{c.reason}</div>{/if}
+                {#if c.reason}<div class="muted">{c.reason === 'pairing_needed' ? 'needs pairing' : c.reason}</div>{/if}
                 {#if c.skewSeconds != null && Math.abs(c.skewSeconds) > 30}
                   <div class="muted">Clock skew: {c.skewSeconds} s</div>
                 {/if}
                 {#each c.nodes ?? [] as n (n.node)}
                   <div class="muted" data-testid={`companion-node-${c.id}-${n.node}`}>
-                    {n.node}: {n.state}{#if n.reason} ({n.reason}){/if}
+                    {n.node}: {n.state}{#if n.reason} ({n.reason === 'pairing_needed' ? 'needs pairing' : n.reason}){/if}
                   </div>
                 {/each}
               </td>
               <td class="small mono">{c.open}</td>
               <td class="num nowrap">
-                <button class="link small" disabled={busy} onclick={() => issuePairing(c)} data-testid={`companion-token-${c.id}`}>
+                {#if c.scopes?.includes('block:write') || (c.activeBlocks ?? 0) > 0}
+                  <button class="link small" disabled={blocksBusy} onclick={() => openBlocks(c.id)} data-testid={`companion-blocks-btn-${c.id}`}>
+                    Blocks
+                  </button>
+                {/if}
+                <button class="link small" disabled={busy} onclick={() => requestPairing(c)} data-testid={`companion-token-${c.id}`}>
                   Pairing bundle
                 </button>
                 <button class="link small" disabled={busy} onclick={() => startEdit(c.id)} data-testid={`companion-edit-${c.id}`}>
@@ -671,6 +823,51 @@
           {/each}
         </tbody>
       </table>
+    </div>
+  {/if}
+
+  {#if blocksFor}
+    <div class="notice" data-testid="companion-blocks-panel">
+      <div class="row">
+        <strong>Active block entries for <code>{blocksFor}</code> <HelpButton id="companion-blocks" /></strong>
+        {#if blocksList && blocksList.blocks.length > 0}
+          <button class="danger small" disabled={blocksBusy} onclick={() => blocksFor && removeAllBlocks(blocksFor)} data-testid="companion-blocks-remove-all">
+            Remove all
+          </button>
+        {/if}
+        <button class="small" disabled={blocksBusy} onclick={() => ((blocksFor = null), (blocksList = null))}>
+          Close
+        </button>
+      </div>
+      {#if !blocksList}
+        <p class="muted small">Reading block entries…</p>
+      {:else if blocksList.blocks.length === 0}
+        <p class="muted small" data-testid="companion-blocks-empty">No active block entries (limit {blocksList.limit}).</p>
+      {:else}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Entry</th><th>Domain</th><th>Reason</th><th>Targets</th><th>Expires</th><th></th></tr>
+            </thead>
+            <tbody>
+              {#each blocksList.blocks as b (b.id)}
+                <tr data-testid={`companion-block-row-${b.entry}`}>
+                  <td class="mono small">{b.entry}</td>
+                  <td class="mono small">{b.domain}</td>
+                  <td class="small">{b.reason}</td>
+                  <td class="small">{[...(b.devices ?? []), ...(b.groups ?? [])].join(', ') || 'Everyone'}</td>
+                  <td class="small">{Math.max(1, Math.ceil(b.expiresInSeconds / 60))} min <span class="muted mono">({b.expires})</span></td>
+                  <td class="num nowrap">
+                    <button class="link small" disabled={blocksBusy} onclick={() => blocksFor && removeOneBlock(blocksFor, b.entry)} data-testid={`companion-block-remove-${b.entry}`}>
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
     </div>
   {/if}
 </section>

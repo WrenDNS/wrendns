@@ -107,9 +107,21 @@ pub(crate) enum Write {
     /// on the primary, which owns the ownership ledger. Gated by `Feature::DnsProviderLedger` before it
     /// is sent (an older primary refuses the unknown write).
     DnsProvider(DnsProviderOp),
+    /// REQ: DSC-915 (T36.10e) - the state of dynamic DNS, an update now or a withdrawal: the primary's.
+    /// Gated by `Feature::DynamicDns` (`Feature::PublicNames` for a published name) before it is sent.
+    DynamicDns(wrendns_api::DynamicDnsOp),
     /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
     /// here, never read: an older primary refuses the unknown write (the replica says 503).
     CmdbHint(wrendns_api::cmdb_hint_api::CmdbHintWrite),
+    /// REQ: CLD-923 (T36.8a) - a device key made, rotated or revoked on the primary. It names what to do
+    /// and holds no key. An older primary refuses the unknown write (the replica says 503).
+    DeviceKey(wrendns_api::device_keys_api::DeviceKeyOp),
+    /// REQ: CLU-901 (T42.2, ADR-1123 point 4) - a write on device links, by an administrator, a linked
+    /// computer (`device:<deviceId>/<linkId>`) or a member. It holds no token and no code.
+    DeviceLink(wrendns_api::device_link::ops::LinkWrite),
+    /// REQ: CLD-929 (T36.7, ADR-1183) - certificates of the watch acknowledged by an admin on the entry
+    /// node's network. An older primary refuses the unknown write (the replica says 503).
+    CtWatchAck(wrendns_api::cloud_api::CtWatchAck),
 }
 
 /// REQ: API-014 (ADR-903 §4) — what forward logging shows of a write: everything but a
@@ -184,7 +196,11 @@ impl std::fmt::Debug for Write {
             Self::ListsRefresh(a) => f.debug_tuple("ListsRefresh").field(a).finish(),
             Self::SnmpTest(a) => f.debug_tuple("SnmpTest").field(a).finish(),
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
+            Self::DynamicDns(a) => f.debug_tuple("DynamicDns").field(a).finish(),
             // The hint's own fields are not logged.
+            Self::DeviceKey(a) => f.debug_tuple("DeviceKey").field(a).finish(),
+            Self::DeviceLink(a) => f.debug_tuple("DeviceLink").field(a).finish(),
+            Self::CtWatchAck(a) => f.debug_tuple("CtWatchAck").field(a).finish(),
             Self::CmdbHint(a) => f
                 .debug_struct("CmdbHint")
                 .field("id", &a.id)
@@ -232,18 +248,29 @@ impl From<ClientWrite> for Write {
 
 /// A [`Problem`] across the channel (its code, so the entry node answers with the same status).
 #[derive(Debug, Serialize, Deserialize)]
-struct WireProblem {
+pub(crate) struct WireProblem {
     code: Code,
     detail: String,
     hint: Option<String>,
     /// REQ: CLU-013 — a `cluster_pinned` refusal's diff (absent from older primaries).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diff: Option<Box<serde_json::Value>>,
+    /// REQ: CLU-901, API-907 (T42.2) - the problem's `reason` and `field` (absent from older primaries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field: Option<String>,
+    /// REQ: DSC-922 (T42.7) - when to try again (absent from older primaries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_after: Option<u64>,
 }
 
 impl From<Problem> for WireProblem {
     fn from(p: Problem) -> Self {
         Self {
+            reason: p.reason_of().map(str::to_owned),
+            field: p.field_of().map(str::to_owned),
+            retry_after: p.retry_after,
             code: p.code,
             detail: p.detail,
             hint: p.hint,
@@ -257,6 +284,13 @@ impl From<WireProblem> for Problem {
         let mut p = Problem::new(w.code, w.detail);
         p.hint = w.hint;
         p.diff = w.diff;
+        p.retry_after = w.retry_after;
+        if let Some(r) = w.reason {
+            p = p.reason(r);
+        }
+        if let Some(f) = w.field {
+            p = p.field(f);
+        }
         p
     }
 }
@@ -288,6 +322,8 @@ pub(crate) async fn handle(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| peer.clone());
         apply(&src, &local, &peer, &via, write).await
+    } else if matches!(write, Write::DeviceLink(_)) {
+        Answer::Err(crate::device_links::no_primary("this node isn't the primary any more").into())
     } else {
         Answer::Err(
             Problem::new(Code::Conflict, "this node isn't the primary any more")
@@ -337,6 +373,8 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Zone => "zone",
                 ManagedKind::Location => "location",
                 ManagedKind::DnsProvider => "dns_provider",
+                ManagedKind::DynamicDns => "dynamic_dns",
+                ManagedKind::PublicName => "public_name",
                 ManagedKind::DhcpPool => "dhcp_pool",
                 ManagedKind::DhcpReservation => "dhcp_reservation",
                 ManagedKind::Rule => "rule",
@@ -365,6 +403,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Discovery => "discovery",
                 ManagedKind::Cmdb => "cmdb",
                 ManagedKind::CmdbFeed => "cmdb_feed",
+                ManagedKind::Identify => "identify",
                 ManagedKind::Cache => "cache",
                 ManagedKind::Support => "support",
                 ManagedKind::Updates => "updates",
@@ -375,6 +414,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Slo => "slo",
                 ManagedKind::Probe => "probe",
                 ManagedKind::UpstreamCheck => "upstream_check",
+                ManagedKind::Edns => "edns",
                 ManagedKind::Assistant => "assistant",
                 ManagedKind::TelemetryAnomaly => "anomaly_settings",
                 ManagedKind::TelemetryQlog => "qlog_settings",
@@ -439,7 +479,26 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::ListsRefresh(w) => return apply_lists_refresh(src, local, peer, via, w).await,
         Write::SnmpTest(w) => return apply_snmp_test(src, local, peer, via, w).await,
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
+        Write::CtWatchAck(w) => return apply_ct_watch_ack(src, local, peer, via, w).await,
+        Write::DynamicDns(mut w) => {
+            w.by = format!("{} via {via}", w.by);
+            w.remote = Some(format!("node {peer}"));
+            return match local.dynamic_dns_op(w).await {
+                Ok(v) => Answer::Ok(v),
+                Err(p) => Answer::Err(p.into()),
+            };
+        }
         Write::CmdbHint(w) => return apply_cmdb_hint(src, local, peer, via, w).await,
+        Write::DeviceKey(w) => return apply_device_key(src, local, peer, via, w).await,
+        Write::DeviceLink(mut w) => {
+            // The entry node's name as this node knows it by its certificate. Who may do it, and the
+            // link token's state, are checked where it is performed.
+            via.clone_into(&mut w.node);
+            return match local.device_link_write(w).await {
+                Ok(l) => Answer::Ok(serde_json::to_value(l).unwrap_or_default()),
+                Err(p) => Answer::Err(p.into()),
+            };
+        }
     };
     match result {
         Ok(c) => {
@@ -593,6 +652,40 @@ async fn apply_snmp_test(
     }
 }
 
+/// REQ: CLD-929 (T36.7, ADR-1183) - a forwarded acknowledgement, taken here and audited with the admin and
+/// the entry node, which has checked the session.
+async fn apply_ct_watch_ack(
+    src: &Sources,
+    local: &Shared,
+    peer: &str,
+    via: &str,
+    mut w: wrendns_api::cloud_api::CtWatchAck,
+) -> Answer {
+    w.by = format!("{} via {via}", w.by);
+    let (by, ids) = (w.by.clone(), w.ids.clone());
+    match local.ct_watch_ack(w).await {
+        Ok(v) => {
+            if let Some(auth) = src.auth.get() {
+                let actor = Actor {
+                    name: by,
+                    kind: "cluster",
+                    remote: Some(format!("node {peer}")),
+                    reason: None,
+                    relay: None,
+                };
+                auth.record(
+                    &actor,
+                    "cloud.ct_watch.ack",
+                    "cloud",
+                    &serde_json::json!({ "ids": ids }),
+                );
+            }
+            Answer::Ok(serde_json::to_value(v).unwrap_or_default())
+        }
+        Err(p) => Answer::Err(p.into()),
+    }
+}
+
 /// REQ: DSC-919 (T31.10a) - a forwarded display hint (`cmdb_hint`), stored here (the primary) and audited with the
 /// caller and the entry node.
 async fn apply_cmdb_hint(
@@ -628,6 +721,41 @@ async fn apply_cmdb_hint(
     }
     match r {
         Ok(c) => Answer::Ok(serde_json::to_value(c).unwrap_or_default()),
+        Err(p) => Answer::Err(p.into()),
+    }
+}
+
+/// REQ: CLD-923 (T36.8a) - a forwarded device-key call, checked again and run here (the primary), and
+/// audited with the caller and the entry node, by key ID.
+async fn apply_device_key(
+    src: &Sources,
+    local: &Shared,
+    peer: &str,
+    via: &str,
+    mut op: wrendns_api::device_keys_api::DeviceKeyOp,
+) -> Answer {
+    use wrendns_api::device_keys_api::{audit_detail, check};
+    if let Err(p) = check(&op) {
+        return Answer::Err(p.into());
+    }
+    op.by = wrendns_api::cmdb_hint_api::by_via(&op.by, via);
+    let (by, id, what) = (op.by.clone(), op.id.clone(), op.action.audit());
+    match local.device_key_op(op).await {
+        Ok(c) => {
+            if c.applied
+                && let Some(auth) = src.auth.get()
+            {
+                let actor = Actor {
+                    name: by,
+                    kind: "cluster",
+                    remote: Some(format!("node {peer}")),
+                    reason: None,
+                    relay: None,
+                };
+                auth.record(&actor, what, &id, &audit_detail(&c));
+            }
+            Answer::Ok(serde_json::to_value(c).unwrap_or_default())
+        }
         Err(p) => Answer::Err(p.into()),
     }
 }
@@ -819,9 +947,11 @@ fn settings_kinds_understood(
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -831,6 +961,8 @@ fn settings_kinds_understood(
             | ManagedKind::Filter
             | ManagedKind::Access
             | ManagedKind::DnsProvider
+            | ManagedKind::DynamicDns
+            | ManagedKind::PublicName
     ) {
         return Ok(());
     }
@@ -844,6 +976,8 @@ fn settings_kinds_understood(
         // REQ: CLD-904 (T36.10b) - a DNS provider goes only to a primary whose build knows the
         // table (an older one fails on the unknown kind of the forwarded write).
         ManagedKind::DnsProvider => Some(wrendns_cluster::gate::Feature::DnsProviders),
+        ManagedKind::DynamicDns => Some(wrendns_cluster::gate::Feature::DynamicDns),
+        ManagedKind::PublicName => Some(wrendns_cluster::gate::Feature::PublicNames),
         _ => None,
     };
     if let Some(feature) = gated {
@@ -981,6 +1115,15 @@ pub(crate) async fn snmp_test(
     send(&cluster, primary, Write::SnmpTest(w)).await
 }
 
+/// REQ: CLD-929 (T36.7, ADR-1183) - forwards an acknowledgement to the primary.
+pub(crate) async fn ct_watch_ack(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    w: wrendns_api::cloud_api::CtWatchAck,
+) -> Result<wrendns_api::cloud_api::CloudCtWatch, Problem> {
+    send(&cluster, primary, Write::CtWatchAck(w)).await
+}
+
 /// REQ: CLD-904, CLD-919 - forwards a DNS-provider test, record read or adopt to the primary, after
 /// checking that every member's build knows the engine (an older primary refuses the unknown write).
 pub(crate) async fn dns_provider_op(
@@ -1010,6 +1153,25 @@ pub(crate) async fn dns_provider_op(
     send(&cluster, primary, Write::DnsProvider(op)).await
 }
 
+/// REQ: DSC-915 (T36.10e) - forwards a dynamic DNS action to the primary, once every member's build
+/// knows it.
+pub(crate) async fn dynamic_dns_op(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    op: wrendns_api::DynamicDnsOp,
+) -> Result<serde_json::Value, Problem> {
+    let feature = if op.action.is_public_name() {
+        wrendns_cluster::gate::Feature::PublicNames
+    } else {
+        wrendns_cluster::gate::Feature::DynamicDns
+    };
+    crate::upgrade_gate::enforce(Some(&cluster), feature).map_err(|why| {
+        Problem::new(Code::UpgradeRequired, why)
+            .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
+    })?;
+    send(&cluster, primary, Write::DynamicDns(op)).await
+}
+
 /// Forwards a device write.
 pub(crate) async fn client(
     cluster: Arc<Cluster>,
@@ -1030,6 +1192,33 @@ pub(crate) async fn client(
             })?;
     }
     send(&cluster, primary, w.into()).await
+}
+
+/// REQ: CLD-923 (T36.8a) - forwards a device-key call to the primary.
+pub(crate) async fn device_key(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    op: wrendns_api::device_keys_api::DeviceKeyOp,
+) -> Result<wrendns_api::device_keys_api::DeviceKeyChange, Problem> {
+    send(&cluster, primary, Write::DeviceKey(op)).await
+}
+
+/// REQ: CLU-901 (T42.2 AC 5) - forwards a write on device links to the primary. A 503 of any kind says
+/// that no primary took it.
+pub(crate) async fn device_link(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    w: wrendns_api::device_link::ops::LinkWrite,
+) -> Result<Option<wrendns_api::device_link::ops::LinkNow>, Problem> {
+    send(&cluster, primary, Write::DeviceLink(w))
+        .await
+        .map_err(|p: Problem| {
+            if p.code == Code::Unavailable && p.reason_of().is_none() {
+                p.reason(crate::device_links::NO_PRIMARY)
+            } else {
+                p
+            }
+        })
 }
 
 /// REQ: DSC-919 (T31.10a) - forwards a display hint (`cmdb_hint`) to the primary.
@@ -1616,6 +1805,55 @@ mod tests {
             panic!("a 257-byte writer was taken")
         };
         assert_eq!(Problem::from(p).code, Code::InvalidParameter);
+    }
+
+    /// REQ: CLD-923, API-014 (T36.8a) - a forwarded device-key call is checked again on the primary, whatever
+    /// the entry node let through, and audited there with the entry node and without the value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cld_923_a_forwarded_key_call_is_checked_again() {
+        use wrendns_api::device_keys_api::{
+            DeviceKeyAction, DeviceKeyChange, DeviceKeyOp, DeviceKeyTransport,
+        };
+        let id = "dev_abababababababababababababababab";
+        let h = crate::credential_tests::harness(&format!(
+            "[[client]]\nname = \"phone\"\nmatch = [\"192.0.2.70\"]\nid = \"{id}\"\n"
+        ));
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let op = |role, agent| DeviceKeyOp {
+            id: id.into(),
+            action: DeviceKeyAction::Create {
+                transport: DeviceKeyTransport::Doh,
+            },
+            dry_run: false,
+            by: "alice".into(),
+            role,
+            agent,
+        };
+        for (role, agent, code) in [
+            (None, false, Code::Forbidden),
+            (Some(Role::Operator), false, Code::Forbidden),
+            (Some(Role::Admin), true, Code::AgentNotAllowed),
+        ] {
+            let w = Write::DeviceKey(op(role, agent));
+            let Answer::Err(p) = apply(&h.src, &local, "node-b", "pi", w).await else {
+                panic!("{role:?} {agent} was let through")
+            };
+            assert_eq!(Problem::from(p).code, code);
+        }
+        let w = Write::DeviceKey(op(Some(Role::Admin), false));
+        let Answer::Ok(v) = apply(&h.src, &local, "node-b", "pi", w).await else {
+            panic!("an admin's call was refused")
+        };
+        let c: DeviceKeyChange = serde_json::from_value(v).unwrap();
+        let value = c.value.unwrap();
+        let audit = format!(
+            "{:?}",
+            h.auth.state().audit_page(None, 50, None, None).unwrap()
+        );
+        assert!(audit.contains("device_key.create") && audit.contains("alice via pi"));
+        assert!(!audit.contains(&value));
     }
 
     /// REQ: API-004 (T36.3 AC 2; ADR-1049 point 6) — create vs update is enforced on the primary

@@ -346,10 +346,9 @@ upstream_label() {
     2) echo "Cloudflare, encrypted" ;;
     3) echo "Quad9, encrypted (also blocks known malware domains)" ;;
     4) echo "Google, encrypted" ;;
-    5) echo "Mullvad, encrypted" ;;
-    6) echo "AdGuard, encrypted (also blocks ads)" ;;
-    7) echo "Cloudflare and Quad9, plain DNS (for networks that block port 853)" ;;
-    8) echo "your own: $CUSTOM_URL" ;;
+    5) echo "AdGuard, encrypted (also blocks ads)" ;;
+    6) echo "Cloudflare and Quad9, plain DNS (for networks that block port 853)" ;;
+    7) echo "your own: $CUSTOM_URL" ;;
   esac
 }
 
@@ -386,11 +385,11 @@ guided() {
 
   echo
   echo "2. Where answers come from (upstream DNS servers)"
-  for i in 1 2 3 4 5 6 7; do echo "   $i) $(upstream_label "$i")"; done
-  echo "   8) Your own server (an address like 192.168.1.1, tls://..., or https://...)"
-  choose "   Which" "$UPSTREAMS" 8
+  for i in 1 2 3 4 5 6; do echo "   $i) $(upstream_label "$i")"; done
+  echo "   7) Your own server (an address like 192.168.1.1, tls://..., or https://...)"
+  choose "   Which" "$UPSTREAMS" 7
   UPSTREAMS=$REPLY
-  if [ "$UPSTREAMS" = 8 ]; then
+  if [ "$UPSTREAMS" = 7 ]; then
     ask "   Address" "udp://192.168.1.1"
     CUSTOM_URL=$REPLY
     case "$CUSTOM_URL" in *://*) ;; *) CUSTOM_URL="udp://$CUSTOM_URL" ;; esac
@@ -517,10 +516,9 @@ write_config() { # file
       2) up cloudflare "tls://1.1.1.1:853" cloudflare-dns.com; up cloudflare-2 "tls://1.0.0.1:853" cloudflare-dns.com; M='"cloudflare", "cloudflare-2"' ;;
       3) up quad9 "tls://9.9.9.9:853" dns.quad9.net; up quad9-2 "tls://149.112.112.112:853" dns.quad9.net; M='"quad9", "quad9-2"' ;;
       4) up google "tls://8.8.8.8:853" dns.google; up google-2 "tls://8.8.4.4:853" dns.google; M='"google", "google-2"' ;;
-      5) up mullvad "tls://194.242.2.2:853" dns.mullvad.net; M='"mullvad"' ;;
-      6) up adguard "tls://94.140.14.14:853" dns.adguard-dns.com; up adguard-2 "tls://94.140.15.15:853" dns.adguard-dns.com; M='"adguard", "adguard-2"' ;;
-      7) up cloudflare "udp://1.1.1.1"; up quad9 "udp://9.9.9.9"; M='"cloudflare", "quad9"' ;;
-      8) up mine "$CUSTOM_URL" "$CUSTOM_SNI"; M='"mine"' ;;
+      5) up adguard "tls://94.140.14.14:853" dns.adguard-dns.com; up adguard-2 "tls://94.140.15.15:853" dns.adguard-dns.com; M='"adguard", "adguard-2"' ;;
+      6) up cloudflare "udp://1.1.1.1"; up quad9 "udp://9.9.9.9"; M='"cloudflare", "quad9"' ;;
+      7) up mine "$CUSTOM_URL" "$CUSTOM_SNI"; M='"mine"' ;;
     esac
     case "$M" in *,*) S=fastest ;; *) S=failover ;; esac
     printf '[[upstream_group]]\nname = "default"\nmembers = [%s]\nstrategy = "%s"\n' "$M" "$S"
@@ -581,7 +579,7 @@ esac
 # An installed companion is upgraded with the node on a re-run, without the flag.
 CMDB_ASSET="wrendns-cmdb-${ASSET#wrendns-}"
 if [ "$WITH_CMDB" = no ] && [ -x "$PREFIX/bin/wrendns-cmdb" ]; then
-  WITH_CMDB=yes
+  WITH_CMDB=auto
 fi
 
 if [ -n "${WRENDNS_RELEASE_URL:-}" ]; then
@@ -628,18 +626,28 @@ got="$(sha256sum "$TMP/$ASSET" | cut -d' ' -f1)"
 chmod 755 "$TMP/$ASSET"
 "$TMP/$ASSET" --version >/dev/null || die "the downloaded binary doesn't run on this machine"
 say "Verified $("$TMP/$ASSET" --version) (signature and SHA-256)"
-# REQ: DSC-918 (T31.11c) - the companion comes from the same signed SHA256SUMS, checked before
-# anything is installed: a release without it stops here, with nothing changed.
-if [ "$WITH_CMDB" = yes ]; then
-  fetch "$BASE/$CMDB_ASSET" "$TMP/$CMDB_ASSET" \
-    || die "cannot download $BASE/$CMDB_ASSET (this release may have no CMDB companion): nothing was installed"
+# REQ: DSC-918 (T31.11c, #367) - the companion comes from the same signed SHA256SUMS, checked
+# before downloading: --with-cmdb stops with nothing changed if the release lacks it; an auto
+# re-run for an already-installed companion warns and leaves the installed binary untouched.
+if [ "$WITH_CMDB" = yes ] || [ "$WITH_CMDB" = auto ]; then
   want="$(awk -v a="$CMDB_ASSET" '$2 == a || $2 == "*" a { print $1 }' "$TMP/SHA256SUMS")"
-  [ -n "$want" ] || die "SHA256SUMS has no entry for $CMDB_ASSET: nothing was installed"
-  got="$(sha256sum "$TMP/$CMDB_ASSET" | cut -d' ' -f1)"
-  [ "$want" = "$got" ] || die "checksum mismatch for $CMDB_ASSET: not installing"
-  chmod 755 "$TMP/$CMDB_ASSET"
-  "$TMP/$CMDB_ASSET" --version >/dev/null || die "the downloaded companion doesn't run on this machine"
-  say "Verified $("$TMP/$CMDB_ASSET" --version) (signature and SHA-256)"
+  if [ -z "$want" ]; then
+    if [ "$WITH_CMDB" = auto ]; then
+      say "warning: this release has no $CMDB_ASSET: keeping the installed CMDB companion"
+      WITH_CMDB=no
+    else
+      die "SHA256SUMS has no entry for $CMDB_ASSET (this release may have no CMDB companion): nothing was installed"
+    fi
+  else
+    fetch "$BASE/$CMDB_ASSET" "$TMP/$CMDB_ASSET" \
+      || die "cannot download $BASE/$CMDB_ASSET (this release may have no CMDB companion): nothing was installed"
+    got="$(sha256sum "$TMP/$CMDB_ASSET" | cut -d' ' -f1)"
+    [ "$want" = "$got" ] || die "checksum mismatch for $CMDB_ASSET: not installing"
+    chmod 755 "$TMP/$CMDB_ASSET"
+    "$TMP/$CMDB_ASSET" --version >/dev/null || die "the downloaded companion doesn't run on this machine"
+    say "Verified $("$TMP/$CMDB_ASSET" --version) (signature and SHA-256)"
+    WITH_CMDB=yes
+  fi
 fi
 
 install -d -m 0755 "$PREFIX/bin"
@@ -685,6 +693,23 @@ fi
 "$PREFIX/bin/wrendns" config check /etc/wrendns/wrendns.toml >/dev/null \
   || die "/etc/wrendns/wrendns.toml has errors (wrendns config check /etc/wrendns/wrendns.toml)"
 
+# REQ: OPS-014, OPS-004 (T23.14, ADR-903 §3) — pre-create the node's secrets key owned by
+# wrendns (mode 0600) on a fresh install only. Never overwrite an existing key, and never
+# mint a key when state.db already exists (a missing key with stored rows must lock the store).
+install -d -m 0750 -o wrendns -g wrendns /var/lib/wrendns
+if [ ! -e /var/lib/wrendns/secrets.key ] && [ ! -e /var/lib/wrendns/state.db ]; then
+  _raw_key="$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | base64 | tr -d '\n=' | tr '+/' '-_')"
+  if [ "${#_raw_key}" -eq 43 ]; then
+    _tmp_key=/var/lib/wrendns/secrets.key.tmp
+    rm -f "$_tmp_key"
+    ( umask 077; printf 'ttsk1:%s\n' "$_raw_key" > "$_tmp_key" )
+    chown wrendns:wrendns "$_tmp_key"
+    chmod 0600 "$_tmp_key"
+    mv -f "$_tmp_key" /var/lib/wrendns/secrets.key
+  fi
+  _raw_key=
+fi
+
 UNIT=/etc/systemd/system/wrendns.service
 if [ -f "$HERE/wrendns.service" ]; then cp "$HERE/wrendns.service" "$TMP/wrendns.service"
 else fetch "$REPO_RAW/deploy/systemd/wrendns.service" "$TMP/wrendns.service"; fi
@@ -708,8 +733,8 @@ fi
 
 # REQ: DSC-918 (T31.11c; ADR-1118 point 9) - the CMDB companion (--with-cmdb, or already
 # installed): its binary, its own system user, its settings file (never overwritten), and its
-# unit. Its node token is a file the operator writes later (/etc/wrendns-cmdb/node-token, mode
-# 0400, owned by wrendns-cmdb); until then it runs with the pull off.
+# unit. Once paired it pulls with its own token from the pairing bundle; the node token file
+# (/etc/wrendns-cmdb/node-token, mode 0400, owned by wrendns-cmdb) is for an unpaired companion.
 CMDB_ENV=/etc/wrendns-cmdb/wrendns-cmdb.env
 if [ "$WITH_CMDB" = yes ]; then
   install -m 0755 "$TMP/$CMDB_ASSET" "$PREFIX/bin/wrendns-cmdb.new"
@@ -736,9 +761,11 @@ if [ "$WITH_CMDB" = yes ]; then
       '# Or plain HTTP behind a TLS proxy: X-Forwarded-Proto: https is believed only from these addresses.' \
       '#WRENDNS_CMDB_BEHIND_TLS_PROXY=1' \
       '#WRENDNS_CMDB_TRUSTED_PROXIES=127.0.0.1' \
-      '# The node it pulls from (this machine'"'"'s WrenDNS API).' \
-      'WRENDNS_CMDB_NODE_URL=http://127.0.0.1:8053' \
-      '# A WrenDNS agent token with the scope cmdb:observe, in a file of mode 0400 owned by wrendns-cmdb.' \
+      '# The node it pulls from. Leave it unset: a paired companion pulls from the paired node'"'"'s' \
+      '# addresses. Set it only for an unpaired companion (with the token file below); an address the' \
+      '# pairing does not list never gets the paired token.' \
+      '#WRENDNS_CMDB_NODE_URL=https://node-a.example.test:8443' \
+      '# Only for an unpaired companion (a paired one uses its own token from the pairing): a WrenDNS agent token with cmdb:observe and ops:cmdb_export, in a file of mode 0400 owned by wrendns-cmdb.' \
       'WRENDNS_CMDB_NODE_TOKEN_FILE=/etc/wrendns-cmdb/node-token' > "$TMP/wrendns-cmdb.env"
     install -m 0640 -o root -g wrendns-cmdb "$TMP/wrendns-cmdb.env" "$CMDB_ENV"
   fi
@@ -826,9 +853,13 @@ if [ "$START" = yes ]; then
     updates="sudo wrendns self-update --restart (no update helper on this machine, so the web UI
                shows this command; sudo $PREFIX/bin/wrendns update-helper install adds its Update button)"
   fi
+  _ui_scheme=http
+  if grep -qE '^[[:space:]]*tls[[:space:]]*=' /etc/wrendns/wrendns.toml 2>/dev/null; then
+    _ui_scheme=https
+  fi
   cat <<EOF
 
-  Web UI:      http://${ip:-<this machine>}:8053/
+  Web UI:      ${_ui_scheme}://${ip:-<this machine>}:8053/
   First admin: $first
   Test:        dig @${ip:-127.0.0.1} example.com
   Updates:     $updates
@@ -862,8 +893,7 @@ if [ "$WITH_CMDB" = yes ] && [ "$START" = yes ]; then
   CMDB companion: register it in WrenDNS (Settings, Companions), save the pairing bundle, then
                   sudo -u wrendns-cmdb env WRENDNS_CMDB_DATA_DIR=/var/lib/wrendns-cmdb \\
                     $PREFIX/bin/wrendns-cmdb pair --bundle FILE
-                  and write its node token (an agent token with cmdb:observe) to
-                  /etc/wrendns-cmdb/node-token (sudo chown wrendns-cmdb: and chmod 0400),
                   then: sudo systemctl restart wrendns-cmdb
+                  (nothing else: it pulls with its own token from the pairing)
 EOF
 fi

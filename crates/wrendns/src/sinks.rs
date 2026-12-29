@@ -10,7 +10,7 @@
 
 use std::io::Write;
 use std::net::{IpAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
 };
@@ -31,16 +31,36 @@ use crate::pipeline::Pipeline;
 /// on its own (REQ: API-016, T23.11).
 const RETIRE_WAIT: Duration = Duration::from_secs(2);
 
-/// One sink as the aggregator sees it.
+const EVENT_QUERY: u8 = 1;
+const EVENT_BLOCK: u8 = 2;
+const EVENT_AUDIT: u8 = 4;
+
+/// One sink as the aggregator and audit hook see it.
 #[derive(Clone)]
 pub(crate) struct Out {
     name: String,
     /// Statuses it wants (empty = all).
     statuses: Vec<Status>,
     syslog: bool,
+    format: SinkFormat,
+    events: u8,
     tx: SyncSender<String>,
     dropped: Arc<AtomicU64>,
     reported: u64,
+}
+
+impl Out {
+    const fn wants_query(&self) -> bool {
+        self.events & EVENT_QUERY != 0
+    }
+
+    const fn wants_block(&self) -> bool {
+        self.events & EVENT_BLOCK != 0
+    }
+
+    const fn wants_audit(&self) -> bool {
+        self.events & EVENT_AUDIT != 0
+    }
 }
 
 /// The aggregator-side half: formats events and offers them to each sink.
@@ -51,7 +71,7 @@ pub(crate) struct EventSinks {
     updates: Receiver<Vec<Out>>,
     pipeline: Arc<Pipeline>,
     node: String,
-    privacy: u8,
+    privacy: Arc<AtomicU8>,
     /// List names by ID, for the snapshot at `snapshot` (compared by pointer).
     lists: Vec<String>,
     snapshot: usize,
@@ -137,6 +157,16 @@ pub(crate) struct Manager {
     to_aggregator: Sender<Vec<Out>>,
     drops: ArcSwap<Vec<(String, Arc<AtomicU64>)>>,
     states: ArcSwap<Vec<SinkState>>,
+    /// REQ: OBS-006 (T41.3, issue #155) — shared OTLP resource for `otlp_logs` webhook sinks,
+    /// updated atomically so attribute/cluster changes apply without restarting sink threads.
+    otlp_resource: Arc<ArcSwap<serde_json::Value>>,
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — sinks subscribed to `audit` events, read lock-free
+    /// by the audit observer hook.
+    audit_outs: ArcSwap<Vec<Out>>,
+    /// Current node name stamped onto audit sink events.
+    audit_node: ArcSwap<String>,
+    /// Shared query-log privacy level read by `EventSinks` so live reloads apply without restart.
+    privacy: Arc<AtomicU8>,
 }
 
 /// The manager `/metrics` reads (set once at start; tests make their own).
@@ -212,9 +242,79 @@ impl Manager {
                 to_aggregator: tx,
                 drops: ArcSwap::from_pointee(Vec::new()),
                 states: ArcSwap::from_pointee(Vec::new()),
+                otlp_resource: Arc::new(ArcSwap::from_pointee(crate::otlp::resource(""))),
+                audit_outs: ArcSwap::from_pointee(Vec::new()),
+                audit_node: ArcSwap::from_pointee(String::new()),
+                privacy: Arc::new(AtomicU8::new(0)),
             }),
             rx,
         )
+    }
+
+    /// REQ: OBS-905 (T55.1) — updates the privacy level read by `EventSinks` on live reload.
+    pub(crate) fn set_privacy(&self, level: u8) {
+        self.privacy.store(level, Ordering::Relaxed);
+    }
+
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — non-blocking audit feed to sinks subscribed to
+    /// `audit` events. Formats once per needed format; a full buffer drops and counts the event
+    /// without ever blocking the audit write.
+    pub(crate) fn on_audit(&self, entry: &wrendns_store::state::AuditEntry) {
+        let outs = self.audit_outs.load();
+        if outs.is_empty() {
+            return;
+        }
+        let node = self.audit_node.load();
+        let ev = crate::sinks_siem::AuditSinkEvent::from_entry(entry, node.as_str());
+        let sev =
+            crate::sinks_siem::syslog_audit_severity(crate::sinks_siem::audit_severity(&ev.action));
+        let mut json_buf: Option<String> = None;
+        let mut cef_buf: Option<String> = None;
+        let mut leef_buf: Option<String> = None;
+        let mut ecs_buf: Option<String> = None;
+        for o in outs.iter() {
+            let payload = match o.format {
+                SinkFormat::JsonLines | SinkFormat::JsonArray | SinkFormat::OtlpLogs => json_buf
+                    .get_or_insert_with(|| crate::sinks_siem::audit_json(&ev))
+                    .as_str(),
+                SinkFormat::Cef => cef_buf
+                    .get_or_insert_with(|| {
+                        crate::sinks_siem::audit_cef(&ev, crate::build_info::VERSION)
+                    })
+                    .as_str(),
+                SinkFormat::Leef => leef_buf
+                    .get_or_insert_with(|| {
+                        crate::sinks_siem::audit_leef(&ev, crate::build_info::VERSION)
+                    })
+                    .as_str(),
+                SinkFormat::Ecs => ecs_buf
+                    .get_or_insert_with(|| {
+                        crate::sinks_siem::audit_ecs(&ev, crate::build_info::VERSION)
+                    })
+                    .as_str(),
+            };
+            let line = if o.syslog {
+                format!("{}\t{sev}\taudit\t{payload}", ev.time)
+            } else {
+                payload.to_owned()
+            };
+            match o.tx.try_send(line) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    o.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// REQ: OBS-006 (T41.3, issue #155) — updates the OTLP resource attached to `otlp_logs`
+    /// webhook batches (`service.name`, `service.version`, `host.name`, `service.instance.id`,
+    /// `wrendns.cluster.name`, and `[telemetry.otlp] resource_attributes`) without restarting
+    /// running sink threads.
+    pub(crate) fn set_otlp_resource(&self, cfg: &Config, cluster: Option<&str>) {
+        let host = crate::http::node_name(cfg);
+        self.otlp_resource
+            .store(Arc::new(crate::otlp::resource_for(cfg, cluster, &host)));
     }
 
     /// Events each running sink dropped, by name.
@@ -237,11 +337,17 @@ impl Manager {
     pub(crate) fn apply(
         &self,
         cfg: &Config,
+        cluster: Option<&str>,
         rt: &tokio::runtime::Handle,
         store: Option<&Arc<crate::secrets::SecretStore>>,
     ) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let host = crate::http::node_name(cfg);
+        self.privacy
+            .store(cfg.telemetry.qlog.privacy_level, Ordering::Relaxed);
+        self.audit_node.store(Arc::new(host.clone()));
+        self.otlp_resource
+            .store(Arc::new(crate::otlp::resource_for(cfg, cluster, &host)));
         let data_dir = cfg.node.data_dir.to_string();
         let context = (host.clone(), data_dir.clone());
         let mut states: Vec<SinkState> = Vec::new();
@@ -282,7 +388,15 @@ impl Manager {
                     .entry(w.name.to_string())
                     .or_insert_with(|| Arc::new(AtomicU64::new(0))),
             );
-            match start_one(w, &host, &data_dir, &dropped, rt, store) {
+            match start_one(
+                w,
+                &host,
+                &data_dir,
+                &dropped,
+                rt,
+                store,
+                &self.otlp_resource,
+            ) {
                 Ok(r) => {
                     states.push(SinkState {
                         name: w.name.to_string(),
@@ -317,11 +431,13 @@ impl Manager {
                 .collect(),
         ));
         self.states.store(Arc::new(states));
+        let outs: Vec<Out> = inner.running.iter().map(|r| r.out.clone()).collect();
+        self.audit_outs.store(Arc::new(
+            outs.iter().filter(|o| o.wants_audit()).cloned().collect(),
+        ));
         // The aggregator picks this up at its next batch; if it is gone (shutdown) nothing
         // is lost.
-        let _ = self
-            .to_aggregator
-            .send(inner.running.iter().map(|r| r.out.clone()).collect());
+        let _ = self.to_aggregator.send(outs);
     }
 }
 
@@ -343,13 +459,16 @@ pub(crate) async fn run(
             () = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
         let cfg = sources.config.load_full();
+        let cluster = crate::otlp::cluster_name(&sources);
         let (manager, store, rt) = (
             Arc::clone(&sources.sinks),
             Arc::clone(&sources.secrets),
             tokio::runtime::Handle::current(),
         );
-        if let Err(e) =
-            tokio::task::spawn_blocking(move || manager.apply(&cfg, &rt, Some(&store))).await
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            manager.apply(&cfg, cluster.as_deref(), &rt, Some(&store));
+        })
+        .await
         {
             warn!("the event sinks could not be updated: {e}");
         }
@@ -410,6 +529,7 @@ fn warn_ephemeral_once(name: &str) {
 }
 
 /// Builds one sink and starts its thread.
+#[allow(clippy::too_many_arguments)]
 fn start_one(
     s: &SinkConfig,
     host: &str,
@@ -417,18 +537,20 @@ fn start_one(
     dropped: &Arc<AtomicU64>,
     rt: &tokio::runtime::Handle,
     store: Option<&Arc<crate::secrets::SecretStore>>,
+    otlp_resource: &Arc<ArcSwap<serde_json::Value>>,
 ) -> Result<Running, String> {
     let ready = prepare(s)?;
     let (tx, rx) = sync_channel::<String>(usize::try_from(s.max_buffer).unwrap_or(10_000));
     let ctl = Arc::new(Control::default());
     let name = s.name.to_string();
     let c = s.clone();
-    let (d, rt, store, host_t, ctl_t) = (
+    let (d, rt, store, host_t, ctl_t, otlp_t) = (
         Arc::clone(dropped),
         rt.clone(),
         store.cloned(),
         host.to_owned(),
         Arc::clone(&ctl),
+        Arc::clone(otlp_resource),
     );
     let spill = Spill::new(s, data_dir);
     let thread = std::thread::Builder::new()
@@ -444,9 +566,9 @@ fn start_one(
                     &d,
                     &client,
                     &rt,
-                    &host_t,
                     spill.as_ref(),
                     store.as_deref(),
+                    &otlp_t,
                 );
             }
         })
@@ -469,6 +591,10 @@ fn start_one(
                 })
                 .collect(),
             syslog: s.kind == SinkKind::Syslog,
+            format: s.format,
+            events: (u8::from(s.exports_query()) * EVENT_QUERY)
+                | (u8::from(s.exports_block()) * EVENT_BLOCK)
+                | (u8::from(s.exports_audit()) * EVENT_AUDIT),
             tx,
             dropped: Arc::clone(dropped),
             reported: 0,
@@ -488,14 +614,14 @@ pub(crate) fn start(
     store: Option<&Arc<crate::secrets::SecretStore>>,
 ) -> (Box<dyn Sink>, Arc<Manager>) {
     let (manager, updates) = Manager::new();
-    manager.apply(cfg, rt, store);
+    manager.apply(cfg, None, rt, store);
     let _ = CURRENT.set(Arc::clone(&manager));
     let mut sinks = EventSinks {
         outs: Vec::new(),
         updates,
         pipeline: Arc::clone(pipeline),
         node: crate::http::node_name(cfg),
-        privacy: cfg.telemetry.qlog.privacy_level,
+        privacy: Arc::clone(&manager.privacy),
         lists: Vec::new(),
         snapshot: 0,
         last_report: Instant::now(),
@@ -540,18 +666,19 @@ impl EventSinks {
 
     /// The event as the API's query row (names resolved now, after the privacy level).
     fn row(&self, e: &QueryEvent, wire: &[u8]) -> QueryRow {
+        let privacy = self.privacy.load(Ordering::Relaxed);
         let mut ev = *e;
-        if self.privacy >= 2 {
+        if privacy >= 2 {
             ev.client_ip = [0; 16];
         }
-        let name = if self.privacy >= 1 {
+        let name = if privacy >= 1 {
             wrendns_telemetry::event::dotted(&wrendns_store::qlog::hidden_name(wire))
         } else {
             wrendns_telemetry::event::dotted(wire)
         };
         let state = self.pipeline.current();
         let policy = &state.policy;
-        let client_name = (self.privacy < 2)
+        let client_name = (privacy < 2)
             .then(|| {
                 let v6 = std::net::Ipv6Addr::from(ev.client_ip);
                 let ip = v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4);
@@ -571,15 +698,18 @@ impl EventSinks {
         let (list, rule) =
             crate::api_backend::rule_labels(ev.rule, &self.lists, &policy.quick, &schedules.names);
         QueryRow {
+            id: None,
             time: wrendns_api::time::format_us(ev.ts_us),
             ts_unix_micros: ev.ts_us,
             client: wrendns_telemetry::agg::client_text(ev.client_ip),
             client_name,
-            group: policy
-                .clients
+            // REQ: OBS-010 (ADR-1206) — the group of the query's own configuration.
+            group: self
+                .pipeline
+                .telemetry
                 .groups()
-                .get(usize::from(ev.group))
-                .map(|g| g.name.to_string()),
+                .name_of(ev.numbered, ev.group)
+                .map(ToString::to_string),
             name,
             qtype: crate::api_backend::qtype_name(ev.qtype),
             status: ev.status.label().to_owned(),
@@ -602,7 +732,14 @@ impl EventSinks {
 impl Sink for EventSinks {
     fn record(&mut self, r: &Record) {
         let Record::Query(e, name, _) = r else { return };
-        let wanted = |o: &Out| o.statuses.is_empty() || o.statuses.contains(&e.status);
+        let is_block = e.status == Status::Blocked;
+        let wanted = |o: &Out| {
+            (if is_block {
+                o.wants_block()
+            } else {
+                o.wants_query()
+            }) && (o.statuses.is_empty() || o.statuses.contains(&e.status))
+        };
         if !self.outs.iter().any(wanted) {
             return;
         }
@@ -610,22 +747,62 @@ impl Sink for EventSinks {
             self.refresh_lists();
         }
         let row = self.row(e, name.as_wire());
-        let Ok(json) = serde_json::to_string(&row) else {
-            return;
-        };
+        let security_list = is_block && crate::sinks_siem::is_security_list(row.list.as_deref());
+        let syslog_sev = if is_block { 5 } else { 6 };
+        let mut json_buf: Option<String> = None;
+        let mut cef_buf: Option<String> = None;
+        let mut leef_buf: Option<String> = None;
+        let mut ecs_buf: Option<String> = None;
         for o in &self.outs {
             if !wanted(o) {
                 continue;
             }
+            let payload = match o.format {
+                SinkFormat::JsonLines | SinkFormat::JsonArray | SinkFormat::OtlpLogs => {
+                    if json_buf.is_none() {
+                        let Ok(j) = serde_json::to_string(&row) else {
+                            return;
+                        };
+                        json_buf = Some(j);
+                    }
+                    match json_buf.as_deref() {
+                        Some(j) => j,
+                        None => return,
+                    }
+                }
+                SinkFormat::Cef => cef_buf
+                    .get_or_insert_with(|| {
+                        crate::sinks_siem::query_cef(
+                            &row,
+                            security_list,
+                            crate::build_info::VERSION,
+                        )
+                    })
+                    .as_str(),
+                SinkFormat::Leef => leef_buf
+                    .get_or_insert_with(|| {
+                        crate::sinks_siem::query_leef(
+                            &row,
+                            security_list,
+                            crate::build_info::VERSION,
+                        )
+                    })
+                    .as_str(),
+                SinkFormat::Ecs => ecs_buf
+                    .get_or_insert_with(|| {
+                        crate::sinks_siem::query_ecs(
+                            &row,
+                            security_list,
+                            crate::build_info::VERSION,
+                        )
+                    })
+                    .as_str(),
+            };
             let line = if o.syslog {
-                // The syslog writer needs the time and severity; it gets them in front.
-                format!(
-                    "{}\t{}\t{json}",
-                    row.time,
-                    u8::from(e.status == Status::Blocked)
-                )
+                // The syslog writer needs the time, RFC 5424 severity, and MSGID in front.
+                format!("{}\t{syslog_sev}\tquery\t{payload}", row.time)
             } else {
-                json.clone()
+                payload.to_owned()
             };
             match o.tx.try_send(line) {
                 Ok(()) => {}
@@ -754,16 +931,17 @@ fn rotate(path: &std::path::Path, keep: u32) {
     let _ = std::fs::rename(path, numbered(1));
 }
 
-/// One RFC 5424 message: `<PRI>1 TIME HOST wrendns - query - JSON`.
-pub(crate) fn syslog_message(
+/// One RFC 5424 message with explicit severity (0..=7) and MSGID:
+/// `<PRI>1 TIME HOST wrendns - MSGID - MSG`.
+pub(crate) fn syslog_message_with(
     facility: u8,
-    blocked: bool,
+    severity: u8,
+    msgid: &str,
     time: &str,
     host: &str,
-    json: &str,
+    msg: &str,
 ) -> String {
-    // Severity: notice (5) for blocks, informational (6) for the rest.
-    let pri = u16::from(facility) * 8 + if blocked { 5 } else { 6 };
+    let pri = u16::from(facility) * 8 + u16::from(severity.min(7));
     let host: String = host
         .chars()
         .filter(char::is_ascii_graphic)
@@ -774,7 +952,37 @@ pub(crate) fn syslog_message(
     } else {
         host
     };
-    format!("<{pri}>1 {time} {host} wrendns - query - {json}")
+    let clean_msg: String = msg
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("<{pri}>1 {time} {host} wrendns - {msgid} - {clean_msg}")
+}
+
+/// One RFC 5424 query message: `<PRI>1 TIME HOST wrendns - query - MSG`.
+#[cfg(test)]
+pub(crate) fn syslog_message(
+    facility: u8,
+    blocked: bool,
+    time: &str,
+    host: &str,
+    json: &str,
+) -> String {
+    // Severity: notice (5) for blocks, informational (6) for the rest.
+    syslog_message_with(
+        facility,
+        if blocked { 5 } else { 6 },
+        "query",
+        time,
+        host,
+        json,
+    )
 }
 
 /// REQ: OBS-010 (T9.11) — the TLS client for a `tls://` syslog collector: the public roots
@@ -856,12 +1064,14 @@ fn syslog_writer(
             Next::Idle => continue,
             Next::End => break,
         };
-        let mut parts = line.splitn(3, '\t');
-        let (Some(time), Some(blocked), Some(json)) = (parts.next(), parts.next(), parts.next())
+        let mut parts = line.splitn(4, '\t');
+        let (Some(time), Some(sev_str), Some(msgid), Some(payload)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        let msg = syslog_message(c.facility, blocked == "1", time, host, json);
+        let severity = sev_str.parse::<u8>().unwrap_or(6);
+        let msg = syslog_message_with(c.facility, severity, msgid, time, host, payload);
         if udp {
             if sock.is_none() {
                 sock = UdpSocket::bind(if target.starts_with('[') {
@@ -943,9 +1153,9 @@ fn webhook_writer(
     dropped: &AtomicU64,
     client: &wrendns_filter::fetch::Client,
     rt: &tokio::runtime::Handle,
-    host: &str,
     spill: Option<&Spill>,
     store: Option<&crate::secrets::SecretStore>,
+    otlp_resource: &ArcSwap<serde_json::Value>,
 ) {
     let batch = usize::try_from(c.batch.max(1)).unwrap_or(500);
     let wait = Duration::from_secs(u64::from(c.flush_secs.max(1)));
@@ -995,7 +1205,7 @@ fn webhook_writer(
                 && let Some(s) = spill
             {
                 last_idle = Instant::now();
-                replay(s, c, client, rt, host, batch, store);
+                replay(s, c, client, rt, batch, store, otlp_resource);
             }
             continue;
         }
@@ -1004,7 +1214,16 @@ fn webhook_writer(
                 keep_or_drop(c, chunk, ctl, dropped, spill);
             } else {
                 deliver(
-                    c, chunk, ctl, dropped, client, rt, host, spill, store, batch,
+                    c,
+                    chunk,
+                    ctl,
+                    dropped,
+                    client,
+                    rt,
+                    spill,
+                    store,
+                    batch,
+                    otlp_resource,
                 );
             }
         }
@@ -1047,12 +1266,12 @@ fn deliver(
     dropped: &AtomicU64,
     client: &wrendns_filter::fetch::Client,
     rt: &tokio::runtime::Handle,
-    host: &str,
     spill: Option<&Spill>,
     store: Option<&crate::secrets::SecretStore>,
     batch: usize,
+    otlp_resource: &ArcSwap<serde_json::Value>,
 ) {
-    let body = webhook_body(c, events, host);
+    let body = webhook_body_with_resource(c, events, &otlp_resource.load());
     let mut delivered = false;
     for attempt in 0..3u32 {
         match rt.block_on(post(client, c, body.clone(), store)) {
@@ -1074,24 +1293,36 @@ fn deliver(
     match (delivered, spill) {
         // REQ: OBS-010 (T9.11) — the collector is back: send what was kept, oldest first (not
         // while stopping: the sink is on its way out).
-        (true, Some(s)) if !ctl.stopping() => replay(s, c, client, rt, host, batch, store),
+        (true, Some(s)) if !ctl.stopping() => {
+            replay(s, c, client, rt, batch, store, otlp_resource);
+        }
         (true, _) => {}
         (false, _) => keep_or_drop(c, events, ctl, dropped, spill),
     }
 }
 
-/// A webhook request body for `events`.
-pub(crate) fn webhook_body(c: &SinkConfig, events: &[String], host: &str) -> String {
+/// A webhook request body for `events`, using `resource` for `otlp_logs`.
+pub(crate) fn webhook_body_with_resource(
+    c: &SinkConfig,
+    events: &[String],
+    resource: &serde_json::Value,
+) -> String {
     match c.format {
-        SinkFormat::JsonLines => {
+        SinkFormat::JsonLines | SinkFormat::Cef | SinkFormat::Leef | SinkFormat::Ecs => {
             let mut s = events.join("\n");
             s.push('\n');
             s
         }
         SinkFormat::JsonArray => format!("[{}]", events.join(",")),
-        // REQ: OBS-006 (T7.17)
-        SinkFormat::OtlpLogs => crate::otlp::logs_body(events, &crate::otlp::resource(host)),
+        // REQ: OBS-006 (T7.17, T41.3)
+        SinkFormat::OtlpLogs => crate::otlp::logs_body(events, resource),
     }
+}
+
+/// A webhook request body for `events`.
+#[cfg(test)]
+pub(crate) fn webhook_body(c: &SinkConfig, events: &[String], host: &str) -> String {
+    webhook_body_with_resource(c, events, &crate::otlp::resource(host))
 }
 
 /// REQ: OBS-010 (T9.11) — sends up to 20 kept batches, stopping at the first failure (the
@@ -1101,19 +1332,17 @@ fn replay(
     c: &SinkConfig,
     client: &wrendns_filter::fetch::Client,
     rt: &tokio::runtime::Handle,
-    host: &str,
     batch: usize,
     store: Option<&crate::secrets::SecretStore>,
+    otlp_resource: &ArcSwap<serde_json::Value>,
 ) {
     for _ in 0..20 {
         let (events, next) = s.take(batch);
         if events.is_empty() {
             return;
         }
-        if rt
-            .block_on(post(client, c, webhook_body(c, &events, host), store))
-            .is_err()
-        {
+        let body = webhook_body_with_resource(c, &events, &otlp_resource.load());
+        if rt.block_on(post(client, c, body, store)).is_err() {
             return;
         }
         s.commit(next);
@@ -1261,8 +1490,9 @@ pub(crate) async fn post(
 ) -> Result<(), String> {
     let url = c.url.as_ref().map_or("", |u| u.as_str());
     let ct = match c.format {
-        SinkFormat::JsonLines => "application/x-ndjson",
+        SinkFormat::JsonLines | SinkFormat::Ecs => "application/x-ndjson",
         SinkFormat::JsonArray | SinkFormat::OtlpLogs => "application/json",
+        SinkFormat::Cef | SinkFormat::Leef => "text/plain; charset=utf-8",
     };
     let mut req = http::Request::post(url)
         .header("content-type", ct)
@@ -1397,7 +1627,7 @@ max_buffer = 10
         let dropped = Arc::new(AtomicU64::new(0));
         let (c2, ctl2, d2) = (c.clone(), Arc::clone(&ctl), Arc::clone(&dropped));
         let th = std::thread::spawn(move || syslog_writer(&c2, &rx, "h", None, &ctl2, &d2));
-        tx.send("2026-10-06T10:00:00.000Z	0	{\"a\":1}".to_owned())
+        tx.send("2026-10-06T10:00:00.000Z\t6\tquery\t{\"a\":1}".to_owned())
             .unwrap();
         std::thread::sleep(Duration::from_millis(700));
         let l = std::net::TcpListener::bind(addr).unwrap();
@@ -1442,8 +1672,8 @@ max_buffer = 10
         let dropped = Arc::new(AtomicU64::new(0));
         let (c2, ctl2, d2) = (c.clone(), Arc::clone(&ctl), Arc::clone(&dropped));
         let th = std::thread::spawn(move || syslog_writer(&c2, &rx, "h", None, &ctl2, &d2));
-        tx.send("t	0	{}".to_owned()).unwrap();
-        tx.send("t	0	{}".to_owned()).unwrap();
+        tx.send("t\t6\tquery\t{}".to_owned()).unwrap();
+        tx.send("t\t6\tquery\t{}".to_owned()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         ctl.stop_now();
         th.join().unwrap();
@@ -1470,7 +1700,7 @@ max_buffer = 10000
         let ctl = Arc::new(Control::default());
         let dropped = Arc::new(AtomicU64::new(0));
         for _ in 0..10_000 {
-            tx.send("t	0	{}".to_owned()).unwrap();
+            tx.send("t\t6\tquery\t{}".to_owned()).unwrap();
         }
         let (c2, ctl2, d2) = (c.clone(), Arc::clone(&ctl), Arc::clone(&dropped));
         let th = std::thread::spawn(move || syslog_writer(&c2, &rx, "h", None, &ctl2, &d2));

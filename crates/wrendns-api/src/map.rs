@@ -1644,6 +1644,10 @@ pub struct MapWorld {
     /// or owner, so the lists can be short. Absent when complete.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// REQ: OBS-902 (T26.11) — attribution text for the answering node's active GeoIP provider
+    /// (DB-IP, `MaxMind`, or custom text set for `url`/`file`). Absent when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
 }
 
 /// REQ: OBS-902 (T26.12) — most cities a country lists and most owners the world view lists.
@@ -1676,6 +1680,8 @@ pub struct GeoAnswer {
     pub owners: Vec<Option<GeoOwner>>,
     /// The time ran out: the addresses after the cut have no answer.
     pub partial: bool,
+    /// REQ: OBS-902 (T26.11) — attribution text of the active GeoIP provider.
+    pub attribution: Option<String>,
 }
 
 /// A city a database placed an address in.
@@ -1796,6 +1802,7 @@ pub fn world(
         },
         owners: Vec::new(),
         partial: false,
+        attribution: None,
     };
 
     // Merge the prefixes and the upstreams' addresses, then ask once.
@@ -1843,7 +1850,11 @@ pub fn world(
     let geo = locate(&addrs);
     match geo.state {
         GeoState::Off => return base(false, Some("geoip_off"), None),
-        GeoState::Missing => return base(false, Some("geoip_missing"), geo.home),
+        GeoState::Missing => {
+            let mut w = base(false, Some("geoip_missing"), geo.home);
+            w.attribution = geo.attribution;
+            return w;
+        }
         GeoState::Ready => {}
     }
     let cc_of = |i: usize| {
@@ -1894,12 +1905,14 @@ pub fn world(
         let mut w = base(false, Some("privacy"), geo.home);
         w.markers = markers;
         w.unplaced_upstreams = unplaced;
+        w.attribution = geo.attribution;
         return w;
     }
     if !recorded {
         let mut w = base(false, Some("address_not_recorded"), geo.home);
         w.markers = markers;
         w.unplaced_upstreams = unplaced;
+        w.attribution = geo.attribution;
         return w;
     }
 
@@ -1985,6 +1998,7 @@ pub fn world(
         },
         owners,
         partial: geo.partial,
+        attribution: geo.attribution,
     }
 }
 

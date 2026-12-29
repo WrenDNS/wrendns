@@ -1457,6 +1457,7 @@ fn clu_902_the_record_file_and_whose_record_a_member_keeps() {
         joined: 1,
         witness: false,
         ephemeral: false,
+        assertion_key: String::new(),
     };
     let mut snap = crate::update_node::order::Snapshot {
         me: "pi-c".into(),
@@ -1866,6 +1867,7 @@ fn registered(id: &str, witness: bool) -> wrendns_cluster::node::NodeRecord {
         joined: 1,
         witness,
         ephemeral: false,
+        assertion_key: String::new(),
     }
 }
 

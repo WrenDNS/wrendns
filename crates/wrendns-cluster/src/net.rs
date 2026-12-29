@@ -35,6 +35,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{debug, info, warn};
 
+use crate::links::{Currency, LinksHead};
 use crate::node::{Identity, JoinRequest, JoinResponse, Role, TrustStep, TrustVersion};
 use crate::pki::{CLUSTER_NAME, CLUSTER_NAME_NEXT};
 use crate::sync::{BlobRef, BlobStore, ClusterManifest, Signed};
@@ -77,6 +78,9 @@ pub struct ElectAskRtt {
 
 /// Heartbeat interval; a peer silent for three intervals is down.
 pub const HEARTBEAT: Duration = Duration::from_secs(5);
+/// REQ: CLU-004, CLU-005 (#39) — close a stream if no frame (including heartbeats) arrives for
+/// four heartbeat intervals (20 s), faster than HTTP/2 keepalive so silently dead streams unwind.
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// REQ: CLU-005 (ADR-051) — the primary sends its key share again this often, unchanged. A peer
 /// refuses a share from a node it doesn't yet know as primary: right after a promotion, the stream
@@ -590,6 +594,9 @@ pub struct Member {
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of its stored
     /// `cloud_binding` copy, from its heartbeats (`None` when unlinked or from older nodes).
     pub cloud_binding_head: Option<CloudBindingHead>,
+    /// REQ: CLU-901 (T42.2, ADR-1123 point 5) - the version of its device-link rows, from its
+    /// heartbeats (`None` from an older node, and from one that can't read its rows).
+    pub links_head: Option<LinksHead>,
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of a node's `cloud_binding`
@@ -718,6 +725,17 @@ pub struct SecretsMark {
     pub secret_refs: Vec<String>,
 }
 
+/// A digest of another length is no version this build can compare: none.
+fn links_of_wire(h: Option<crate::wire::LinksHeadMsg>) -> Option<LinksHead> {
+    h.and_then(|h| {
+        Some(LinksHead {
+            epoch: h.epoch,
+            seq: h.seq,
+            digest: h.digest.try_into().ok()?,
+        })
+    })
+}
+
 fn head_of_wire(h: Option<crate::wire::SecretsHeadMsg>) -> Option<SecretsHead> {
     h.map(|h| SecretsHead {
         epoch: h.epoch,
@@ -805,6 +823,8 @@ pub struct LocalState {
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of this node's stored
     /// `cloud_binding` copy (heartbeats carry it).
     pub cloud_binding_head: Option<CloudBindingHead>,
+    /// REQ: CLU-901 (T42.2) - the version of the device-link rows this node has applied.
+    pub links_head: Option<LinksHead>,
 }
 
 /// REQ: CLU-013 (T13.2, ADR-116) — the canary head: a version sent only to these peers (node
@@ -956,6 +976,8 @@ pub const ORDER_KINDS: &[&str] = &[
     "guarded.forward",
     "guarded.entry",
     "companions.write",
+    "companions.guarded",
+    "companions.blocks",
     "secrets.adopt",
     "secret.put",
     "secret.delete",
@@ -974,6 +996,7 @@ pub const ORDER_KINDS: &[&str] = &[
     "cloud.binding.slug_moved",
     "cloud.cert.relay",
     "cloud.needs_new_key",
+    "assistant.ledger",
 ];
 
 /// Whether `kind` is one of the [`ORDER_KINDS`].
@@ -1245,6 +1268,8 @@ pub struct Cluster {
     events: Mutex<VecDeque<Event>>,
     /// Since when this node's own applied version has been behind the newest known.
     behind_since: Mutex<Option<u64>>,
+    /// REQ: CLU-001 (#367) — when `record_primary_urls` last logged a write failure.
+    primary_urls_warned: Mutex<Option<std::time::Instant>>,
     /// This node's role and the epoch it holds it in (ADR-051); persisted on change.
     role: watch::Sender<(Role, u64)>,
     /// ADR-051 — held while the role changes and while a manifest is published, so a primary
@@ -1340,6 +1365,8 @@ pub struct Cluster {
     primary_heard_ms: AtomicU64,
     /// REQ: CLU-001 (ADR-960) — members this node has no stream to, as its peers last reported them.
     relayed: Mutex<HashMap<String, RelayedMember>>,
+    /// REQ: CLU-901 (T42.2) - whether this node's device-link rows are the primary's latest.
+    links: Mutex<crate::links::Clock>,
 }
 
 /// REQ: CLU-001 (ADR-960) — a member another node hears from and this one doesn't (a replica in
@@ -1549,6 +1576,7 @@ impl Cluster {
             events: Mutex::new(VecDeque::new()),
             host_history: Mutex::new(HashMap::new()),
             behind_since: Mutex::new(None),
+            primary_urls_warned: Mutex::new(None),
             role: watch::Sender::new((identity_role, identity_epoch)),
             fence: Mutex::new(()),
             config_source: Mutex::new("file".into()),
@@ -1600,6 +1628,7 @@ impl Cluster {
             defer_since_ms: AtomicU64::new(0),
             primary_heard_ms: AtomicU64::new(0),
             relayed: Mutex::new(HashMap::new()),
+            links: Mutex::default(),
         })
     }
 
@@ -1780,6 +1809,9 @@ impl Cluster {
             // Set at join (ADR-056, CLU-009); Hello doesn't carry them.
             witness: known.is_some_and(|n| n.witness),
             ephemeral: known.is_none_or(|n| n.ephemeral),
+            // REQ: API-902, CLU-001 (T27.19; ADR-1163) — assertion keys are registered at
+            // init/join only; Hello never sets, overwrites, or clears them.
+            assertion_key: known.map(|n| n.assertion_key.clone()).unwrap_or_default(),
         };
         if nodes.contains(&rec) {
             return;
@@ -2659,12 +2691,28 @@ impl Cluster {
         });
     }
 
-    /// The primary's node ID while a stream to it is open.
+    /// REQ: CLU-005 (#39) — the highest epoch among peers claiming to be primary at or above our
+    /// own epoch, so stale lower-epoch primaries are never preferred or mistaken for the current one.
+    fn best_primary_epoch(&self, members: &[Member]) -> Option<u64> {
+        let min_epoch = self.role().1;
+        let enforce = self.identity.has_registry() || self.identity.meta.joined_via.is_some();
+        members
+            .iter()
+            .filter(|m| {
+                m.primary && m.epoch >= min_epoch && (!enforce || self.may_be_primary(&m.node_id))
+            })
+            .map(|m| m.epoch)
+            .max()
+    }
+
+    /// The primary's node ID while a stream to it is open (highest epoch at or above ours).
     pub fn reachable_primary(&self) -> Option<String> {
+        let min_epoch = self.role().1;
         let reachable = self.reachable_peers();
         self.members()
             .into_iter()
-            .find(|m| m.primary && reachable.contains(&m.node_id))
+            .filter(|m| m.primary && m.epoch >= min_epoch && reachable.contains(&m.node_id))
+            .max_by_key(|m| m.epoch)
             .map(|m| m.node_id)
     }
 
@@ -2712,25 +2760,33 @@ impl Cluster {
     /// REQ: CLU-001 (ADR-051, GitHub issue #4) — where the primary is believed to be: the
     /// advertise URLs of the nodes that said they're primary (highest epoch first), then the URLs
     /// from joining. This node's own URLs are left out, and so are the URLs of nodes known not to
-    /// be primary: a joining URL can belong to an old primary that is a replica now, and a node
-    /// that moved to it would have to move again.
+    /// be primary (or stale lower-epoch primaries): a joining URL can belong to an old primary that
+    /// is a replica now, and a node that moved to it would have to move again.
     pub fn primary_urls(&self) -> Vec<String> {
         let own = &self.identity.meta.advertise;
+        let min_epoch = self.role().1;
         let mut members = self.members();
-        let replicas: Vec<String> = members
+        let max_primary_epoch = self.best_primary_epoch(&members);
+        let not_current: Vec<String> = members
             .iter()
-            .filter(|m| !m.primary)
+            .filter(|m| {
+                !m.primary
+                    || m.epoch < min_epoch
+                    || max_primary_epoch.is_some_and(|max_ep| m.epoch < max_ep)
+            })
             .flat_map(|m| m.advertise.iter().cloned())
             .collect();
         let mut out: Vec<String> = Vec::new();
         let mut push = |u: &String| {
-            if !own.contains(u) && !replicas.contains(u) && !out.contains(u) {
+            if !own.contains(u) && !not_current.contains(u) && !out.contains(u) {
                 out.push(u.clone());
             }
         };
-        members.sort_by_key(|m| std::cmp::Reverse((m.primary, m.epoch)));
-        for m in members.iter().filter(|m| m.primary) {
-            m.advertise.iter().for_each(&mut push);
+        if let Some(max_ep) = max_primary_epoch {
+            members.sort_by_key(|m| std::cmp::Reverse((m.primary, m.epoch)));
+            for m in members.iter().filter(|m| m.primary && m.epoch == max_ep) {
+                m.advertise.iter().for_each(&mut push);
+            }
         }
         if !self.is_primary() {
             self.identity.meta.primary_urls.iter().for_each(&mut push);
@@ -2738,23 +2794,35 @@ impl Cluster {
         out
     }
 
-    /// REQ: CLU-001 (#356) — writes where the primary is believed to be into `cluster.json` (empty
-    /// on the primary), so the offline `cluster status` shows what this node uses. Called from the
-    /// periodic sweep; a failed write is logged and tried again at the next sweep.
+    /// REQ: CLU-001 (#356, #367) — writes where the primary is believed to be into `cluster.json`
+    /// (empty on the primary), so the offline `cluster status` shows what this node uses. Called
+    /// from the periodic sweep; a failed write is logged at most once per
+    /// `PRIMARY_URLS_WARN_INTERVAL` until a write succeeds, and tried again at the next sweep.
     pub fn record_primary_urls(&self) {
         let urls = if self.is_primary() {
             Vec::new()
         } else {
             self.primary_urls()
         };
-        if let Err(e) = self.identity.save_primary_urls(&urls) {
+        let res = self.identity.save_primary_urls(&urls);
+        let mut last = self
+            .primary_urls_warned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let should = should_warn_primary_urls(&mut last, std::time::Instant::now(), res.is_ok());
+        if let Err(e) = res
+            && should
+        {
             warn!("cluster: can't record the primary in cluster.json: {e}");
         }
     }
 
-    /// Whether a stream to the node that's primary is open right now.
+    /// Whether a stream to the node that's primary (at or above our epoch) is open right now.
     pub fn connected_to_primary(&self) -> bool {
-        self.members().iter().any(|m| m.primary && m.connected)
+        let min_epoch = self.role().1;
+        self.members()
+            .iter()
+            .any(|m| m.primary && m.connected && m.epoch >= min_epoch)
     }
 
     /// REQ: CLU-001 (GitHub issue #43) — the URLs to fetch blobs from, in order. Only the
@@ -2815,17 +2883,62 @@ impl Cluster {
         Err(errors.join("; "))
     }
 
-    /// Changes the role (persisted in `cluster.json`) and tells every stream and task.
-    pub fn set_role(&self, role: Role, epoch: u64) -> Result<(), String> {
-        let _fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+    fn set_role_locked(
+        &self,
+        _fence: &std::sync::MutexGuard<'_, ()>,
+        role: Role,
+        epoch: u64,
+    ) -> Result<(), String> {
         let mut id = self.identity.reload();
         id.save_role(role, epoch)?;
+        if matches!(role, Role::Primary | Role::Emergency)
+            && let Err(e) = id.ensure_primary_assertion_key()
+        {
+            warn!("cluster: guarded assertion key unavailable after promotion: {e}");
+        }
         if !matches!(role, Role::Primary | Role::Emergency) {
             self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
         }
         self.role.send_replace((role, epoch));
         self.set_local(|l| l.epoch = l.epoch.max(epoch));
+        // REQ: CLU-005 (#39) — always send a heartbeat immediately on role change even when
+        // `(epoch, applied_seq)` didn't move, so peers learn `primary` flipped without waiting 5 s.
+        self.local_changed.send_modify(|n| *n += 1);
         Ok(())
+    }
+
+    /// Changes the role (persisted in `cluster.json`) and tells every stream and task.
+    pub fn set_role(&self, role: Role, epoch: u64) -> Result<(), String> {
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        self.set_role_locked(&fence, role, epoch)
+    }
+
+    /// REQ: CLU-005 (#39) — atomically persists a won election if no higher epoch has fenced this
+    /// node since `Out::Elected { epoch }` was emitted. Returns `Ok(true)` if applied, `Ok(false)`
+    /// if a newer epoch already superseded `epoch`.
+    pub(crate) fn apply_elected_role(&self, role: Role, epoch: u64) -> Result<bool, String> {
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.role().1 > epoch {
+            return Ok(false);
+        }
+        {
+            let guard = self.election.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(el) = guard.as_ref()
+                && el.leading() != Some(epoch)
+            {
+                return Ok(false);
+            }
+        }
+        self.set_role_locked(&fence, role, epoch)?;
+        if let Some(el) = self
+            .election
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            el.role_stored();
+        }
+        Ok(true)
     }
 
     /// How this node's own configuration is managed (`gitops` or `file`), for Hello.
@@ -2845,16 +2958,80 @@ impl Cluster {
             .clone()
     }
 
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — whether `node` may act as the cluster's primary
+    /// (deliver manifests or key shares): an eligible non-witness non-ephemeral member in the
+    /// registry, or (before the first manifest writes `members.json`) the TLS-authenticated node
+    /// this one joined through (`joined_via`).
+    pub fn may_be_primary(&self, node: &str) -> bool {
+        let id = self.identity.reload();
+        let registry = id.registry();
+        let has_registry = id.has_registry();
+        if has_registry {
+            registry
+                .iter()
+                .any(|r| r.node_id == node && r.eligible && !r.witness && !r.ephemeral)
+        } else {
+            id.meta.joined_via.as_deref() == Some(node)
+        }
+    }
+
     /// Whether `node` may announce an epoch (ADR-051): a voter, that is an eligible node or a
-    /// witness, in the registry. REQ: CLU-005 (T10.7, ADR-143) — a member the registry doesn't
-    /// know may not (it used to be taken at its word, for clusters from before registries):
-    /// otherwise a resolver pod that left could fence the primary with one frame.
+    /// witness, in the registry, or (before the first manifest writes `members.json`) the
+    /// TLS-authenticated node this one joined through (`joined_via`, ADR-1158). REQ: CLU-005
+    /// (T10.7, ADR-143) — a member the registry doesn't know may not (it used to be taken at its
+    /// word, for clusters from before registries): otherwise a resolver pod that left could fence
+    /// the primary with one frame.
     pub fn may_announce_epoch(&self, node: &str) -> bool {
-        self.identity
-            .registry()
-            .iter()
-            .find(|n| n.node_id == node)
-            .is_some_and(crate::node::NodeRecord::voter)
+        let id = self.identity.reload();
+        let registry = id.registry();
+        let has_registry = id.has_registry();
+        if has_registry {
+            registry.iter().any(|r| r.node_id == node && r.voter())
+        } else {
+            id.meta.joined_via.as_deref() == Some(node)
+        }
+    }
+
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — highest epoch known from elected or voter-attested
+    /// sources only (`role().1`, persisted `ballot().epoch`, and active `Elector::max_epoch`),
+    /// never self-asserted epochs from non-voter Hello/heartbeat records.
+    pub fn elected_epoch(&self) -> u64 {
+        let mut known = self.role().1.max(self.identity.ballot().epoch);
+        if let Some(el) = self
+            .election
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            known = known.max(el.max_epoch);
+        }
+        known
+    }
+
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — whether `id` is the believed primary according to
+    /// the registry (or `joined_via` before the first manifest) and currently announced primary
+    /// state at or above `self.role().1` with no higher-epoch eligible primary.
+    fn is_believed_primary_locked(
+        &self,
+        id: &str,
+        members: &std::collections::BTreeMap<String, Member>,
+    ) -> bool {
+        if !self.may_be_primary(id) {
+            return false;
+        }
+        let min_epoch = self.role().1;
+        let Some(p) = members.get(id) else {
+            return false;
+        };
+        if !p.primary || p.epoch < min_epoch {
+            return false;
+        }
+        let best = members
+            .values()
+            .filter(|m| m.primary && m.epoch >= min_epoch && self.may_be_primary(&m.node_id))
+            .map(|m| m.epoch)
+            .max();
+        best.is_none_or(|max_ep| p.epoch >= max_ep)
     }
 
     /// Fencing (ADR-051): a primary that hears of a higher epoch steps down at once.
@@ -2864,8 +3041,7 @@ impl Cluster {
     /// acknowledging the message. Ignores non-voters (`may_announce_epoch`). Returns `true` when
     /// `epoch` raised this node's epoch.
     pub fn observe_peer_epoch(&self, peer: &str, epoch: u64) -> bool {
-        let (role, mine) = self.role();
-        if epoch <= mine {
+        if epoch <= self.role().1 {
             return false;
         }
         if !self.may_announce_epoch(peer) {
@@ -2876,6 +3052,37 @@ impl Cluster {
                 from = peer,
                 "ignoring a newer epoch from a member that can't vote"
             );
+            return false;
+        }
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        let (role, mine) = self.role();
+        if epoch <= mine {
+            return false;
+        }
+        // REQ: CLU-005 (#39) — never fence or clear the lease when our own elector is already
+        // campaigning for or leading `epoch` (e.g. a voter echoes `epoch` in a heartbeat before
+        // `elected()` finishes persisting `Role::Primary`).
+        let demote = {
+            let mut guard = self.election.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(el) = guard.as_mut() {
+                if matches!(
+                    el.phase,
+                    crate::election::Phase::Leader { epoch: e, .. }
+                        | crate::election::Phase::Candidate { epoch: e, .. }
+                        if epoch <= e
+                ) {
+                    false
+                } else {
+                    let _ = el.observe(epoch, crate::clock::now_ms());
+                    self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+                    true
+                }
+            } else {
+                self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+                true
+            }
+        };
+        if !demote {
             return false;
         }
         if matches!(role, Role::Primary | Role::Emergency) {
@@ -2891,17 +3098,7 @@ impl Cluster {
                 format!("epoch {epoch} from {peer} is newer than ours ({mine}); now a replica"),
             );
         }
-        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — step down the elector and clear its lease
-        // snapshot immediately under the election lock before `set_role`, so the DHCP thread
-        // never observes a stale leadership lease even before the next failover tick.
-        {
-            let mut guard = self.election.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(el) = guard.as_mut() {
-                let _ = el.observe(epoch, crate::clock::now_ms());
-            }
-            self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
-        }
-        if let Err(e) = self.set_role(Role::Replica, epoch) {
+        if let Err(e) = self.set_role_locked(&fence, Role::Replica, epoch) {
             warn!("cluster: can't record the newer epoch: {e}");
         }
         true
@@ -3154,7 +3351,15 @@ impl Cluster {
             .map(|l| l.node.clone());
         match node {
             None => false,
-            Some(Some(id)) => self.members().iter().any(|m| m.primary && m.node_id == id),
+            Some(Some(id)) => {
+                let members = self.members();
+                let Some(max_ep) = self.best_primary_epoch(&members) else {
+                    return false;
+                };
+                members
+                    .iter()
+                    .any(|m| m.primary && m.epoch == max_ep && m.node_id == id)
+            }
             Some(None) => self.connected_to_primary(),
         }
     }
@@ -3379,6 +3584,62 @@ impl Cluster {
         }
     }
 
+    /// REQ: CLU-901 (T42.2, ADR-1123 point 5) - sets the version of the device-link rows this node has
+    /// applied and, when it changed, sends a heartbeat at once.
+    pub fn set_links_head(&self, head: Option<LinksHead>) {
+        let changed = {
+            let mut l = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut l.links_head, head) != head
+        };
+        if changed {
+            self.links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .applied(head);
+            self.local_changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// REQ: CLU-901 (AC 3) - `peer`'s heartbeat in `epoch`: it counts only when `peer` is the primary
+    /// this node believes in and no higher epoch was seen, so a deposed primary keeps no member
+    /// current.
+    fn note_links_heard(&self, peer: &str, epoch: u64) {
+        if self.is_primary() || epoch < self.elected_epoch() {
+            return;
+        }
+        let head = {
+            let members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(m) = members.get(peer).filter(|m| m.primary) else {
+                return;
+            };
+            if !self.is_believed_primary_locked(peer, &members) {
+                return;
+            }
+            m.links_head
+        };
+        let own = self
+            .local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .links_head;
+        self.links
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .heard(crate::clock::now_ms(), head, own);
+    }
+
+    /// REQ: CLU-901 (ADR-1123 point 5, ADR-1220) - what this node may say about a link token now. The
+    /// primary is current while it may write; one whose lease lapsed is a member that is cut off.
+    pub fn links_currency(&self) -> Currency {
+        let now = crate::clock::now_ms();
+        let mut c = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.is_primary() && self.may_publish() {
+            c.leads(now);
+            return Currency::Current;
+        }
+        c.at(now)
+    }
+
     /// Appends a peer's host sample to its history, once per sample (heartbeats repeat it).
     fn record_host(&self, node_id: &str, h: &crate::wire::HostStats) {
         let mut all = self
@@ -3550,6 +3811,12 @@ impl Cluster {
                         seq: h.seq,
                     }
                 }),
+                // REQ: CLU-901 (T42.2) - this node's device-link rows.
+                links_head: l.links_head.map(|h| crate::wire::LinksHeadMsg {
+                    epoch: h.epoch,
+                    seq: h.seq,
+                    digest: h.digest.to_vec(),
+                }),
             })),
         }
     }
@@ -3578,9 +3845,7 @@ impl Cluster {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if held.as_ref().is_some_and(|(from, _)| from == id)
-                && members
-                    .get(id)
-                    .is_some_and(|p| p.primary && p.epoch >= self.role().1)
+                && self.is_believed_primary_locked(id, &members)
                 && let Some((_, signed)) = held.take()
             {
                 self.incoming.send_replace(Some(signed));
@@ -3674,6 +3939,7 @@ impl Cluster {
                         // Kept across a new stream until a heartbeat says otherwise.
                         emergency: prev.as_ref().is_some_and(|p| p.emergency),
                         cloud_binding_head: prev.as_ref().and_then(|p| p.cloud_binding_head),
+                        links_head: prev.as_ref().and_then(|p| p.links_head),
                     },
                 );
                 drop(members);
@@ -3794,6 +4060,7 @@ impl Cluster {
                         epoch: h.epoch,
                         seq: h.seq,
                     });
+                    m.links_head = links_of_wire(hb.links_head.take());
                     m.qps = hb.qps;
                     m.queries_last_minute = hb
                         .queries_last_minute
@@ -3859,6 +4126,7 @@ impl Cluster {
                 }
                 self.note_relayed(&id, &hb.peers, now);
                 self.observe_epoch(hb.epoch, &id);
+                self.note_links_heard(&id, hb.epoch);
                 return Ok(());
             }
             Some(Body::RpcRequest(r)) => {
@@ -3891,9 +4159,7 @@ impl Cluster {
             }
             Some(Body::KeyShare(k)) => {
                 let id = peer.as_ref().ok_or("key before Hello")?;
-                let from_primary = members
-                    .get(id)
-                    .is_some_and(|m| m.primary && m.epoch >= self.role().1);
+                let from_primary = self.is_believed_primary_locked(id, &members);
                 drop(members);
                 if !from_primary {
                     // Refused, but the stream stays up: an old primary that comes back sends
@@ -3924,12 +4190,17 @@ impl Cluster {
             }
             Some(Body::Manifest(m)) => {
                 let id = peer.as_ref().ok_or("manifest before Hello")?;
-                // REQ: CLU-001, CLU-005 (ADR-1143) - a manifest is taken only from the node this
-                // one believes is the primary (as a key share is): a replay from any other
-                // authenticated peer, or from a former primary, goes no further.
-                let from_primary = members
-                    .get(id)
-                    .is_some_and(|p| p.primary && p.epoch >= self.role().1);
+                // REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158) - a manifest is taken only from an
+                // eligible primary-capable node this one believes is the primary (as a key share
+                // is): a replay from any non-voter, resolver pod, or former primary goes no
+                // further, and ineligible senders never overwrite `dropped_manifest`.
+                if !self.may_be_primary(id) {
+                    let from = id.clone();
+                    drop(members);
+                    warn!(%from, "cluster: ignoring a manifest from a member that cannot be primary");
+                    return Ok(());
+                }
+                let from_primary = self.is_believed_primary_locked(id, &members);
                 if !from_primary {
                     let from = id.clone();
                     drop(members);
@@ -4098,6 +4369,8 @@ impl Drop for StreamCount {
         }
         drop(members);
         cluster.event("disconnected", &id, std::mem::take(&mut self.why));
+        // REQ: CLU-004, CLU-005 (#39) — wake `mesh` immediately instead of waiting up to 3 s.
+        cluster.mesh_wake.notify_one();
     }
 }
 
@@ -4110,7 +4383,19 @@ async fn read_loop(
     count: &mut StreamCount,
 ) -> Result<(), String> {
     let mut buf = Vec::new();
-    while let Some(frame) = body.frame().await {
+    loop {
+        // REQ: CLU-004, CLU-005 (#39) — unwind silently dead streams after STREAM_IDLE_TIMEOUT.
+        let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, body.frame())
+            .await
+            .map_err(|_| {
+                format!(
+                    "cluster stream idle for {} s (no heartbeat)",
+                    STREAM_IDLE_TIMEOUT.as_secs()
+                )
+            })?;
+        let Some(frame) = next else {
+            break;
+        };
         let frame = frame.map_err(|e| e.to_string())?;
         if let Ok(data) = frame.into_data() {
             buf.extend_from_slice(&data);
@@ -4161,6 +4446,7 @@ struct Listed {
 
 impl Drop for Listed {
     fn drop(&mut self) {
+        let mut emptied = false;
         let mut outbox = self
             .cluster
             .outbox
@@ -4170,6 +4456,7 @@ impl Drop for Listed {
             v.retain(|t| !t.same_channel(&self.tx));
             if v.is_empty() {
                 outbox.remove(&self.peer);
+                emptied = true;
             }
         }
         drop(outbox);
@@ -4195,6 +4482,11 @@ impl Drop for Listed {
             if v.is_empty() {
                 dhcp_outbox.remove(&self.peer);
             }
+        }
+        drop(dhcp_outbox);
+        if emptied {
+            // REQ: CLU-004, CLU-005 (#39) — wake `mesh` immediately so the peer is redialed without delay.
+            self.cluster.mesh_wake.notify_one();
         }
     }
 }
@@ -4428,6 +4720,7 @@ fn accept_join_now(cluster: &Cluster, jr: &JoinRequest) -> Result<JoinResponse, 
         .accept_join(jr, cluster.bootstrap_secret().as_deref())
 }
 
+#[allow(clippy::too_many_lines)] // one route match for the cluster port
 async fn handle(
     cluster: Arc<Cluster>,
     peer: Option<String>,
@@ -4496,14 +4789,14 @@ async fn handle(
             let (tx, body) = Channel::<Bytes>::new(16);
             let c = Arc::clone(&cluster);
             let echo = EchoSlot::default();
-            let writer = tokio::spawn(write_frames(
+            let mut writer = tokio::spawn(write_frames(
                 Arc::clone(&cluster),
                 tx,
                 Arc::clone(&echo),
                 Some(id.clone()),
                 Arc::new(Notify::new()),
             ));
-            tokio::spawn(async move {
+            let mut reader = tokio::spawn(async move {
                 if let Err(e) = read_frames(
                     &c,
                     req.into_body(),
@@ -4516,9 +4809,15 @@ async fn handle(
                 {
                     debug!(peer = %id, "cluster stream ended: {e}");
                 }
-                // REQ: CLU-005 (T24.38, ADR-1018) — the response closes with the request, so a
-                // peer that said `Leaving` sees its stream end at once.
-                writer.abort();
+            });
+            // REQ: CLU-004, CLU-005 (#39, ADR-1018) — tear down reader and writer symmetrically so
+            // neither an orphaned writer stays in `outbox` nor an orphaned reader in `live_streams`.
+            tokio::spawn(async move {
+                let _guard = EndTasks(vec![reader.abort_handle(), writer.abort_handle()]);
+                tokio::select! {
+                    _ = &mut reader => {}
+                    _ = &mut writer => {}
+                }
             });
             Response::new(http_body_util::Either::Right(body))
         }
@@ -4831,6 +5130,22 @@ pub(crate) fn should_mesh_peer(
     for_auto || for_dhcp
 }
 
+/// REQ: CLU-004, CLU-005 (#39) — removes `node_id` from `mesh`'s in-flight `dialing` set when the
+/// dial task exits, aborts, or panics, so a peer can never get stuck skipped by `mesh`.
+struct DialGuard {
+    dialing: Arc<Mutex<std::collections::HashSet<String>>>,
+    node_id: String,
+}
+
+impl Drop for DialGuard {
+    fn drop(&mut self) {
+        self.dialing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.node_id);
+    }
+}
+
 /// Keeps a stream to every other voter in automatic failover (ADR-056) and, when DHCP meshing is
 /// enabled (REQ: CLU-903, T51.6 rule 6), to every other eligible non-witness member in every
 /// failover mode. Of each pair, the node with the lower ID dials; the other side gets an inbound
@@ -4871,6 +5186,10 @@ pub async fn mesh(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
                 stop.clone(),
             );
             tokio::spawn(async move {
+                let _dial_guard = DialGuard {
+                    dialing,
+                    node_id: n.node_id,
+                };
                 let mut stop = stop;
                 for url in &n.advertise {
                     tokio::select! {
@@ -4882,10 +5201,6 @@ pub async fn mesh(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
                         }
                     }
                 }
-                dialing
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&n.node_id);
             });
         }
     }
@@ -5029,6 +5344,7 @@ async fn primary_is_back(cluster: &Cluster, cfg: &Arc<ClientConfig>, current: &s
 
 /// One stream to `url`, until it closes. `switch` ends it from outside (the caller found a
 /// better node to be attached to); the clean-up below still runs.
+#[allow(clippy::too_many_lines)] // one stream lifecycle: connect, open, read/write, switch cleanup
 async fn stream_once(
     cluster: Arc<Cluster>,
     url: &str,
@@ -5048,33 +5364,39 @@ async fn stream_once(
         .peer_certificates()
         .and_then(|c| c.first())
         .and_then(peer_node_id);
-    let (mut send, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
-        .timer(TokioTimer::new())
-        .keep_alive_interval(Some(HEARTBEAT * 2))
-        .handshake(TokioIo::new(tls))
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::spawn(conn);
+    let (mut send, conn) = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .keep_alive_interval(Some(HEARTBEAT * 2))
+            .handshake(TokioIo::new(tls)),
+    )
+    .await
+    .map_err(|_| format!("{url}: HTTP/2 handshake timed out"))?
+    .map_err(|e| e.to_string())?;
+    let conn_handle = tokio::spawn(conn);
+    // REQ: CLU-004, CLU-005 (#39) — abort the HTTP/2 connection, writer, and reader if any step
+    // fails, times out, or is cancelled (unless transferred to `finish_switched`).
+    let mut guard = EndTasks(vec![conn_handle.abort_handle()]);
     let (tx, body) = Channel::<Bytes>::new(16);
     let echo = EchoSlot::default();
     let bye = Arc::new(Notify::new());
-    let writer = tokio::spawn(write_frames(
+    let mut writer = tokio::spawn(write_frames(
         Arc::clone(&cluster),
         tx,
         Arc::clone(&echo),
         server_id.clone(),
         Arc::clone(&bye),
     ));
-    let r = send
-        .send_request(
-            Request::post(format!("https://{CLUSTER_NAME}/cluster/v1/stream"))
-                .body(body)
-                .map_err(|e| e.to_string())?,
-        )
+    guard.0.push(writer.abort_handle());
+    let req = Request::post(format!("https://{CLUSTER_NAME}/cluster/v1/stream"))
+        .body(body)
+        .map_err(|e| e.to_string())?;
+    let r = tokio::time::timeout(CONNECT_TIMEOUT, send.send_request(req))
         .await
+        .map_err(|_| format!("{url}: stream open timed out"))?
         .map_err(|e| e.to_string())?;
     if !r.status().is_success() {
-        writer.abort();
         return Err(format!("{url}: {}", r.status()));
     }
     // The main link is the one replication follows (and fetches over while it's to the
@@ -5106,9 +5428,13 @@ async fn stream_once(
             async move { read_frames(&c, body, server_id, "outbound", &echo, Some(sw)).await },
         )
     };
-    let mut guard = EndTasks(vec![reader.abort_handle(), writer.abort_handle()]);
+    guard.0.push(reader.abort_handle());
     let result = tokio::select! {
         done = &mut reader => done.unwrap_or_else(|e| Err(e.to_string())),
+        done = &mut writer => match done {
+            Ok(()) => Err("stream writer ended".to_owned()),
+            Err(e) => Err(e.to_string()),
+        },
         () = switch.notify.notified() => { switched = true; Ok(()) },
         () = test_sever(&cluster, main) => Err("test: the link was cut".to_owned()),
     };
@@ -5134,7 +5460,7 @@ async fn stream_once(
     if switched {
         guard.0.clear();
         bye.notify_one();
-        tokio::spawn(finish_switched(writer, reader));
+        tokio::spawn(finish_switched(writer, reader, conn_handle));
     }
     // REQ: CLU-005 (T24.38) — only the main link owns the main-link record: a voter-mesh
     // stream to the same URL ending must not clear it.
@@ -5149,10 +5475,11 @@ async fn stream_once(
 }
 
 /// Waits (at most a second) for a switched stream's writer to send `Leaving` and for the peer to
-/// end the stream, then ends both tasks.
+/// end the stream, then ends both tasks and the HTTP/2 connection.
 async fn finish_switched(
     mut writer: tokio::task::JoinHandle<()>,
     mut reader: tokio::task::JoinHandle<Result<(), String>>,
+    conn: tokio::task::JoinHandle<hyper::Result<()>>,
 ) {
     let _ = tokio::time::timeout(Duration::from_secs(1), async {
         let _ = (&mut writer).await;
@@ -5161,6 +5488,7 @@ async fn finish_switched(
     .await;
     writer.abort();
     reader.abort();
+    conn.abort();
 }
 
 /// Ends the tasks of a stream when its owner is dropped (a finished task ignores it).
@@ -5170,6 +5498,29 @@ impl Drop for EndTasks {
     fn drop(&mut self) {
         for t in &self.0 {
             t.abort();
+        }
+    }
+}
+
+/// REQ: CLU-001 (#367) — minimum interval between repeated `record_primary_urls` failure warnings.
+const PRIMARY_URLS_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// REQ: CLU-001 (#367) — returns whether to log a `record_primary_urls` failure now, resetting on
+/// success so the next failure logs immediately.
+fn should_warn_primary_urls(
+    last: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    ok: bool,
+) -> bool {
+    if ok {
+        *last = None;
+        return false;
+    }
+    match *last {
+        Some(prev) if now.saturating_duration_since(prev) < PRIMARY_URLS_WARN_INTERVAL => false,
+        _ => {
+            *last = Some(now);
+            true
         }
     }
 }
@@ -5228,34 +5579,52 @@ const SYNC_RETRY: Duration = Duration::from_secs(2);
 /// ahead would pin the trust mark ([`Identity::trust_mark`]) above every real manifest.
 const EPOCH_JUMP_MARGIN: u64 = 4;
 
-/// REQ: CLU-001, CLU-005 (ADR-1143) - whether `signed` was signed by a CA that may move this
-/// node's trust now: the CA that signs in this node's own bundle (the first), or, while a switch
-/// reaches it, the CA its manifest's bundle puts first when this node already trusts that CA. A
-/// retiring or retired CA's key never moves trust after the switch (forging with it needs a key
-/// the rotation's last steps delete).
-fn signed_by_signing_ca(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
+/// Which CA signed a manifest that may move trust (ADR-1158).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignerKind {
+    /// The CA currently signing in this node's bundle (`mine[0]`).
+    Current,
+    /// A newly promoted CA already trusted in `mine[1..]` and not listed in `ca.retired`.
+    Switch,
+}
+
+/// REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158) - whether `signed` was signed by a CA that may move
+/// this node's trust now: the CA that signs in this node's own bundle (the first), or, while a
+/// switch reaches it, the CA its manifest's bundle puts first when this node already trusts that
+/// CA in `mine[1..]` and it is not in `ca.retired`. A retiring or retired CA's key never moves
+/// trust after the switch (forging with it needs a key the rotation's last steps delete).
+fn signed_by_signing_ca(
+    cluster: &Cluster,
+    signed: &Signed,
+    m: &ClusterManifest,
+) -> Option<SignerKind> {
     let mine = cluster.identity.reload().ca_pem;
     let mine = crate::pki::certs_of(&mine);
     let by = |ca: &str| crate::sync::verify_bytes(&signed.json, &signed.sig, ca);
     if mine.first().is_some_and(|c| by(c)) {
-        return true;
+        return Some(SignerKind::Current);
+    }
+    if m.ca_bundle.is_empty() {
+        return None;
     }
     // An unreadable list refuses (it is not an empty one): nothing moves trust until it reads.
     let Ok(retired) = cluster.identity.retired_cas() else {
         warn!("cluster: ca.retired can't be read; not taking CAs from a manifest");
-        return false;
+        return None;
     };
     let theirs = crate::pki::certs_of(&m.ca_bundle);
-    theirs.first().is_some_and(|first| {
-        let fp = crate::pki::fingerprint(first).ok();
-        // Not a CA that signed here and was replaced: its key would only demote the CA that
-        // signs now.
-        let replaced = fp.is_some_and(|f| retired.contains(&crate::pki::hex(&f)));
-        !replaced
-            && fp.is_some()
-            && mine.iter().any(|c| crate::pki::fingerprint(c).ok() == fp)
-            && by(first)
-    })
+    let first = theirs.first()?;
+    let fp = crate::pki::fingerprint(first).ok()?;
+    // Not a CA that signed here and was replaced: its key would only demote the CA that
+    // signs now.
+    if retired.contains(&crate::pki::hex(&fp)) {
+        return None;
+    }
+    let promoted = mine
+        .iter()
+        .skip(1)
+        .any(|c| crate::pki::fingerprint(c).ok() == Some(fp));
+    (promoted && by(first)).then_some(SignerKind::Switch)
 }
 
 /// REQ: CLU-001, CLU-005 (ADR-1143) - checks a manifest's signature against the CAs this node
@@ -5269,52 +5638,64 @@ pub fn verify_now(cluster: &Cluster, signed: &Signed) -> Result<ClusterManifest,
 /// REQ: CLU-001 (T5.4c) — adopts the CAs a verified manifest says to trust (step by step,
 /// never dropping every CA this node trusts) and rebuilds TLS for new connections.
 ///
-/// REQ: CLU-001, CLU-005 (ADR-1143; upstream 402a41be4) — in order only, and only from a manifest
-/// that may move trust: nothing from one of an older epoch than this node knows, nor older than
-/// the manifest it last took its CAs from (or, with no mark, than the configuration it runs), nor
-/// one whose epoch jumps more than [`EPOCH_JUMP_MARGIN`] past every epoch it knows of, nor one not
-/// signed by the CA that signs now ([`signed_by_signing_ca`]). Returns `false` for such a
-/// manifest: it is not taken, so it isn't applied or kept either.
-pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
-    if m.ca_bundle.is_empty() {
-        return true;
+/// REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158; upstream 402a41be4) — in order only, and only from
+/// a manifest that may move trust: matches `cluster_id`, nothing from an older epoch than this
+/// node knows, nor older than the manifest it last took its CAs from (or, with no mark, than the
+/// configuration it runs), nor one whose epoch jumps more than [`EPOCH_JUMP_MARGIN`] past
+/// [`Cluster::elected_epoch`], nor one not signed by the CA that signs now
+/// ([`signed_by_signing_ca`]) — including manifests with an empty `ca_bundle`. A verified CA
+/// switch returns [`TrustStep::Switched`], clearing same-epoch `seq` pinning. Returns `None` for
+/// any refused or failed manifest.
+pub(crate) fn adopt_manifest_trust_step(
+    cluster: &Cluster,
+    signed: &Signed,
+    m: &ClusterManifest,
+) -> Option<TrustStep> {
+    if m.cluster_id != cluster.identity.meta.cluster_id {
+        warn!("cluster: ignoring a manifest from another cluster");
+        return None;
     }
-    let known = cluster
-        .members()
-        .iter()
-        .filter(|p| p.primary)
-        .map(|p| p.epoch)
-        .fold(cluster.role().1, u64::max);
-    let step = if m.epoch < cluster.role().1 {
-        Ok(TrustStep::Older)
-    } else if m.epoch > known.saturating_add(EPOCH_JUMP_MARGIN) {
+    let known = cluster.elected_epoch();
+    if m.epoch < cluster.role().1 {
+        // One line, at debug: a replay can repeat it as often as it likes.
+        debug!(
+            epoch = m.epoch,
+            seq = m.seq,
+            "cluster: not taking the CAs of an older manifest"
+        );
+        return None;
+    }
+    if m.epoch > known.saturating_add(EPOCH_JUMP_MARGIN) {
         warn!(
             epoch = m.epoch,
             known,
             "cluster: not taking the CAs of a manifest whose epoch is far ahead of any known"
         );
-        return false;
-    } else if !signed_by_signing_ca(cluster, signed, m) {
+        return None;
+    }
+    let Some(ca_kind) = signed_by_signing_ca(cluster, signed, m) else {
         warn!(
             epoch = m.epoch,
             seq = m.seq,
             "cluster: not taking the CAs of a manifest the signing CA didn't sign"
         );
-        return false;
-    } else {
-        let at = TrustVersion {
-            cluster_id: m.cluster_id.clone(),
-            epoch: m.epoch,
-            seq: m.seq,
-        };
-        let floor = *cluster
-            .applied_floor
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cluster
-            .identity
-            .adopt_trust(&m.ca_bundle, &at, (floor != (0, 0)).then_some(floor))
+        return None;
     };
+    let at = TrustVersion {
+        cluster_id: m.cluster_id.clone(),
+        epoch: m.epoch,
+        seq: m.seq,
+    };
+    let floor = *cluster
+        .applied_floor
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let step = cluster.identity.adopt_trust_with_switch(
+        &m.ca_bundle,
+        &at,
+        (floor != (0, 0)).then_some(floor),
+        ca_kind == SignerKind::Switch,
+    );
     match step {
         Ok(TrustStep::Older) => {
             // One line, at debug: a replay can repeat it as often as it likes.
@@ -5323,9 +5704,9 @@ pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManif
                 seq = m.seq,
                 "cluster: not taking the CAs of an older manifest"
             );
-            return false;
+            None
         }
-        Ok(TrustStep::Changed) => {
+        Ok(step @ (TrustStep::Changed | TrustStep::Switched)) => {
             cluster.bump_cert_generation();
             let n = crate::pki::certs_of(&m.ca_bundle).len();
             info!(cas = n, "cluster: trusted CAs updated from the primary");
@@ -5334,11 +5715,20 @@ pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManif
                 &cluster.identity.meta.node_id,
                 format!("{n} CA(s) trusted"),
             );
+            Some(step)
         }
-        Ok(TrustStep::Unchanged) => {}
-        Err(e) => warn!("cluster: the primary's CA bundle was refused: {e}"),
+        Ok(TrustStep::Unchanged) => Some(TrustStep::Unchanged),
+        Err(e) => {
+            warn!("cluster: the primary's CA bundle was refused: {e}");
+            None
+        }
     }
-    true
+}
+
+/// REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158) — returns whether `m` passed trust, epoch,
+/// signing-CA, and ordering checks (see [`adopt_manifest_trust_step`]).
+pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
+    adopt_manifest_trust_step(cluster, signed, m).is_some()
 }
 
 /// For nodes that don't apply configuration (witnesses): follows the primary's manifests only
@@ -5416,9 +5806,17 @@ pub async fn follow<F, Fut>(
                 cluster.set_applied_floor((0, 0));
                 warn!("cluster: the configuration version held was reset by the operator");
             }
-            // REQ: CLU-001 (ADR-1143) — the CAs first, in order; one out of order isn't applied.
-            let in_order = adopt_manifest_trust(&cluster, &signed, &m);
-            if !in_order || !m.newer_than(epoch, seq) || m.epoch < cluster.role().1 {
+            // REQ: CLU-001 (ADR-1143, ADR-1158) — the CAs first, in order; one out of order isn't
+            // applied, and a verified CA switch unpins any `(epoch, seq)` pinned by the retiring
+            // CA within the same epoch.
+            let Some(trust_step) = adopt_manifest_trust_step(&cluster, &signed, &m) else {
+                break;
+            };
+            if trust_step == TrustStep::Switched {
+                (epoch, seq) = (0, 0);
+                cluster.set_applied_floor((0, 0));
+            }
+            if !m.newer_than(epoch, seq) || m.epoch < cluster.role().1 {
                 break;
             }
             let t = tokio::time::Instant::now();
@@ -5523,6 +5921,35 @@ mod latest_tests {
             assert_eq!(bounded_latest(with(bad)).notes_url, "", "{bad}");
         }
         assert_eq!(bounded_latest(with("")).version.len(), 64);
+    }
+
+    #[test]
+    fn clu_001_primary_urls_warning_is_rate_limited() {
+        use super::{PRIMARY_URLS_WARN_INTERVAL, should_warn_primary_urls};
+        let mut last = None;
+        let t0 = std::time::Instant::now();
+        // First failure logs immediately.
+        assert!(should_warn_primary_urls(&mut last, t0, false));
+        // Repeated failure within 5 minutes is suppressed.
+        assert!(!should_warn_primary_urls(
+            &mut last,
+            t0 + std::time::Duration::from_secs(299),
+            false
+        ));
+        // At or past 5 minutes it logs again.
+        let t1 = t0 + PRIMARY_URLS_WARN_INTERVAL;
+        assert!(should_warn_primary_urls(&mut last, t1, false));
+        // A successful write resets the window so the next failure logs immediately.
+        assert!(!should_warn_primary_urls(
+            &mut last,
+            t1 + std::time::Duration::from_secs(10),
+            true
+        ));
+        assert!(should_warn_primary_urls(
+            &mut last,
+            t1 + std::time::Duration::from_secs(20),
+            false
+        ));
     }
 }
 

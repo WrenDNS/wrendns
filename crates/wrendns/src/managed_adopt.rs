@@ -265,6 +265,26 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
             }
             return;
         }
+        // REQ: DSC-917 (T36.10f) - a published name, as above.
+        managed::PUBLIC_NAME => {
+            cfg.public_name.retain(|d| d.name.as_str() != e.name);
+            if let Some(o) = own.public_name.iter().find(|d| d.name.as_str() == e.name) {
+                cfg.public_name.push(o.clone());
+            }
+            return;
+        }
+        // REQ: DSC-915 (T36.10e) - a dynamic DNS entry by its location, as above.
+        managed::DYNAMIC_DNS => {
+            cfg.dynamic_dns.retain(|d| d.location.as_str() != e.name);
+            if let Some(o) = own
+                .dynamic_dns
+                .iter()
+                .find(|d| d.location.as_str() == e.name)
+            {
+                cfg.dynamic_dns.push(o.clone());
+            }
+            return;
+        }
         // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name, and a reservation by MAC, go back to
         // the files' entry of that name (or go).
         managed::DHCP_POOL => {
@@ -288,6 +308,8 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
         managed::SLO => K::Slo,
         managed::PROBE => K::Probe,
         managed::UPSTREAM_CHECK => K::UpstreamCheck,
+        managed::EDNS => K::Edns,
+        managed::IDENTIFY => K::Identify,
         _ => return,
     };
     crate::settings_kinds::restore_api_fields(cfg, own, kind);
@@ -324,6 +346,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::CLIENTS,
     managed::DISCOVERY,
     managed::CMDB,
+    managed::IDENTIFY,
     managed::ROUTER,
     managed::DNSSEC,
     managed::FILTER,
@@ -332,11 +355,15 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::ZONE,
     managed::LOCATION,
     managed::DNS_PROVIDER,
+    managed::DYNAMIC_DNS,
+    managed::PUBLIC_NAME,
     managed::DHCP_POOL,
     managed::DHCP_RESERVATION,
     managed::SLO,
     managed::PROBE,
     managed::UPSTREAM_CHECK,
+    managed::EDNS,
+    managed::COMPANION,
 ];
 
 /// REQ: CLU-015 (T24.40, ADR-1019) — the shared kinds that need no adoption from a served version,
@@ -766,6 +793,24 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DNS_PROVIDER, p.name.as_str(), b);
         }
     }
+    // REQ: DSC-917 (T36.10f) - the published names; the files' win.
+    for d in &served.public_name {
+        if own.public_name.iter().any(|o| o.name == d.name) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(d) {
+            push(&mut out, managed::PUBLIC_NAME, d.name.as_str(), b);
+        }
+    }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS by location; the files' win.
+    for d in &served.dynamic_dns {
+        if own.dynamic_dns.iter().any(|o| o.location == d.location) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(d) {
+            push(&mut out, managed::DYNAMIC_DNS, d.location.as_str(), b);
+        }
+    }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools by name and reservations by MAC; the files' win.
     for p in &served.dhcp.pool {
         if own.dhcp.pool.iter().any(|o| o.name == p.name) {
@@ -781,6 +826,15 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
         }
         if let Ok(b) = serde_json::to_value(r) {
             push(&mut out, managed::DHCP_RESERVATION, &r.name(), b);
+        }
+    }
+    // REQ: API-906, CLU-015 (#399) — companions absent from the node's own files.
+    for c in &served.companion {
+        if own.companion.iter().any(|o| o.id == c.id) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(c) {
+            push(&mut out, managed::COMPANION, c.id.as_str(), b);
         }
     }
     // Sections the API replaces whole.
@@ -809,6 +863,7 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
         (managed::DISCOVERY, wrendns_api::ManagedKind::Discovery),
         (managed::CMDB, wrendns_api::ManagedKind::Cmdb),
         (managed::CMDB_FEED, wrendns_api::ManagedKind::CmdbFeed),
+        (managed::IDENTIFY, wrendns_api::ManagedKind::Identify),
         // REQ: DNS-011, FLT-004, CLU-014, OBS-016, OBS-020, OBS-019 (T27.11, T27.5) — the shared
         // tuning sections, by the fields the API edits (a field only the files set stays served).
         (managed::DNSSEC, wrendns_api::ManagedKind::Dnssec),
@@ -821,6 +876,7 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             managed::UPSTREAM_CHECK,
             wrendns_api::ManagedKind::UpstreamCheck,
         ),
+        (managed::EDNS, wrendns_api::ManagedKind::Edns),
     ] {
         let a = crate::settings_kinds::section_json(k, served);
         if a != crate::settings_kinds::section_json(k, own) {
@@ -925,10 +981,15 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             managed::DISCOVERY => cfg.discovery = own.discovery.clone(),
             managed::CMDB => cfg.cmdb = own.cmdb.clone(),
             managed::CMDB_FEED => cfg.cmdb_feed = own.cmdb_feed.clone(),
-            managed::CLIENTS => cfg.clients.mdns = own.clients.mdns,
+            managed::CLIENTS => {
+                cfg.clients.mdns = own.clients.mdns;
+                cfg.clients.resolvers.clone_from(&own.clients.resolvers);
+            }
             managed::ZONE
             | managed::LOCATION
             | managed::DNS_PROVIDER
+            | managed::DYNAMIC_DNS
+            | managed::PUBLIC_NAME
             | managed::DHCP_POOL
             | managed::DHCP_RESERVATION
             | managed::DNSSEC
@@ -937,13 +998,107 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             | managed::ACCESS
             | managed::SLO
             | managed::PROBE
-            | managed::UPSTREAM_CHECK => strip_tuning(cfg, e, own),
+            | managed::UPSTREAM_CHECK
+            | managed::EDNS
+            | managed::IDENTIFY => strip_tuning(cfg, e, own),
             managed::LOCAL => {
                 let hosts_files = std::mem::take(&mut cfg.local.hosts_files);
                 cfg.local = own.local.clone();
                 cfg.local.hosts_files = hosts_files;
             }
+            managed::COMPANION => {
+                cfg.companion.retain(|c| c.id.as_str() != e.name);
+                if let Some(o) = own.companion.iter().find(|c| c.id.as_str() == e.name) {
+                    cfg.companion.push(o.clone());
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// REQ: API-906, CLU-015 (#399) — adopts `[[companion]]` entries missing from an already-promoted
+/// primary's `node-managed.json` blob (written before `COMPANION` joined `SHARED_KINDS`) into
+/// `state.db` once per blob without overwriting edits already saved in `state.db`. Returns every
+/// adopted companion entry (plus any companion IDs already held in `state.db`) so [`strip`]
+/// removes them from the inherited config and `state.db` becomes the sole source of truth.
+pub(crate) fn adopt_missing_companions(
+    state_path: &Path,
+    hash: &str,
+    seq: u64,
+    served: &Config,
+    own: &Config,
+) -> Option<Vec<Entry>> {
+    let derived: Vec<Entry> = served
+        .companion
+        .iter()
+        .filter(|c| !own.companion.iter().any(|o| o.id == c.id))
+        .filter_map(|c| {
+            let body = serde_json::to_value(c).ok()?;
+            Some(Entry {
+                kind: managed::COMPANION.to_owned(),
+                name: c.id.to_string(),
+                body,
+            })
+        })
+        .collect();
+    let state = State::open(state_path).ok()?;
+    let marker = format!("companions-seeded:{hash}");
+    let record = format!("adopted-companions:{hash}");
+    let done = state.meta_get(&marker).ok().flatten().as_deref() == Some("1");
+    let mut adopted: Vec<Entry> = if done {
+        state
+            .meta_get(&record)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or(derived)
+    } else if derived.is_empty() {
+        Vec::new()
+    } else {
+        let now = now_secs();
+        let by = format!("adopted:{seq}");
+        for e in &derived {
+            if !held(&state, managed::COMPANION, &e.name)
+                && let Ok(json) = serde_json::to_string(&e.body)
+                && let Err(err) =
+                    state.put_managed(managed::COMPANION, &e.name, &json, None, None, now, &by)
+            {
+                warn!("cannot adopt companion `{}`: {err}", e.name);
+                return None;
+            }
+        }
+        let Ok(json) = serde_json::to_string(&derived) else {
+            return None;
+        };
+        if let Err(err) = state.meta_set(&record, Some(&json)) {
+            warn!("cannot record adopted companions: {err}");
+            return None;
+        }
+        if let Err(err) = state.meta_set(&marker, Some("1")) {
+            warn!("cannot mark adopted companions: {err}");
+            return None;
+        }
+        info!(
+            companions = derived.len(),
+            "adopted pre-promotion companions into state.db"
+        );
+        derived
+    };
+    // Also strip any companion row already held in `state.db` (for example an edit written before
+    // this upgrade, which previously lost to the inherited manifest in `merge_on`).
+    if let Ok(rows) = state.managed(managed::COMPANION) {
+        for r in rows {
+            if !adopted.iter().any(|e| e.name == r.name)
+                && !own.companion.iter().any(|o| o.id.as_str() == r.name)
+            {
+                adopted.push(Entry {
+                    kind: managed::COMPANION.to_owned(),
+                    name: r.name,
+                    body: serde_json::Value::Null,
+                });
+            }
+        }
+    }
+    Some(adopted)
 }

@@ -82,6 +82,7 @@ async fn ops_008_t51_9_ac1_agent_cannot_reach_guarded_or_typed_dhcp_routes() {
     });
     let routes: Vec<(&str, &str, Option<&Value>)> = vec![
         ("POST", "/api/v1/dhcp/check", None),
+        ("POST", "/api/v1/dhcp/v6/check", None),
         (
             "POST",
             "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
@@ -95,6 +96,12 @@ async fn ops_008_t51_9_ac1_agent_cannot_reach_guarded_or_typed_dhcp_routes() {
             Some(&guarded_body),
         ),
         ("POST", "/api/v1/guarded/dhcp-serve", Some(&guarded_body)),
+        (
+            "POST",
+            "/api/v1/guarded/dhcp-v6-serve/preview",
+            Some(&guarded_body),
+        ),
+        ("POST", "/api/v1/guarded/dhcp-v6-serve", Some(&guarded_body)),
         (
             "POST",
             "/api/v1/guarded/dhcp-store-restored/preview",
@@ -188,6 +195,7 @@ async fn ops_008_t51_9_ac2_dhcp_mcp_tools_privacy_levels_0_1_2() {
             reserved: true,
             node: Some("node-a".into()),
             state: Some("active".into()),
+            stale_router_name: None,
         },
         DhcpLease {
             mac: "02:00:00:00:00:22".into(),
@@ -203,6 +211,7 @@ async fn ops_008_t51_9_ac2_dhcp_mcp_tools_privacy_levels_0_1_2() {
             reserved: false,
             node: None,
             state: None,
+            stale_router_name: None,
         },
     ]);
     let set_level = |level: u8| {

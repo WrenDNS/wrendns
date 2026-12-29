@@ -93,6 +93,8 @@ pub(crate) struct Sources {
     pub(crate) identities_applied: std::sync::Mutex<String>,
     /// REQ: OBS-010 (T9.6) — what the alert task last saw and sent.
     pub(crate) alerts: std::sync::Mutex<wrendns_api::model::AlertsStatus>,
+    /// REQ: DSC-926 (T31.15) — CMDB companion alerts hub (limits, open set, bounded queue, metrics).
+    pub(crate) companion_alerts: Arc<crate::companion_alerts::Hub>,
     /// Masked-client-IP detector state (OPS-003).
     pub(crate) masking: crate::masking::Detector,
     /// This node's cluster channel, when it's in a cluster (CLU-001).
@@ -128,6 +130,12 @@ pub(crate) struct Sources {
     pub(crate) config_writes: tokio::sync::Mutex<()>,
     /// REQ: OBS-020 (T11.3) — the synthetic probes' latest results.
     pub(crate) probes: Arc<crate::probes::Probes>,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — opt-in network DNS server checks.
+    pub(crate) network_dns: Arc<crate::network_dns::NetworkDns>,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last-seen tracking.
+    pub(crate) device_last_seen: Arc<crate::device_last_seen::DeviceLastSeen>,
+    /// REQ: API-908 (T42.5) - what a linked computer's read needs of the queries.
+    pub(crate) link_seen: Arc<crate::link_seen::LinkSeen>,
     /// REQ: OBS-018 (T11.5) — shadow lists' would-be blocks and over-blocking suspects.
     pub(crate) shadow: Arc<crate::shadow::Shadow>,
     /// REQ: OBS-017 (T11.6) — latency exemplars and the queries waiting to go out as traces.
@@ -154,6 +162,12 @@ pub(crate) struct Sources {
     /// REQ: API-906 (T31.20; ADR-1121) - the companion pages runtime (`wrendns-companion` thread),
     /// started only while at least one companion is enabled, never on the DNS query path.
     pub(crate) companions: Arc<crate::companions::Runtime>,
+    /// REQ: AGT-904 (T59.2(b)) - persistent assistant cost ledgers and node-local allowance,
+    /// initialized lazily on first use.
+    pub(crate) assistant_books:
+        std::sync::OnceLock<Arc<crate::assistant::cluster_ledger::NodeBooks>>,
+    /// REQ: AGT-901, AGT-903 (T59.3) - assistant conversation engine, initialized lazily when used.
+    pub(crate) assistant_engine: std::sync::OnceLock<Arc<crate::assistant::engine::Engine>>,
 }
 
 impl Sources {
@@ -306,10 +320,10 @@ async fn serve_plain_inner(
                     hyper_util::rt::TokioIo::new(tcp),
                     peer,
                     app,
-                    false,
-                    false,
-                    false,
-                    comp,
+                    crate::api_tls::Door {
+                        companions: comp,
+                        ..Default::default()
+                    },
                     stop,
                 )
                 .await;
@@ -495,6 +509,19 @@ fn rpc_busy_metrics(counts: &[(&str, u64)], w: &mut PromWriter) {
     );
     for &(lane, n) in counts {
         w.sample(name, &[("lane", lane)], n);
+    }
+}
+
+/// REQ: API-907 (T42.3) - `wrendns_device_app_requests_total{op}`.
+fn device_app_metrics(w: &mut PromWriter) {
+    let name = "wrendns_device_app_requests_total";
+    w.family(
+        name,
+        "counter",
+        "Calls from linked computers this node answered since it started, whatever the answer, by operation: self (the link's state), blocked (its blocked names), report (its device report), unlink, link (a code exchanged for a token).",
+    );
+    for (op, n) in wrendns_api::device_link::gate::counts() {
+        w.sample(name, &[("op", op)], n);
     }
 }
 
@@ -917,6 +944,9 @@ pub(crate) fn render(src: &Sources) -> String {
     render_upstreams(&mut w, &state.router);
     render_upstream_quality(&mut w, &src.pipeline.quality, &state.router);
     render_recursor(&mut w, &state.router);
+    if let Some(s) = wrendns_upstream::rootzone::shared().status() {
+        render_root_copy(&mut w, &s);
+    }
     render_exported(&mut w, src, &state);
     if let Some(l) = src.lists.load_full() {
         render_lists(&mut w, &l.fetcher);
@@ -947,6 +977,7 @@ pub(crate) fn render(src: &Sources) -> String {
         "Entries in the IP-to-MAC neighbor table used to recognize clients. It is read only while a [[client]] matches by MAC address, so 0 is normal without one.",
     )
     .sample("wrendns_neighbors", &[], src.pipeline.neighbors.len());
+    device_app_metrics(&mut w);
     // REQ: OBS-013 — device anomaly findings (alert rules count their increase).
     if let Some(a) = &src.anomalies {
         let (totals, devices, evicted) = a.counters();
@@ -994,8 +1025,11 @@ pub(crate) fn render(src: &Sources) -> String {
     src.cmdb.feed().render_metrics(&mut w);
     // REQ: OPS-008, OPS-905 (T51.3 stage 2) — DHCP listen-only & safety wait gauges, when on.
     crate::dhcp::metrics::render(&mut w);
+    crate::dhcp6::render_metrics(&mut w);
     // REQ: API-906 (T31.20, §8.8) — per-companion health gauge, when configured.
     src.companions.render_metrics(&src.config.load(), &mut w);
+    // REQ: DSC-926 (T31.15) — CMDB companion alerts counters by kind and outcome.
+    src.companion_alerts.render_metrics(&mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.
@@ -1006,6 +1040,7 @@ pub(crate) fn render(src: &Sources) -> String {
     crate::drill::render(src, &mut w);
     render_slo(&mut w, &src.config.load().slo);
     render_probes(&mut w, &src.probes);
+    render_network_dns(&mut w, &src.network_dns);
     crate::watchdog::render(&mut w);
     render_filter_index(src, &mut w);
     render_listeners(&mut w, src);
@@ -1180,6 +1215,65 @@ fn render_probes(w: &mut PromWriter, probes: &crate::probes::Probes) {
     }
 }
 
+/// REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers.
+fn render_network_dns(w: &mut PromWriter, checks: &crate::network_dns::NetworkDns) {
+    let results = checks.results();
+    if results.is_empty() {
+        return;
+    }
+    w.family(
+        "wrendns_network_dns_up",
+        "gauge",
+        "1 if the last external UDP check of a network DNS server returned NOERROR with an answer.",
+    );
+    for r in &results {
+        w.sample(
+            "wrendns_network_dns_up",
+            &[("server", r.server.as_str()), ("role", r.role.as_str())],
+            u8::from(r.ok),
+        );
+    }
+    w.family(
+        "wrendns_network_dns_duration_seconds",
+        "gauge",
+        "How long the last successful external check of a network DNS server took.",
+    );
+    for r in results.iter().filter(|r| r.ok) {
+        w.sample(
+            "wrendns_network_dns_duration_seconds",
+            &[("server", r.server.as_str()), ("role", r.role.as_str())],
+            r.latency_ms.unwrap_or(0.0) / 1000.0,
+        );
+    }
+    let local: Vec<_> = results.iter().filter(|r| r.local_ok.is_some()).collect();
+    if !local.is_empty() {
+        w.family(
+            "wrendns_network_dns_local_ok",
+            "gauge",
+            "1 if the last local-name check of a private network DNS server succeeded.",
+        );
+        for r in local {
+            w.sample(
+                "wrendns_network_dns_local_ok",
+                &[("server", r.server.as_str()), ("role", r.role.as_str())],
+                u8::from(r.local_ok.unwrap_or(false)),
+            );
+        }
+    }
+    w.family(
+        "wrendns_network_dns_failures_total",
+        "counter",
+        "External checks of a network DNS server that failed, since start.",
+    );
+    for r in &results {
+        w.sample(
+            "wrendns_network_dns_failures_total",
+            &[("server", r.server.as_str()), ("role", r.role.as_str())],
+            checks.failures_total(&r.server),
+        );
+    }
+}
+
 /// REQ: OBS-033 — the configuration sequence and the change markers written.
 fn render_annotations(w: &mut PromWriter, src: &Sources) {
     // REQ: OBS-033 — the configuration sequence (the cluster's, else state.db's version):
@@ -1248,7 +1342,7 @@ fn render_process(w: &mut PromWriter, src: &Sources) {
         let f = w.family(
             "wrendns_sink_dropped_total",
             "counter",
-            "Query events an event sink dropped: its buffer was full, or its collector refused a batch (and it couldn't be kept on disk).",
+            "Events an event sink dropped: its buffer was full, or its collector refused a batch (and it couldn't be kept on disk).",
         );
         for (name, n) in &drops {
             f.sample("wrendns_sink_dropped_total", &[("sink", name.as_str())], *n);
@@ -1544,6 +1638,26 @@ fn render_recursor_stats(w: &mut PromWriter, s: &wrendns_upstream::RecursorStats
         "Zone cuts (delegations) the built-in resolver has cached.",
     )
     .sample("wrendns_recursor_zone_cuts_cached", &[], s.zone_cuts);
+}
+
+/// REQ: DNS-909, OBS-005 — the local copy of the root zone; nothing while no upstream uses one.
+fn render_root_copy(w: &mut PromWriter, s: &wrendns_upstream::rootzone::Status) {
+    w.family(
+        "wrendns_root_copy_usable",
+        "gauge",
+        "1 while the local copy of the root zone is verified and in date.",
+    )
+    .sample(
+        "wrendns_root_copy_usable",
+        &[],
+        u64::from(s.state == "active"),
+    );
+    w.family(
+        "wrendns_root_copy_answers_total",
+        "counter",
+        "Questions for the root answered from the local copy instead of a root server.",
+    )
+    .sample("wrendns_root_copy_answers_total", &[], s.answers);
 }
 
 /// REQ: CLU-007 — query-log ship mode, sending and receiving.
@@ -2045,7 +2159,7 @@ fn render_upstream_connections(w: &mut PromWriter, router: &Router) {
 fn render_groups(
     w: &mut PromWriter,
     counts: &[[u64; wrendns_telemetry::N_STATUS]],
-    groups: &[wrendns_policy::Group],
+    groups: &wrendns_telemetry::groups::Groups,
 ) {
     w.family(
         "wrendns_group_queries_total",
@@ -2053,16 +2167,15 @@ fn render_groups(
         "Queries by the client's primary group and how they were answered.",
     );
     for (g, row) in counts.iter().enumerate() {
-        let group = groups
-            .get(g)
-            .map_or_else(|| "other".to_owned(), |g| g.name.to_string());
+        let group = u16::try_from(g).ok().and_then(|g| groups.name(g));
+        let group = group.map_or("other", |g| &**g);
         for (si, n) in row.iter().enumerate() {
             if *n > 0
                 && let Some(st) = wrendns_telemetry::Status::ALL.get(si)
             {
                 w.sample(
                     "wrendns_group_queries_total",
-                    &[("group", group.as_str()), ("status", st.label())],
+                    &[("group", group), ("status", st.label())],
                     *n,
                 );
             }
@@ -2071,7 +2184,11 @@ fn render_groups(
 }
 
 fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::Dynamic) {
-    let ex = src.pipeline.telemetry.aggregates().exported.clone();
+    // REQ: OBS-005 (ADR-1206) — read in one step: the counters go by the groups' numbers.
+    let (ex, groups) = {
+        let agg = src.pipeline.telemetry.aggregates();
+        (agg.exported.clone(), Arc::clone(agg.groups()))
+    };
     w.family(
         "wrendns_stage_duration_seconds",
         "histogram",
@@ -2100,7 +2217,6 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
         }
     }
 
-    let groups = state.policy.clients.groups();
     let lists: Vec<String> = src
         .pipeline
         .filter
@@ -2109,7 +2225,7 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
         .and_then(|f| f.matcher.snapshot().cloned())
         .map(|s| s.manifest.lists.iter().map(|l| l.name.clone()).collect())
         .unwrap_or_default();
-    render_groups(w, &ex.groups, groups);
+    render_groups(w, &ex.groups, &groups);
     w.family(
         "wrendns_blocked_total",
         "counter",
@@ -2118,13 +2234,11 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
     let mut blocked: Vec<_> = ex.blocked.iter().collect();
     blocked.sort();
     for ((g, l), n) in blocked {
-        let group = groups
-            .get(usize::from(*g))
-            .map_or_else(|| "unknown".to_owned(), |g| g.name.to_string());
+        let group = groups.name(*g).map_or("other", |g| &**g);
         let list = wrendns_telemetry::export::blocked_label(*l, &lists);
         w.sample(
             "wrendns_blocked_total",
-            &[("group", group.as_str()), ("list", list)],
+            &[("group", group), ("list", list)],
             *n,
         );
     }
@@ -2394,6 +2508,17 @@ fn write_doh_metrics(w: &mut PromWriter, src: &Sources) {
             "wrendns_doh_retries_total",
             "DoH over HTTP/3: connections from an address not yet validated that were answered with a QUIC Retry (while at least half of the pending handshake places were in use).",
             dsum(|s| s.retries.load(Relaxed)),
+        ),
+        // REQ: CLD-931 — the web UI behind a DoH listener.
+        (
+            "wrendns_doh_ui_connections_total",
+            "Connections for the web UI's hosted names that a DoH listener passed to the web UI.",
+            dsum(|s| s.ui_connections.load(Relaxed)),
+        ),
+        (
+            "wrendns_doh_ui_refused_total",
+            "Connections for the web UI's hosted names that a DoH listener closed without a certificate: from outside the home's networks, over the web UI's own limits, or while it is not up.",
+            dsum(|s| s.ui_refused.load(Relaxed)),
         ),
     ] {
         w.family(name, "counter", help).sample(name, &[], v);

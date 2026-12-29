@@ -8,7 +8,8 @@
 # 2. Cargo.toml's workspace version and the chart's version are X.Y.Z.
 # 3. The tag vX.Y.Z doesn't exist yet.
 # 4. Release notes exist, and aren't a draft: deploy/release/notes/vX.Y.Z.md.
-# 5. CI passed on the commit being tagged (default: HEAD).
+# 5. The files that people install from name this repository's registry (#541).
+# 6. CI passed on the commit being tagged (default: HEAD).
 set -eu
 v=${1:?usage: preflight.sh <X.Y.Z> [commit]}
 sha=$(git rev-parse "${2:-HEAD}")
@@ -34,6 +35,13 @@ fi
 if grep -q '^_Draft' "deploy/release/notes/v$v.md"; then
   fail "deploy/release/notes/v$v.md is still a draft: write the highlights and remove the _Draft line"
 fi
+
+# The registry follows the repository's owner. After a move, an old address goes on serving old images.
+repo=${GITHUB_REPOSITORY:-WrenDNS/wrendns}
+owner=$(printf '%s' "${repo%%/*}" | tr '[:upper:]' '[:lower:]')
+wrong=$(grep -rnoE 'ghcr\.io\}?/[a-z0-9-]+/(charts/)?wrendns(-cmdb)?' README.md deploy/compose deploy/helm deploy/keepalived docs/running.md site \
+  crates/wrendns/src/selfupdate.rs crates/wrendns/src/updates.rs ui/src/lib/updates.svelte.ts | grep -vE "ghcr\.io\}?/$owner/" || true)
+[ -z "$wrong" ] || fail "these files name another registry than ghcr.io/$owner: $(echo "$wrong" | cut -d: -f1,2 | sort -u | tr '\n' ' ')"
 
 # The CI workflow's runs for this commit: the newest must have succeeded.
 ci=$(gh run list --workflow main.yml --commit "$sha" --limit 1 --json status,conclusion \

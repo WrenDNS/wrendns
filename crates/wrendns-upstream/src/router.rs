@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use std::net::SocketAddr;
@@ -33,16 +34,29 @@ pub struct Selection<'a> {
     pub view: u16,
     /// True if an explicit `[[route]]` matched (not just the default group).
     pub routed: bool,
+    /// REQ: DNS-910 — that route names the domain (`match_suffix`), not only a group or a type.
+    pub named: bool,
 }
 
 /// Routing table built from config.
 #[derive(Debug, Default)]
 pub struct Router {
     groups: Vec<Arc<Group>>,
+    /// REQ: DNS-006, UPS-007 (ADR-1209) — each group's cache view, by place: the place itself until
+    /// [`Router::keep_views`].
+    views: Vec<AtomicU16>,
+    /// The view the next new group gets: above all that were ever given out.
+    next_view: AtomicU16,
     by_name: HashMap<String, usize>,
     routes: Vec<Route>,
     default: Option<usize>,
     upstreams: Vec<Arc<Upstream>>,
+}
+
+fn views_by_place(groups: &[Arc<Group>]) -> Vec<AtomicU16> {
+    (0..groups.len())
+        .map(|i| AtomicU16::new(u16::try_from(i).unwrap_or(u16::MAX)))
+        .collect()
 }
 
 impl Router {
@@ -372,7 +386,14 @@ fn build_upstreams<'c>(
                 // REQ: DNS-902
                 allow_local_servers: u.recursive.allow_local_servers,
                 allow_private_servers: u.recursive.allow_private_servers,
+                // REQ: DNS-908
+                cookies: u.recursive.cookies,
                 stubs,
+                // REQ: DNS-909
+                root_copy: u
+                    .recursive
+                    .local_root
+                    .then(|| Arc::clone(crate::rootzone::shared().slot())),
                 ..wrendns_recursor::Settings::default()
             }
             .with_ipv6(u.recursive.ipv6),
@@ -469,6 +490,8 @@ impl Router {
         let default = by_name.get("default").copied();
         if errors.is_empty() {
             Ok(Self {
+                views: views_by_place(&groups),
+                next_view: AtomicU16::new(u16::try_from(groups.len()).unwrap_or(u16::MAX)),
                 groups,
                 by_name,
                 routes,
@@ -493,6 +516,8 @@ impl Router {
             .flat_map(|g| g.members().iter().cloned())
             .collect();
         Self {
+            views: views_by_place(&groups),
+            next_view: AtomicU16::new(u16::try_from(groups.len()).unwrap_or(u16::MAX)),
             groups,
             by_name,
             routes: Vec::new(),
@@ -504,7 +529,48 @@ impl Router {
     /// Picks the group for `q` asked by a client in `client_groups`.
     /// The upstream group behind a cache view from [`Router::select`].
     pub fn group_by_view(&self, view: u16) -> Option<&Arc<Group>> {
-        self.groups.get(usize::from(view))
+        self.place_of_view(view).map(|i| &self.groups[i])
+    }
+
+    /// The group that is first in the configuration.
+    pub fn first_group(&self) -> Option<&Arc<Group>> {
+        self.groups.first()
+    }
+
+    /// The place in the configuration of the group behind a cache view.
+    pub fn place_of_view(&self, view: u16) -> Option<usize> {
+        self.views
+            .iter()
+            .position(|v| v.load(Ordering::Relaxed) == view)
+    }
+
+    /// REQ: DNS-006, UPS-007 (ADR-1209) — takes over the cache views of `old`, the router this one
+    /// follows, before it is used: a group keeps its view by its name, wherever it stands now, and a
+    /// new one gets a view that no answer in the cache can have. So an answer of one upstream group is
+    /// never given to the clients of another.
+    ///
+    /// False when the numbers have run out (65,000 new groups since the start): the views then start
+    /// again by place, and the cache must be emptied.
+    #[must_use]
+    pub fn keep_views(&self, old: &Self) -> bool {
+        let mut next = old.next_view.load(Ordering::Relaxed);
+        let mut views = Vec::with_capacity(self.groups.len());
+        for g in &self.groups {
+            let kept = old.by_name.get(&g.name).and_then(|i| old.views.get(*i));
+            if let Some(v) = kept {
+                views.push(v.load(Ordering::Relaxed));
+            } else if next < u16::MAX {
+                views.push(next);
+                next += 1;
+            } else {
+                return false;
+            }
+        }
+        for (v, n) in self.views.iter().zip(views) {
+            v.store(n, Ordering::Relaxed);
+        }
+        self.next_view.store(next, Ordering::Relaxed);
+        true
     }
 
     pub fn select<S: AsRef<str>>(
@@ -543,8 +609,9 @@ impl Router {
         let idx = best.map(|(_, t)| t).or(self.default)?;
         Some(Selection {
             group: &self.groups[idx],
-            view: u16::try_from(idx).unwrap_or(u16::MAX),
+            view: self.views[idx].load(Ordering::Relaxed),
             routed: best.is_some(),
+            named: best.is_some_and(|(depth, _)| depth > 0),
         })
     }
 

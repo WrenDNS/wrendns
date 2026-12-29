@@ -10,10 +10,11 @@
 //! a configuration file read at reload (the name is in the files) or `unknown`. A name set before
 //! this record existed reads `unknown` with no time; a restore marks every name `restore`.
 //!
-//! The record is a node-local note in `state.db` (`meta`, keys `client_name:<name>`), so it is
-//! never part of the configuration version, never replicated and never in a configuration export.
-//! The node that takes the writes (the primary, or a standalone node) keeps it; a replica answers
-//! from its own notes. DNS never waits on it (CLU-004).
+//! The record lives in `state.db` (`meta`, keys `client_name:<name>`) on the node that takes the
+//! writes (the primary, or a standalone node), so it is never part of the configuration version or
+//! a configuration export. It is carried to replicas in the manifest's `node-managed.json` blob
+//! under the node-managed kind `client_name`, which an older build ignores (CLU-010); a replica
+//! reads the applied blob and never writes its own notes. DNS never waits on it (CLU-004).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -22,8 +23,13 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use wrendns_store::state::State;
 
+/// The node-managed kind of client name records (by configured device name).
+pub(crate) const KIND: &str = "client_name";
 /// The `meta` key prefix of a name's record.
 const KEY_PREFIX: &str = "client_name:";
+/// Monotonic counter bumped whenever any `client_name:*` record changes, so the publisher refreshes
+/// the node-managed blob without touching `state.config_version()`.
+const VERSION_KEY: &str = "client_name_version";
 /// Set once every name in force when this record first ran was marked `unknown`.
 const SEEDED: &str = "client_name_meta_seeded";
 /// Left in the data directory by a restore; the next reconcile marks every name `restore`.
@@ -103,6 +109,20 @@ impl NameMeta {
         changed_at: None,
         origin: NameOrigin::Unknown,
     };
+
+    /// Decodes a replicated `client_name` entry body. An unknown origin string degrades to
+    /// `NameOrigin::Unknown` while keeping `changedAt` (CLU-010); a malformed body is `None`
+    /// (CLU-004).
+    fn from_value(v: &serde_json::Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let origin = NameOrigin::parse(obj.get("origin")?.as_str()?);
+        let changed_at = match obj.get("changedAt") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Number(n)) => Some(n.as_u64()?),
+            Some(_) => return None,
+        };
+        Some(Self { changed_at, origin })
+    }
 }
 
 /// One name in force, and whether a configuration file defines it.
@@ -154,6 +174,21 @@ fn take_hints(data_dir: &str, names: &[InForce]) -> BTreeMap<String, NameOrigin>
     out
 }
 
+/// Monotonic version of the `client_name:*` records in `state.db` `meta`.
+pub(crate) fn version(state: &State) -> u64 {
+    state
+        .meta_get(VERSION_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+fn bump_version(state: &State) -> wrendns_store::state::Result<()> {
+    let next = version(state).saturating_add(1).to_string();
+    state.meta_set(VERSION_KEY, Some(&next))
+}
+
 /// Every name's record, by name.
 pub(crate) fn all(state: &State) -> HashMap<String, NameMeta> {
     state
@@ -165,6 +200,85 @@ pub(crate) fn all(state: &State) -> HashMap<String, NameMeta> {
             Some((name, serde_json::from_str(&v).unwrap_or(NameMeta::UNKNOWN)))
         })
         .collect()
+}
+
+/// REQ: DSC-925 (T44.9) - the primary's `client_name` records as `node_managed::encode` takes
+/// them (never stored in `managed`, so `config_version` is never bumped by a reconcile).
+pub(crate) fn export_rows(state: &State) -> Vec<(String, String, String)> {
+    all(state)
+        .into_iter()
+        .filter_map(|(name, meta)| {
+            let body = serde_json::to_string(&meta).ok()?;
+            Some((KIND.to_owned(), name, body))
+        })
+        .collect()
+}
+
+/// REQ: DSC-925 (T44.9) - the `client_name` records carried by a node-managed blob's entries.
+pub(crate) fn of_entries(entries: &[crate::node_managed::Entry]) -> HashMap<String, NameMeta> {
+    entries
+        .iter()
+        .filter(|e| e.kind == KIND)
+        .filter_map(|e| NameMeta::from_value(&e.body).map(|m| (e.name.clone(), m)))
+        .collect()
+}
+
+/// REQ: DSC-925 (T44.9) - reads name metadata from this node's `state.db` when it takes writes
+/// (standalone or primary), else from the node-managed blob it last applied (replica).
+pub(crate) fn display(
+    state: Option<&State>,
+    cfg: &wrendns_config::Config,
+    takes_writes: bool,
+) -> HashMap<String, NameMeta> {
+    if takes_writes {
+        state.map(all).unwrap_or_default()
+    } else {
+        of_entries(&crate::node_managed::applied_entries(cfg))
+    }
+}
+
+/// REQ: DSC-925 (T44.9) - seeds a promoted primary's `client_name:*` notes from the inherited
+/// blob without touching `state.config_version()`. Leaves `SEEDED` unset when the blob has no
+/// `client_name` entries (e.g. promoted from an older N-1 primary) so the first reconcile marks
+/// inherited names `unknown` with no time.
+pub(crate) fn seed_entries(
+    state: &State,
+    entries: &[crate::node_managed::Entry],
+) -> wrendns_store::state::Result<()> {
+    let incoming = of_entries(entries);
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    let held = all(state);
+    let mut changed = false;
+    for (name, meta) in incoming {
+        if !held.contains_key(&name) {
+            put(state, &name, meta)?;
+            changed = true;
+        }
+    }
+    if state.meta_get(SEEDED)?.is_none() {
+        state.meta_set(SEEDED, Some("1"))?;
+    }
+    if changed {
+        bump_version(state)?;
+    }
+    Ok(())
+}
+
+/// REQ: DSC-925 (T44.9) - clears stale `client_name:*` notes and the seeding marker on a replica
+/// so a later promotion seeds cleanly from the blob it inherits.
+pub(crate) fn clear_stale(state: &State) {
+    let mut changed = false;
+    for (k, _) in state.meta_prefix(KEY_PREFIX).unwrap_or_default() {
+        if state.meta_set(&k, None).is_ok() {
+            changed = true;
+        }
+    }
+    let _ = state.meta_set(SEEDED, None);
+    if changed {
+        let _ = bump_version(state);
+    }
 }
 
 fn put(state: &State, name: &str, meta: NameMeta) -> wrendns_store::state::Result<()> {
@@ -183,17 +297,17 @@ pub(crate) fn reconcile_with(
 ) -> wrendns_store::state::Result<()> {
     let seeded = state.meta_get(SEEDED)?.is_some();
     let mut held = all(state);
+    let mut changed = false;
     if let Some(at) = restored_at {
         for n in names {
-            put(
-                state,
-                &n.name,
-                NameMeta {
-                    changed_at: Some(at),
-                    origin: NameOrigin::Restore,
-                },
-            )?;
-            held.remove(&n.name);
+            let meta = NameMeta {
+                changed_at: Some(at),
+                origin: NameOrigin::Restore,
+            };
+            if held.remove(&n.name) != Some(meta) {
+                put(state, &n.name, meta)?;
+                changed = true;
+            }
         }
     } else {
         for n in names {
@@ -217,14 +331,19 @@ pub(crate) fn reconcile_with(
                 },
             };
             put(state, &n.name, meta)?;
+            changed = true;
         }
     }
     // A name no longer in force loses its record.
     for gone in held.keys() {
         state.meta_set(&format!("{KEY_PREFIX}{gone}"), None)?;
+        changed = true;
     }
     if !seeded {
         state.meta_set(SEEDED, Some("1"))?;
+    }
+    if changed {
+        bump_version(state)?;
     }
     Ok(())
 }
@@ -252,9 +371,12 @@ pub(crate) fn reconcile(state: &State, names: &[InForce], data_dir: &Path, now: 
 }
 
 /// [`reconcile`] for the configuration `cfg` now in force on this node: its devices, each marked
-/// as a configuration file's when no stored API entry has the name. Does nothing before the state
-/// database is open.
+/// as a configuration file's when no stored API entry has the name. Does nothing on a replica
+/// (which reads the primary's replicated blob instead) or before the state database is open.
 pub(crate) fn reconcile_in(src: &crate::http::Sources, cfg: &wrendns_config::Config) {
+    if src.cluster.as_ref().is_some_and(|c| !c.is_primary()) {
+        return;
+    }
     let Some(auth) = src.auth.get() else {
         return;
     };

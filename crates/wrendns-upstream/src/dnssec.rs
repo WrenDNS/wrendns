@@ -28,8 +28,8 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, Stream};
 use hickory_net::dnssec::DnssecDnsHandle;
-use hickory_net::proto::dnssec::rdata::DNSSECRData;
-use hickory_net::proto::dnssec::{Proof, TrustAnchors};
+use hickory_net::proto::dnssec::rdata::{DNSSECRData, NSEC, NSEC3};
+use hickory_net::proto::dnssec::{Nsec3HashAlgorithm, Proof, TrustAnchors};
 use hickory_net::proto::op::{
     DnsRequest, DnsRequestOptions, DnsResponse, Edns, Message, OpCode, Query, ResponseCode,
 };
@@ -107,6 +107,9 @@ struct GroupHandle {
     budget: Duration,
     /// The last upstream that answered (for telemetry).
     last: Arc<Mutex<(u16, u8)>>,
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — supplied only when the group holds a
+    /// `recursive://` upstream, so a proven minimised NXDOMAIN stops the walk.
+    prover: Option<wrendns_recursor::NxDomainProver>,
 }
 
 impl DnsHandle for GroupHandle {
@@ -114,7 +117,12 @@ impl DnsHandle for GroupHandle {
     type Runtime = TokioRuntimeProvider;
 
     fn send(&self, request: DnsRequest) -> Self::Response {
-        let (group, budget, last) = (Arc::clone(&self.group), self.budget, Arc::clone(&self.last));
+        let (group, budget, last, prover) = (
+            Arc::clone(&self.group),
+            self.budget,
+            Arc::clone(&self.last),
+            self.prover.clone(),
+        );
         Box::pin(stream::once(async move {
             let q = request
                 .queries
@@ -122,6 +130,68 @@ impl DnsHandle for GroupHandle {
                 .ok_or_else(|| NetError::from("no question".to_owned()))?;
             let name = name_buf(q.name())
                 .ok_or_else(|| NetError::from(format!("unusable name {}", q.name())))?;
+            let qt = q.query_type();
+            let question = Question {
+                name,
+                qtype: u16::from(qt),
+                qclass: u16::from(q.query_class()),
+                dnssec_ok: true,
+                checking_disabled: true,
+                client_subnet: 0,
+            };
+            let prover = prover.filter(|_| !matches!(qt, RecordType::DNSKEY | RecordType::DS));
+            let a = group
+                .resolve_with_prover(&question, budget, prover)
+                .await
+                .map_err(upstream_failure)?;
+            *last.lock() = (a.upstream_id, a.attempts);
+            DnsResponse::from_buffer(a.bytes).map_err(|e| NetError::from(e.to_string()))
+        }))
+    }
+}
+
+type SeededResponse = Arc<Mutex<Option<(NameBuf, Vec<u8>)>>>;
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — one-shot handle that serves a captured
+/// minimised NXDOMAIN wire response for `(qname, A)` and delegates supporting `DNSKEY`/`DS`
+/// lookups through `group.resolve` (with no prover, preventing recursion or deadlock).
+#[derive(Clone)]
+struct SeededHandle {
+    group: Arc<Group>,
+    budget: Duration,
+    seed: SeededResponse,
+}
+
+impl DnsHandle for SeededHandle {
+    type Response = Pin<Box<dyn Stream<Item = Result<DnsResponse, NetError>> + Send>>;
+    type Runtime = TokioRuntimeProvider;
+
+    fn send(&self, request: DnsRequest) -> Self::Response {
+        let (group, budget, seed) = (Arc::clone(&self.group), self.budget, Arc::clone(&self.seed));
+        Box::pin(stream::once(async move {
+            let q = request
+                .queries
+                .first()
+                .ok_or_else(|| NetError::from("no question".to_owned()))?;
+            let name = name_buf(q.name())
+                .ok_or_else(|| NetError::from(format!("unusable name {}", q.name())))?;
+            if q.query_type() == RecordType::A {
+                let seeded = {
+                    let mut guard = seed.lock();
+                    if guard.as_ref().is_some_and(|(s, _)| *s == name) {
+                        guard.take().map(|(_, bytes)| bytes)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut bytes) = seeded {
+                    if let Some(id_bytes) = bytes.get_mut(..2) {
+                        id_bytes.copy_from_slice(&request.metadata.id.to_be_bytes());
+                    }
+                    return DnsResponse::from_buffer(bytes)
+                        .map_err(|e| NetError::from(e.to_string()));
+                }
+            }
             let question = Question {
                 name,
                 qtype: u16::from(q.query_type()),
@@ -134,10 +204,97 @@ impl DnsHandle for GroupHandle {
                 .resolve(question, budget)
                 .await
                 .map_err(upstream_failure)?;
-            *last.lock() = (a.upstream_id, a.attempts);
             DnsResponse::from_buffer(a.bytes).map_err(|e| NetError::from(e.to_string()))
         }))
     }
+}
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — proves whether a minimised NXDOMAIN
+/// response cryptographically rules out every name below `qname` (RFC 8020).
+struct ValidatorNxDomainProver {
+    group: Arc<Group>,
+    anchors: Arc<TrustAnchors>,
+    nta: Vec<NameBuf>,
+    budget: Duration,
+}
+
+impl wrendns_recursor::ProveNxDomain for ValidatorNxDomainProver {
+    fn prove<'a>(
+        &'a self,
+        qname: NameBuf,
+        response_wire: Vec<u8>,
+    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            // Do not stop above, at, or below a negative trust anchor.
+            if self
+                .nta
+                .iter()
+                .any(|a| qname.is_subdomain_of(a) || a.is_subdomain_of(&qname))
+            {
+                return false;
+            }
+            let Some(hname) = hickory_name(&qname) else {
+                return false;
+            };
+            let seeded = SeededHandle {
+                group: Arc::clone(&self.group),
+                budget: self.budget,
+                seed: Arc::new(Mutex::new(Some((qname, response_wire)))),
+            };
+            let handle = DnssecDnsHandle::with_trust_anchor(seeded, Arc::clone(&self.anchors))
+                .nsec3_iteration_limits(Some(NSEC3_SOFT_LIMIT), Some(NSEC3_HARD_LIMIT));
+            let res = tokio::time::timeout(
+                self.budget,
+                handle.send(request(&hname, RecordType::A)).next(),
+            )
+            .await;
+            matches!(res, Ok(Some(Ok(resp))) if is_proven_below_nxdomain(&hname, &resp))
+        })
+    }
+}
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — fail-closed predicate deciding whether a
+/// validated response to a minimised `A` query proves nothing exists below `qname` (RFC 8020).
+fn is_proven_below_nxdomain(qname: &Name, resp: &DnsResponse) -> bool {
+    if resp.metadata.response_code != ResponseCode::NXDomain
+        || !resp.answers.is_empty()
+        || verdict(resp) != Verdict::Secure
+        || nsec3_max_iterations(resp) > NSEC3_SOFT_LIMIT
+    {
+        return false;
+    }
+    let mut has_secure_denial = false;
+    let soa_owner = resp
+        .authorities
+        .iter()
+        .find(|r| r.record_type() == RecordType::SOA)
+        .map(|r| &r.name);
+    for r in &resp.authorities {
+        match &r.data {
+            RData::DNSSEC(DNSSECRData::NSEC3(n)) => {
+                // RFC 5155 §6, RFC 8020 §5: an opt-out span cannot deny an unsigned delegation.
+                if n.opt_out() {
+                    return false;
+                }
+                if r.proof == Proof::Secure {
+                    has_secure_denial = true;
+                }
+            }
+            RData::DNSSEC(DNSSECRData::NSEC(n)) => {
+                // Defense-in-depth (RFC 8020 §3.1): next_domain_name strictly below qname means
+                // qname is an empty non-terminal, not a non-existent subtree.
+                let next = n.next_domain_name();
+                if Some(next) != soa_owner && qname.zone_of(next) && next != qname {
+                    return false;
+                }
+                if r.proof == Proof::Secure {
+                    has_secure_denial = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    has_secure_denial
 }
 
 /// REQ: DNS-902 (RFC 9276 §3.2) — an NSEC3 denial that hashes with more iterations than this
@@ -352,10 +509,19 @@ impl Validator {
         h.entry(key)
             .or_insert_with(|| {
                 let last = Arc::new(Mutex::new((0, 0)));
+                let prover = group.has_recursive().then(|| {
+                    Arc::new(ValidatorNxDomainProver {
+                        group: Arc::clone(group),
+                        anchors: Arc::clone(&anchors),
+                        nta: self.nta.clone(),
+                        budget,
+                    }) as wrendns_recursor::NxDomainProver
+                });
                 let inner = GroupHandle {
                     group: Arc::clone(group),
                     budget,
                     last: Arc::clone(&last),
+                    prover,
                 };
                 (
                     DnssecDnsHandle::with_trust_anchor(inner, Arc::clone(&anchors))
@@ -416,6 +582,8 @@ impl Validator {
         // REQ: DNS-902 — the answer is a denial the validator would not accept (too many
         // NSEC3 iterations), served unvalidated.
         let mut over_limit = false;
+        // REQ: DNS-011 (#400) — whether we already verified the denial proof at a CNAME target.
+        let mut cname_denial_verified = false;
         let response = match result {
             Ok(Some(Ok(r))) => r,
             // REQ: DNS-902 (RFC 9276 §3.2) — hickory reports a denial it can't rely on as an
@@ -431,6 +599,57 @@ impl Validator {
             {
                 over_limit = true;
                 *response
+            }
+            // REQ: DNS-011 (#400) — hickory-net 0.26.4 validates NSEC/NSEC3 proofs against the
+            // original qname and rejects non-empty answer sections, even after cryptographically
+            // verifying every RRset in a CNAME chain + target NODATA/NXDOMAIN answer. When the
+            // answer is a verified CNAME chain whose canonical target lacks `qtype`, verify the
+            // target's NSEC/NSEC3 denial proof directly from the verified records.
+            Ok(Some(Err(NetError::Dns(hickory_net::DnsError::Nsec {
+                ref query,
+                ref response,
+                proof: Proof::Bogus,
+                ..
+            }))))
+                if let Some(outcome) = rescue_cname_denial(query, response) =>
+            {
+                match outcome {
+                    DenialOutcome::Secure => {
+                        cname_denial_verified = true;
+                        (**response).clone()
+                    }
+                    DenialOutcome::InsecureOverLimit => {
+                        over_limit = true;
+                        (**response).clone()
+                    }
+                    DenialOutcome::Bogus => {
+                        let ede = if nsec3_max_iterations(response) > NSEC3_HARD_LIMIT {
+                            wrendns_proto::ede::UNSUPPORTED_NSEC3_ITERATIONS
+                        } else {
+                            wrendns_proto::ede::DNSSEC_BOGUS
+                        };
+                        let mut verdict = Verdict::Bogus;
+                        tracing::debug!(
+                            name = %q.name.display().to_string(),
+                            ?verdict,
+                            "DNSSEC: CNAME target denial proof failed"
+                        );
+                        if self
+                            .all_unsigned(group, &handle, response, &qkey, budget, deadline)
+                            .await
+                        {
+                            verdict = Verdict::Insecure;
+                        }
+                        self.stats.count(verdict);
+                        return Ok(Validated {
+                            bytes: Vec::new(),
+                            verdict,
+                            ede,
+                            upstream_id,
+                            attempts,
+                        });
+                    }
+                }
             }
             // An upstream failure is an upstream failure (stale or SERVFAIL as usual).
             Ok(Some(Err(e))) if is_transport(&e) => return Err(ResolveError::Empty),
@@ -479,6 +698,56 @@ impl Validator {
         } else {
             verdict(&response)
         };
+        // REQ: DNS-011 (#400) — on hickory's Ok path, a CNAME-only answer with no final qtype
+        // record and no secure NSEC/NSEC3 proof in authorities must never be marked Secure (that
+        // would accept a stripped-authority downgrade or an unsigned target with AD=1).
+        if !over_limit
+            && !cname_denial_verified
+            && let Some(rq) = response.queries.first()
+        {
+            match follow_cname_chain(rq, &response.answers, false) {
+                CnameChain::Followed {
+                    target,
+                    has_qtype_at_target: false,
+                } => {
+                    let has_bogus_auth = response
+                        .authorities
+                        .iter()
+                        .any(|r| r.record_type() != RecordType::RRSIG && r.proof == Proof::Bogus);
+                    let has_secure_denial = response.authorities.iter().any(|r| {
+                        r.proof == Proof::Secure
+                            && matches!(
+                                r.data,
+                                RData::DNSSEC(DNSSECRData::NSEC(_) | DNSSECRData::NSEC3(_))
+                            )
+                    });
+                    if has_bogus_auth {
+                        verdict = Verdict::Bogus;
+                    } else if verdict == Verdict::Secure && !has_secure_denial {
+                        let target_ok = name_buf(&target);
+                        if let Some(tkey) = target_ok
+                            && self
+                                .proven_insecure(group, &handle, &tkey, budget, deadline)
+                                .await
+                        {
+                            verdict = Verdict::Insecure;
+                        } else {
+                            verdict = Verdict::Bogus;
+                        }
+                    }
+                }
+                CnameChain::Invalid => {
+                    if verdict == Verdict::Secure {
+                        verdict = Verdict::Bogus;
+                    }
+                }
+                CnameChain::NotCname
+                | CnameChain::Followed {
+                    has_qtype_at_target: true,
+                    ..
+                } => {}
+            }
+        }
         if verdict == Verdict::Bogus
             && self
                 .all_unsigned(group, &handle, &response, &qkey, budget, deadline)
@@ -551,14 +820,30 @@ pub fn bogus_reason(msg: &[u8], now: u32) -> u16 {
     };
     let all: Vec<_> = it.flatten().collect();
     let has_answer = all.iter().any(|r| r.section == Section::Answer);
-    let section = if has_answer {
-        Section::Answer
-    } else {
-        Section::Authority
-    };
+    let has_qtype_answer = all.iter().any(|r| {
+        r.section == Section::Answer && r.rtype != rtype::RRSIG && r.rtype != rtype::CNAME
+    });
+    let qtype_is_cname = wrendns_proto::Header::parse(msg)
+        .filter(|h| h.qdcount > 0)
+        .and_then(|_| wrendns_proto::skip_name(msg, wrendns_proto::HEADER_LEN).ok())
+        .and_then(|p| msg.get(p..p + 2))
+        .is_some_and(|b| {
+            let qt = u16::from_be_bytes([b[0], b[1]]);
+            qt == rtype::CNAME || qt == rtype::ANY
+        });
+    let cname_only = has_answer && !has_qtype_answer && !qtype_is_cname;
     let sigs: Vec<(u32, u32)> = all
         .iter()
-        .filter(|r| r.section == section && r.rtype == rtype::RRSIG && r.rdlen >= 16)
+        .filter(|r| {
+            let in_scope = if !has_answer {
+                r.section == Section::Authority
+            } else if cname_only {
+                matches!(r.section, Section::Answer | Section::Authority)
+            } else {
+                r.section == Section::Answer
+            };
+            in_scope && r.rtype == rtype::RRSIG && r.rdlen >= 16
+        })
         .map(|r| {
             let d = r.rdata(msg);
             let expiration = u32::from_be_bytes([d[8], d[9], d[10], d[11]]);
@@ -766,6 +1051,14 @@ impl Validator {
             if !owners.contains(&o) {
                 owners.push(o);
             }
+            if let RData::CNAME(target) = &r.data {
+                let Some(t) = name_buf(&target.0) else {
+                    return false;
+                };
+                if !owners.contains(&t) {
+                    owners.push(t);
+                }
+            }
         }
         for o in &owners {
             if !self
@@ -838,6 +1131,7 @@ impl Validator {
             group: Arc::clone(group),
             budget,
             last: Arc::new(Mutex::new((0, 0))),
+            prover: None,
         };
         for zone in zone_candidates(name).into_iter().take(MAX_ZONE_LEVELS) {
             // REQ: DNS-011 (fork #362) — label by label, never parsed from text.
@@ -1190,10 +1484,37 @@ fn is_transport(e: &NetError) -> bool {
 
 /// The weakest proof among the records that answer the question.
 fn verdict(m: &Message) -> Verdict {
-    let records: Vec<_> = if m.answers.is_empty() {
-        m.authorities.iter().collect()
+    fn data_only(rs: &[Record]) -> Vec<&Record> {
+        let non_sig: Vec<&Record> = rs
+            .iter()
+            .filter(|r| r.record_type() != RecordType::RRSIG)
+            .collect();
+        if non_sig.is_empty() {
+            rs.iter().collect()
+        } else {
+            non_sig
+        }
+    }
+    let cname_only = !m.answers.is_empty()
+        && m.queries.first().is_some_and(|q| {
+            matches!(
+                follow_cname_chain(q, &m.answers, false),
+                CnameChain::Followed {
+                    has_qtype_at_target: false,
+                    ..
+                }
+            )
+        });
+    let records: Vec<&Record> = if m.answers.is_empty() {
+        data_only(&m.authorities)
+    } else if cname_only {
+        // REQ: DNS-011 (#400) — a CNAME-only answer also depends on the authority section's
+        // negative proof (or lack of one) for the canonical target.
+        let mut both = data_only(&m.answers);
+        both.extend(data_only(&m.authorities));
+        both
     } else {
-        m.answers.iter().collect()
+        data_only(&m.answers)
     };
     if records.is_empty() {
         // An empty NOERROR/NXDOMAIN with nothing to prove anything: can't be secure.
@@ -1219,6 +1540,463 @@ fn verdict(m: &Message) -> Verdict {
         };
     }
     worst
+}
+
+/// REQ: DNS-011 (#400) — maximum CNAME chain length followed when validating a target denial.
+const MAX_CNAME_HOPS: usize = 16;
+
+/// Outcome of walking a CNAME chain in an answer section.
+enum CnameChain {
+    /// The query asked for CNAME/ANY, or no CNAME matches the question name.
+    NotCname,
+    /// Loop, too many hops, conflicting targets, wildcard-expanded CNAME, or invalid proof.
+    Invalid,
+    /// Valid CNAME chain ending at `target` (always distinct from the question name).
+    Followed {
+        target: Name,
+        has_qtype_at_target: bool,
+    },
+}
+
+/// Follows a CNAME chain from `query.name()` in `answers`. When `require_valid_proof` is set,
+/// fails closed on `Bogus`/`Indeterminate` CNAME records and wildcard-expanded CNAMEs.
+fn follow_cname_chain(query: &Query, answers: &[Record], require_valid_proof: bool) -> CnameChain {
+    let qtype = query.query_type();
+    if matches!(qtype, RecordType::CNAME | RecordType::ANY) {
+        return CnameChain::NotCname;
+    }
+    let mut cur = query.name().clone();
+    let mut visited = vec![cur.clone()];
+    let mut hops = 0usize;
+    loop {
+        let cnames: Vec<&Record> = answers
+            .iter()
+            .filter(|r| r.record_type() == RecordType::CNAME && r.name == cur)
+            .collect();
+        if cnames.is_empty() {
+            break;
+        }
+        if hops >= MAX_CNAME_HOPS {
+            return CnameChain::Invalid;
+        }
+        let mut next: Option<Name> = None;
+        for r in cnames {
+            if require_valid_proof && !matches!(r.proof, Proof::Secure | Proof::Insecure) {
+                return CnameChain::Invalid;
+            }
+            if require_valid_proof
+                && r.proof == Proof::Secure
+                && is_wildcard_signed(answers, &cur, RecordType::CNAME)
+            {
+                return CnameChain::Invalid;
+            }
+            let RData::CNAME(c) = &r.data else {
+                return CnameChain::Invalid;
+            };
+            match &next {
+                None => next = Some(c.0.clone()),
+                Some(prev) if *prev == c.0 => {}
+                Some(_) => return CnameChain::Invalid,
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        if visited.contains(&next) {
+            return CnameChain::Invalid;
+        }
+        visited.push(next.clone());
+        cur = next;
+        hops += 1;
+    }
+    if hops == 0 {
+        return CnameChain::NotCname;
+    }
+    let has_qtype_at_target = answers
+        .iter()
+        .any(|r| r.name == cur && r.record_type() == qtype);
+    CnameChain::Followed {
+        target: cur,
+        has_qtype_at_target,
+    }
+}
+
+/// Whether a verified RRSIG in `section` covering `rrtype` at `owner` came from a wildcard.
+fn is_wildcard_signed(section: &[Record], owner: &Name, rrtype: RecordType) -> bool {
+    section.iter().any(|r| {
+        r.name == *owner
+            && r.proof == Proof::Secure
+            && matches!(
+                &r.data,
+                RData::DNSSEC(DNSSECRData::RRSIG(sig))
+                    if sig.input().type_covered == rrtype
+                        && sig.input().num_labels < owner.num_labels()
+            )
+    })
+}
+
+/// Outcome of verifying a negative proof at a CNAME target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DenialOutcome {
+    Secure,
+    InsecureOverLimit,
+    Bogus,
+}
+
+/// REQ: DNS-011 (#400) — attempts to verify the authority proof for a CNAME chain's target
+/// after `hickory-net` 0.26.4 rejected it by checking the original qname.
+fn rescue_cname_denial(query: &Query, response: &DnsResponse) -> Option<DenialOutcome> {
+    match follow_cname_chain(query, &response.answers, true) {
+        CnameChain::Followed {
+            target,
+            has_qtype_at_target: false,
+        } => Some(verify_cname_target_denial(
+            &target,
+            query.query_type(),
+            response.metadata.response_code,
+            &response.authorities,
+        )),
+        _ => None,
+    }
+}
+
+/// Verifies an authenticated NSEC or NSEC3 denial proof for `(target, qtype, rcode)` from
+/// cryptographically verified authority records (RFC 4035 §3.1.3/§5.4, RFC 5155 §8.4–§8.7,
+/// RFC 6840 §4.1, RFC 9276 §3.2).
+fn verify_cname_target_denial(
+    target: &Name,
+    qtype: RecordType,
+    rcode: ResponseCode,
+    authorities: &[Record],
+) -> DenialOutcome {
+    if !matches!(rcode, ResponseCode::NoError | ResponseCode::NXDomain) {
+        return DenialOutcome::Bogus;
+    }
+    let mut soa_name: Option<Name> = None;
+    for r in authorities {
+        if r.record_type() == RecordType::SOA {
+            if r.proof != Proof::Secure || !r.name.zone_of(target) {
+                return DenialOutcome::Bogus;
+            }
+            match &soa_name {
+                None => soa_name = Some(r.name.clone()),
+                Some(prev) if *prev == r.name => {}
+                Some(_) => return DenialOutcome::Bogus,
+            }
+        }
+    }
+    let Some(zone) = soa_name else {
+        return DenialOutcome::Bogus;
+    };
+    let mut nsecs: Vec<(&Name, &NSEC)> = Vec::new();
+    let mut hashed_denials: Vec<(&Record, &NSEC3)> = Vec::new();
+    for r in authorities {
+        match &r.data {
+            RData::DNSSEC(DNSSECRData::NSEC(n)) => {
+                if r.proof != Proof::Secure {
+                    return DenialOutcome::Bogus;
+                }
+                nsecs.push((&r.name, n));
+            }
+            RData::DNSSEC(DNSSECRData::NSEC3(n)) => {
+                if r.proof != Proof::Secure {
+                    return DenialOutcome::Bogus;
+                }
+                hashed_denials.push((r, n));
+            }
+            _ => {}
+        }
+    }
+    match (!nsecs.is_empty(), !hashed_denials.is_empty()) {
+        (true, false) => {
+            if verify_nsec_target(target, qtype, rcode, &zone, authorities, &nsecs) {
+                DenialOutcome::Secure
+            } else {
+                DenialOutcome::Bogus
+            }
+        }
+        (false, true) => {
+            verify_nsec3_target(target, qtype, rcode, &zone, authorities, &hashed_denials)
+        }
+        _ => DenialOutcome::Bogus,
+    }
+}
+
+/// Checks that `owner` has at least one `Proof::Secure` RRSIG for `covered` signed by `zone`
+/// (and no `Proof::Secure` RRSIG for `covered` from a different signer).
+fn has_secure_zone_sig(
+    authorities: &[Record],
+    owner: &Name,
+    covered: RecordType,
+    zone: &Name,
+) -> bool {
+    let mut found = false;
+    for r in authorities {
+        if r.name != *owner || r.proof != Proof::Secure {
+            continue;
+        }
+        if let RData::DNSSEC(DNSSECRData::RRSIG(sig)) = &r.data
+            && sig.input().type_covered == covered
+        {
+            if sig.input().signer_name != *zone {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+fn nsec_is_delegation(n: &NSEC) -> bool {
+    let types = n.type_set();
+    types.contains(RecordType::NS) && !types.contains(RecordType::SOA)
+}
+
+fn nsec_denies_type(n: &NSEC, qtype: RecordType) -> bool {
+    let types = n.type_set();
+    if types.contains(qtype) || types.contains(RecordType::CNAME) {
+        return false;
+    }
+    if qtype == RecordType::DS {
+        !types.contains(RecordType::SOA)
+    } else {
+        !nsec_is_delegation(n)
+    }
+}
+
+fn nsec_covers(owner: &Name, n: &NSEC, zone: &Name, q: &Name) -> bool {
+    if !zone.zone_of(owner) || !zone.zone_of(q) {
+        return false;
+    }
+    // A delegation NSEC must not cover names below the zone cut.
+    if nsec_is_delegation(n) && owner != zone && owner.zone_of(q) && owner != q {
+        return false;
+    }
+    let owner_l = owner.to_lowercase();
+    let next_l = n.next_domain_name().to_lowercase();
+    let q_l = q.to_lowercase();
+    let zone_l = zone.to_lowercase();
+    match owner_l.cmp(&next_l) {
+        std::cmp::Ordering::Equal => owner_l == zone_l && q_l != zone_l,
+        std::cmp::Ordering::Less => q_l > owner_l && q_l < next_l,
+        std::cmp::Ordering::Greater => next_l == zone_l && (q_l > owner_l || q_l < next_l),
+    }
+}
+
+fn nsec_proves_ent(n: &NSEC, zone: &Name, q: &Name) -> bool {
+    let next = n.next_domain_name();
+    next != zone && q.zone_of(next)
+}
+
+fn common_ancestor(a: &Name, b: &Name) -> Name {
+    let mut n = usize::from(a.num_labels().min(b.num_labels()));
+    while n > 0 && a.trim_to(n) != b.trim_to(n) {
+        n -= 1;
+    }
+    a.trim_to(n)
+}
+
+fn verify_nsec_target(
+    target: &Name,
+    qtype: RecordType,
+    rcode: ResponseCode,
+    zone: &Name,
+    authorities: &[Record],
+    nsecs: &[(&Name, &NSEC)],
+) -> bool {
+    if !nsecs.iter().all(|(owner, _)| {
+        zone.zone_of(owner) && has_secure_zone_sig(authorities, owner, RecordType::NSEC, zone)
+    }) {
+        return false;
+    }
+    if let Some((_, n)) = nsecs.iter().find(|(owner, _)| **owner == *target) {
+        return rcode == ResponseCode::NoError && nsec_denies_type(n, qtype);
+    }
+    let Some((cover_owner, cover_n)) = nsecs
+        .iter()
+        .copied()
+        .find(|(owner, n)| nsec_covers(owner, n, zone, target))
+    else {
+        return false;
+    };
+    let is_ent = nsec_proves_ent(cover_n, zone, target);
+    if rcode == ResponseCode::NoError {
+        if is_ent {
+            return true;
+        }
+        // Wildcard NODATA: find the closest encloser with a matching `*.ce` NSEC.
+        let mut ce = target.base_name();
+        while zone.zone_of(&ce) {
+            if let Ok(wild) = ce.prepend_label("*")
+                && let Some((_, wn)) = nsecs.iter().find(|(owner, _)| **owner == wild)
+            {
+                let ce_nonexistent = nsecs
+                    .iter()
+                    .any(|(o, n)| nsec_covers(o, n, zone, &ce) && !nsec_proves_ent(n, zone, &ce));
+                return !ce_nonexistent && nsec_denies_type(wn, qtype);
+            }
+            if ce == *zone {
+                break;
+            }
+            ce = ce.base_name();
+        }
+        return false;
+    }
+    // NXDOMAIN: target must not be an ENT, and `*.ce` must be covered.
+    if is_ent {
+        return false;
+    }
+    let c1 = common_ancestor(target, cover_owner);
+    let c2 = common_ancestor(target, cover_n.next_domain_name());
+    let mut ce = if c1.num_labels() >= c2.num_labels() {
+        c1
+    } else {
+        c2
+    };
+    if !zone.zone_of(&ce) {
+        ce = zone.clone();
+    }
+    let Ok(wild) = ce.prepend_label("*") else {
+        return false;
+    };
+    nsecs
+        .iter()
+        .any(|(owner, n)| nsec_covers(owner, n, zone, &wild) && !nsec_proves_ent(n, zone, &wild))
+}
+
+fn verify_nsec3_target(
+    target: &Name,
+    qtype: RecordType,
+    rcode: ResponseCode,
+    zone: &Name,
+    authorities: &[Record],
+    nsec3s: &[(&Record, &NSEC3)],
+) -> DenialOutcome {
+    let Some(&(_, params)) = nsec3s.first() else {
+        return DenialOutcome::Bogus;
+    };
+    if params.iterations() > NSEC3_HARD_LIMIT {
+        return DenialOutcome::Bogus;
+    }
+    if params.hash_algorithm() != Nsec3HashAlgorithm::SHA1 || !zone.zone_of(target) {
+        return DenialOutcome::Bogus;
+    }
+    let same_params = |n: &NSEC3| {
+        n.hash_algorithm() == params.hash_algorithm()
+            && n.salt() == params.salt()
+            && n.iterations() == params.iterations()
+    };
+    if !nsec3s.iter().all(|(r, n)| {
+        r.name.base_name() == *zone
+            && has_secure_zone_sig(authorities, &r.name, RecordType::NSEC3, zone)
+            && same_params(n)
+    }) {
+        return DenialOutcome::Bogus;
+    }
+    if params.iterations() > NSEC3_SOFT_LIMIT {
+        return DenialOutcome::InsecureOverLimit;
+    }
+    let records: Vec<(String, String, &NSEC3)> = nsec3s
+        .iter()
+        .filter_map(|(r, n)| {
+            let owner = r.name.iter().next()?;
+            let owner = std::str::from_utf8(owner).ok()?.to_ascii_lowercase();
+            Some((owner, base32hex(n.next_hashed_owner_name()), *n))
+        })
+        .collect();
+    if records.len() != nsec3s.len() {
+        return DenialOutcome::Bogus;
+    }
+    let hash = |name: &Name| {
+        params
+            .hash_algorithm()
+            .hash(params.salt(), name, params.iterations())
+            .ok()
+            .map(|h| base32hex(h.as_ref()))
+    };
+    let matching = |name: &Name| -> Option<Option<&NSEC3>> {
+        let h = hash(name)?;
+        Some(records.iter().find(|(o, _, _)| *o == h).map(|(_, _, n)| *n))
+    };
+    let covering = |name: &Name| -> Option<&NSEC3> {
+        let h = hash(name)?;
+        records
+            .iter()
+            .find(|(owner, next, _)| span_covers(owner, next, &h))
+            .map(|(_, _, n)| *n)
+    };
+    let denies_type = |n: &NSEC3| {
+        let types = n.type_set();
+        if types.contains(qtype) || types.contains(RecordType::CNAME) {
+            return false;
+        }
+        if qtype == RecordType::DS {
+            !types.contains(RecordType::SOA)
+        } else {
+            !types.contains(RecordType::NS) || types.contains(RecordType::SOA)
+        }
+    };
+    let ok = match matching(target) {
+        Some(Some(n)) => rcode == ResponseCode::NoError && denies_type(n),
+        Some(None) => verify_nsec3_closest_encloser(
+            target,
+            qtype,
+            rcode,
+            zone,
+            matching,
+            covering,
+            denies_type,
+        ),
+        None => false,
+    };
+    if ok {
+        DenialOutcome::Secure
+    } else {
+        DenialOutcome::Bogus
+    }
+}
+
+fn verify_nsec3_closest_encloser<'a>(
+    target: &Name,
+    qtype: RecordType,
+    rcode: ResponseCode,
+    zone: &Name,
+    matching: impl Fn(&Name) -> Option<Option<&'a NSEC3>>,
+    covering: impl Fn(&Name) -> Option<&'a NSEC3>,
+    denies_type: impl Fn(&NSEC3) -> bool,
+) -> bool {
+    let mut ce = target.base_name();
+    let ce_record = loop {
+        if !zone.zone_of(&ce) {
+            return false;
+        }
+        match matching(&ce) {
+            Some(Some(n)) => break n,
+            Some(None) if ce != *zone => ce = ce.base_name(),
+            _ => return false,
+        }
+    };
+    let types = ce_record.type_set();
+    if types.contains(RecordType::DNAME)
+        || (types.contains(RecordType::NS) && !types.contains(RecordType::SOA))
+    {
+        return false;
+    }
+    let next_closer = target.trim_to(usize::from(ce.num_labels()) + 1);
+    let Some(nc_cover) = covering(&next_closer) else {
+        return false;
+    };
+    let Ok(wildcard) = ce.prepend_label("*") else {
+        return false;
+    };
+    if rcode == ResponseCode::NoError {
+        if qtype == RecordType::DS && nc_cover.opt_out() {
+            return true;
+        }
+        matches!(matching(&wildcard), Some(Some(wn)) if denies_type(wn))
+    } else {
+        covering(&wildcard).is_some()
+    }
 }
 
 /// REQ: DNS-011 (T9.16) — the response for a denial proven by cached ranges: NXDOMAIN or
@@ -2057,5 +2835,226 @@ mod tests {
         strip_dnssec(&mut m, u16::from(RecordType::A));
         assert_eq!(m.answers.len(), 1);
         assert_eq!(m.answers[0].record_type(), RecordType::A);
+    }
+
+    fn rr_with_proof(name: &str, data: RData, proof: Proof) -> Record {
+        rec(name, data, proof)
+    }
+
+    fn rrsig_stub(
+        name: &str,
+        covered: RecordType,
+        signer: &str,
+        num_labels: u8,
+        proof: Proof,
+    ) -> Record {
+        let sig = hickory_net::proto::dnssec::rdata::RRSIG::from_sig(
+            hickory_net::proto::dnssec::rdata::sig::SigInput {
+                type_covered: covered,
+                algorithm: hickory_net::proto::dnssec::Algorithm::ED25519,
+                num_labels,
+                original_ttl: 300,
+                sig_expiration: hickory_net::proto::rr::SerialNumber::new(u32::MAX),
+                sig_inception: hickory_net::proto::rr::SerialNumber::new(0),
+                key_tag: 1,
+                signer_name: Name::from_ascii(signer).unwrap(),
+            },
+            vec![0u8; 64],
+        );
+        rr_with_proof(name, RData::DNSSEC(DNSSECRData::RRSIG(sig)), proof)
+    }
+
+    #[test]
+    fn dns_011_cname_only_verdict_checks_authority_and_ignores_unused_rrsig() {
+        let mut m = Message::response(10, hickory_net::proto::op::OpCode::Query);
+        m.add_query(Query::query(
+            Name::from_ascii("alias.example.").unwrap(),
+            RecordType::AAAA,
+        ));
+        m.answers = vec![
+            rr_with_proof(
+                "alias.example.",
+                RData::CNAME(hickory_net::proto::rr::rdata::CNAME(
+                    Name::from_ascii("target.other.").unwrap(),
+                )),
+                Proof::Secure,
+            ),
+            // Unused rollover signature left Indeterminate by hickory.
+            rrsig_stub(
+                "alias.example.",
+                RecordType::CNAME,
+                "example.",
+                2,
+                Proof::Indeterminate,
+            ),
+        ];
+        m.authorities = vec![rr_with_proof(
+            "other.",
+            RData::SOA(hickory_net::proto::rr::rdata::SOA::new(
+                Name::from_ascii("ns.other.").unwrap(),
+                Name::from_ascii("admin.other.").unwrap(),
+                1,
+                1800,
+                900,
+                604_800,
+                300,
+            )),
+            Proof::Secure,
+        )];
+        assert_eq!(verdict(&m), Verdict::Secure);
+        m.authorities[0].proof = Proof::Insecure;
+        assert_eq!(verdict(&m), Verdict::Insecure);
+        m.authorities[0].proof = Proof::Bogus;
+        assert_eq!(verdict(&m), Verdict::Bogus);
+    }
+
+    #[test]
+    fn dns_011_follow_cname_chain_rejects_loops_conflicts_and_wildcards() {
+        let q = Query::query(Name::from_ascii("a.example.").unwrap(), RecordType::AAAA);
+        let cname = |from: &str, to: &str, p: Proof| {
+            rr_with_proof(
+                from,
+                RData::CNAME(hickory_net::proto::rr::rdata::CNAME(
+                    Name::from_ascii(to).unwrap(),
+                )),
+                p,
+            )
+        };
+        assert!(matches!(
+            follow_cname_chain(
+                &q,
+                &[
+                    cname("a.example.", "b.example.", Proof::Secure),
+                    cname("b.example.", "a.example.", Proof::Secure)
+                ],
+                true
+            ),
+            CnameChain::Invalid
+        ));
+        assert!(matches!(
+            follow_cname_chain(
+                &q,
+                &[
+                    cname("a.example.", "b.example.", Proof::Secure),
+                    cname("a.example.", "c.example.", Proof::Secure)
+                ],
+                true
+            ),
+            CnameChain::Invalid
+        ));
+        assert!(matches!(
+            follow_cname_chain(
+                &q,
+                &[
+                    cname("a.example.", "b.example.", Proof::Secure),
+                    rrsig_stub(
+                        "a.example.",
+                        RecordType::CNAME,
+                        "example.",
+                        1,
+                        Proof::Secure
+                    ),
+                ],
+                true
+            ),
+            CnameChain::Invalid
+        ));
+    }
+
+    #[test]
+    fn dns_011_verify_cname_target_denial_mixed_and_ent_and_wildcard() {
+        let soa = rr_with_proof(
+            "other.",
+            RData::SOA(hickory_net::proto::rr::rdata::SOA::new(
+                Name::from_ascii("ns.other.").unwrap(),
+                Name::from_ascii("admin.other.").unwrap(),
+                1,
+                1800,
+                900,
+                604_800,
+                300,
+            )),
+            Proof::Secure,
+        );
+        let nsec_ent = rr_with_proof(
+            "other.",
+            RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(
+                Name::from_ascii("a.mid.other.").unwrap(),
+                [
+                    RecordType::NS,
+                    RecordType::SOA,
+                    RecordType::RRSIG,
+                    RecordType::NSEC,
+                ],
+            ))),
+            Proof::Secure,
+        );
+        let sig_ent = rrsig_stub("other.", RecordType::NSEC, "other.", 1, Proof::Secure);
+        assert_eq!(
+            verify_cname_target_denial(
+                &Name::from_ascii("mid.other.").unwrap(),
+                RecordType::AAAA,
+                ResponseCode::NoError,
+                &[soa.clone(), nsec_ent.clone(), sig_ent.clone()],
+            ),
+            DenialOutcome::Secure,
+            "ENT NODATA"
+        );
+        assert_eq!(
+            verify_cname_target_denial(
+                &Name::from_ascii("mid.other.").unwrap(),
+                RecordType::AAAA,
+                ResponseCode::NXDomain,
+                &[soa.clone(), nsec_ent.clone(), sig_ent.clone()],
+            ),
+            DenialOutcome::Bogus,
+            "ENT cannot prove NXDOMAIN"
+        );
+        // Wildcard NODATA: `other.` -> `z.other.` covers `x.other.`, `*.other.` denies AAAA.
+        let nsec_wild = rr_with_proof(
+            "*.other.",
+            RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(
+                Name::from_ascii("z.other.").unwrap(),
+                [RecordType::A, RecordType::RRSIG, RecordType::NSEC],
+            ))),
+            Proof::Secure,
+        );
+        let sig_wild = rrsig_stub("*.other.", RecordType::NSEC, "other.", 2, Proof::Secure);
+        assert_eq!(
+            verify_cname_target_denial(
+                &Name::from_ascii("x.other.").unwrap(),
+                RecordType::AAAA,
+                ResponseCode::NoError,
+                &[soa.clone(), nsec_wild, sig_wild],
+            ),
+            DenialOutcome::Secure,
+            "wildcard NODATA"
+        );
+        // Mixed NSEC + NSEC3 must fail closed.
+        let nsec3 = rr_with_proof(
+            "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.other.",
+            RData::DNSSEC(DNSSECRData::NSEC3(
+                NSEC3::try_new(
+                    Nsec3HashAlgorithm::SHA1,
+                    false,
+                    0,
+                    vec![],
+                    vec![1u8; 20],
+                    [RecordType::A],
+                )
+                .unwrap(),
+            )),
+            Proof::Secure,
+        );
+        assert_eq!(
+            verify_cname_target_denial(
+                &Name::from_ascii("mid.other.").unwrap(),
+                RecordType::AAAA,
+                ResponseCode::NoError,
+                &[soa, nsec_ent, sig_ent, nsec3],
+            ),
+            DenialOutcome::Bogus,
+            "mixed NSEC and NSEC3"
+        );
     }
 }

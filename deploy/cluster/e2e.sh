@@ -656,11 +656,16 @@ echo "ok (same window after a restart; no node_down while stopped; health $level
 echo "== out of maintenance a stop raises node_down; a timed-out request isn't applied later"
 kill -STOP "$R_PID"
 code=$(mreq POST r '{"forSecs":600,"reason":"too late"}')
+REQ_END=$(date +%s)
 [ "$code" = 503 ] || fail "maintenance for a stopped node answered $code, not 503"
 grep -q node_unreachable "$E/m.json" || fail "not node_unreachable: $(cat "$E/m.json")"
 for _ in $(seq 90); do alert down firing r && break; sleep 1; done
 alert down firing r || fail "node_down didn't fire for the stopped replica out of maintenance"
-sleep 10   # both attempts of the timed-out request are now over 30 s old
+# Both attempts of the timed-out request were sent at or before REQ_END; wait until
+# they are strictly past maintenance::STALE_MS (30 s) even when node_down fires early
+# via STREAM_IDLE_TIMEOUT (20 s).
+rem=$((REQ_END + 32 - $(date +%s)))
+if [ "$rem" -gt 0 ]; then sleep "$rem"; fi
 kill -CONT "$R_PID"
 for _ in $(seq 30); do [ "$(readyz 29002)" = 200 ] && break; sleep 0.2; done
 sleep 2

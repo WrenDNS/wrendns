@@ -67,9 +67,22 @@ pub const WRONG: &str = "wrong passphrase, or the backup is damaged or was chang
 const AUTHORED: &[(&str, &str)] = &[
     ("decision", ""),
     ("ci_alias", ""),
-    ("xwalk", "WHERE method <> 'minted'"),
+    ("xwalk", "WHERE method IN ('manual', 'review', 'migrated')"),
     ("site_xwalk", "WHERE method IN ('manual', 'crosswalk')"),
+    ("source_config", ""),
+    ("precedence", ""),
+    ("ci_attr_pin", ""),
+    ("ci_manual_attr", ""),
+    ("ci_override", ""),
+    ("conflict_mute", ""),
+    ("conflict_macd_request", ""),
+    ("macd", ""),
+    ("macd_event", ""),
+    ("macd_baseline", ""),
+    ("ci_attr_history", ""),
 ];
+/// The tables required even in older schema v1–v3 backups so they still restore cleanly.
+const CORE_AUTHORED: &[&str] = &["decision", "ci_alias", "xwalk", "site_xwalk"];
 /// The tables a backup carries with `--with-observations`, in the order restore loads them.
 const OBSERVATIONS: &[&str] = &[
     "source_record",
@@ -79,8 +92,8 @@ const OBSERVATIONS: &[&str] = &[
     "obs_run",
     "body_alias",
 ];
-/// The `meta` keys a backup carries (a tenant an admin accepted, the import's marks).
-const META_PREFIXES: &[&str] = &["signin.tenant.", "node_import."];
+/// The `meta` keys a backup carries (a tenant an admin accepted, the import's marks, settings).
+const META_PREFIXES: &[&str] = &["signin.tenant.", "node_import.", "settings."];
 
 /// Why a backup or a restore failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -533,7 +546,7 @@ fn parse(plain: &[u8], with_observations: bool) -> Result<Vec<Table>, BackupErro
             _ => return Err(msg("a line in the backup is neither a table nor a row")),
         }
     }
-    for (t, _) in AUTHORED {
+    for t in CORE_AUTHORED {
         if !out.iter().any(|x| x.name == *t) {
             return Err(msg(format!("the backup has no `{t}` table")));
         }
@@ -555,6 +568,28 @@ fn is_empty(tx: &Tx<'_>) -> Result<bool, BackupError> {
 /// Every table restore may empty, children before parents (there are no foreign keys, but the
 /// order is the reverse of the load).
 const WIPE: &[&str] = &[
+    "idempotency",
+    "agent_plan",
+    "companion_alert",
+    "ci_attr_history",
+    "macd_pending",
+    "macd_baseline",
+    "macd_event",
+    "macd",
+    "conflict_macd_request",
+    "conflict_mute",
+    "ci_override",
+    "ci_manual_attr",
+    "ci_attr_pin",
+    "precedence",
+    "source_config",
+    "shared_mac",
+    "window_mac",
+    "ci_member_serial",
+    "ci_reject",
+    "quarantine",
+    "review_member",
+    "review",
     "body_alias",
     "obs_run",
     "obs_window",
@@ -616,7 +651,7 @@ fn restore_in(
             tx.c.execute(&format!("DELETE FROM {t}"), [])?;
         }
         tx.c.execute(
-            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'node_import_wait.%' OR key LIKE 'signin.tenant.%' OR key = 'outbound_capped'",
+            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'node_import_wait.%' OR key LIKE 'signin.tenant.%' OR key LIKE 'settings.%' OR key LIKE 'macd.%' OR key LIKE 'alerts.%' OR key IN ('outbound_capped', 'review_overflow', 'quarantine_overflow', 'macd_detected_overflow')",
             [],
         )?;
     }

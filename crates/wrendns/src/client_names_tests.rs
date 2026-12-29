@@ -529,3 +529,197 @@ async fn dsc_925_forwarded_origin_only_names_a_caller() {
     assert_eq!(NameOrigin::from_caller("agent"), NameOrigin::Agent);
     assert_eq!(NameOrigin::from_caller("restore"), NameOrigin::Unknown);
 }
+
+/// Writes `blob` as the applied `node-managed.json` of a fresh replica data directory.
+fn replica_with_blob(
+    blob: &[u8],
+) -> (
+    tempfile::TempDir,
+    wrendns_cluster::sync::BlobRef,
+    wrendns_config::Config,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = wrendns_cluster::sync::BlobStore::open(dir.path()).unwrap();
+    let blob_ref = wrendns_cluster::sync::blob_ref(crate::node_managed::BLOB, blob);
+    store.put(&blob_ref, blob).unwrap();
+    let manifest = wrendns_cluster::sync::ClusterManifest {
+        node_managed: Some(blob_ref.clone()),
+        ..Default::default()
+    };
+    let cluster_dir = wrendns_cluster::node::dir_of(dir.path());
+    std::fs::create_dir_all(&cluster_dir).unwrap();
+    std::fs::write(
+        cluster_dir.join(crate::replication::APPLIED),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let mut cfg = wrendns_config::Config::default();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_string_lossy()).unwrap();
+    (dir, blob_ref, cfg)
+}
+
+/// REQ: DSC-925 (T44.9) - a rename on the primary replicates the exact origin and change time to
+/// replicas via the node-managed blob, a file-only reload bumps `client_names::version` without
+/// bumping `state.config_version()`, promotion seeds the notes without resetting them, and
+/// demotion clears them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_925_name_origin_is_replicated() {
+    let h = node();
+    reload(&h).await;
+    let (s, v) = send(
+        &h,
+        as_session(
+            &h,
+            h.admin_id,
+            "PUT",
+            "/api/v1/clients/printer",
+            Some(&device(60)),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let rename = json!({"name": "office-printer", "match": ["203.0.113.60"]});
+    let (s, v) = send(
+        &h,
+        as_bearer(&h.bearer, "PUT", "/api/v1/clients/printer", Some(&rename)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (p_origin, p_at) = origin_of(&h, "office-printer").await;
+    assert_eq!(p_origin, "api_token");
+    let p_at = u64::try_from(p_at.expect("rename sets changedAt")).unwrap();
+
+    // A file-only reload must invalidate the node-managed export via client_names::version
+    // without bumping state.config_version().
+    let cfg_ver_before = h.auth.state().config_version().unwrap();
+    let nm_ver_before = version(h.auth.state());
+    let mut file = (*h.src.file_config.load_full()).clone();
+    file.client.push(
+        serde_json::from_value(json!({"name": "file-box", "match": ["203.0.113.61"]})).unwrap(),
+    );
+    h.src.file_config.store(Arc::new(file));
+    reload(&h).await;
+    assert_eq!(
+        h.auth.state().config_version().unwrap(),
+        cfg_ver_before,
+        "reconcile_in must never bump config_version"
+    );
+    assert!(
+        version(h.auth.state()) > nm_ver_before,
+        "reconcile_in must bump client_names::version when entries change"
+    );
+
+    let blob = crate::node_managed::export(h.auth.state());
+    let (_replica_dir, blob_ref, replica_cfg) = replica_with_blob(&blob);
+    let shown = display(None, &replica_cfg, false);
+    let want = Some(NameMeta {
+        changed_at: Some(p_at),
+        origin: NameOrigin::ApiToken,
+    });
+    assert_eq!(shown.get("office-printer").copied(), want);
+    assert_eq!(
+        shown.get("file-box").map(|m| m.origin),
+        Some(NameOrigin::ConfigFile)
+    );
+
+    // Promotion seeds the exact records into state.db without touching config_version, and a
+    // following reconcile preserves them.
+    let promoted = tempfile::tempdir().unwrap();
+    let promoted_state_path = promoted.path().join("state.db");
+    let promoted_cdir = wrendns_cluster::node::dir_of(promoted.path());
+    std::fs::create_dir_all(&promoted_cdir).unwrap();
+    assert!(crate::node_managed::seed_once(
+        &promoted_state_path,
+        &promoted_cdir,
+        &blob_ref.hash,
+        &blob,
+    ));
+    let pstate = State::open(&promoted_state_path).unwrap();
+    assert_eq!(all(&pstate).get("office-printer").copied(), want);
+    let kept = InForce {
+        name: "office-printer".to_owned(),
+        from_file: false,
+    };
+    reconcile_with(&pstate, &[kept], &BTreeMap::new(), None, p_at + 50).unwrap();
+    assert_eq!(all(&pstate).get("office-printer").copied(), want);
+    drop(pstate);
+
+    // Demotion clears stale notes and the seeding marker.
+    crate::node_managed::clear_stale(&promoted_state_path, &promoted_cdir);
+    let pstate = State::open(&promoted_state_path).unwrap();
+    assert!(all(&pstate).is_empty());
+    assert!(pstate.meta_get(SEEDED).unwrap().is_none());
+}
+
+/// REQ: CLU-010, DSC-925 (T44.9) - an N-1 member ignores `client_name` entries while still
+/// reading `client` rows and keeping its config intact; unknown future origins degrade to
+/// `unknown` keeping `changedAt`; malformed bodies are skipped; a replica following an older
+/// primary without `client_name` entries reads empty metadata (API shows `unknown`).
+#[test]
+fn clu_010_dsc_925_client_name_ignored_by_n_minus_1() {
+    let rows = vec![
+        (
+            crate::managed::CLIENT.to_owned(),
+            "laptop".to_owned(),
+            json!({ "name": "laptop", "match": ["192.0.2.20"] }).to_string(),
+        ),
+        (
+            KIND.to_owned(),
+            "laptop".to_owned(),
+            json!({ "changedAt": 1_700_000_000u64, "origin": "admin_session" }).to_string(),
+        ),
+    ];
+    let full = crate::node_managed::encode(&rows);
+    let older: Vec<&str> = crate::node_managed::KINDS
+        .iter()
+        .copied()
+        .filter(|k| *k != KIND)
+        .collect();
+    let old = crate::node_managed::parse_kinds(&full, &older).unwrap();
+    assert!(old.iter().all(|e| e.kind != KIND));
+    let shared = crate::node_managed::parse_shared(&full).unwrap().unwrap();
+    let laptop = shared
+        .iter()
+        .find(|e| e.kind == crate::managed::CLIENT && e.name == "laptop")
+        .unwrap();
+    let _: wrendns_config::ClientConfig = serde_json::from_value(laptop.body.clone()).unwrap();
+
+    let mut cfg = crate::credential_tests::config(
+        "[[client]]\nname = \"laptop\"\nmatch = [\"192.0.2.20\"]\n",
+    );
+    crate::node_managed::overlay_blob(&mut cfg, &full);
+    assert_eq!(cfg.client.len(), 1);
+    assert_eq!(cfg.client[0].name.as_str(), "laptop");
+
+    let entries = vec![
+        crate::node_managed::Entry {
+            kind: KIND.to_owned(),
+            name: "future-dev".to_owned(),
+            body: json!({ "changedAt": 1_700_000_123u64, "origin": "future_source" }),
+        },
+        crate::node_managed::Entry {
+            kind: KIND.to_owned(),
+            name: "bad-time".to_owned(),
+            body: json!({ "changedAt": "not-a-number", "origin": "agent" }),
+        },
+        crate::node_managed::Entry {
+            kind: KIND.to_owned(),
+            name: "bad-shape".to_owned(),
+            body: json!("nope"),
+        },
+    ];
+    let decoded = of_entries(&entries);
+    assert_eq!(decoded.len(), 1, "{decoded:?}");
+    assert_eq!(
+        decoded.get("future-dev").copied(),
+        Some(NameMeta {
+            changed_at: Some(1_700_000_123),
+            origin: NameOrigin::Unknown,
+        })
+    );
+
+    // A replica following an older primary with no client_name entries reads an empty map.
+    let old_blob = crate::node_managed::encode(&[]);
+    let (_dir, _ref, replica_cfg) = replica_with_blob(&old_blob);
+    assert!(display(None, &replica_cfg, false).is_empty());
+}

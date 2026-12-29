@@ -3,8 +3,8 @@
 //! node made itself, or an admin adopted. The node changes or deletes only those.
 //!
 //! The ledger is a node-managed kind (`dns_ledger`) in `state.db`: it survives a restart, and the
-//! primary's rows ride the signed manifest's node-managed blob (names and times only, never a value
-//! or a credential), so a replica promoted to primary seeds its own from the blob it inherited and
+//! primary's rows ride the signed manifest's node-managed blob (names, times and published addresses,
+//! never another value or a credential), so a replica promoted to primary seeds its own from the blob it inherited and
 //! does not lose track of what is owned. An older build skips the kind. Only the primary writes
 //! (the engine runs there; a replica forwards an Adopt to it).
 
@@ -50,6 +50,53 @@ pub(crate) struct Owned {
     /// The provider's identifier of the write, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) change_id: Option<String>,
+    /// REQ: CLD-919, DSC-915 (ADR-1230 point 5) - a digest of the values the node last wrote (or an admin
+    /// last adopted). When the record set at the provider no longer matches it,
+    /// someone else changed the record, and the node refuses to touch it until an admin adopts it
+    /// again. A row from before the field has none, and vouches for nothing until the record reads
+    /// back as the node would write it, or an admin adopts it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wrote: Option<String>,
+    /// REQ: DSC-917 (ADR-1231 point 8) - for an A or AAAA record set, the addresses `wrote` is the digest
+    /// of: public already, and every full member answers a published name with them at home. Empty
+    /// for any other type (a TXT challenge is never kept).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) addresses: Vec<String>,
+}
+
+/// What [`Owned::addresses`] keeps of a record set's values.
+pub(crate) fn addresses_of(rtype: RecordType, values: &[String]) -> Vec<String> {
+    if matches!(rtype, RecordType::A | RecordType::Aaaa) {
+        values.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The digest of a record set's values (sorted, as [`super::RecordSet`] keeps them).
+pub(crate) fn digest(values: &[String]) -> String {
+    use std::fmt::Write as _;
+    let mut vs: Vec<&String> = values.iter().collect();
+    vs.sort();
+    let mut c = ring::digest::Context::new(&ring::digest::SHA256);
+    for v in vs {
+        c.update(&(v.len() as u64).to_be_bytes());
+        c.update(v.as_bytes());
+    }
+    c.finish().as_ref().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+impl Owned {
+    /// Whether `current`, as the provider holds it now, is what the node last wrote or an admin last
+    /// adopted. A row without a digest cannot say, so it does not match.
+    pub(crate) fn matches(&self, current: &super::RecordSet) -> bool {
+        self.wrote
+            .as_ref()
+            .is_some_and(|w| *w == digest(&current.values))
+    }
 }
 
 /// The row's name: the provider, the type and the name, so rows sort by provider.
@@ -104,10 +151,6 @@ impl Ledger<'_> {
             .map_err(|e| e.to_string())
     }
 
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// Forgets the record set (it was deleted at the provider). Not an error when it was not there.
     pub(crate) fn remove(
         &self,

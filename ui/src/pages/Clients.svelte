@@ -16,8 +16,12 @@
   import TabPanel from '../lib/components/TabPanel.svelte';
   import Drawer from '../lib/components/Drawer.svelte';
   import { compareHref } from '../lib/compare-actions';
+  import { assistantEntry, refreshAssistantEntry, startAssistantFrom } from '../lib/assistant-entry.svelte';
   import { cmdbCompanionOwns, cmdbHref } from '../lib/cmdb-target';
   import RhythmStrip from '../lib/components/RhythmStrip.svelte';
+  import DeviceKeys from '../lib/components/DeviceKeys.svelte';
+  import ConfigEditor, { type Field } from '../lib/components/ConfigEditor.svelte';
+  import DeviceLinks from '../lib/components/DeviceLinks.svelte';
   import PolicyPanel from '../lib/components/PolicyPanel.svelte';
   import DeviceTimeline from '../lib/components/DeviceTimeline.svelte';
   import { groupFromText, loadWorkloads, workloadOf, workloads } from '../lib/workloads.svelte';
@@ -25,6 +29,7 @@
   import { loadLocations, locationOfAddress } from '../lib/locations.svelte';
   import LocationBadge from '../lib/components/LocationBadge.svelte';
   import LocationFilter from '../lib/components/LocationFilter.svelte';
+  import IdentifySettingsCard from '../lib/components/IdentifySettingsCard.svelte';
 
   // REQ: DSC-918 (T31.24) — the registered, enabled CMDB companion (registry entry `cmdb`), if any.
   const cmdbCompanion = $derived(cmdbCompanionOwns());
@@ -96,6 +101,16 @@
   const clientCreateReason = $derived(custom ? permReason('clients', 'create', 'devices') : null);
   const clientUpdateReason = $derived(custom ? permReason('clients', 'update', 'devices') : null);
   const clientRemoveReason = $derived(custom ? permReason('clients', 'remove', 'devices') : null);
+  const RESOLVER_FIELDS: Field[] = [
+    {
+      key: 'resolvers',
+      label: 'Addresses (one per line)',
+      type: 'lines',
+      placeholder: '192.168.1.1',
+      helpTopic: 'device-links',
+      help: 'The addresses your devices should use for DNS, as a linked computer is told them: at most 16, no names. Add your router here if it hands out its own address and forwards to WrenDNS. Empty: every node.',
+    },
+  ];
   const isAdmin = $derived(can('admin'));
   const dhcpEnabled = $derived(dhcpStatus?.enabled === true);
   const priv = $derived(dhcpStatus?.privacyLevel ?? 0);
@@ -145,6 +160,8 @@
     }
   }
 
+  let health = $state<S['DiscoveryHealthResponse'] | null>(null);
+
   function load() {
     api
       .clients()
@@ -184,6 +201,10 @@
       .identities()
       .then((r) => (identities = Object.fromEntries(r.items.map((i) => [i.client, i]))))
       .catch(() => (identities = {}));
+    api
+      .discoveryHealth()
+      .then((h) => (health = h))
+      .catch(() => (health = null));
     void loadWorkloads(true);
   }
 
@@ -258,13 +279,28 @@
       : '',
   );
   // REQ: FLT-006, API-010 (T24.30) — `view=policy` is the device's Policy panel.
-  const view = $derived(route.params.get('view') === 'timeline' ? 'timeline' : route.params.get('view') === 'policy' ? 'policy' : 'rhythm');
+  const view = $derived((['timeline', 'policy', 'keys', 'links'] as const).find((v) => v === route.params.get('view')) ?? 'rhythm');
   let rhythm = $state<S['ClientRhythm'] | null>(null);
   let rhythmError = $state<unknown>(null);
-  function openDevice(ip: string, v: 'rhythm' | 'timeline' | 'policy') {
+  let askingAssistant = $state(false);
+  let askAssistantError = $state<unknown>(null);
+  async function askAboutDevice(ip: string) {
+    askingAssistant = true;
+    askAssistantError = null;
+    try {
+      await startAssistantFrom({ kind: 'device', client: ip });
+    } catch (e) {
+      askAssistantError = e;
+    } finally {
+      askingAssistant = false;
+    }
+  }
+  function openDevice(ip: string, v: 'rhythm' | 'timeline' | 'policy' | 'keys' | 'links') {
     const params: Record<string, string> = { device: ip, view: v };
     const t = route.params.get('tab');
     if (t) params.tab = t;
+    askAssistantError = null;
+    void refreshAssistantEntry();
     navigate('/clients', params);
   }
   function closeDevice() {
@@ -273,7 +309,9 @@
   }
   $effect(() => {
     const ip = rhythmFor;
-    if (!ip || view !== 'rhythm') return;
+    if (!ip) return;
+    void refreshAssistantEntry();
+    if (view !== 'rhythm') return;
     rhythm = null;
     rhythmError = null;
     api
@@ -334,6 +372,11 @@
 <div class="page">
   <h1>Clients<HelpButton id="devices" /></h1>
   <ErrorNote {error} />
+  {#if health?.enabled && health.privacy_level < 2}
+    <p class="card small" data-testid="clients-health-strip">
+      Wi-Fi health: <strong>{health.wifi_count}</strong> tracked · <strong>{health.weak_signal_count}</strong> weak · <strong>{health.roaming_wifi_count}</strong> roaming (24h)<HelpButton id="health-store" />
+    </p>
+  {/if}
   <Tabs {tabs} active={tab} label="Clients" />
   <LocationFilter bind:value={locFilter} />
   <TabPanel active={tab}>
@@ -416,6 +459,8 @@
                     <div class="muted small" data-testid="name-origin">
                       {nameOriginLine(c)}<HelpButton id="device-name-origin" />
                     </div>
+                    <!-- REQ: DSC-919 (T31.10b) — when any matcher or key of this device was last seen (omitted at privacy level 1+). -->
+                    {#if c.lastSeenAt}<div class="muted small" data-testid="device-last-seen">Last seen {ago(c.lastSeenAt)}</div>{/if}
                     <!-- REQ: DSC-919 (T42.1) — the device's ID, with a copy button; a file device without `id` gets the line that keeps it. -->
                     {#if c.id}
                       <div class="muted small" data-testid="device-id">
@@ -493,6 +538,8 @@
                   <td class="small">{c.source === 'api' ? 'the UI / API' : 'config file'}</td>
                   <td class="num nowrap">
                     <button type="button" class="link small" onclick={() => openDevice(c.name, 'policy')} data-testid="open-policy" aria-label={`Policy of ${c.name}`}>Policy</button>
+                    {#if c.id}<button type="button" class="link small" onclick={() => openDevice(c.name, 'keys')} data-testid="open-keys" aria-label={`Keys of ${c.name}`}>Keys</button>{/if}
+                    {#if c.id}<button type="button" class="link small" onclick={() => openDevice(c.name, 'links')} data-testid="open-links" aria-label={`Links of ${c.name}`}>Links</button>{/if}
                     {#if c.source === 'api' && (canEdit || custom)}
                       <button class="link small" disabled={!canRemoveClient} title={clientRemoveReason ?? undefined} onclick={() => remove(c.name)} aria-label={`Forget ${c.name}`}>Forget</button>
                     {/if}
@@ -579,7 +626,18 @@
                   <td class="mono"><ClientChip ip={l.ip} onchanged={load} />{#if l.offline}
                       <span class="badge warn" data-testid="offline-badge" title="The router remembers this client but doesn't see it now">offline</span>
                     {/if}</td>
-                  <td class:mono={!!l.hostname && isHashed(l.hostname)}>{l.hostname ?? ''}</td>
+                  <td class:mono={!!l.hostname && isHashed(l.hostname)}>
+                    {l.hostname ?? ''}
+                    {#if l.staleRouterName}
+                      {@const sr = l.staleRouterName}
+                      <!-- REQ: DSC-925 (T44.7) — a router name contradicted by a newer DHCP hostname or mDNS name for the same MAC. -->
+                      <div class="muted small" data-testid="stale-router-name">
+                        <span class="badge warn" data-testid="stale-router-badge">stale</span>
+                        {sr.router ? `Router (${sr.router})` : 'Router'}: <span class:mono={isHashed(sr.name)}>{sr.name}</span>{#if sr.confirmedAt} · last confirmed {ago(sr.confirmedAt)}{/if}
+                        <HelpButton id="stale-router-name" />
+                      </div>
+                    {/if}
+                  </td>
                   <td class="mono small" data-testid="dns-name">
                     {#if l.dnsName}
                       {l.dnsName}
@@ -612,15 +670,37 @@
     </section>
   {/if}
   </TabPanel>
+  <IdentifySettingsCard onchanged={load} />
+  <!-- REQ: API-908 (T42.5) — what a linked computer is told to use for DNS. -->
+  <ConfigEditor
+    kind="clients"
+    path="clients-settings"
+    singleton
+    role="admin"
+    title="DNS servers for your devices"
+    noun="DNS servers for your devices"
+    fields={RESOLVER_FIELDS}
+    summary={(d) => (d.resolvers as string[] | undefined)?.join(', ') || "every node's own DNS address"}
+    help="device-links"
+  />
   {#if rhythmFor}
     <Drawer title={drawerTitle} onclose={closeDevice}>
       <div class="seg" role="group" aria-label="Device view">
         <button type="button" aria-pressed={view === 'rhythm'} onclick={() => openDevice(rhythmFor, 'rhythm')} data-testid="device-rhythm">Rhythm</button>
         <button type="button" aria-pressed={view === 'timeline'} onclick={() => openDevice(rhythmFor, 'timeline')} data-testid="device-timeline">Timeline</button>
         <button type="button" aria-pressed={view === 'policy'} onclick={() => openDevice(rhythmFor, 'policy')} data-testid="device-policy">Policy</button>
+        {#if drawerClient?.id}<button type="button" aria-pressed={view === 'keys'} onclick={() => openDevice(rhythmFor, 'keys')} data-testid="device-keys-tab">Keys</button>{/if}
+        {#if drawerClient?.id}<button type="button" aria-pressed={view === 'links'} onclick={() => openDevice(rhythmFor, 'links')} data-testid="device-links-tab">Links</button>{/if}
       </div>
       <!-- REQ: OBS-907 (T58.4) — from a device's page: what it had blocked, next to another device. -->
       <p class="small"><a href={compareHref([rhythmFor])} data-testid="device-compare">Compare what this device had blocked with another device</a><HelpButton id="compare-devices" /></p>
+      {#if assistantEntry.available}
+        <!-- REQ: API-913, AGT-901 (T59.5) — launch the built-in assistant seeded with this device's profile. -->
+        <p class="small"><button type="button" class="link small" data-testid="device-ask-assistant" disabled={askingAssistant} onclick={() => askAboutDevice(rhythmFor)}>Ask the assistant about this</button><HelpButton id="assistant" /></p>
+      {/if}
+      {#if askAssistantError}
+        <ErrorNote error={askAssistantError} />
+      {/if}
       {#if drawerRes || drawerLease}
         <p class="small muted" data-testid="drawer-dhcp">
           {#if drawerRes}
@@ -641,6 +721,10 @@
       {#if view === 'policy'}
         <p class="muted small">Every filter and rule that applies to this device, and why.</p>
         <PolicyPanel client={rhythmFor} />
+      {:else if view === 'keys' && drawerClient?.id}
+        <DeviceKeys id={drawerClient.id} name={drawerClient.name} canChange={isAdmin} />
+      {:else if view === 'links' && drawerClient?.id}
+        <DeviceLinks id={drawerClient.id} name={drawerClient.name} matches={drawerClient.match} fixed={drawerClient.fixed ?? []} editable={drawerClient.source === 'api'} canChange={isAdmin} onmatched={load} />
       {:else if view === 'timeline'}
         <p class="muted small">This device's day from the query log: a lane per domain it talks to, the answer time below, and what happened above.<HelpButton id="device-timeline" /></p>
         <DeviceTimeline client={rhythmFor} />

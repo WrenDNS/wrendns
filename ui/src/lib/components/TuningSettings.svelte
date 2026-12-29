@@ -34,6 +34,7 @@
     {#if which === 'slo'}<HelpButton id="slo" />
     {:else if which === 'probe'}<HelpButton id="probes" />
     {:else if which === 'upstream_check'}<HelpButton id="upstream-checks" />
+    {:else if which === 'edns'}<HelpButton id="edns-options" />
     {:else if which === 'anomaly'}<HelpButton id="anomaly-settings" />
     {:else if which === 'qlog'}<HelpButton id="qlog-settings" />
     {:else if which === 'dnstap'}<HelpButton id="dnstap-settings" />

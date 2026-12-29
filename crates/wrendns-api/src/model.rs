@@ -61,6 +61,9 @@ pub struct ListenerAccess {
     /// above are admin only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_cert_name: Option<String>,
+    /// REQ: CLD-931 — a `doh` listener that also opens the web UI at home by its hosted names (`ui`).
+    #[serde(default)]
+    pub ui: bool,
 }
 
 impl ListenerAccess {
@@ -733,6 +736,17 @@ pub enum NameMatch {
     Regex,
 }
 
+/// Sort order for `GET /queries`.
+///
+/// REQ: OBS-003 (#202) — `desc` (default, newest first) pages backward with `cursor`; `asc`
+/// (oldest first) pages forward with `after` and survives late-arriving rows from other nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryOrder {
+    Desc,
+    Asc,
+}
+
 /// Query parameters for `GET /queries`. Filters combine with AND.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams, Serialize)]
 #[into_params(parameter_in = Query)]
@@ -792,6 +806,15 @@ pub struct QueryParams {
     pub limit: Option<usize>,
     /// Continue after a previous page (`nextCursor` from it).
     pub cursor: Option<String>,
+    /// REQ: OBS-003 (#202) — `desc` (default, newest first) or `asc` (oldest first, forward
+    /// cursor via `after` and `nextCursor`).
+    #[serde(default)]
+    pub order: Option<QueryOrder>,
+    /// REQ: OBS-003 (#202) — forward cursor (`fwd:...`) from a previous `order=asc` page's
+    /// `nextCursor`. Tracks a per-node watermark so late-arriving rows from peers that were
+    /// unreachable earlier are returned on later polls without duplicating rows already seen.
+    #[serde(default)]
+    pub after: Option<String>,
     /// `cluster` (default, every node), `site:<name>`, `node:<name or ID>`, or `node:local`
     /// (this node). Federated reads list nodes that didn't answer in `missingNodes`.
     pub scope: Option<String>,
@@ -822,12 +845,20 @@ impl QueryParams {
         ]
         .contains(&Some(true))
     }
+
+    /// REQ: OBS-003 (#202) — whether this request pages forward (`order=asc` or `after`).
+    pub fn is_forward(&self) -> bool {
+        self.order == Some(QueryOrder::Asc) || self.after.is_some()
+    }
 }
 
 /// One logged query.
 #[derive(Debug, Clone, Serialize, ToSchema, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryRow {
+    /// REQ: OBS-003 (#202) — stable identifier of this logged row (`<node>:<segment>.<block>.<row>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// When the query arrived (RFC 3339, milliseconds).
     pub time: String,
     pub ts_unix_micros: u64,
@@ -913,14 +944,19 @@ pub struct QueryLocation {
     pub db: String,
 }
 
-/// A page of query-log rows, newest first.
+/// A page of query-log rows, newest first (or oldest first with `order=asc` / `after`).
 #[derive(Debug, Clone, Serialize, ToSchema, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryPage {
     pub items: Vec<QueryRow>,
-    /// Pass as `cursor` to get older rows; absent when there are none.
+    /// Pass as `cursor` to get older rows (default), or as `after` on the next poll when
+    /// `order=asc`. Absent when there are no older rows on a backward search.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// REQ: OBS-003 (#202) — on forward (`order=asc` / `after`) pages, whether more matching rows
+    /// are already waiting past `nextCursor`. Omitted on default backward pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
     /// How much of the log this page looked at.
     pub scanned: ScanStats,
     /// Cluster nodes that couldn't be read (CLU-002: partial results, never a hang).
@@ -974,8 +1010,8 @@ pub struct Explanation {
     pub outcome: String,
     /// REQ: DNS-019 (T24.12, ADR-914) — for `special`, the special-name rule that answered:
     /// `private_relay`, `single_label`, `resolver_arpa`, `ddr`, `firefox_canary`, `private_ptr`,
-    /// `chaos`, or `localhost`. A rule's name, not a field of `[special]`: the UI maps it to the
-    /// switch that controls it.
+    /// `chaos`, `localhost`, or `onion` (REQ: DNS-910, which has no switch). A rule's name, not a
+    /// field of `[special]`: the UI maps it to the switch that controls it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub special: Option<String>,
     /// One sentence for people.
@@ -1612,6 +1648,112 @@ pub struct DnsProviderList {
     pub held_reason: Option<String>,
 }
 
+/// REQ: DSC-915 (T36.10e) - dynamic DNS (`GET /api/v1/dynamic-dns`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsList {
+    pub items: Vec<DynamicDnsEntry>,
+    /// Why nothing is published now, whatever the entries say: no node may write, the entries are held
+    /// until every member's build knows them, or the primary can't be reached for their state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// REQ: DSC-915 (T36.10e) - one location's dynamic DNS.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsEntry {
+    /// The location's slug.
+    pub location: String,
+    /// `file` (read-only here) or `api`.
+    pub source: String,
+    /// The settings in effect: the `[[dynamic_dns]]` fields as JSON.
+    #[schema(value_type = Object)]
+    pub definition: serde_json::Value,
+    /// The provider only computes changes until its first successful test.
+    pub provider_dry_run: bool,
+    /// One for each address family that is on. Empty when the state could not be read.
+    pub records: Vec<DynamicDnsRecord>,
+}
+
+/// REQ: DSC-917 (T36.10f) - the local names published in a public zone (`GET /api/v1/public-names`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNameList {
+    pub items: Vec<PublicNameEntry>,
+    /// Why nothing is published now, as in [`DynamicDnsList`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// REQ: DSC-917 (T36.10f) - one published name.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNameEntry {
+    /// The public name.
+    pub name: String,
+    /// `file` (read-only here) or `api`.
+    pub source: String,
+    /// The settings in effect: the `[[public_name]]` fields as JSON.
+    #[schema(value_type = Object)]
+    pub definition: serde_json::Value,
+    /// The provider only computes changes until its first successful test.
+    pub provider_dry_run: bool,
+    /// One for each address family that is on. Empty when the state could not be read. The state
+    /// `confirm` means that the device or record changed since an admin saved the entry.
+    pub records: Vec<DynamicDnsRecord>,
+}
+
+/// REQ: DSC-915 (T36.10e) - one public address record and where it stands.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsRecord {
+    /// `A` or `AAAA`.
+    pub record_type: String,
+    /// `off`, `waiting` (a new address is standing out its debounce, a rate limit or a retry),
+    /// `published`, `dry_run` (computed and not sent), `refused` (the address may not be
+    /// published), `no_read` (no address from the router), `not_owned` (the record at the DNS host
+    /// is not this node's to change) or `failed`.
+    pub state: String,
+    /// Why, in a sentence. It never holds the address or a credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The address the router or the entry's source gives now. Only an admin sees it: it may be one that
+    /// is not published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_address: Option<String>,
+    /// The address this node last saw written, since it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_address: Option<String>,
+    /// When, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+}
+
+/// REQ: DSC-915 (T36.10e) - the answer of an update now or a withdrawal: what was done to each record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsResult {
+    /// Nothing was sent to the DNS host: asked for, or the provider is in dry run.
+    pub dry_run: bool,
+    pub records: Vec<DynamicDnsChange>,
+}
+
+/// REQ: DSC-915 (T36.10e) - what an action did, or would do, to one record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsChange {
+    pub record_type: String,
+    /// `create`, `update`, `delete`, `unchanged`, or `refused` with the reason.
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// REQ: CLD-904 (T36.10b step b3) - what a provider credential may change, as the provider reports
 /// it. Never a secret.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1744,6 +1886,9 @@ pub struct ClientInfo {
     /// IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by.
     #[serde(rename = "match")]
     pub matches: Vec<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
     /// Highest priority first.
     pub groups: Vec<String>,
     /// `file` (defined in the config files: read-only here) or `api` (named in the UI or
@@ -1818,6 +1963,57 @@ pub struct ClientInfo {
     /// a matcher, a group or a policy. The configured name always comes first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmdb_hint: Option<crate::cmdb_hint_api::CmdbHintInfo>,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this
+    /// device was last seen (Unix seconds), merged across cluster members on the primary.
+    /// Absent when never seen or at privacy level 1 and above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1_764_460_800)]
+    pub last_seen_at: Option<i64>,
+}
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device and per-matcher last-seen Unix
+/// seconds for one configured registry device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLastSeenRecord {
+    /// Registry device ID (`dev_...` / `ci_...`), or `name:<name>` when unassigned.
+    pub device: String,
+    /// Most recent Unix timestamp (seconds) any matcher or key of this device was seen.
+    pub last_seen: u64,
+    /// Per-matcher / per-key most recent Unix timestamp (seconds).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub matchers: std::collections::BTreeMap<String, u64>,
+}
+
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — one unmuted `ip_conflict` finding from the
+/// designated node's inventory, shaped for the node's privacy level.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryConflictEntry {
+    /// Entry identifier (MAC address, or IP for an IP-only key).
+    pub key: String,
+    /// Conflicted IP address, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Display name (populated at privacy level 0 only; omitted at level 1 and above).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot served
+/// internally from the node `[discovery]` designates to the primary's alert engine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryAlertsSnapshot {
+    /// True when discovery is enabled, designated, and privacy level is below 2.
+    pub enabled: bool,
+    /// Privacy level this snapshot was filtered at.
+    pub privacy_level: u8,
+    /// Unmuted active `ip_conflict` findings (empty at privacy level 2 and above).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_conflicts: Vec<InventoryConflictEntry>,
+    /// Unmuted `new_device` entries first flagged within the last 10 minutes (600 s).
+    pub new_devices_10m: u32,
 }
 
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -1953,6 +2149,11 @@ pub struct ClientInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Alex Example")]
     pub owner: Option<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP
+    /// reservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["192.168.1.42"]))]
+    pub fixed: Option<Vec<String>>,
 }
 
 /// What a device change did, or would do with `dryRun=true` (AGT-002).
@@ -2012,6 +2213,35 @@ pub struct UpstreamInfo {
     /// REQ: UPS-013 — set while this node no longer holds that address: its queries fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_problem: Option<String>,
+    /// REQ: DNS-909 — this node's local copy of the root zone, for a `recursive://` upstream
+    /// with `local_root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_copy: Option<RootCopyStatus>,
+}
+
+/// REQ: DNS-909 (T40.8) — a node's local copy of the root zone (RFC 8806).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RootCopyStatus {
+    /// `active` (verified and in use), `loading` (not fetched yet), `expired` or `unavailable`.
+    /// In every state but `active` the root servers are asked as usual.
+    pub state: String,
+    /// The zone's serial number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u32>,
+    /// When a server last gave or confirmed the copy (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_at_s: Option<u64>,
+    /// When the copy stops being used if no server confirms it (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at_s: Option<u64>,
+    /// Why the last refresh failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The memory it takes.
+    pub bytes: u64,
+    /// Questions for the root answered from it since start.
+    pub answers: u64,
 }
 
 /// Failed attempts by kind (their sum is `failures`).
@@ -2428,6 +2658,50 @@ pub struct AlertsStatus {
     pub deliveries: Vec<AlertDelivery>,
     /// REQ: OPS-010 — nodes whose alerts are paused for maintenance, until when.
     pub maintenance: Vec<NodeMaintenance>,
+    /// REQ: DSC-926 (T31.15) — open alerts raised by the CMDB companion on the primary.
+    #[serde(default)]
+    pub companion_alerts_open: u32,
+}
+
+/// REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — body of `POST /api/v1/alerts/companion`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionAlertRequest {
+    /// Alert kind from the closed set: `unconfirmed_change`, `review_queue_full`,
+    /// `link_speed_low`, `unmanaged_segment`.
+    pub kind: String,
+    /// `firing` or `resolved`.
+    pub state: String,
+    /// Companion reference matching `^[A-Za-z0-9_.:-]{1,128}$`.
+    pub subject: String,
+    /// Plain text summary (only for firing `unconfirmed_change`, at most 255 bytes after cleaning).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Count from 0 to 1,000,000 (required for `review_queue_full`, `link_speed_low`,
+    /// `unmanaged_segment`; refused for `unconfirmed_change`).
+    #[serde(default)]
+    pub count: Option<i64>,
+    /// Optional companion path (only when `firing`, at most 256 bytes, no query/fragment/`..`).
+    #[serde(default)]
+    pub link: Option<String>,
+    /// Optional Unix timestamp in milliseconds (informational; refused if > 10 minutes off).
+    #[serde(default)]
+    pub at: Option<i64>,
+}
+
+/// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompanionAlertReply {
+    pub accepted: bool,
+    pub sent: bool,
+    /// `null` or one of `privacy_level`, `no_rule`, `suppressed`, `flapping`, `duplicate`.
+    pub reason: Option<String>,
+}
+
+/// REQ: DSC-926 (T31.15) — response of `POST /api/v1/alerts/companion/close-all`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompanionAlertsClosed {
+    pub closed: u32,
 }
 
 /// REQ: OBS-010 (T9.5) — a device seen for the first time (internal: alerts).
@@ -3216,6 +3490,27 @@ pub struct DhcpLease {
     /// `abandoned`) for own DHCP leases (`source = "dhcp"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// REQ: DSC-925 (T44.7) — set on a live router lease whose `router_alias` was contradicted by
+    /// a newer DHCP hostname or mDNS name for the same non-randomised MAC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_router_name: Option<StaleRouterName>,
+}
+
+/// REQ: DSC-925 (T44.7) — a router name (`router_alias`) contradicted by a newer DHCP hostname
+/// or mDNS name for the same non-randomised MAC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleRouterName {
+    /// The router's old name.
+    pub name: String,
+    /// The `[[router]]` that reported the old name, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<String>,
+    /// When the router's name was last confirmed (Unix seconds), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<u64>,
+    /// What supplied the newer name: `dhcp` or `mdns`.
+    pub superseded_by: String,
 }
 
 /// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool configured on a network.
@@ -3288,6 +3583,10 @@ pub struct NetworkInfo {
     /// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool on this network, when configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dhcp_pool: Option<NetworkDhcpPool>,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi
+    /// `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_servers: Vec<String>,
 }
 
 /// Names a list shares with another (OBS-009).
@@ -3878,6 +4177,65 @@ pub struct ProbeResult {
     pub cert_self_signed: bool,
 }
 
+/// REQ: OBS-020 (T47.1, ADR-1161) — one network DNS server check: a router/DHCP gateway, DHCP DNS
+/// server, or `[probe.network_dns] targets` entry tested with an external UDP `A` query and (for
+/// private/loopback/link-local/CGNAT/ULA addresses only) a local-name query.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDnsCheck {
+    /// The node that ran the check (cluster nodes only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).
+    #[schema(example = "192.168.1.1:53")]
+    pub server: String,
+    /// Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).
+    #[schema(example = "gateway")]
+    pub role: String,
+    /// Router or DHCP pool names that advertised this server (at most 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<String>,
+    /// The external domain asked.
+    #[schema(example = "example.com")]
+    pub external_name: String,
+    /// Whether the last external check returned `NOERROR` with at least 1 answer record.
+    pub ok: bool,
+    /// External check round-trip time in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<f64>,
+    /// Previous round's external check round-trip time in milliseconds (if the previous round succeeded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_latency_ms: Option<f64>,
+    /// Why the external check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Consecutive external check failures (2 or more raise `dns_down`).
+    pub consecutive_failures: u32,
+    /// Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).
+    pub consecutive_slow: u32,
+    /// The local name asked (absent when no local name is configured or derived from `[[record]]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_name: Option<String>,
+    /// Whether the last local-name check succeeded (`None` when skipped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_ok: Option<bool>,
+    /// Local-name check round-trip time in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_latency_ms: Option<f64>,
+    /// Why the local-name check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_error: Option<String>,
+    /// Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).
+    pub local_consecutive_failures: u32,
+    /// Why the local-name check was skipped (e.g. public server address or no local name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_skipped: Option<String>,
+    /// When the external check last succeeded, and when it was last run (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok_unix_seconds: Option<u64>,
+    pub checked_unix_seconds: u64,
+}
+
 impl ProbeResult {
     /// The target without its path (`proto://host`): what every role may see, and what health
     /// reasons name (the DoH path is for admins only).
@@ -4344,7 +4702,10 @@ pub struct HealthReason {
     /// `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
     /// `discovery_agent_failing`,
     /// `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
-    /// `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,
+    /// `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
+    /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
+    /// `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
+    /// `cloud_certificate_unknown`, `upgrade_gate_holding`,
     /// `locations_held`.
     #[schema(example = "upstream_down")]
     pub code: String,
@@ -4511,6 +4872,21 @@ pub struct HostPoint {
     pub temperature_c: Option<f64>,
 }
 
+/// REQ: API-016, CLU-003 (T23.12, ADR-903) — metadata for a Git source credential (never a value).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterGitCredential {
+    /// `file` (set by the configuration file) or `stored` (a stored secret referenced by name).
+    pub source: String,
+    /// The file path or the stored secret's name.
+    pub at: String,
+    /// Whether this node can read it (files opened without reading; stored secrets checked by row).
+    pub readable: bool,
+    /// Why this node cannot read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// The cluster's configuration from Git (ADR-049): the commit in use and the last check.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -4533,6 +4909,12 @@ pub struct ClusterSource {
     /// The newest commit isn't acceptable (invalid, unsigned, rewound): the cluster stays on
     /// `commit`.
     pub refused: bool,
+    /// REQ: API-016, CLU-003 (T23.12) — repository credentials configured on this node, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<ClusterGitCredential>,
+    /// REQ: API-016, CLU-003 (T23.12) — push webhook secret configured on this node, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_secret: Option<ClusterGitCredential>,
 }
 
 /// Automatic failover as this node sees it (ADR-056).
@@ -4763,6 +5145,11 @@ pub struct ClusterNode {
     /// one not heard from. A card links to the node's own address from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
+    /// REQ: API-902, CLU-001 (T27.19; ADR-1163) — SHA-256 fingerprint (64 lowercase hex chars) of
+    /// this node's registered Ed25519 guarded-assertion public key; absent for N-1 members with no
+    /// registered assertion key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertion_key_fingerprint: Option<String>,
     /// REQ: CLU-015 (ADR-903 §6) — its stored secrets: stamps and counts, never a value. Absent
     /// from older nodes and from nodes not heard from.
     pub secrets: Option<ClusterSecrets>,
@@ -5001,7 +5388,8 @@ pub struct Annotation {
     pub t_unix_ms: u64,
     /// `config.applied`, `build.started`, `node.restarted`, `lists.refreshed`, `rollout.stage`,
     /// `maintenance.entered`, `maintenance.left`, `blocking.paused`, `blocking.resumed`,
-    /// `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014), or
+    /// `cache.flushed`, `upstream.breaker`, `drill.started`, `drill.ended` (CLU-014),
+    /// `cloud.certificate` (CLD-929), or
     /// `note`.
     #[schema(example = "config.applied")]
     pub kind: String,
@@ -5369,6 +5757,7 @@ mod dhcp_lease_tests {
             reserved: false,
             node: None,
             state: None,
+            stale_router_name: None,
         };
         let on = serde_json::to_value(lease(true)).expect("serializes");
         let off = serde_json::to_value(lease(false)).expect("serializes");
@@ -5784,7 +6173,7 @@ pub struct RecursorTraceStep {
     pub kind: String,
     /// The zone whose servers were asked (`start`: the zone the lookup began at).
     pub zone: String,
-    /// The server's address (none for `start`).
+    /// The server's address (none for `start`, nor for an answer from the local root zone copy).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// The name asked: a prefix of the full name while the name is being cut down (RFC 9156).
@@ -5797,7 +6186,7 @@ pub struct RecursorTraceStep {
     /// The zone a referral delegates to, the target of a CNAME answer, or how many servers a
     /// start had; empty otherwise.
     pub detail: String,
-    /// `udp` or `tcp` (empty for `start`).
+    /// `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`).
     pub transport: String,
     /// Time spent, in microseconds.
     pub micros: u64,

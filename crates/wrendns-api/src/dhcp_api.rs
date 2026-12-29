@@ -116,6 +116,70 @@ pub struct DhcpStatusResponse {
     /// Per-pool status cards in configuration order.
     #[serde(default)]
     pub pools: Vec<DhcpPoolStatusInfo>,
+    /// REQ: OPS-908 (T52.4) - the DHCPv6 listener; left out while `[dhcp.v6]` is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v6: Option<DhcpV6Status>,
+}
+
+/// REQ: OPS-908 (T52.4, T52.5) - DHCPv6 on this node: it listens, and when it was switched on the active
+/// node answers with DNS settings. It never gives an address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpV6Status {
+    /// `[dhcp.v6] enabled`.
+    pub enabled: bool,
+    /// `off` (not enabled, or not on this node), `listen_only`, `answering`, `standby` (ready, and
+    /// another node of the cluster answers), or `bind_failed`.
+    pub state: String,
+    /// `[node] dhcp_v6_serve`: this node was switched on for answers.
+    pub serve: bool,
+    /// Why nothing is answered although the node was switched on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<String>,
+    /// Answers sent since the start.
+    pub answered: u64,
+    /// Messages that got no answer while this node answered, by reason.
+    pub unanswered: std::collections::BTreeMap<String, u64>,
+    /// How long the node has listened, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_only_secs: Option<u64>,
+    /// Why port 547 could not be opened. DNS and DHCPv4 are not affected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_error: Option<String>,
+    /// The LAN interfaces with IPv6.
+    pub links: Vec<DhcpV6Link>,
+    /// Messages heard since the start, by type (`unreadable` for those that do not parse,
+    /// `not_local` for those that do not come from a device on a LAN link, which are not read).
+    pub messages: std::collections::BTreeMap<String, u64>,
+    /// How many other DHCPv6 servers devices named in the last 24 hours.
+    pub servers_seen_count: usize,
+    /// Those servers; empty at privacy level 2 and above.
+    pub servers_seen: Vec<DhcpV6Server>,
+}
+
+/// One interface of the DHCPv6 listener.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpV6Link {
+    /// The interface's name.
+    pub name: String,
+    /// Whether the node hears DHCPv6 messages on it.
+    pub listening: bool,
+    /// Whether the router tells devices to ask for DHCPv6 settings: `set`, `not_set`, or `unknown`
+    /// (no advertisement was taken by this host).
+    pub router_flag: String,
+    /// The DNS servers that devices on it get when they ask. Empty: they get no answer.
+    pub dns: Vec<String>,
+}
+
+/// Another DHCPv6 server, known by its identifier.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpV6Server {
+    /// The server's DHCP unique identifier, in hexadecimal.
+    pub identifier: String,
+    /// Seconds since a device last named it.
+    pub last_seen_secs_ago: u64,
 }
 
 /// One conflict observation (neighbour table, DNS client, or DECLINE).
@@ -456,11 +520,14 @@ pub fn hash_hostname(name: &str) -> String {
 /// Applies `docs/design/dhcp.md` section 9.1 privacy shaping to lease rows.
 ///
 /// - Level 0: returns all rows unchanged.
-/// - Level 1: hashes `hostname` (and `client_name` on own `source == "dhcp"` rows) with the
-///   cluster privacy key; MACs and IP addresses remain clear.
+/// - Level 1: hashes `hostname` (and `client_name` on own `source == "dhcp"` rows, and `hostname`,
+///   `client_name`, and `stale_router_name.name` whenever `stale_router_name` is set, for both
+///   `"dhcp"` and `"mdns"`) with the cluster privacy key; MACs and IP addresses remain clear.
 /// - Level 2+: strips host names everywhere on `source == "dhcp"` rows (and never exposes a DNS
-///   name); for non-admins, removes per-lease `source == "dhcp"` rows so viewers/operators see
-///   only per-pool counts from `/api/v1/dhcp/status`.
+///   name) and strips `hostname`, `client_name`, and `stale_router_name` whenever
+///   `stale_router_name` is set (for both `"dhcp"` and `"mdns"`); for non-admins, removes
+///   per-lease `source == "dhcp"` rows so viewers/operators see only per-pool counts from
+///   `/api/v1/dhcp/status`.
 pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -> Vec<DhcpLease> {
     match privacy_level {
         0 => leases,
@@ -471,6 +538,12 @@ pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -
                     l.hostname = l.hostname.as_deref().map(hash_hostname);
                     l.client_name = l.client_name.as_deref().map(hash_hostname);
                     l.dns_name = None;
+                } else if l.stale_router_name.is_some() {
+                    l.hostname = l.hostname.as_deref().map(hash_hostname);
+                    l.client_name = l.client_name.as_deref().map(hash_hostname);
+                }
+                if let Some(s) = l.stale_router_name.as_mut() {
+                    s.name = hash_hostname(&s.name);
                 }
                 l
             })
@@ -485,6 +558,11 @@ pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -
                     l.hostname = None;
                     l.client_name = None;
                     l.dns_name = None;
+                    l.stale_router_name = None;
+                } else if l.stale_router_name.is_some() {
+                    l.hostname = None;
+                    l.client_name = None;
+                    l.stale_router_name = None;
                 }
                 Some(l)
             })
@@ -600,6 +678,7 @@ mod tests {
             reserved,
             node: Some("node-a".into()),
             state: Some("active".into()),
+            stale_router_name: None,
         }
     }
 
@@ -716,6 +795,62 @@ mod tests {
             );
             assert_ne!(shaped[0].source, "inventory");
             assert_ne!(shaped[0].source, "cmdb");
+        }
+    }
+
+    /// REQ: DSC-925 (T44.7) — when a router lease shows a newer DHCP hostname or mDNS name in
+    /// place of a stale router name, level 1 hashes `hostname`, `client_name`, and
+    /// `stale_router_name.name`, and level 2+ strips all three for both admins and non-admins.
+    #[test]
+    fn dsc_925_shape_leases_stale_dhcp_privacy() {
+        wrendns_telemetry::event::set_privacy_key([7u8; 32]);
+        for superseded_by in ["dhcp", "mdns"] {
+            let router_row = DhcpLease {
+                mac: "00:11:22:33:44:55".into(),
+                ip: "192.0.2.44".into(),
+                hostname: Some("new-nas".into()),
+                client_name: Some("new-nas".into()),
+                expires_unix_seconds: 0,
+                source: "router".into(),
+                router: Some("udm".into()),
+                dns_name: None,
+                offline: false,
+                ipv6: Vec::new(),
+                reserved: false,
+                node: None,
+                state: None,
+                stale_router_name: Some(crate::model::StaleRouterName {
+                    name: "old-nas".into(),
+                    router: Some("udm".into()),
+                    confirmed_at: Some(100),
+                    superseded_by: superseded_by.into(),
+                }),
+            };
+            let l1 = shape_leases(vec![router_row.clone()], 1, false);
+            assert_eq!(
+                l1[0].hostname,
+                Some(hash_hostname("new-nas")),
+                "{superseded_by}"
+            );
+            assert_eq!(
+                l1[0].client_name,
+                Some(hash_hostname("new-nas")),
+                "{superseded_by}"
+            );
+            assert_eq!(
+                l1[0].stale_router_name.as_ref().map(|s| s.name.as_str()),
+                Some(hash_hostname("old-nas").as_str()),
+                "{superseded_by}"
+            );
+            for is_admin in [true, false] {
+                let l2 = shape_leases(vec![router_row.clone()], 2, is_admin);
+                assert_eq!(l2[0].hostname, None, "{superseded_by} admin={is_admin}");
+                assert_eq!(l2[0].client_name, None, "{superseded_by} admin={is_admin}");
+                assert_eq!(
+                    l2[0].stale_router_name, None,
+                    "{superseded_by} admin={is_admin}"
+                );
+            }
         }
     }
 }

@@ -5,6 +5,7 @@
 //! dropped block). See [`format`] for the layout, [`writer`] for the write path, and
 //! [`search`] for queries.
 
+pub mod device;
 pub mod format;
 pub mod reader;
 pub mod retention;
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 pub use search::{
     Cursor, Estimate, Filter, NameMatch, Not, Options, Page, Row, SearchStats, estimate, search,
-    search_with,
+    search_forward, search_forward_with, search_with,
 };
 pub use writer::{Builder, Settings, Stats, hidden_name};
 

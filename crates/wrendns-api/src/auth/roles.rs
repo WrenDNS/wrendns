@@ -752,12 +752,16 @@ pub const fn object_kind_of(kind: ManagedKind) -> ObjectKind {
         ManagedKind::Slo
         | ManagedKind::Probe
         | ManagedKind::UpstreamCheck
+        | ManagedKind::Edns
         | ManagedKind::Dnssec
         | ManagedKind::Filter
         // REQ: AGT-904 — admin-only (below), so no custom role writes it whatever this says.
         | ManagedKind::Assistant => ObjectKind::Tuning,
         ManagedKind::Cache => ObjectKind::Cache,
-        ManagedKind::DnsProvider => ObjectKind::DnsProviders,
+        // REQ: DSC-915 (T36.10e) - dynamic DNS writes through a provider: the same permission.
+        ManagedKind::DnsProvider | ManagedKind::DynamicDns | ManagedKind::PublicName => {
+            ObjectKind::DnsProviders
+        },
         ManagedKind::DhcpPool | ManagedKind::DhcpReservation => ObjectKind::Dhcp,
         ManagedKind::Router => ObjectKind::Routers,
         ManagedKind::OidcProvider => ObjectKind::OidcProviders,
@@ -770,6 +774,7 @@ pub const fn object_kind_of(kind: ManagedKind) -> ObjectKind {
         ManagedKind::Rollout => ObjectKind::Cluster,
         ManagedKind::Clients | ManagedKind::Discovery => ObjectKind::Discovery,
         ManagedKind::Cmdb | ManagedKind::CmdbFeed => ObjectKind::Cmdb,
+        ManagedKind::Identify => ObjectKind::Clients,
         ManagedKind::Support | ManagedKind::Updates => ObjectKind::Updates,
         ManagedKind::Drill => ObjectKind::Drills,
         ManagedKind::Access => ObjectKind::Access,
@@ -786,6 +791,8 @@ pub const fn is_admin_only_managed_kind(kind: ManagedKind) -> bool {
             | ManagedKind::TelemetryMetrics
             | ManagedKind::TelemetryDnstap
             | ManagedKind::DnsProvider
+            | ManagedKind::DynamicDns
+            | ManagedKind::PublicName
             | ManagedKind::DhcpPool
             | ManagedKind::DhcpReservation
             | ManagedKind::Router
@@ -797,6 +804,7 @@ pub const fn is_admin_only_managed_kind(kind: ManagedKind) -> bool {
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Support
             | ManagedKind::Updates
             | ManagedKind::Drill
@@ -814,6 +822,7 @@ pub const fn is_singleton_managed_kind(kind: ManagedKind) -> bool {
         ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -831,6 +840,7 @@ pub const fn is_singleton_managed_kind(kind: ManagedKind) -> bool {
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Cache
             | ManagedKind::Support
             | ManagedKind::Updates
@@ -845,7 +855,7 @@ pub const fn is_singleton_managed_kind(kind: ManagedKind) -> bool {
 #[must_use]
 pub fn config_entry_object_kind(kind: &str) -> Option<ObjectKind> {
     match kind.trim().to_ascii_lowercase().as_str() {
-        "client" => Some(ObjectKind::Clients),
+        "client" | "identify" => Some(ObjectKind::Clients),
         "record" => Some(ObjectKind::Records),
         "zone" => Some(ObjectKind::Zones),
         "forward" => Some(ObjectKind::Forwards),
@@ -866,7 +876,7 @@ pub fn config_entry_object_kind(kind: &str) -> Option<ObjectKind> {
         "kubernetes_map" => Some(ObjectKind::Kubernetes),
         "slo" | "probe" | "upstream_check" | "dnssec" | "filter" => Some(ObjectKind::Tuning),
         "cache" => Some(ObjectKind::Cache),
-        "dns_provider" => Some(ObjectKind::DnsProviders),
+        "dns_provider" | "dynamic_dns" | "public_name" => Some(ObjectKind::DnsProviders),
         "dhcp_pool" | "dhcp_reservation" => Some(ObjectKind::Dhcp),
         "router" => Some(ObjectKind::Routers),
         "oidc_provider" => Some(ObjectKind::OidcProviders),
@@ -945,6 +955,7 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             "/api/v1/system/info"
             | "/api/v1/system/health"
             | "/api/v1/system/probes"
+            | "/api/v1/system/network-dns"
             | "/api/v1/cluster"
             | "/api/v1/cluster/compare"
             | "/api/v1/cluster/rollout"
@@ -1016,19 +1027,27 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             | "/api/v1/cmdb/proposals"
             | "/api/v1/observations"
             | "/api/v1/observations/snapshot"
+            | "/api/v1/observations/live"
             | "/api/v1/observations/status" => RoutePerm::Exact(ObjectKind::Cmdb, Verb::Read),
             // Node settings read.
             "/api/v1/node-settings" => RoutePerm::Exact(ObjectKind::Tuning, Verb::Read),
             // Metadata reads on admin-only kinds (writes remain strictly AdminOnly).
             "/api/v1/secrets" => RoutePerm::Exact(ObjectKind::Secrets, Verb::Read),
             "/api/v1/routers" => RoutePerm::Exact(ObjectKind::Routers, Verb::Read),
-            "/api/v1/dns-providers" => RoutePerm::Exact(ObjectKind::DnsProviders, Verb::Read),
+            "/api/v1/dns-providers" | "/api/v1/dynamic-dns" | "/api/v1/public-names" => {
+                RoutePerm::Exact(ObjectKind::DnsProviders, Verb::Read)
+            }
             "/api/v1/companions" => RoutePerm::Exact(ObjectKind::Companions, Verb::Read),
             "/api/v1/sinks" | "/api/v1/otlp" => RoutePerm::Exact(ObjectKind::Telemetry, Verb::Read),
             "/api/v1/pihole-api" => RoutePerm::Exact(ObjectKind::Pihole, Verb::Read),
             "/api/v1/updates" => RoutePerm::Exact(ObjectKind::Updates, Verb::Read),
-            "/api/v1/cloud/status" => RoutePerm::Exact(ObjectKind::Cloud, Verb::Read),
-            "/api/v1/discovery/status" => RoutePerm::Exact(ObjectKind::Discovery, Verb::Read),
+            "/api/v1/cloud/status"
+            | "/api/v1/cloud/hosted-devices"
+            | "/api/v1/cloud/certificates"
+            | "/api/v1/cloud/ct-watch" => RoutePerm::Exact(ObjectKind::Cloud, Verb::Read),
+            "/api/v1/discovery/status" | "/api/v1/discovery/health" => {
+                RoutePerm::Exact(ObjectKind::Discovery, Verb::Read)
+            }
             "/api/v1/dhcp/leases"
             | "/api/v1/dhcp/cluster"
             | "/api/v1/dhcp/status"
@@ -1048,6 +1067,12 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
                 RoutePerm::Exact(ObjectKind::Analytics, Verb::Read)
             }
             _ if p.starts_with("/api/v1/clients/") && p.ends_with("/policy") => {
+                RoutePerm::Exact(ObjectKind::Clients, Verb::Read)
+            }
+            // REQ: CLD-923 (T36.8a) - a device's keys, without their values; changes are an admin's.
+            _ if p.starts_with("/api/v1/clients/")
+                && (p.ends_with("/keys") || p.ends_with("/links")) =>
+            {
                 RoutePerm::Exact(ObjectKind::Clients, Verb::Read)
             }
             _ if single_seg("/api/v1/clients/") => {
@@ -1188,6 +1213,7 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             "/api/v1/slo-settings/default"
                 | "/api/v1/probe-settings/default"
                 | "/api/v1/upstream-check-settings/default"
+                | "/api/v1/edns-settings/default"
                 | "/api/v1/dnssec-settings/default"
                 | "/api/v1/filter-settings/default"
         ) {

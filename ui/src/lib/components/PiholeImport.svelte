@@ -8,7 +8,11 @@
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
-  let file = $state<File | null>(null);
+  // REQ: API-903 (T40.10) — with `unbound` the card takes an unbound.conf and the files it includes.
+  let { unbound = false }: { unbound?: boolean } = $props();
+  const id = $derived(unbound ? 'unbound' : 'pihole');
+
+  let files = $state<File[]>([]);
   let compareOn = $state(false);
   let piholeAddr = $state('');
   let ourAddr = $state('');
@@ -26,12 +30,12 @@
   const differ = (p: PiholePreview) => (p.compare ? p.compare.names - p.compare.agree : 0);
 
   function pick(e: Event) {
-    file = (e.currentTarget as HTMLInputElement).files?.[0] ?? null;
+    files = [...((e.currentTarget as HTMLInputElement).files ?? [])];
   }
 
   async function runPreview(e: SubmitEvent) {
     e.preventDefault();
-    if (!file) return;
+    if (!files.length) return;
     busy = 'preview';
     error = null;
     applied = null;
@@ -39,6 +43,13 @@
     confirmText = '';
     showAll = false;
     try {
+      if (unbound) {
+        // The main file first: the one called unbound.conf, else the first chosen.
+        const main = files.find((f) => f.name === 'unbound.conf') ?? files[0];
+        const order = [main, ...files.filter((f) => f !== main)];
+        preview = await api.unboundPreview(await Promise.all(order.map(async (f) => ({ name: f.name, text: await f.text() }))));
+        return;
+      }
       const q: { compare?: string; wrendns?: string; samples?: string } = {};
       if (compareOn && piholeAddr.trim()) {
         q.compare = piholeAddr.trim();
@@ -46,7 +57,7 @@
         // REQ: API-007 (ADR-941) — extra names join the sample: the import's own names and these.
         if (samplesText.trim()) q.samples = samplesText.trim();
       }
-      preview = await api.piholePreview(file, q);
+      preview = await api.piholePreview(files[0], q);
     } catch (err) {
       error = err;
     } finally {
@@ -59,9 +70,9 @@
     busy = 'apply';
     error = null;
     try {
-      applied = await api.piholeApply(preview.planId);
+      applied = await (unbound ? api.unboundApply : api.piholeApply)(preview.planId);
       preview = null;
-      file = null;
+      files = [];
       if (fileInput) fileInput.value = '';
     } catch (err) {
       // A stale preview (409) or an expired plan (404) is said in the error; the preview stays until discarded.
@@ -76,7 +87,7 @@
     busy = 'discard';
     error = null;
     try {
-      await api.piholeDiscard(preview.planId);
+      await (unbound ? api.unboundDiscard : api.piholeDiscard)(preview.planId);
       preview = null;
       confirmText = '';
     } catch (err) {
@@ -87,27 +98,36 @@
   }
 </script>
 
-<section class="card" data-testid="pihole-import">
-  <h2>Import from Pi-hole<HelpButton id="pihole-import" /></h2>
-  <p class="muted">
-    Upload a Teleporter export (in Pi-hole: Settings → Teleporter → Export; a .zip from v6, a .tar.gz from v5) or a
-    gravity.db. The file is read and checked, and nothing changes until you apply the preview.
-  </p>
+<section class="card" data-testid="{id}-import">
+  {#if unbound}
+    <h2>Import from Unbound<HelpButton id="unbound-import" /></h2>
+    <p class="muted">
+      Choose your unbound.conf and, together with it, the files it includes. They are read and checked, and nothing changes until
+      you apply the preview.
+    </p>
+  {:else}
+    <h2>Import from Pi-hole<HelpButton id="pihole-import" /></h2>
+    <p class="muted">
+      Upload a Teleporter export (in Pi-hole: Settings → Teleporter → Export; a .zip from v6, a .tar.gz from v5) or a
+      gravity.db. The file is read and checked, and nothing changes until you apply the preview.
+    </p>
+  {/if}
   <form class="stack" onsubmit={runPreview}>
-    <label class="field">Pi-hole export
+    <label class="field">{unbound ? 'unbound.conf and included files' : 'Pi-hole export'}
       <input
         type="file"
         required
-        accept=".zip,.gz,.tgz,.db,.sqlite,.sqlite3,application/zip,application/gzip,application/octet-stream"
+        multiple={unbound}
+        accept={unbound ? '.conf,text/plain' : ".zip,.gz,.tgz,.db,.sqlite,.sqlite3,application/zip,application/gzip,application/octet-stream"}
         bind:this={fileInput}
         onchange={pick}
-        data-testid="pihole-file"
+        data-testid="{id}-file"
       />
     </label>
-    <label class="check">
+    {#if !unbound}<label class="check">
       <input type="checkbox" bind:checked={compareOn} data-testid="pihole-compare-toggle" />
       Compare a sample with a Pi-hole<HelpButton id="pihole-compare" />
-    </label>
+    </label>{/if}
     {#if compareOn}
       <label class="field">Pi-hole address
         <input type="text" placeholder="192.168.1.251" autocomplete="off" bind:value={piholeAddr} data-testid="pihole-address" />
@@ -120,7 +140,7 @@
       </label>
     {/if}
     <div>
-      <button type="submit" disabled={!file || busy !== ''} data-testid="pihole-preview">
+      <button type="submit" disabled={!files.length || busy !== ''} data-testid="{id}-preview">
         {busy === 'preview' ? 'Reading the export…' : 'Preview import'}
       </button>
     </div>
@@ -128,17 +148,17 @@
   <ErrorNote error={error} />
 
   {#if applied}
-    <div class="notice" role="status" data-testid="pihole-applied">
+    <div class="notice" role="status" data-testid="{id}-applied">
       Applied: {applied.added} added, {applied.changed} changed, {applied.skipped} skipped. Configuration version {applied.configVersion}.
       The Upstreams, Lists, Groups and Local DNS pages show the new entries.
     </div>
   {/if}
 
   {#if preview}
-    <div class="stack" data-testid="pihole-preview-result">
-      <h3>Preview of {preview.source === 'v6' ? 'a Pi-hole v6' : 'a Pi-hole v5'} export</h3>
+    <div class="stack" data-testid="{id}-preview-result">
+      <h3>Preview of {unbound ? 'the Unbound configuration' : preview.source === 'v6' ? 'a Pi-hole v6 export' : 'a Pi-hole v5 export'}</h3>
       <p class="muted small">{preview.counts}</p>
-      <p data-testid="pihole-summary">
+      <p data-testid="{id}-summary">
         <strong>{preview.summary.add}</strong> to add · <strong>{preview.summary.change}</strong> to change ·
         <strong>{preview.summary.skip}</strong> skipped
       </p>
@@ -157,11 +177,11 @@
           <thead><tr><th>Action</th><th>Kind</th><th>Name</th><th>Points to</th><th>Reason</th></tr></thead>
           <tbody>
             {#each shown as item, i (i)}
-              <tr data-testid="pihole-item">
+              <tr data-testid="{id}-item">
                 <td>{item.action}</td>
                 <td>{item.kind}</td>
                 <td>{item.name}</td>
-                <td data-testid="pihole-detail">{item.detail}</td>
+                <td data-testid="{id}-detail">{item.detail}</td>
                 <td>{item.reason}</td>
               </tr>
             {/each}
@@ -203,17 +223,17 @@
 
       <div class="stack">
         <label class="field">Type IMPORT to apply this preview
-          <input type="text" autocomplete="off" bind:value={confirmText} data-testid="pihole-confirm" />
+          <input type="text" autocomplete="off" bind:value={confirmText} data-testid="{id}-confirm" />
         </label>
         <div class="row">
-          <button type="button" onclick={apply} disabled={confirmText !== 'IMPORT' || busy !== ''} data-testid="pihole-apply">
+          <button type="button" onclick={apply} disabled={confirmText !== 'IMPORT' || busy !== ''} data-testid="{id}-apply">
             {busy === 'apply' ? 'Applying…' : 'Apply this import'}
           </button>
-          <button type="button" class="ghost" onclick={discard} disabled={busy !== ''} data-testid="pihole-discard">Discard</button>
+          <button type="button" class="ghost" onclick={discard} disabled={busy !== ''} data-testid="{id}-discard">Discard</button>
         </div>
         <p class="muted small">
           The plan expires {dateTime(preview.expiresUnixSeconds)}. Applying writes the adds and changes as one configuration change, audited
-          as import.pihole. Names the config files define are skipped.
+          as import.{id}. Names the config files define are skipped.
         </p>
       </div>
     </div>

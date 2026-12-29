@@ -473,6 +473,7 @@ mod tests {
             dhcp_stop: None,
             domain: None,
             purpose: None,
+            dns_servers: Vec::new(),
         }
     }
 

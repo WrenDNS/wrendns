@@ -460,7 +460,7 @@ fn cld_902_up_queue_cap_rate_limit_and_node_names_supersede() {
     let batch1 = q2.take_due(t0, resend);
     assert_eq!(batch1.len(), MAX_UP_PER_MINUTE);
     // Even on a brand-new full tunnel 1 s later, rate limit still blocks sends until 60 s pass.
-    q2.on_new_full_tunnel();
+    q2.on_new_full_tunnel(&[]);
     assert!(q2.take_due(t0 + Duration::from_secs(1), resend).is_empty());
     let next_at = q2
         .next_due(t0 + Duration::from_secs(1), resend)
@@ -701,6 +701,19 @@ async fn cld_901_swappable_address_table_and_own_name_live() {
         Some(Refusal::UnknownName.as_str())
     );
 
+    // REQ: CLD-930 (§4.8 "Routing") — the neutral label is served beside the name, and another node's is not.
+    let label = |node: [u8; 8]| {
+        let l = crate::hosted::node_label(&ids().cluster_id, &node);
+        format!("{l}.example.wrendns.net")
+    };
+    let (mine, other) = (label(ids().node_id), label([9; 8]));
+    let by_label = proxy_hdr("203.0.113.7:50003", 443, &mine);
+    assert_eq!(conn.relay(by_label, &[]).await.status, 200);
+    let s = f.streams.recv().await.expect("own label stream");
+    assert_eq!(s.class.budget, Budget::Ui);
+    let by_other = proxy_hdr("203.0.113.7:50004", 443, &other);
+    assert_eq!(conn.relay(by_other, &[]).await.status, 400);
+
     // Now swap AddressTable to reject 203.0.113.0/24 as a LAN network -> refused live without reconnect.
     let lan = Net::parse("203.0.113.0/24").expect("parse cidr");
     f.tunnel
@@ -714,5 +727,262 @@ async fn cld_901_swappable_address_table_and_own_name_live() {
     assert_eq!(lan_r.status, 400);
     assert_eq!(lan_r.reason.as_deref(), Some("relay_header_refused"));
     assert_eq!(lan_r.detail.as_deref(), Some(Refusal::Lan.as_str()));
+    f.tunnel.stop().await;
+}
+
+// REQ: CLD-921 (§3 "The broker's features", §4.6) — a queued `ClusterKey` is replaced by a newer one,
+// is sent again on a new tunnel, and never goes to a broker that does not list the group.
+#[test]
+fn cld_921_a_queued_cluster_key_waits_for_a_broker_that_knows_it() {
+    let key = |id: u8| {
+        frame(Body::ClusterKey(crate::cloud::ClusterKey {
+            request_id: vec![id; 16],
+            statements: vec![crate::cloud::KeyStatement {
+                signed: vec![1],
+                sig: vec![2; 64],
+                old_sig: vec![],
+            }],
+        }))
+    };
+    let (now, resend) = (Instant::now(), Duration::from_secs(300));
+    let mut q = UpQueue::default();
+    q.push(key(1)).unwrap();
+    q.push(key(2)).unwrap();
+    assert_eq!(q.take_due(now, resend), [key(2)]);
+    q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
+    assert_eq!(q.take_due(now, resend), [key(2)]);
+    q.on_new_full_tunnel(&["hosted-certs-v1".to_owned()]);
+    assert_eq!(q.len(), 0);
+    let empty = frame(Body::ClusterKey(crate::cloud::ClusterKey::default()));
+    assert!(q.push(empty).is_err());
+}
+
+// REQ: CLD-923 (§7.2, ADR-1176 p16) — the frames of the view and the device keys: 60 in 60 s, apart from
+// T36.5's 20; a revocation first, and into a full queue too; a newer set replaces one that waits;
+// each group only to a broker that lists it.
+#[test]
+fn cld_923_device_key_frames_have_a_limit_of_their_own_and_a_revocation_goes_first() {
+    let set = |id: u8, seq: u64| {
+        frame(Body::DeviceKeyRegistered(
+            crate::cloud::DeviceKeyRegistered {
+                request_id: vec![id; 16],
+                generation: 1,
+                seq,
+                replace_all: true,
+                entries: vec![],
+            },
+        ))
+    };
+    let revoked = |id: u8, seq: u64| {
+        frame(Body::DeviceKeyRevoked(crate::cloud::DeviceKeyRevoked {
+            request_id: vec![id; 16],
+            generation: 1,
+            seq,
+            key_ids: vec![vec![7; 16]],
+        }))
+    };
+    let resend = Duration::from_secs(300);
+    let t0 = Instant::now();
+    let mut q = UpQueue::default();
+    for i in 1..=64u8 {
+        q.push(sample_member_removed(i, i)).unwrap();
+    }
+    assert!(matches!(q.push(set(101, 1)), Err(QueueError::Full)));
+    q.push(revoked(102, 1)).unwrap();
+    q.ack(&req_id(64));
+    q.ack(&req_id(63));
+    q.push(set(103, 2)).unwrap();
+    q.push(set(104, 3)).unwrap();
+    // The 20 of T36.5 are full, and the two others go out all the same, the revocation first.
+    let out = q.take_due(t0, resend);
+    assert_eq!(out.len(), MAX_UP_PER_MINUTE + 2);
+    assert_eq!(out[0], revoked(102, 1));
+    assert!(out.contains(&set(104, 3)) && !out.contains(&set(103, 2)));
+
+    // 60 in 60 s, and then none until the window moves on.
+    let mut q = UpQueue::default();
+    for n in 0..70u64 {
+        q.push(set(1, n + 1)).unwrap();
+        let sent = q.take_due(t0, resend).len();
+        assert_eq!(sent, usize::from(n < 60), "frame {n}");
+    }
+    assert_eq!(q.next_due(t0, resend), Some(t0 + RATE_WINDOW));
+    q.push(revoked(2, 99)).unwrap();
+    assert!(
+        q.take_due(t0, resend).is_empty(),
+        "it waits, and is not dropped"
+    );
+    let later = q.take_due(t0 + RATE_WINDOW, resend);
+    assert_eq!(later, [revoked(2, 99), set(1, 70)]);
+
+    q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
+    assert_eq!(q.len(), 0, "this broker does not list the group");
+}
+
+// REQ: CLD-926 (§3 "The broker's features", §4.7) — the same for a request for the certificate of the
+// DNS site: the newest one only, again on a new tunnel, and never to a broker without the group.
+#[test]
+fn cld_926_a_queued_certificate_request_waits_for_a_broker_that_knows_it() {
+    let ask = |id: u8| {
+        frame(Body::CertRequest(crate::hosted::CertRequest {
+            request_id: vec![id; 16],
+            csr: vec![0x30, id],
+        }))
+    };
+    let (now, resend) = (Instant::now(), Duration::from_secs(300));
+    let mut q = UpQueue::default();
+    q.push(ask(1)).unwrap();
+    q.push(ask(2)).unwrap();
+    assert_eq!(q.take_due(now, resend), [ask(2)]);
+    q.on_new_full_tunnel(&["hosted-certs-v1".to_owned()]);
+    assert_eq!(q.take_due(now, resend), [ask(2)]);
+    q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
+    assert_eq!(q.len(), 0);
+    let empty = frame(Body::CertRequest(crate::hosted::CertRequest::default()));
+    assert!(q.push(empty).is_err());
+
+    // REQ: CLD-930 (§4.8) — the request for the UI's names stands beside the other, each goes only to a
+    // broker that lists its group, and a newer one replaces its own kind.
+    let both = [
+        "hosted-certs-v1".to_owned(),
+        "hosted-ui-certs-v1".to_owned(),
+    ];
+    q.push(ask(3)).unwrap();
+    q.push_hosted_ui(ask(4)).unwrap();
+    q.push_hosted_ui(ask(5)).unwrap();
+    assert_eq!(q.take_due(now, resend), [ask(3), ask(5)]);
+    q.on_new_full_tunnel(&both);
+    assert_eq!(q.take_due(now, resend), [ask(3), ask(5)]);
+    q.on_new_full_tunnel(&both[..1]);
+    assert_eq!(q.take_due(now, resend), [ask(3)]);
+    let other = frame(Body::Disconnect(crate::proto::Disconnect::default()));
+    assert!(q.push_hosted_ui(other).is_err());
+}
+
+// REQ: CLD-926 (§4.7) — the answer to an outstanding request reaches the node once; a second one, and
+// one to a request that this node did not make, are ignored and counted.
+#[tokio::test]
+async fn cld_926_only_the_answer_to_an_open_request_reaches_the_node() {
+    use crate::hosted::{CertChain, CertRequest, HOSTED_CERTS_V1, status};
+    let mut f = Fixture::with(Opts {
+        features: vec![IDENTITY_V1.into(), HOSTED_CERTS_V1.into()],
+        ..Opts::default()
+    })
+    .await;
+    let mut events = f.tunnel.identity_events();
+    let (_conn, mut ctrl, _) = up(&mut f).await;
+    let ask = frame(Body::CertRequest(CertRequest {
+        request_id: req_id(1),
+        csr: vec![0x30, 1],
+    }));
+    f.tunnel.send_identity(ask).unwrap();
+    let answer = |id: u8| CertChain {
+        request_id: req_id(id),
+        status: status::PENDING.into(),
+        retry_after_s: 60,
+        ..CertChain::default()
+    };
+    for id in [9, 1, 1] {
+        ctrl.send(&frame(Body::CertChain(answer(id)))).await;
+    }
+    let got = tokio::time::timeout(WAIT, events.recv()).await;
+    assert_eq!(got.unwrap(), Some(IdentityEvent::CertChain(answer(1))));
+    let more = tokio::time::timeout(Duration::from_millis(300), events.recv()).await;
+    assert!(more.is_err(), "{more:?}");
+    f.tunnel.stop().await;
+}
+
+// REQ: CLD-922 (§6.4, §7.2) — "sync is off" goes before everything else of its groups and into a full
+// queue, and stays until it is answered; an Accepted statement goes once, the newest only, and its
+// owner sends it again; both only to a broker that lists the group.
+#[test]
+fn cld_922_switching_off_goes_first_and_a_statement_goes_once() {
+    use crate::cloud::{AcceptedStatement, CloudSyncOff};
+    let off = |id: u8| {
+        frame(Body::CloudSyncOff(CloudSyncOff {
+            request_id: vec![id; 16],
+            signed: vec![1],
+            sig: vec![2; 64],
+        }))
+    };
+    let accepted = |v: u8| {
+        frame(Body::AcceptedStatement(AcceptedStatement {
+            signed: vec![v],
+            sig: vec![2; 64],
+        }))
+    };
+    let resend = Duration::from_secs(300);
+    let now = Instant::now();
+    let mut q = UpQueue::default();
+    q.push(accepted(1)).unwrap();
+    q.push(accepted(2)).unwrap();
+    for i in 1..=63u8 {
+        q.push(sample_member_removed(i, i)).unwrap();
+    }
+    assert!(matches!(
+        q.push(sample_member_removed(99, 9)),
+        Err(QueueError::Full)
+    ));
+    q.push(off(200)).unwrap();
+    let out = q.take_due(now, resend);
+    assert_eq!(out[0], off(200));
+    assert!(out.contains(&accepted(2)) && !out.contains(&accepted(1)));
+
+    // The statement has left the queue; the other one goes again on a new tunnel until its answer.
+    let both = ["cloud-view-v1".to_owned()];
+    q.on_new_full_tunnel(&both);
+    let again = q.take_due(now + RATE_WINDOW, resend);
+    assert_eq!(again[0], off(200));
+    assert!(!again.contains(&accepted(2)));
+    assert!(q.ack(&[200; 16]) && !q.ack(&[200; 16]));
+
+    let mut q = UpQueue::default();
+    q.push(off(1)).unwrap();
+    q.push(accepted(1)).unwrap();
+    q.on_new_full_tunnel(&["device-keys-v1".to_owned()]);
+    assert_eq!(q.len(), 0);
+}
+
+// REQ: CLD-922 (§6.4) — a view's status reaches the node also when nothing was asked; the answer to a
+// switching-off only once and only when it was asked.
+#[tokio::test]
+async fn cld_922_the_clouds_word_on_a_view_reaches_the_node() {
+    use crate::cloud::{CLOUD_VIEW_V1, CloudSyncOff, CloudSyncOffResult, CloudViewStatus};
+    let mut f = Fixture::with(Opts {
+        features: vec![IDENTITY_V1.into(), CLOUD_VIEW_V1.into()],
+        ..Opts::default()
+    })
+    .await;
+    let mut events = f.tunnel.identity_events();
+    let (_conn, mut ctrl, _) = up(&mut f).await;
+    let none = CloudViewStatus {
+        result: "view_none".into(),
+        ..CloudViewStatus::default()
+    };
+    let off = frame(Body::CloudSyncOff(CloudSyncOff {
+        request_id: req_id(1),
+        signed: vec![1],
+        sig: vec![2; 64],
+    }));
+    f.tunnel.send_identity(off).unwrap();
+    let done = |id: u8| CloudSyncOffResult {
+        request_id: req_id(id),
+        result: "sync_off_recorded".into(),
+    };
+    ctrl.send(&frame(Body::CloudViewStatus(none.clone()))).await;
+    for id in [9, 1, 1] {
+        ctrl.send(&frame(Body::CloudSyncOffResult(done(id)))).await;
+    }
+    let mut got = Vec::new();
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
+        got.push(e);
+    }
+    assert_eq!(
+        got,
+        [
+            IdentityEvent::CloudViewStatus(none),
+            IdentityEvent::CloudSyncOffResult(done(1)),
+        ]
+    );
     f.tunnel.stop().await;
 }

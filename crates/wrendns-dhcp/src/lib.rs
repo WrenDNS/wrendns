@@ -18,3 +18,4 @@ pub mod rules;
 pub mod status;
 pub mod types;
 pub mod wire;
+pub mod wire6;

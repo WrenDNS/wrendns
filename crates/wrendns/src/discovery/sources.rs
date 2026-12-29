@@ -142,6 +142,7 @@ pub(crate) fn neighbour_observations(
 pub(crate) fn lease_observations(view: &Leases, source: Source, now: u64) -> Vec<Observation> {
     let name_kind = match source {
         Source::Mdns => NameKind::Mdns,
+        Source::Dhcp => NameKind::DhcpHostname,
         _ => NameKind::RouterAlias,
     };
     view.values()

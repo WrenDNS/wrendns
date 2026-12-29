@@ -46,6 +46,12 @@ spec:
         {{- range . }}
         - ipBlock: { cidr: {{ . }} }
         {{- end }}
+        {{- if $.Values.cmdb.enabled }}
+        # REQ: DSC-918 (#367) — let this release's CMDB companion pod pull from the node API.
+        - podSelector:
+            matchLabels:
+              {{- include "wrendns.cmdbSelectorLabels" $ | nindent 14 }}
+        {{- end }}
       {{- end }}
     {{- if include "wrendns.scaled" . }}
     # REQ: CLU-009 — the cluster port: resolver pods and nodes outside Kubernetes join here.

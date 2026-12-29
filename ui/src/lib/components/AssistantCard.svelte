@@ -11,6 +11,7 @@
   import { onMount } from 'svelte';
   import { api, ApiError, type S } from '../api';
   import { refreshGuarded } from '../guarded.svelte';
+  import { notifyAssistantChanged } from '../assistant-entry.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
@@ -61,6 +62,7 @@
       remoteChat = v.status.remoteChat;
       remoteApprove = v.status.remoteApprove;
       loadError = null;
+      notifyAssistantChanged();
     } catch (e) {
       loadError = e;
     }
@@ -85,6 +87,14 @@
     if (Number(draft.conversation_budget_usd) < view.status.conversationFloorUsd)
       out.push(`one conversation's budget is below one call on Claude Opus 5.5 ($${view.status.conversationFloorUsd.toFixed(2)})`);
     return out;
+  });
+  /** REQ: AGT-904 (#367) — warn when the 10% offline allowance is smaller than one reservation. */
+  const allowanceBelowFloor = $derived.by(() => {
+    if (!view || !draft || !draft.enabled) return null;
+    const floor = view.status.callFloorUsd;
+    const cap = txt(draft.monthly_cap_usd) ? Number(draft.monthly_cap_usd) : null;
+    if (cap == null || cap < floor || cap * 0.1 >= floor) return null;
+    return { cap, allowance: cap * 0.1, floor, minCap: floor * 10 };
   });
   const remoteDirty = $derived(!!view && (remoteChat !== view.status.remoteChat || remoteApprove !== view.status.remoteApprove));
 
@@ -144,7 +154,7 @@
     </p>
     <div data-setting="assistant.anthropic_key">
       <SecretField label="Anthropic API key" testid="assistant-key" reference="assistant.anthropic_key"
-        onreference={() => {}} canSet={editable} onsaved={load} />
+        onreference={() => {}} canSet={editable} onsaved={load} onremoved={load} />
     </div>
     <p class="small" data-testid="assistant-key-state">{view.keyStored ? 'A key is stored.' : 'No key is stored.'}</p>
 
@@ -203,6 +213,13 @@
         Every call would be refused: {floorProblems.join('; ')}.
       </div>
     {/if}
+    {#if allowanceBelowFloor}
+      <div class="notice small" role="note" data-testid="assistant-allowance-note">
+        With a monthly cap below ${allowanceBelowFloor.minCap.toFixed(2)}, this node's 10 % offline allowance
+        (${allowanceBelowFloor.allowance.toFixed(2)}) is smaller than one call's reservation
+        ({usd(allowanceBelowFloor.floor)}), so calls pause while the primary is unreachable.
+      </div>
+    {/if}
     {#if view.setByFile.length}
       <p class="small muted">Set by the configuration file: {view.setByFile.join(', ')}.</p>
     {/if}
@@ -240,13 +257,8 @@
     </div>
 
     <h4>Usage</h4>
-    <div class="notice warn small" role="note" data-testid="assistant-per-node">
-      For now the monthly cap and each person's daily budget are counted on each node separately, in memory: every node
-      may spend up to the cap, and a restart (an upgrade too) starts its count again. Until the cluster-wide count lands,
-      set a spend limit in the Anthropic Console as the cap that holds.
-    </div>
     <p class="small" data-testid="assistant-usage">
-      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent on this node since it started, of
+      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent this month, of
       {txt(draft.monthly_cap_usd) ? usd(Number(draft.monthly_cap_usd)) : 'no cap'}{#if view.status.usage.monthReservedUsd > 0},
         {usd(view.status.usage.monthReservedUsd)} reserved by running calls{/if}.
       {#if view.status.usage.allowanceInUse}

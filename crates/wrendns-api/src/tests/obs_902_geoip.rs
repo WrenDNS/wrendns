@@ -267,8 +267,104 @@ async fn obs_902_world_over_http() {
         ("/api/v1/map/geoip", "delete"),
         ("/api/v1/map/geoip/update", "post"),
         ("/api/v1/map/geoip/check", "post"),
+        ("/api/v1/map/geoip/file", "put"),
     ] {
         assert!(v["paths"][p][m].is_object(), "{m} {p}");
     }
     let _ = part("x");
+}
+
+// REQ: OBS-902, NFR-001 (T26.11) - PUT /api/v1/map/geoip/file is admin-only (never an agent),
+// rejects bogus editions (400), rejects oversize announced or streamed bodies (413), and audits
+// accepted uploads as `map.geoip.upload`.
+#[tokio::test]
+async fn obs_902_geoip_upload_route_auth_and_limits() {
+    let (app, fake) = app();
+    *fake.geoip.lock().unwrap() = Some((status(true, "ready"), Vec::new()));
+    let viewer = bearer_for(&app, "vic2", auth::Role::Viewer, "read");
+    let operator = bearer_for(&app, "oscar2", auth::Role::Operator, "write");
+    for who in [&viewer, &operator] {
+        let (s, _, _) = send(&app, req("PUT", "/api/v1/map/geoip/file?edition=city", who)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+    // Agent token refused even with broad scopes.
+    let (s, _, tv) = send(
+        &app,
+        Request::post("/api/v1/tokens")
+            .header("cookie", &app.cookie)
+            .header("x-csrf-token", &app.csrf)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"bot-up","kind":"agent","scopes":["config:read","config:write:map","cluster:admin"]}"#,
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{tv}");
+    let agent = tv["token"].as_str().unwrap().to_owned();
+    let (s, _, _) = send(
+        &app,
+        req("PUT", "/api/v1/map/geoip/file?edition=city", &agent),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Bogus edition -> 400.
+    let (s, _, _) = send(
+        &app,
+        req("PUT", "/api/v1/map/geoip/file?edition=bogus", &app.bearer),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Announced Content-Length over limit -> 413 before reading body.
+    let (s, _, v) = send(
+        &app,
+        Request::builder()
+            .method("PUT")
+            .uri("/api/v1/map/geoip/file?edition=city")
+            .header("authorization", format!("Bearer {}", app.bearer))
+            .header("content-length", "2048")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+
+    // Streamed body over limit without Content-Length -> 413.
+    let (s, _, v) = send(
+        &app,
+        Request::builder()
+            .method("PUT")
+            .uri("/api/v1/map/geoip/file?edition=city")
+            .header("authorization", format!("Bearer {}", app.bearer))
+            .body(Body::from(vec![0u8; 2048]))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+
+    // Valid upload -> 200 and audited.
+    let (s, _, v) = send(
+        &app,
+        Request::builder()
+            .method("PUT")
+            .uri("/api/v1/map/geoip/file?edition=city")
+            .header("authorization", format!("Bearer {}", app.bearer))
+            .body(Body::from(b"valid-body".to_vec()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let seen = fake.seen.lock().unwrap().clone();
+    assert!(
+        seen.contains(&"geoip upload city 10".to_owned()),
+        "{seen:?}"
+    );
+    let audit = app
+        .auth
+        .state()
+        .audit_page(None, 20, Some("map.geoip.upload"), None)
+        .unwrap();
+    assert_eq!(audit.len(), 1, "{audit:?}");
 }

@@ -172,7 +172,8 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
                 | "tls"
                 | "path"
                 | "maxConnections"
-                | "maxConnectionsPerAddress" => {}
+                | "maxConnectionsPerAddress"
+                | "ui" => {}
                 "proxyProtocol" | "proxy_protocol" => {
                     return Err(bad(
                         "`proxyProtocol` is set in the configuration file only: a PROXY listener trusts the address in each connection's header, so turning it on here would let any client choose its own address",
@@ -213,12 +214,13 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
                         .filter(|s| !s.is_empty())
                         .and_then(|s| SafeString::new(s).ok())
                 };
-                Some(TlsFiles {
-                    cert: get("cert")
-                        .ok_or_else(|| bad(format!("{who}: `tls.cert` must be a path")))?,
-                    key: get("key")
-                        .ok_or_else(|| bad(format!("{who}: `tls.key` must be a path")))?,
-                })
+                match (get("cert"), get("key")) {
+                    // REQ: CLD-927 — both fields left empty in the web UI: no files.
+                    (None, None) => None,
+                    (None, _) => return Err(bad(format!("{who}: `tls.cert` must be a path"))),
+                    (_, None) => return Err(bad(format!("{who}: `tls.key` must be a path"))),
+                    (Some(cert), Some(key)) => Some(TlsFiles { cert, key }),
+                }
             }
             Some(_) => return Err(bad(format!("{who}: `tls` must be an object or null"))),
         };
@@ -242,11 +244,12 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
         };
         let (max_connections, max_connections_per_address) =
             (limit("maxConnections")?, limit("maxConnectionsPerAddress")?);
-        if proto.needs_tls() && tls.is_none() {
-            return Err(bad(format!(
-                "{who}: `tls` (a certificate and a key) is required for dot, doh, doh3 and doq"
-            )));
-        }
+        // REQ: CLD-931 — whether the node can do it is judged with its configuration ([`evaluate`]).
+        let ui = match o.get("ui") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(bad(format!("{who}: `ui` must be true or false"))),
+        };
         if !proto.needs_tls() && tls.is_some() {
             return Err(bad(format!(
                 "{who}: `tls` is only for dot, doh, doh3 and doq"
@@ -280,6 +283,7 @@ pub(crate) fn parse(v: &Value) -> Result<Vec<Listener>, Problem> {
             max_connections,
             max_connections_per_address,
             require_client_id: None,
+            ui,
         });
     }
     Ok(out)
@@ -302,6 +306,9 @@ pub(crate) fn to_value(list: &[Listener]) -> Value {
         }
         if let Some(n) = l.max_connections_per_address {
             o.insert("maxConnectionsPerAddress".into(), json!(n));
+        }
+        if l.ui {
+            o.insert("ui".into(), json!(true));
         }
         Value::Object(o)
     }).collect::<Vec<_>>()})
@@ -364,6 +371,7 @@ fn same_settings(a: &Listener, b: &Listener) -> bool {
         && served_path(a) == served_path(b)
         && a.max_connections == b.max_connections
         && a.max_connections_per_address == b.max_connections_per_address
+        && a.ui == b.ui
 }
 
 // ---- certificates -------------------------------------------------------------------------
@@ -493,6 +501,18 @@ pub(crate) fn weakening_reason(
             ));
         }
     }
+    // REQ: CLD-931 (ADR-1185 point 5) — the web UI on one more port.
+    let had_ui = |l: &Listener| {
+        running
+            .iter()
+            .any(|x| x.proto == l.proto && x.addr == l.addr && x.ui)
+    };
+    if let Some(n) = new.iter().find(|n| n.ui && !had_ui(n)) {
+        return Some(format!(
+            "opens the web UI on {} too, by its hosted name, for clients in this home's networks",
+            n.addr
+        ));
+    }
     // (c) added, reachable from the internet, no device key.
     for n in new.iter().filter(|n| !has(running, n)) {
         if reachable_from_internet(n, host) && !n.gated(host) {
@@ -610,6 +630,12 @@ pub(crate) fn evaluate(
             }
         }
     }
+    // REQ: CLD-931 (ADR-1185 point 5) — the web UI behind a DoH listener.
+    for l in new.iter().filter(|l| l.ui) {
+        if let Some(why) = wrendns_config::listener_ui_refused(cfg, l) {
+            return Err(bad(format!("{}: `ui`: {why}", name(l))));
+        }
+    }
     // The ports of the node's other servers, for what the change adds or changes.
     let others = internal_ports(cfg);
     for l in new.iter().filter(|l| status(running, l) != "kept") {
@@ -636,7 +662,20 @@ pub(crate) fn evaluate(
     let mut checks: Vec<GuardedCheck> = Vec::new();
     let mut certs: Vec<(TlsFiles, Result<CertInfo, String>)> = Vec::new();
     for l in &new {
-        let Some(t) = &l.tls else { continue };
+        let Some(t) = &l.tls else {
+            // REQ: CLD-927 — a listener that would refuse everybody can't prove itself before the
+            // swap. (A file may name one: it starts, waits, and health says so.)
+            if crate::cloud::hosted_cert::waits(l) && status(running, l) != "kept" {
+                return Err(Problem::new(
+                    Code::InvalidConfig,
+                    format!(
+                        "`listeners`: {}: this node has no certificate for its DNS site yet, so `tls` (a certificate and a key) is required",
+                        name(l)
+                    ),
+                ));
+            }
+            continue;
+        };
         // A listener the node already runs as it is is judged by a warning, not a refusal: its files
         // are the node's business today, and a change elsewhere must not wait for them.
         let kept = status(running, l) == "kept";
@@ -719,6 +758,31 @@ pub(crate) fn evaluate(
         } else if st == "kept" {
             keeps += 1;
         }
+        let had_ui = running
+            .iter()
+            .any(|r| r.proto == l.proto && r.addr == l.addr && r.ui);
+        if l.ui && l.gated(host) {
+            warnings.push(format!(
+                "{} doesn't open the web UI while it answers only a known device key.",
+                name(l)
+            ));
+        } else if l.ui && !crate::cloud::hosted_cert::shared_ui().is_loaded() {
+            warnings.push(format!(
+                "{} opens the web UI only once this node has the certificate for its hosted names, which it gets from WrenDNS Cloud.",
+                name(l)
+            ));
+        } else if had_ui && !l.ui {
+            warnings.push(format!(
+                "{} no longer opens the web UI by its hosted name: at home the name goes through WrenDNS Cloud then.",
+                name(l)
+            ));
+        }
+        if l.ui && l.addr.port() != 443 {
+            warnings.push(format!(
+                "{}: the web UI's name works only on port 443: on this port the node does not answer the name at home.",
+                name(l)
+            ));
+        }
         let explain = if st == "added" {
             running
                 .iter()
@@ -745,6 +809,10 @@ pub(crate) fn evaluate(
                 .find(|(c, _)| c == t)
                 .and_then(|(_, r)| r.as_ref().ok())
                 .map(CertInfo::describe)
+        });
+        let certificate = certificate.or_else(|| {
+            (l.proto.needs_tls() && l.tls.is_none())
+                .then(|| "the certificate of this node's DNS site, from WrenDNS Cloud".to_owned())
         });
         lines.push(GuardedListenerLine {
             change: st.to_owned(),

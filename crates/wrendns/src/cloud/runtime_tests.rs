@@ -367,6 +367,10 @@ async fn cld_901_relayed_ui_and_dns_end_to_end() {
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
+            device_keys: None,
+            view: None,
         },
     );
     identity.save_binding(&binding).unwrap();
@@ -387,7 +391,7 @@ async fn cld_901_relayed_ui_and_dns_end_to_end() {
                 ui_tls: Some(ApiTlsSetup {
                     store: Arc::clone(&inner_store),
                     hsts: true,
-                    self_signed: true,
+                    ui_names: Arc::default(),
                 }),
                 dns_tls: Some(inner_store),
                 ..RuntimeOptions::default()
@@ -410,6 +414,7 @@ async fn cld_901_relayed_ui_and_dns_end_to_end() {
             slug: SLUG.into(),
             ca_rollover: None,
             renew_only: false,
+            ..Default::default()
         })),
     })
     .await;
@@ -1057,6 +1062,10 @@ async fn cld_901_relayed_ui_http2_alpn_multiplexed_and_http11_enforces_through_t
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
+            device_keys: None,
+            view: None,
         },
     );
     identity.save_binding(&binding).unwrap();
@@ -1076,7 +1085,7 @@ async fn cld_901_relayed_ui_http2_alpn_multiplexed_and_http11_enforces_through_t
                     ui_tls: Some(ApiTlsSetup {
                         store: Arc::clone(&inner_store),
                         hsts: true,
-                        self_signed: true,
+                        ui_names: Arc::default(),
                     }),
                     dns_tls: Some(inner_store),
                     ..RuntimeOptions::default()
@@ -1096,6 +1105,7 @@ async fn cld_901_relayed_ui_http2_alpn_multiplexed_and_http11_enforces_through_t
             slug: SLUG.into(),
             ca_rollover: None,
             renew_only: false,
+            ..Default::default()
         })),
     })
     .await;
@@ -1502,6 +1512,10 @@ async fn cld_902_t36_6_ac7_hosted_signin_completes_through_fake_broker_and_on_la
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
+            device_keys: None,
+            view: None,
         },
     );
     identity.save_binding(&binding).unwrap();
@@ -1726,7 +1740,7 @@ async fn cld_902_t36_6_ac7_hosted_signin_completes_through_fake_broker_and_on_la
                     ui_tls: Some(ApiTlsSetup {
                         store: Arc::clone(&inner_store),
                         hsts: true,
-                        self_signed: true,
+                        ui_names: Arc::default(),
                     }),
                     dns_tls: Some(inner_store),
                     ..RuntimeOptions::default()
@@ -1745,6 +1759,7 @@ async fn cld_902_t36_6_ac7_hosted_signin_completes_through_fake_broker_and_on_la
             slug: SLUG.into(),
             ca_rollover: None,
             renew_only: false,
+            ..Default::default()
         })),
     })
     .await;

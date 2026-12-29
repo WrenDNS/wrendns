@@ -138,6 +138,17 @@ pub(crate) enum CallError {
     TooLarge { partial: Box<Message> },
 }
 
+impl Message {
+    /// Whether the API has reported any token usage on this message (including `usage.iterations`).
+    pub(crate) fn has_usage(&self) -> bool {
+        !self.iterations.is_empty()
+            || self.usage.input_tokens > 0
+            || self.usage.cache_creation_input_tokens > 0
+            || self.usage.cache_read_input_tokens > 0
+            || self.usage.output_tokens > 0
+    }
+}
+
 impl CallError {
     /// REQ: AGT-904 (design sections 4 and 12) - retried: 429 (unless it is Anthropic's spend
     /// cap) and 529. Nothing else is: 401, 402 and 403 never, 5xx other than 529 never (no retry
@@ -153,7 +164,8 @@ impl CallError {
     }
 
     /// Whether the call may have been billed: a request that may have reached the API and a
-    /// stream that started and did not finish keep their whole reservation (design section 9).
+    /// stream that started and did not finish settle at reported usage if available, otherwise
+    /// keeping their whole reservation (design section 9).
     /// Only a failure before anything was sent ([`Self::Connect`], [`Self::Redirect`]) or an
     /// error status the API answered with is known not to be billed.
     pub(crate) fn maybe_billed(&self) -> bool {
@@ -165,6 +177,17 @@ impl CallError {
                 | Self::Deadline { .. }
                 | Self::TooLarge { .. }
         )
+    }
+
+    /// The partial message assembled before the stream stopped, when one was started.
+    pub(crate) fn partial(&self) -> Option<&Message> {
+        match self {
+            Self::Cut { partial, .. }
+            | Self::Idle { partial }
+            | Self::Deadline { partial }
+            | Self::TooLarge { partial } => Some(partial),
+            Self::Status { .. } | Self::Redirect(_) | Self::Connect(_) | Self::Sent(_) => None,
+        }
     }
 }
 
@@ -232,6 +255,7 @@ impl Client {
         key: &ApiKey,
         body: Bytes,
         deadline: Instant,
+        observed: Option<&std::sync::atomic::AtomicU64>,
         on_event: &mut (dyn FnMut(&sse::Event) + Send),
     ) -> Result<Message, CallError> {
         let start = Instant::now().min(deadline);
@@ -333,8 +357,20 @@ impl Client {
                 });
             }
             for ev in events.drain(..) {
+                let step = acc.apply(&ev);
+                if let Some(obs) = observed
+                    && acc.msg.has_usage()
+                {
+                    let nanos = super::price::response_cost(
+                        &acc.msg.model,
+                        &acc.msg.usage,
+                        &acc.msg.iterations,
+                    )
+                    .nanos;
+                    obs.store(nanos, std::sync::atomic::Ordering::Release);
+                }
                 on_event(&super::mask::mask_event(&ev, key.0.as_str()));
-                match acc.apply(&ev) {
+                match step {
                     Step::More => {}
                     Step::Done => return Ok(acc.finish()),
                     Step::Error(why) => {

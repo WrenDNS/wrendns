@@ -51,6 +51,14 @@ pub struct Settings {
     pub node_token_file_open: bool,
     /// The pull runs: a node address and a token.
     pub pull: bool,
+    /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - which credential the pull uses:
+    /// `paired` (the companion's own paired token), `token_file` (the file or
+    /// `WRENDNS_CMDB_NODE_TOKEN`, for an unpaired companion) or `none`. Never the value.
+    pub pull_credential: crate::client::PullCredential,
+    /// Why a paired companion does not pull, in words (no secret in it).
+    pub pull_problem: Option<String>,
+    /// The companion is paired with a node.
+    pub paired: bool,
     pub max_disk_mib: u64,
     pub skip_node_import: bool,
     /// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the served certificate's files (paths
@@ -97,6 +105,10 @@ pub struct Config {
     pub max_disk_mib: u64,
     /// The development-only sign-in: a bearer token that signs in as an admin. Debug builds only.
     pub dev_token: Option<String>,
+    /// The development-only sign-in for Operator role testing (debug + `dev-signin` builds only).
+    pub dev_operator_token: Option<String>,
+    /// Override MACD learning period in seconds (debug + `dev-signin` builds only).
+    pub dev_learning_secs: Option<i64>,
     /// REQ: DSC-920 (T31.11b review, item 1) - start pulling without the first start's import of
     /// the node's CMDB (`--skip-node-import`, `WRENDNS_CMDB_SKIP_NODE_IMPORT=1`); the choice is
     /// recorded, as `wrendns-cmdb skip-node-import` records it.
@@ -119,6 +131,11 @@ impl std::fmt::Debug for Config {
             .field("node_token", &self.node_token.as_ref().map(|_| "set"))
             .field("node_token_state", &self.node_token_state)
             .field("dev_token", &self.dev_token.as_ref().map(|_| "set"))
+            .field(
+                "dev_operator_token",
+                &self.dev_operator_token.as_ref().map(|_| "set"),
+            )
+            .field("dev_learning_secs", &self.dev_learning_secs)
             .field("skip_node_import", &self.skip_node_import)
             .field("tls_cert", &self.tls_cert)
             .field("transport", &self.transport)
@@ -175,7 +192,19 @@ impl Config {
             .transpose()?
             .unwrap_or(DEFAULT_MAX_DISK_MIB);
         let dev_token = flag("--dev-token", "WRENDNS_CMDB_DEV_TOKEN").filter(|t| !t.is_empty());
-        if dev_token.is_some() && !dev_signin_allowed(release_build) {
+        let dev_operator_token = flag("--dev-operator-token", "WRENDNS_CMDB_DEV_OPERATOR_TOKEN")
+            .filter(|t| !t.is_empty());
+        let dev_learning_secs = flag("--dev-learning-secs", "WRENDNS_CMDB_DEV_LEARNING_SECS")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                v.trim()
+                    .parse::<i64>()
+                    .map_err(|e| format!("--dev-learning-secs `{v}`: {e}"))
+            })
+            .transpose()?;
+        if (dev_token.is_some() || dev_operator_token.is_some() || dev_learning_secs.is_some())
+            && !dev_signin_allowed(release_build)
+        {
             return Err(
                 "the development-only sign-in is only in a debug build made with `--features dev-signin`; the sign-in through the node follows ADR-1121"
                     .into(),
@@ -185,6 +214,16 @@ impl Config {
             && t.len() < 16
         {
             return Err("the development token is at least 16 characters".into());
+        }
+        if let Some(t) = &dev_operator_token
+            && t.len() < 16
+        {
+            return Err("the development operator token is at least 16 characters".into());
+        }
+        if let Some(s) = dev_learning_secs
+            && !(0..=86_400).contains(&s)
+        {
+            return Err("--dev-learning-secs must be between 0 and 86400".into());
         }
         let skip_node_import = switch(
             args,
@@ -208,11 +247,36 @@ impl Config {
             node_ca: flag("--node-ca", "WRENDNS_CMDB_NODE_CA").map(PathBuf::from),
             max_disk_mib,
             dev_token,
+            dev_operator_token,
+            dev_learning_secs,
             skip_node_import,
             tls_cert: https.cert,
             tls_key: https.key,
             transport: https.transport,
         })
+    }
+}
+
+impl Settings {
+    /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the pull as it was set up at the start:
+    /// whether the companion is paired, the credential the feed uses (`None`: no feed) and why a
+    /// paired companion has none. The token file's reasons apply only to an unpaired companion.
+    pub fn set_pull(
+        &mut self,
+        paired: bool,
+        credential: Option<crate::client::PullCredential>,
+        problem: Option<String>,
+    ) {
+        self.paired = paired;
+        self.pull = credential.is_some();
+        self.pull_credential = credential.unwrap_or(crate::client::PullCredential::None);
+        self.pull_problem = problem;
+        // A paired companion that pulls needs no token file, so the file's reasons go. One whose
+        // pull is off (a node URL the pairing does not list) can only pull with the file, so its
+        // reasons stay (review item 2).
+        if paired && self.pull {
+            self.node_token_problem = None;
+        }
     }
 }
 
@@ -230,6 +294,13 @@ impl Config {
             node_token_problem: self.node_token_problem.clone(),
             node_token_file_open: self.node_token_file_open,
             pull: self.node_url.is_some() && self.node_token.is_some(),
+            pull_credential: if self.node_url.is_some() && self.node_token.is_some() {
+                crate::client::PullCredential::TokenFile
+            } else {
+                crate::client::PullCredential::None
+            },
+            pull_problem: None,
+            paired: false,
             max_disk_mib: self.max_disk_mib,
             skip_node_import: self.skip_node_import,
             tls_cert: self.tls_cert.as_ref().map(|p| p.display().to_string()),

@@ -615,6 +615,7 @@ fn api_902_test_row_absent_in_release() {
             "dnstap-output",
             "trusted-proxies",
             "dhcp-serve",
+            "dhcp-v6-serve",
             "dhcp-store-restored",
             "dhcp-wait-end",
             "dhcp-member-remove-statement",

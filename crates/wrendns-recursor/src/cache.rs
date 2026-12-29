@@ -174,6 +174,10 @@ pub(crate) struct Caches {
     zones: Mutex<Table<Delegation>>,
     addrs: Mutex<Table<(Vec<IpAddr>, Instant)>>,
     rtt: Mutex<HashMap<IpAddr, Rtt>>,
+    /// REQ: DNS-908 — the server cookies servers gave, and when each is forgotten.
+    cookies: Mutex<HashMap<IpAddr, (Vec<u8>, Instant)>>,
+    /// REQ: DNS-908 — what our own cookies are made from, new at each start.
+    cookie_key: std::hash::RandomState,
     /// Lock order: `rtt`, then `notes`.
     notes: Mutex<HashMap<(IpAddr, NameBuf), Note>>,
     infra: Infra,
@@ -190,6 +194,33 @@ impl Caches {
             infra,
             ..Self::default()
         }
+    }
+
+    /// REQ: DNS-908 — the cookie option for `server`: ours (one per server and source address, so
+    /// it says nothing to anyone else), and the server's own if it gave one.
+    pub(crate) fn cookie(&self, server: IpAddr, source: Option<IpAddr>) -> crate::net::Cookie {
+        use std::hash::BuildHasher as _;
+        let ours = self.cookie_key.hash_one((server, source)).to_be_bytes();
+        let c = self.cookies.lock();
+        let theirs = c
+            .get(&server)
+            .filter(|(_, until)| *until > Instant::now())
+            .map_or(&[][..], |(v, _)| v);
+        crate::net::Cookie::new(ours, theirs)
+    }
+
+    /// REQ: DNS-908 — keeps the server cookie of an answer (its option's `value`).
+    pub(crate) fn learn_cookie(&self, server: IpAddr, value: &[u8]) {
+        let Some(theirs) = value.get(8..).filter(|v| (8..=32).contains(&v.len())) else {
+            return;
+        };
+        let mut c = self.cookies.lock();
+        if c.get(&server).is_some_and(|(v, _)| v == theirs) {
+            return;
+        }
+        let now = Instant::now();
+        self.room(&mut c, &server, |(_, until)| *until <= now);
+        c.insert(server, (theirs.to_vec(), now + self.infra.ttl));
     }
 
     /// The deepest cached zone cut at or above `name` with addresses, skipping `name` itself

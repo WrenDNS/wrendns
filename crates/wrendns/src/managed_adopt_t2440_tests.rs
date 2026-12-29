@@ -604,6 +604,7 @@ fn clu_015_t24_40_every_shared_kind_is_adopted_or_exempt() {
 /// REQ: CLU-015 (T24.40, ADR-1019) — and `derive` does adopt every kind in `ADOPTED_KINDS`: an old
 /// primary serving an entry of each, its files defining none of them, hands every kind over.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one row for each adopted kind
 async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
     use crate::managed_adopt::ADOPTED_KINDS;
     use wrendns_api::ManagedKind as K;
@@ -616,6 +617,7 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         ("discovery", K::Discovery),
         ("cmdb", K::Cmdb),
         ("cmdb_feed", K::CmdbFeed),
+        ("identify", K::Identify),
         ("dnssec", K::Dnssec),
         ("filter", K::Filter),
         ("drill", K::Drill),
@@ -623,6 +625,7 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         ("slo", K::Slo),
         ("probe", K::Probe),
         ("upstream_check", K::UpstreamCheck),
+        ("edns", K::Edns),
     ] {
         let mut body = crate::settings_kinds::section_json(k, &d);
         if k == K::Slo {
@@ -668,6 +671,20 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "cf-home",
         &json!({"name": "cf-home", "kind": "cloudflare", "zone": "example.net", "credential_ref": "cf"}),
     );
+    // REQ: DSC-917 (T36.10f) - a published name.
+    put_row(
+        &a,
+        "public_name",
+        "nas.example.net",
+        &json!({"name": "nas.example.net", "provider": "cf-home", "device": "nas", "mac": "02:00:00:00:00:01"}),
+    );
+    // REQ: DSC-915 (T36.10e) - a location's dynamic DNS.
+    put_row(
+        &a,
+        "dynamic_dns",
+        "home",
+        &json!({"location": "home", "name": "wan.example.net", "provider": "cf-home"}),
+    );
     // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name and a reservation by MAC.
     put_row(
         &a,
@@ -680,6 +697,13 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "dhcp_reservation",
         "aa:bb:cc:dd:ee:01",
         &json!({"mac": "aa:bb:cc:dd:ee:01", "ip": "192.0.2.50"}),
+    );
+    // REQ: API-906, CLU-015 (#399) - a companion by id.
+    put_row(
+        &a,
+        "companion",
+        "hub",
+        &json!({"id": "hub", "upstream": "https://hub.example.net", "address": ["192.0.2.40"], "record": "managed", "tls_pin": ["webpki"], "label": "Hub", "icon": "inventory", "section": "Companions", "pages": [{"id": "home", "label": "Home", "path": "/"}], "min_role": "viewer", "claims": ["name"], "scopes": ["companion:self"], "enabled": true}),
     );
     let file = crate::managed_adopt_tests::file_of(&a);
     let merged = crate::managed::merge(&file, &entries(a.auth.state())).unwrap();

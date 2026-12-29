@@ -14,6 +14,7 @@
 )]
 pub(crate) mod frames;
 pub(crate) mod gate;
+pub(crate) mod health_store;
 // REQ: DSC-008, DSC-009 — the readers of these modules are used by the API (T25.12) and the
 // import parser (T25.11); until those land, the tests are their only callers.
 #[allow(dead_code)]
@@ -37,4 +38,5 @@ pub(crate) mod sources;
 pub(crate) mod store;
 pub(crate) mod supervisor;
 pub(crate) mod thread;
+pub(crate) mod topology;
 pub(crate) mod worker;

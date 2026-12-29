@@ -806,13 +806,7 @@ impl Identity {
     }
 
     fn make_dir(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(())
+        create_dir(&self.dir)
     }
 }
 
@@ -820,9 +814,12 @@ impl Identity {
 fn spki_of(pkcs8: &[u8]) -> Result<Vec<u8>, IdentityError> {
     let kp =
         Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8).map_err(|_| IdentityError::BadKey)?;
-    let mut spki = ED25519_SPKI_PREFIX.to_vec();
-    spki.extend_from_slice(kp.public_key().as_ref());
-    Ok(spki)
+    Ok(ed25519_spki(kp.public_key().as_ref()))
+}
+
+/// The DER `SubjectPublicKeyInfo` of a raw Ed25519 public key (RFC 8410).
+pub(crate) fn ed25519_spki(public: &[u8]) -> Vec<u8> {
+    [ED25519_SPKI_PREFIX.as_slice(), public].concat()
 }
 
 fn remove(path: &Path) -> std::io::Result<()> {
@@ -830,6 +827,17 @@ fn remove(path: &Path) -> std::io::Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Makes the identity directory, for its owner alone.
+pub(crate) fn create_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Writes `data` to `path` atomically, owner-only on Unix from the first byte (the way the

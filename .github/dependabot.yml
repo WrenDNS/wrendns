@@ -29,6 +29,9 @@ updates:
     commit-message:
       prefix: "build(deps)"
     groups:
+      # h3 and h3-quinn are 0.0.x crates released in lockstep; bump them together (PR #402).
+      h3:
+        patterns: ["h3", "h3-quinn", "h3-*"]
       rust-minor-patch:
         update-types: [minor, patch]
     ignore:

@@ -58,7 +58,7 @@ Every connection on your network starts with a DNS lookup, so the resolver is th
 - **Decide.** Your rules per device, group and network, enforced at no cost to speed, and tried against yesterday's real traffic before you save them.
 - **Never fail.** DNS keeps answering from its last good configuration whatever happens to the API, the storage, the telemetry or the rest of the cluster.
 - **Run anywhere.** One static binary and one signed image, the same on a Pi, in a container and in Kubernetes, as one cluster with one management plane.
-- **Light.** A compressed image under 25 MiB, an idle node under 32 MiB of memory, and a million blocked names in a few bytes each.
+- **Light.** A compressed image under 27 MiB, an idle node under 32 MiB of memory, and a million blocked names in a few bytes each.
 
 WrenDNS is developed spec first: the requirements, the architecture and every decision are in [`spec/`](spec/00-overview.md), and each feature traces to a numbered requirement and its tests. Since it became its own project in November 2026 it has added, in milestones M22 to M35 of the [roadmap](spec/10-roadmap-and-tasks.md): names and networks from UniFi and Home Assistant, secrets and integrations managed in the UI, a full replacement for a Pi-hole pair (with an importer and a VIP failover), a read-only network inventory over SNMP, a live network map, a UI control for every setting, a leaner image, domain icons, a CMDB that reconciles every source into one record per device, and the WrenDNS name and brand. Planned next: a cloud-hosted resolver for devices away from home (M32) and public authoritative DNS (M34).
 
@@ -172,7 +172,7 @@ docker compose up -d
 docker compose exec wrendns wrendns auth setup-token     # then open http://<host>:8053/
 ```
 
-Or one container (`ghcr.io/nbacheller/wrendns`, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`, signed with cosign):
+Or one container (`ghcr.io/wrendns/wrendns`, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`, signed with cosign):
 
 ```sh
 docker run -d --name wrendns --restart unless-stopped \
@@ -180,7 +180,7 @@ docker run -d --name wrendns --restart unless-stopped \
   -p 53:53/udp -p 53:53/tcp -p 8053:8053 -p 9153:9153 \
   -v "$PWD/wrendns.toml:/etc/wrendns/wrendns.toml:ro" \
   -v wrendns-data:/var/lib/wrendns \
-  ghcr.io/nbacheller/wrendns:latest
+  ghcr.io/wrendns/wrendns:latest
 ```
 
 Details, host networking and port 53: [Container image](docs/running.md#container-image) and [Raspberry Pi and Linux](docs/running.md#raspberry-pi-and-linux).
@@ -206,13 +206,13 @@ It asks a few questions on a new install (upstreams, blocklists, the listen addr
 The chart is published with every release as an OCI artifact (Kubernetes 1.26+, amd64 and arm64):
 
 ```sh
-helm install wrendns oci://ghcr.io/nbacheller/charts/wrendns --version <version> \
+helm install wrendns oci://ghcr.io/wrendns/charts/wrendns --version <version> \
   -n wrendns --create-namespace \
   --set service.dns.annotations."metallb\.universe\.tf/loadBalancerIPs"=10.0.0.53
 kubectl -n wrendns get svc wrendns-dns          # point your clients (DHCP) at its EXTERNAL-IP
 ```
 
-It keeps real client addresses (`externalTrafficPolicy: Local`), and offers scaled resolver pods, encrypted listeners with cert-manager, a ServiceMonitor, Prometheus rules, a Grafana dashboard and network policies. Every value: `helm show values oci://ghcr.io/nbacheller/charts/wrendns --version <version>`, [`values.yaml`](deploy/helm/wrendns/values.yaml), or the site's [Helm values](https://www.wrendns.com/helm-values.html). See [Kubernetes (Helm)](docs/running.md#kubernetes-helm).
+It keeps real client addresses (`externalTrafficPolicy: Local`), and offers scaled resolver pods, encrypted listeners with cert-manager, a ServiceMonitor, Prometheus rules, a Grafana dashboard and network policies. Every value: `helm show values oci://ghcr.io/wrendns/charts/wrendns --version <version>`, [`values.yaml`](deploy/helm/wrendns/values.yaml), or the site's [Helm values](https://www.wrendns.com/helm-values.html). See [Kubernetes (Helm)](docs/running.md#kubernetes-helm).
 
 ### Docker Desktop bundle
 
@@ -248,8 +248,8 @@ docker buildx build -t wrendns:dev .        # or the image (cross-compiles, no Q
 `wrendns self-update` and `install.sh` install only a release whose `SHA256SUMS` and `releases.json` are signed with the WrenDNS release key built into the binary (minisign, key ID `4CBF504A8FBF5357`, [`deploy/release/wrendns-release.pub`](deploy/release/wrendns-release.pub); ADR-1034), then check the binary's SHA-256, test-run it, swap it in atomically and keep the previous binary as `wrendns.prev`. Containers never update themselves: pull a new image. A node checks once a day for a new release and shows it in the sidebar and **Settings → System**; `[updates] check = false` turns that off. Verify an image with cosign:
 
 ```sh
-cosign verify ghcr.io/nbacheller/wrendns:<version> \
-  --certificate-identity-regexp '^https://github\.com/nbacheller/wrendns/\.github/workflows/image\.yml@' \
+cosign verify ghcr.io/wrendns/wrendns:<version> \
+  --certificate-identity-regexp '^https://github\.com/WrenDNS/wrendns/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -376,7 +376,7 @@ Performance is a feature, and every claim comes from the reproducible harness in
 |---|---|
 | Cache-hit throughput, 4-core x86-64 / Raspberry Pi 4 | at least 150k / 25k queries a second |
 | Added latency for a cached or blocked answer (p99, at half load) | at most 250 µs |
-| Compressed container image | under 25 MiB per architecture (ADR-916) |
+| Compressed container image | under 27 MiB per architecture (ADR-1233) |
 | Memory, idle with no lists | at most 32 MiB (ADR-1031) |
 | Memory with 1M blocked names, 100k cache entries and telemetry | at most 128 MiB (ADR-1031) |
 | List recompile, 2M names on a Pi 4 | at most 8 s, with p99 latency at most 10% worse during it |

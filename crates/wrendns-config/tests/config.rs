@@ -252,6 +252,7 @@ fn ops_005_semantic_errors_are_all_reported() {
 [[listen]]
 proto = "dot"
 addr = "0.0.0.0:853"
+path = "/dns-query"
 
 [[upstream]]
 name = "a"
@@ -273,7 +274,7 @@ max_ttl = 10
     .unwrap_err();
     let p = paths(&errs);
     for want in [
-        "listen[0].tls",
+        "listen[0].path",
         "upstream[0].url",
         "upstream_group[0].members[1]",
         "route[0].upstream_group",
@@ -281,6 +282,95 @@ max_ttl = 10
     ] {
         assert!(p.contains(&want), "missing {want} in {p:?}");
     }
+}
+
+/// REQ: CLD-931 (ADR-1185 points 5 and 6) — `ui` only on a `doh` listener that doesn't face the internet and sees
+/// the client's own address, of a node whose web UI is on the network with HTTPS.
+#[test]
+fn cld_931_the_setting_is_refused_where_the_address_is_not_the_clients() {
+    const API: &str = "[api]\nlisten = \"0.0.0.0:8053\"\n[api.tls]\nself_signed = true\n";
+    let load = |proto: &str, addr: &str, more: &str, api: &str| {
+        let toml =
+            format!("[[listen]]\nproto = \"{proto}\"\naddr = \"{addr}\"\nui = true\n{more}\n{api}");
+        let l = Loader::new().toml_str("t.toml", toml);
+        l.env(Vec::<(String, String)>::new()).load()
+    };
+    let lan = "192.168.1.2:443";
+    let ok = load("doh", lan, "", API).unwrap();
+    assert!(ok.config.listen[0].ui);
+    // Another port is taken, and said: the name has no port there.
+    let said = |w: &[String]| w.iter().any(|w| w.contains("works only on port 443"));
+    assert!(!said(&ok.warnings), "{:?}", ok.warnings);
+    let other = load("doh", "192.168.1.2:8443", "", API).unwrap();
+    assert!(
+        other.config.listen[0].ui && said(&other.warnings),
+        "{:?}",
+        other.warnings
+    );
+    for (proto, addr, more, api, why) in [
+        ("dot", "192.168.1.2:853", "", API, "only valid for doh"),
+        ("doh3", lan, "", API, "only valid for doh"),
+        ("doh", lan, "proxy_protocol = true", API, "proxy_protocol"),
+        ("doh", lan, "require_client_id = true", API, "device key"),
+        ("doh", "203.0.113.5:443", "", API, "device key"),
+        (
+            "doh",
+            lan,
+            "",
+            "[api]\nlisten = \"127.0.0.1:8053\"\n",
+            "loopback",
+        ),
+        (
+            "doh",
+            lan,
+            "",
+            "[api]\nlisten = \"0.0.0.0:8053\"\n",
+            "[api] tls",
+        ),
+        (
+            "doh",
+            lan,
+            "",
+            "[api]\nenabled = false\nlisten = \"0.0.0.0:8053\"\n[api.tls]\nself_signed = true\n",
+            "the API is off",
+        ),
+    ] {
+        let errs = load(proto, addr, more, api).unwrap_err();
+        let found = errs.iter().find(|e| e.path == "listen[0].ui");
+        let e = found.unwrap_or_else(|| panic!("{proto} {addr} {more}: {errs:?}"));
+        assert!(
+            e.message.contains(why),
+            "{proto} {addr} {more}: {}",
+            e.message
+        );
+    }
+    // An open listener on a public address is the admin's word that the network keeps others out.
+    assert!(load("doh", "203.0.113.5:443", "require_client_id = false", API).is_ok());
+    // What a wildcard faces can change with the host's addresses: that must not stop a start.
+    let wild = load("doh", "0.0.0.0:443", "", API).unwrap();
+    assert!(
+        wild.warnings
+            .iter()
+            .any(|w| w.contains("listen[0].ui has no effect"))
+    );
+}
+
+// REQ: CLD-927 (ADR-1180 point 7) — an encrypted listener without files is good, and a warning says
+// which certificate it uses; files on a plain one are still an error.
+#[test]
+fn cld_927_an_encrypted_listener_without_files_is_a_warning() {
+    for proto in ["dot", "doh", "doh3", "doq"] {
+        let text = format!("[[listen]]\nproto = \"{proto}\"\naddr = \"0.0.0.0:8443\"\n");
+        let loaded = load_str(&text).unwrap();
+        assert_eq!(loaded.config.listen[0].tls, None);
+        let mut warnings = loaded.warnings.iter();
+        let said =
+            warnings.any(|w| w.contains("listen[0].tls is not set") && w.contains("DNS site"));
+        assert!(said, "{proto}: {:?}", loaded.warnings);
+    }
+    let plain = "[[listen]]\nproto = \"tcp\"\naddr = \"0.0.0.0:53\"\ntls = { cert = \"/c\", key = \"/k\" }\n";
+    let errs = load_str(plain).unwrap_err();
+    assert!(paths(&errs).contains(&"listen[0].tls"));
 }
 
 #[test]
@@ -1579,6 +1669,65 @@ url = "https://logs.example.net/in"
     }
 }
 
+/// REQ: OBS-905, OBS-906 (T55.1, ADR-1139) — SIEM formats and `events` validation and defaults.
+#[test]
+fn obs_905_sink_formats_and_events_validate() {
+    let load = |toml: &str| {
+        wrendns_config::Loader::new()
+            .toml_str("t.toml", toml)
+            .env(Vec::<(String, String)>::new())
+            .load()
+    };
+    for fmt in ["json_lines", "cef", "leef", "ecs"] {
+        let ok = format!(
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nformat = \"{fmt}\"\n\
+             [[telemetry.sink]]\nname = \"s\"\ntype = \"syslog\"\naddress = \"udp://10.0.0.2:514\"\nformat = \"{fmt}\"\n\
+             [[telemetry.sink]]\nname = \"w\"\ntype = \"webhook\"\nurl = \"https://logs.example.net/in\"\nformat = \"{fmt}\"\n"
+        );
+        let cfg = load(&ok).unwrap_or_else(|e| panic!("{fmt}: {e:?}")).config;
+        for s in &cfg.telemetry.sink {
+            assert!(s.exports_query());
+            assert!(s.exports_block());
+            assert!(!s.exports_audit());
+        }
+    }
+    let audit_only = load(
+        "[[telemetry.sink]]\nname = \"a\"\ntype = \"file\"\npath = \"/tmp/a\"\nevents = [\"audit\"]\n",
+    )
+    .unwrap()
+    .config;
+    let s = &audit_only.telemetry.sink[0];
+    assert!(!s.exports_query());
+    assert!(!s.exports_block());
+    assert!(s.exports_audit());
+    assert!(s.uses_siem_features());
+    for (bad, why) in [
+        (
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nformat = \"json_array\"\n",
+            "json_array is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"s\"\ntype = \"syslog\"\naddress = \"udp://10.0.0.2:514\"\nformat = \"json_array\"\n",
+            "json_array is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nformat = \"otlp_logs\"\n",
+            "otlp_logs is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"s\"\ntype = \"syslog\"\naddress = \"udp://10.0.0.2:514\"\nformat = \"otlp_logs\"\n",
+            "otlp_logs is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nevents = [\"audit\", \"audit\"]\n",
+            "duplicate event",
+        ),
+    ] {
+        let err = format!("{:?}", load(bad).unwrap_err());
+        assert!(err.contains(why), "{why}: {err}");
+    }
+}
+
 /// REQ: DNS-001 (review 01 q2) — a listener's connection caps parse, `0` per address means no
 /// limit, and neither applies to a udp listener (or `max_connections = 0`).
 #[test]
@@ -2210,6 +2359,77 @@ fn obs_010_alert_conditions_match_ui() {
     assert!(
         unknown.is_empty(),
         "the Alerts form offers what the server doesn't accept: {unknown:?}"
+    );
+}
+
+/// REQ: DSC-926 (T31.15) — `when = "cmdb_companion"` is accepted with no threshold or
+/// `quiet_after_hours`, and rejects either field.
+#[test]
+fn dsc_926_cmdb_companion_rule_validation() {
+    let load = |toml: &str| {
+        wrendns_config::Loader::new()
+            .toml_str("t.toml", toml)
+            .env(Vec::<(String, String)>::new())
+            .load()
+    };
+    let ok = load(
+        r#"
+[[alerts.destination]]
+name = "hook"
+type = "webhook"
+url = "https://hooks.example.test/cmdb"
+
+[[alerts.rule]]
+name = "cmdb"
+when = "cmdb_companion"
+to = ["hook"]
+"#,
+    );
+    assert!(ok.is_ok(), "plain cmdb_companion rule failed: {ok:?}");
+
+    let with_threshold = load(
+        r#"
+[[alerts.destination]]
+name = "hook"
+type = "webhook"
+url = "https://hooks.example.test/cmdb"
+
+[[alerts.rule]]
+name = "cmdb"
+when = "cmdb_companion"
+threshold = 10
+to = ["hook"]
+"#,
+    );
+    assert!(
+        with_threshold.is_err(),
+        "cmdb_companion with threshold should fail"
+    );
+    let err = format!("{with_threshold:?}");
+    assert!(err.contains("threshold"), "expected threshold error: {err}");
+
+    let with_quiet = load(
+        r#"
+[[alerts.destination]]
+name = "hook"
+type = "webhook"
+url = "https://hooks.example.test/cmdb"
+
+[[alerts.rule]]
+name = "cmdb"
+when = "cmdb_companion"
+quiet_after_hours = 24
+to = ["hook"]
+"#,
+    );
+    assert!(
+        with_quiet.is_err(),
+        "cmdb_companion with quiet_after_hours should fail"
+    );
+    let err = format!("{with_quiet:?}");
+    assert!(
+        err.contains("quiet_after_hours"),
+        "expected quiet_after_hours error: {err}"
     );
 }
 
@@ -3317,6 +3537,48 @@ fn ops_905_file_set_serving_flag_policy() {
     wrendns_config::validate_config(&guarded_overlay).unwrap();
 }
 
+/// REQ: OPS-908 (T52.5) — `[dhcp.v6]`: what devices get is checked, and left out at its defaults.
+#[test]
+fn ops_908_v6_answer_settings_are_validated() {
+    let v6 = |rest: &str| load_str(&format!("[dhcp.v6]\nenabled = true\n{rest}\n"));
+    let ok =
+        v6("dns = [\"fd00::53\", \"2001:db8::53\"]\nsearch = [\"home.arpa\"]\nrefresh_secs = 600")
+            .unwrap()
+            .config;
+    assert!(ok.dhcp.v6.has_answer_settings());
+    let listen = v6("").unwrap().config;
+    assert_eq!(listen.dhcp.v6.refresh_secs, 86_400);
+    assert!(!listen.dhcp.v6.has_answer_settings());
+    // A member that only listens still reads the table.
+    let text = serde_json::to_string(&listen.dhcp.v6).unwrap();
+    assert_eq!(text, "{\"enabled\":true}");
+
+    let five = "dns = [\"fd00::1\", \"fd00::2\", \"fd00::3\", \"fd00::4\", \"fd00::5\"]";
+    let long = format!(
+        "search = [{}]",
+        vec![format!("\"{}\"", ["a".repeat(60).as_str(); 3].join(".")); 6].join(", ")
+    );
+    for bad in [
+        "dns = [\"fe80::1\"]",
+        "dns = [\"::1\"]",
+        "dns = [\"::\"]",
+        "dns = [\"ff02::fb\"]",
+        "dns = [\"::ffff:192.0.2.1\"]",
+        "dns = [\"192.0.2.1\"]",
+        five,
+        "search = [\"not a name\"]",
+        long.as_str(),
+        "refresh_secs = 599",
+        "refresh_secs = 604801",
+        "prefix = \"fd00::/64\"",
+    ] {
+        assert!(v6(bad).is_err(), "{bad}");
+    }
+    // The switch is this node's own and separate from DHCPv4's.
+    let n = load_str("[node]\ndhcp_v6_serve = true\n").unwrap().config;
+    assert!(n.node.dhcp_v6_serve && !n.node.dhcp_serve);
+}
+
 #[test]
 fn dsc_919_unknown_client_link_is_a_warning_not_an_error() {
     let t = DHCP_TOML.replace(
@@ -3503,4 +3765,284 @@ fn agt_904_remote_approve_needs_remote_chat_in_the_file() {
         load_str("[api]\nassistant_remote_chat = true\nassistant_remote_approve = true\n").is_ok()
     );
     assert!(load_str("[api]\nassistant_remote_chat = true\n").is_ok());
+}
+
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — `[probe.network_dns]` is omitted when default,
+/// validates bounds/names/targets, and `dns_slow` accepts thresholds in 50..=10000 ms.
+#[test]
+fn obs_020_t47_1_network_dns_config_validation() {
+    let base = load_str("").unwrap().config;
+    let json = serde_json::to_value(&base.probe).unwrap();
+    assert!(
+        json.get("network_dns").is_none(),
+        "default network_dns is omitted for N-1 compatibility: {json}"
+    );
+
+    assert!(
+        load_str(
+            "[probe.network_dns]\nenabled = true\ninterval_secs = 30\ntimeout_ms = 1000\n\
+             slow_ms = 500\nexternal_name = \"example.com\"\nlocal_name = \"nas.home.arpa\"\n\
+             targets = [\"192.168.1.1\", \"[fd00::1]:5353\"]\n"
+        )
+        .is_ok()
+    );
+
+    for (toml, path) in [
+        (
+            "[probe.network_dns]\ninterval_secs = 4\n",
+            "probe.network_dns.interval_secs",
+        ),
+        (
+            "[probe.network_dns]\ntimeout_ms = 50\n",
+            "probe.network_dns.timeout_ms",
+        ),
+        (
+            "[probe.network_dns]\ninterval_secs = 5\ntimeout_ms = 5000\n",
+            "probe.network_dns.timeout_ms",
+        ),
+        (
+            "[probe.network_dns]\nslow_ms = 10\n",
+            "probe.network_dns.slow_ms",
+        ),
+        (
+            "[probe.network_dns]\nexternal_name = \"bad name\"\n",
+            "probe.network_dns.external_name",
+        ),
+        (
+            "[probe.network_dns]\nlocal_name = \"-bad.lan\"\n",
+            "probe.network_dns.local_name",
+        ),
+        (
+            "[probe.network_dns]\ntargets = [\"udp://192.168.1.1:53\"]\n",
+            "probe.network_dns.targets[0]",
+        ),
+        (
+            "[probe.network_dns]\ntargets = [\"0.0.0.0\"]\n",
+            "probe.network_dns.targets[0]",
+        ),
+        (
+            "[probe.network_dns]\ntargets = [\"192.168.1.1:0\"]\n",
+            "probe.network_dns.targets[0]",
+        ),
+    ] {
+        let errs = load_str(toml).unwrap_err();
+        assert!(errs.iter().any(|e| e.path == path), "{toml}: {errs:?}");
+    }
+
+    assert!(
+        load_str(
+            "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n\
+             [[alerts.rule]]\nname = \"slow\"\nwhen = \"dns_slow\"\nthreshold = 750\nto = [\"d\"]\n"
+        )
+        .is_ok()
+    );
+    let errs = load_str(
+        "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n\
+         [[alerts.rule]]\nname = \"slow\"\nwhen = \"dns_slow\"\nthreshold = 25\nto = [\"d\"]\n",
+    )
+    .unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.path == "alerts.rule[0].threshold"),
+        "{errs:?}"
+    );
+}
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — `device_quiet` accepts omitted or 1..=720 hours for
+/// `quiet_after_hours`, rejects out-of-range values, and rejects `quiet_after_hours` on any other
+/// alert condition with the exact field path.
+#[test]
+fn dsc_919_device_quiet_rule_validation() {
+    let base = "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n";
+    for ok in [
+        format!("{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nto = [\"d\"]\n"),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 1\nto = [\"d\"]\n"
+        ),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 720\nto = [\"d\"]\n"
+        ),
+    ] {
+        assert!(load_str(&ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 0\nto = [\"d\"]\n"
+        ),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 721\nto = [\"d\"]\n"
+        ),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"u\"\nwhen = \"upstream_down\"\nquiet_after_hours = 24\nto = [\"d\"]\n"
+        ),
+    ] {
+        let errs = load_str(&bad).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.path == "alerts.rule[0].quiet_after_hours"),
+            "{bad}: {errs:?}"
+        );
+    }
+}
+
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — all 10 M46 node alert conditions parse and validate
+/// their threshold bounds (plus reject `quiet_after_hours`).
+#[test]
+fn dsc_919_t46_1_network_alert_rule_validation() {
+    let base = "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n";
+    for when in [
+        "infra_offline",
+        "half_duplex",
+        "interface_errors",
+        "link_flapping",
+        "infra_cpu",
+        "infra_memory",
+        "infra_temperature",
+        "ip_conflict",
+        "new_devices_burst",
+        "dhcp_pool_full",
+    ] {
+        let ok = format!("{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nto = [\"d\"]\n");
+        assert!(load_str(&ok).is_ok(), "{when}: {ok}");
+        let bad_quiet = format!(
+            "{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nquiet_after_hours = 24\nto = [\"d\"]\n"
+        );
+        let errs = load_str(&bad_quiet).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.path == "alerts.rule[0].quiet_after_hours"),
+            "{when}: {errs:?}"
+        );
+    }
+    for (when, good_lo, good_hi, bad_lo, bad_hi) in [
+        ("interface_errors", 1, 1_000_000, 0, 1_000_001),
+        ("link_flapping", 2, 16, 1, 17),
+        ("infra_cpu", 1, 100, 0, 101),
+        ("infra_memory", 1, 100, 0, 101),
+        ("infra_temperature", 20, 150, 19, 151),
+        ("new_devices_burst", 2, 1000, 1, 1001),
+        ("dhcp_pool_full", 1, 100, 0, 101),
+    ] {
+        for v in [good_lo, good_hi] {
+            let ok = format!(
+                "{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nthreshold = {v}\nto = [\"d\"]\n"
+            );
+            assert!(load_str(&ok).is_ok(), "{when}={v}: {ok}");
+        }
+        for v in [bad_lo, bad_hi] {
+            let bad = format!(
+                "{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nthreshold = {v}\nto = [\"d\"]\n"
+            );
+            let errs = load_str(&bad).unwrap_err();
+            assert!(
+                errs.iter().any(|e| e.path == "alerts.rule[0].threshold"),
+                "{when}={v}: {errs:?}"
+            );
+        }
+    }
+}
+
+// REQ: API-908 (T42.5 AC 14) - what a linked computer is told: at most 16 bare addresses that it can ask, and a
+// group's display name of at most 64 characters without control, hidden or text-direction ones.
+#[test]
+fn api_908_resolvers_and_group_name_settings() {
+    let with = |list: &[String]| load_str(&format!("[clients]\nresolvers = {list:?}\n"));
+    let many = |n: usize| (1..=n).map(|i| format!("192.0.2.{i}")).collect::<Vec<_>>();
+    assert_eq!(with(&many(16)).unwrap().config.clients.resolvers.len(), 16);
+    assert_eq!(paths(&with(&many(17)).unwrap_err()), ["clients.resolvers"]);
+    assert!(with(&["2001:db8::53".into()]).is_ok());
+    for bad in [
+        "dns.example",
+        "192.0.2.1:53",
+        "[2001:db8::53]",
+        "0.0.0.0",
+        "127.0.0.1",
+        "224.0.0.1",
+    ] {
+        assert!(with(&[bad.into()]).is_err(), "{bad}");
+    }
+    assert!(with(&["192.0.2.1".into(), "192.0.2.1".into()]).is_err());
+
+    let named = |n: &str| {
+        load_str(&format!(
+            "[[group]]\nname = \"kids\"\ndisplay_name = {n:?}\n"
+        ))
+    };
+    let ok = named(&"é".repeat(64)).unwrap().config;
+    assert_eq!(
+        ok.group[0].display_name.as_ref().unwrap().chars().count(),
+        64
+    );
+    assert!(
+        load_str("[[group]]\nname = \"kids\"\n")
+            .unwrap()
+            .config
+            .group[0]
+            .display_name
+            .is_none()
+    );
+    for bad in ["", "  ", &"a".repeat(65), "a\\u202eb"] {
+        let toml = format!("[[group]]\nname = \"kids\"\ndisplay_name = \"{bad}\"\n");
+        let errs = load_str(&toml).unwrap_err();
+        assert_eq!(paths(&errs), ["group[0].display_name"], "{bad:?}");
+    }
+}
+
+// REQ: API-908 (T42.5 AC 15, ADR-1223) - an administrator marks one address of the device as fixed to the
+// computer; a network, a MAC and an address of another device cannot be marked.
+#[test]
+fn api_908_only_one_address_can_be_fixed() {
+    let with = |fixed: &str| {
+        load_str(&format!(
+            "[[client]]\nname = \"pc\"\nmatch = [\"192.0.2.7\", \"2001:db8::7/128\", \"198.51.100.0/24\", \"02:00:5e:00:53:01\"]\nfixed = [\"{fixed}\"]\n"
+        ))
+    };
+    for ok in ["192.0.2.7", "192.0.2.7/32", "2001:db8::7"] {
+        assert!(with(ok).is_ok(), "{ok}");
+    }
+    for bad in ["198.51.100.0/24", "02:00:5e:00:53:01", "192.0.2.8", "pc"] {
+        assert_eq!(
+            paths(&with(bad).unwrap_err()),
+            ["client[0].fixed[0]"],
+            "{bad}"
+        );
+    }
+}
+
+/// REQ: DNS-909, CLU-010 — `local_root` is off by default, and an upstream that leaves it off is
+/// written without the field: an older cluster member refuses a field it doesn't know.
+#[test]
+fn dns_909_local_root_is_off_and_left_out_by_default() {
+    let load = |extra: &str| {
+        load_str(&format!(
+            "[[upstream]]\nname = \"root\"\nurl = \"recursive://\"\n[upstream.recursive]\n{extra}"
+        ))
+        .unwrap()
+        .config
+        .upstream
+        .remove(0)
+    };
+    let off = load("ipv6 = true\n");
+    assert!(!off.recursive.local_root);
+    assert!(!serde_json::to_string(&off).unwrap().contains("local_root"));
+    let on = load("local_root = true\n");
+    assert!(on.recursive.local_root);
+    assert!(serde_json::to_string(&on).unwrap().contains("local_root"));
+}
+
+/// REQ: DNS-908, CLU-010 — cookies, padding and keepalive are off by default, and neither the
+/// section nor the upstream's field is written while off: an older cluster member refuses both.
+#[test]
+fn dns_908_edns_options_are_off_and_left_out_by_default() {
+    let text = |extra: &str| {
+        let toml = format!(
+            "[[upstream]]\nname = \"r\"\nurl = \"recursive://\"\n[upstream.recursive]\nipv6 = true\n{extra}"
+        );
+        serde_json::to_value(load_str(&toml).unwrap().config).unwrap()
+    };
+    let off = text("");
+    assert!(off.get("edns").is_none());
+    assert!(off["upstream"][0]["recursive"].get("cookies").is_none());
+    let on = text("cookies = true\n[edns]\npadding = true\n");
+    assert_eq!(on["edns"]["padding"], true);
+    assert_eq!(on["upstream"][0]["recursive"]["cookies"], true);
 }

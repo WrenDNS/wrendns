@@ -19,15 +19,19 @@ pub mod cmdb;
 pub mod cmdb_feed;
 pub mod companion;
 pub mod credentials;
+pub mod device_key;
 pub mod dhcp;
 pub mod discovery;
 pub mod dns_provider;
+pub mod dynamic_dns;
 mod env;
 pub mod gate;
 pub mod guarded;
 pub mod location;
 pub mod mute;
 pub mod name_match;
+pub mod public_name;
+pub mod publishable;
 pub mod safesearch;
 pub mod schedule;
 pub mod schema;
@@ -49,12 +53,16 @@ pub use companion::{
     CompanionConfig, CompanionPage, CompanionRecord, CompanionRole, CompanionSection,
     ParsedUpstream, companion_widened,
 };
-pub use dhcp::{DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac};
+pub use dhcp::{
+    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, DhcpSubOption,
+    DhcpV6Config, DhcpVendorEntry, normalize_mac,
+};
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,
     SnmpVersion, UnifiReads,
 };
 pub use dns_provider::{DnsProviderConfig, DnsProviderKind, challenge_name, challenge_target};
+pub use dynamic_dns::DynamicDnsConfig;
 pub use env::{ENV_PREFIX, NEVER_INHERITED};
 pub use gate::{DefaultGate, HostFacts, default_gate, gate_warnings, is_wildcard};
 pub use location::{LocationConfig, LocationNet, LocationVisibility, device_label};
@@ -62,12 +70,14 @@ pub use name_match::{
     MAX_PATTERN_CHARS, MAX_REGEX_RULES, MatchKind, NameSet, PATTERN_DFA_LIMIT, check_pattern,
     dotted, lower_name,
 };
+pub use public_name::PublicNameConfig;
 pub use schema::*;
 pub use types::{ByteSize, Cidr, SafeString, SourceSpec, parse_rfc3339, parse_source};
 pub use validate::{
     MAX_COMPANION_ORIGINS, MAX_LISTS, MAX_PUBLIC_URL, MatchKey, UPSTREAM_SCHEMES, addrs_clash,
-    check_companion_origins, check_public_url, cloud_lan_network_ok, dnstap_address_ok,
-    normalize_companion_origin, otlp_errors, probe_target, provider_errors as oidc_provider_errors,
+    check_companion_origins, check_public_url, cloud_home_addresses_ok, cloud_lan_network_ok,
+    dnstap_address_ok, listener_ui_refused, network_dns_target, normalize_companion_origin,
+    otlp_errors, probe_target, provider_errors as oidc_provider_errors, settle_listener_ui,
     sink_errors, valid_list_name,
 };
 
@@ -237,6 +247,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "discovery",
         "cmdb",
         "cmdb_feed",
+        "identify",
         "cache",
         "support",
         "updates",
@@ -247,6 +258,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "slo",
         "probe",
         "upstream_check",
+        "edns",
         "cloud",
     ] {
         if let Some(Value::Table(t)) = root.get(section) {

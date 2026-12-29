@@ -105,8 +105,12 @@ jobs:
                   "crates/wrendns-config/src/dhcp*",
                   "crates/wrendns-api/src/dhcp*",
                   "crates/wrendns/src/dhcp/**",
+                  "crates/wrendns/src/dhcp6*",
                   "crates/wrendns/src/guarded/dhcp*",
+                  # The records of leased names: most of the memory that the /18 gate measures.
+                  "crates/wrendns-policy/src/local.rs",
                   "Cargo.lock",
+                  "bench/dhcp_flood.py",
                   "deploy/dhcp/**",
                   ".github/workflows/_dhcp.yml",
               ],
@@ -368,7 +372,7 @@ jobs:
           persist-credentials: false
       # On a self-hosted runner this only fetches Node 24 from the network into the runner tool
       # cache (the image has Node 22); the npm cache is the GitHub-hosted runners' alone.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
@@ -379,6 +383,8 @@ jobs:
       # REQ: AGT-001 (T6.5) — the OpenAPI document is agent-ready (.spectral.yaml).
       - name: OpenAPI lint (spectral)
         run: npx -y @stoplight/spectral-cli@6 lint ../docs/api/openapi.json --ruleset ../.spectral.yaml --fail-severity=warn
+      - name: CMDB companion OpenAPI lint (spectral)
+        run: npx -y @stoplight/spectral-cli@6 lint ../docs/api/cmdb-openapi.json --ruleset ../.spectral.yaml --fail-severity=warn
       - run: npm run check
       # REQ: API-011 — every "?" in the UI has a glossary topic and every topic is used.
       - run: npm run check:help
@@ -430,7 +436,7 @@ jobs:
         run: docker compose -f tests/oidc/compose.yml up -d --wait --wait-timeout 600
       # On a self-hosted runner this only fetches Node 24 from the network into the runner tool
       # cache (the image has Node 22); the npm cache is the GitHub-hosted runners' alone.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
@@ -799,6 +805,10 @@ jobs:
       # running node.
       - name: Event sinks and alerts
         run: bash deploy/sinks-e2e.sh target/bench-fast/wrendns
+      # REQ: OBS-006, OBS-017 (T41.3, issue #155) — OTLP metrics, traces and otlp_logs against
+      # the real OpenTelemetry Collector container (JSON, protobuf+gzip, gRPC+gzip).
+      - name: OpenTelemetry Collector E2E
+        run: bash deploy/otel-e2e.sh target/bench-fast/wrendns
       # REQ: API-008 (T7.25) — `wrendns ctl` against a running node.
       - name: wrendns ctl
         run: bash deploy/ctl-e2e.sh target/bench-fast/wrendns

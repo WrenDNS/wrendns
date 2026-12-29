@@ -1937,3 +1937,425 @@ fn obs_902_mmdb_synthetic_install() {
     );
     assert!(!geo.join("city.mmdb.tmp").exists());
 }
+
+// ---------------------------------------------------------------------------------------------
+// REQ: OBS-902, OPS-014, API-901 (T26.11) - MaxMind, custom URL, placed files, streamed uploads
+
+fn mm_country_file(epoch: u64) -> Vec<u8> {
+    let mut sp = mmb::Spec::new(24, 6)
+        .net(
+            "8.8.8.0",
+            24,
+            vmap(vec![("country", vmap(vec![("iso_code", vs("US"))]))]),
+        )
+        .net(
+            "2001:db8::",
+            32,
+            vmap(vec![("country", vmap(vec![("iso_code", vs("NL"))]))]),
+        );
+    sp.database_type = "GeoLite2-Country".to_owned();
+    sp.build_epoch = epoch;
+    mmb::build(&sp).unwrap()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let d = ring::digest::digest(&ring::digest::SHA256, data);
+    d.as_ref().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// REQ: OBS-902, NFR-001 (T26.11 AC 3) - streamed upload accepts plain `.mmdb`, `.mmdb.gz`, and
+/// `.tar.gz`, rejects oversize (announced or streamed) and corrupt payloads, leaves no
+/// `.upload.part`, and keeps the previous live database answering lookups.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn obs_902_geoip_upload_is_streamed_and_bounded() {
+    let s = source().await;
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = editions_config(dir.path(), true, false);
+    cfg.map.geoip.databases.country = true;
+    let city_bytes = city_file(NOW - 10_000);
+    let country_bytes = mm_country_file(NOW - 10_000);
+
+    // 1. Plain `.mmdb` upload for city.
+    let mut up = g
+        .begin_upload(
+            super::editions::EditionId::City,
+            &cfg.map.geoip,
+            dir.path(),
+            Some(city_bytes.len() as u64),
+            NOW,
+        )
+        .unwrap();
+    for chunk in city_bytes.chunks(128) {
+        up.chunk(chunk).unwrap();
+    }
+    let st = up.finish().unwrap();
+    assert_eq!(
+        st.editions
+            .iter()
+            .find(|e| e.edition == "city")
+            .unwrap()
+            .state,
+        "ready"
+    );
+    assert!(!geo_dir(dir.path()).join("city.upload.part").exists());
+    let placed = g.place(&cfg.map.geoip, &[ip("8.8.8.8")]).unwrap();
+    assert_eq!(
+        placed.places[0].as_ref().unwrap().city.as_deref(),
+        Some("Mountain View")
+    );
+
+    // 2. Oversize announced -> BodyTooLarge, live city intact.
+    let mut small_cfg = cfg.clone();
+    small_cfg.map.geoip.max_size = wrendns_config::ByteSize(100);
+    let err = g
+        .begin_upload(
+            super::editions::EditionId::City,
+            &small_cfg.map.geoip,
+            dir.path(),
+            Some(101),
+            NOW,
+        )
+        .err()
+        .unwrap();
+    assert_eq!(err.code, wrendns_api::problem::Code::BodyTooLarge);
+    assert!(!geo_dir(dir.path()).join("city.upload.part").exists());
+
+    // 3. Oversize streamed without announced length -> BodyTooLarge, live city intact.
+    let mut up = g
+        .begin_upload(
+            super::editions::EditionId::City,
+            &small_cfg.map.geoip,
+            dir.path(),
+            None,
+            NOW,
+        )
+        .unwrap();
+    let err = up.chunk(&[0u8; 101]).unwrap_err();
+    assert_eq!(err.code, wrendns_api::problem::Code::BodyTooLarge);
+    drop(up);
+    assert!(!geo_dir(dir.path()).join("city.upload.part").exists());
+
+    // 4. Corrupt MMDB -> Invalid, live city still serves Mountain View.
+    let mut up = g
+        .begin_upload(
+            super::editions::EditionId::City,
+            &cfg.map.geoip,
+            dir.path(),
+            None,
+            NOW,
+        )
+        .unwrap();
+    up.chunk(b"definitely not an mmdb").unwrap();
+    let err = up.finish().unwrap_err();
+    assert_eq!(err.code, wrendns_api::problem::Code::InvalidParameter);
+    assert!(!geo_dir(dir.path()).join("city.upload.part").exists());
+    let placed = g.place(&cfg.map.geoip, &[ip("8.8.8.8")]).unwrap();
+    assert_eq!(
+        placed.places[0].as_ref().unwrap().city.as_deref(),
+        Some("Mountain View")
+    );
+
+    // 5. `.mmdb.gz` upload for city.
+    let gz_city = gzip(&city_bytes);
+    let mut up = g
+        .begin_upload(
+            super::editions::EditionId::City,
+            &cfg.map.geoip,
+            dir.path(),
+            Some(gz_city.len() as u64),
+            NOW,
+        )
+        .unwrap();
+    up.chunk(&gz_city).unwrap();
+    up.finish().unwrap();
+
+    // 6. `.tar.gz` upload for country (suppressed under dbip_lite so tick won't overwrite it).
+    let tar_country = super::tar::tests::make_tar_gz(&[(
+        "GeoLite2-Country_20261222/GeoLite2-Country.mmdb",
+        b'0',
+        "",
+        &country_bytes,
+    )]);
+    let mut up = g
+        .begin_upload(
+            super::editions::EditionId::Country,
+            &cfg.map.geoip,
+            dir.path(),
+            Some(tar_country.len() as u64),
+            NOW,
+        )
+        .unwrap();
+    up.chunk(&tar_country).unwrap();
+    up.finish().unwrap();
+    let placed = g.place(&cfg.map.geoip, &[ip("2001:db8::1")]).unwrap();
+    assert_eq!(placed.places[0].as_ref().unwrap().country, Some(*b"NL"));
+    assert!(!geo_dir(dir.path()).join("country.upload.part").exists());
+}
+
+/// REQ: OBS-902, OPS-014 (T26.11 AC 4) - a locked secret store stops `MaxMind` check/download with
+/// `secrets_locked`, makes zero HTTP requests, and leaves an existing live database untouched.
+#[tokio::test]
+async fn obs_902_geoip_locked_store_stops_licensed_downloads() {
+    let s = source().await;
+    let dir = tempfile::tempdir().unwrap();
+    let g = service_with(&s, |o| {
+        o.maxmind_base = Some(format!("{}/maxmind/", s.url));
+    });
+    let mut cfg = editions_config(dir.path(), true, false);
+    cfg.node.secrets_key_file = SafeString::new("/nonexistent/wrendns/secrets.key").unwrap();
+    cfg.map.geoip.provider = wrendns_config::GeoipProvider::Maxmind;
+    cfg.map.geoip.account_id = Some(SafeString::new("123456").unwrap());
+    cfg.map.geoip.license_key_ref = Some(SafeString::new("geoip.maxmind.license-key").unwrap());
+
+    let store = Arc::new(crate::secrets::SecretStore::with_env(
+        &cfg,
+        Arc::new(|_| None),
+        false,
+        false,
+    ));
+    g.set_secrets(store);
+    // Pre-load a live database to verify it remains unaffected.
+    g.load_for_test(super::editions::EditionId::City, city_file(NOW - 10_000));
+
+    let chk = g.check_for(super::editions::EditionId::City, &cfg.map.geoip, NOW);
+    assert!(!chk.ok);
+    assert_eq!(chk.code.as_deref(), Some("secrets_locked"));
+
+    assert!(g.update_for_config(super::editions::EditionId::City, &cfg.map.geoip));
+    g.tick(&cfg, NOW).await;
+    assert_eq!(
+        s.hits.load(Ordering::SeqCst),
+        0,
+        "no HTTP request when locked"
+    );
+    let city = edition_of(&g, &cfg, "city");
+    assert_eq!(city.last_error.as_deref(), Some("secrets_locked"));
+    assert_eq!(city.state, "ready", "existing DB stays live");
+    let placed = g.place(&cfg.map.geoip, &[ip("8.8.8.8")]).unwrap();
+    assert_eq!(
+        placed.places[0].as_ref().unwrap().city.as_deref(),
+        Some("Mountain View")
+    );
+}
+
+/// REQ: OBS-902, OPS-014 (T26.11) - `MaxMind` downloads verify `.sha256`, map 401/429 to
+/// `auth_failed`/`rate_limited`, display `MaxMind` attribution, and delete `.prev` after 7 days
+/// even when `keep_previous = Always`.
+#[tokio::test]
+async fn obs_902_geoip_maxmind_downloads_verifies_sha256_and_deletes_prev_after_7_days() {
+    let s = source().await;
+    let dir = tempfile::tempdir().unwrap();
+    let g = service_with(&s, |o| {
+        o.maxmind_base = Some(format!("{}/maxmind/", s.url));
+    });
+    let mut cfg = editions_config(dir.path(), true, false);
+    cfg.map.geoip.provider = wrendns_config::GeoipProvider::Maxmind;
+    cfg.map.geoip.account_id = Some(SafeString::new("123456").unwrap());
+    cfg.map.geoip.license_key_ref = Some(SafeString::new("geoip.maxmind.license-key").unwrap());
+    cfg.map.geoip.keep_previous = wrendns_config::GeoipKeepPrevious::Always;
+
+    let store = Arc::new(crate::secrets::SecretStore::with_env(
+        &cfg,
+        Arc::new(|_| None),
+        true,
+        false,
+    ));
+    let val = crate::secrets::SecretValue::new(
+        crate::secrets::value::Kind::Text,
+        zeroize::Zeroizing::new("mm-test-key".to_owned()),
+    )
+    .unwrap();
+    store
+        .put(
+            "geoip.maxmind.license-key",
+            crate::secrets::value::Kind::Text,
+            &val,
+            0,
+            "admin",
+            "local",
+            NOW,
+        )
+        .unwrap();
+    g.set_secrets(store);
+
+    let archive_path = "/maxmind/GeoLite2-City/download?suffix=tar.gz";
+    let sha_path = "/maxmind/GeoLite2-City/download?suffix=tar.gz.sha256";
+    let tar_bytes = super::tar::tests::make_tar_gz(&[(
+        "GeoLite2-City_20261118/GeoLite2-City.mmdb",
+        b'0',
+        "",
+        &city_file(NOW - 10_000),
+    )]);
+    let good_sha = format!("{}  GeoLite2-City.tar.gz\n", sha256_hex(&tar_bytes));
+
+    // 401 -> auth_failed
+    s.set(sha_path, Reply::Status(401));
+    g.tick(&cfg, NOW).await;
+    assert_eq!(
+        edition_of(&g, &cfg, "city").last_error.as_deref(),
+        Some("auth_failed")
+    );
+
+    // 429 -> rate_limited
+    s.set(sha_path, Reply::Status(429));
+    let _ = g.update_for_config(super::editions::EditionId::City, &cfg.map.geoip);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(
+        edition_of(&g, &cfg, "city").last_error.as_deref(),
+        Some("rate_limited")
+    );
+
+    // Bad sha256 -> digest_mismatch
+    s.set(archive_path, Reply::Body(tar_bytes.clone()));
+    s.set(
+        sha_path,
+        Reply::Body(format!("{}  GeoLite2-City.tar.gz\n", "0".repeat(64)).into_bytes()),
+    );
+    let _ = g.update_for_config(super::editions::EditionId::City, &cfg.map.geoip);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(
+        edition_of(&g, &cfg, "city").last_error.as_deref(),
+        Some("digest_mismatch")
+    );
+    assert_eq!(edition_of(&g, &cfg, "city").state, "failed");
+
+    // Good sha256 + Basic Auth -> installed with MaxMind attribution.
+    s.set(sha_path, Reply::Body(good_sha.into_bytes()));
+    let _ = g.update_for_config(super::editions::EditionId::City, &cfg.map.geoip);
+    g.tick(&cfg, NOW).await;
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    assert_eq!(
+        g.model(&cfg.map.geoip, NOW).attribution,
+        MAXMIND_ATTRIBUTION
+    );
+    let saw_basic = s
+        .heads
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|h| h.contains("authorization: basic "));
+    assert!(saw_basic, "expected Basic Auth header");
+
+    // Second install creates `.prev` and `.prev.until` (because keep_previous = Always).
+    let _ = g.update_for_config(super::editions::EditionId::City, &cfg.map.geoip);
+    g.tick(&cfg, NOW + 60).await;
+    let prev = geo_dir(dir.path()).join("city.mmdb.prev");
+    let until = geo_dir(dir.path()).join("city.mmdb.prev.until");
+    assert!(
+        prev.exists() && until.exists(),
+        "expected .prev and .prev.until"
+    );
+
+    // Before 7 days: kept. After 7 days: deleted even with keep_previous = Always.
+    g.tick(&cfg, NOW + 60 + MAXMIND_PREV_TTL - 1).await;
+    assert!(prev.exists());
+    g.tick(&cfg, NOW + 60 + MAXMIND_PREV_TTL + 1).await;
+    assert!(
+        !prev.exists() && !until.exists(),
+        "MaxMind .prev must be deleted after 7 days"
+    );
+}
+
+/// REQ: OBS-902 (T26.11) - placed local files are copied into `dir` through verification, and
+/// subsequent in-place edits are ignored until an explicit refresh or path change.
+#[tokio::test]
+async fn obs_902_geoip_placed_file_copies_and_ignores_in_place_edits() {
+    let s = source().await;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let src_path = outside.path().join("placed-city.mmdb");
+    std::fs::write(&src_path, city_file(NOW - 10_000)).unwrap();
+
+    let g = service(&s);
+    let mut cfg = editions_config(dir.path(), true, false);
+    cfg.map.geoip.provider = wrendns_config::GeoipProvider::File;
+    cfg.map.geoip.path.city =
+        Some(SafeString::new(src_path.to_string_lossy().into_owned()).unwrap());
+
+    g.tick(&cfg, NOW).await;
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    let placed = g.place(&cfg.map.geoip, &[ip("8.8.8.8")]).unwrap();
+    assert_eq!(
+        placed.places[0].as_ref().unwrap().city.as_deref(),
+        Some("Mountain View")
+    );
+
+    // Overwrite source file in place with garbage: live copy stays untouched on subsequent tick.
+    std::fs::write(&src_path, b"corrupted in place").unwrap();
+    g.tick(&cfg, NOW + 86_400).await;
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    let placed = g.place(&cfg.map.geoip, &[ip("8.8.8.8")]).unwrap();
+    assert_eq!(
+        placed.places[0].as_ref().unwrap().city.as_deref(),
+        Some("Mountain View")
+    );
+
+    // Explicit refresh sees the corrupted file, rejects it, and still keeps the live copy.
+    assert!(g.update_for_config(super::editions::EditionId::City, &cfg.map.geoip));
+    g.tick(&cfg, NOW + 86_500).await;
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    assert!(edition_of(&g, &cfg, "city").last_error.is_some());
+    assert_eq!(s.hits.load(Ordering::SeqCst), 0);
+}
+
+/// REQ: OBS-902 (T26.11) - custom HTTPS URLs fetch `.mmdb.gz` and propagate custom `attribution`
+/// verbatim (including markup-like characters, which the UI renders as plain text).
+#[tokio::test]
+async fn obs_902_geoip_custom_url_and_attribution() {
+    let s = source().await;
+    s.set(
+        "/custom/city.mmdb.gz",
+        Reply::Body(gzip(&city_file(NOW - 10_000))),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let g = service(&s);
+    let mut cfg = editions_config(dir.path(), true, false);
+    cfg.map.geoip.provider = wrendns_config::GeoipProvider::Url;
+    cfg.map.geoip.url.city =
+        Some(SafeString::new(format!("{}/custom/city.mmdb.gz", s.url)).unwrap());
+    let custom = "Internal Corp GeoIP <script>alert(1)</script>";
+    cfg.map.geoip.attribution = Some(SafeString::new(custom).unwrap());
+
+    g.tick(&cfg, NOW).await;
+    assert_eq!(edition_of(&g, &cfg, "city").state, "ready");
+    let model = g.model(&cfg.map.geoip, NOW);
+    assert_eq!(model.attribution, custom);
+    assert_eq!(
+        model
+            .editions
+            .iter()
+            .find(|e| e.edition == "city")
+            .unwrap()
+            .attribution,
+        custom
+    );
+    let world = wrendns_api::map::world(
+        &wrendns_api::map::MapParts::default(),
+        &wrendns_api::map::Thresholds {
+            min_sample: 20,
+            warn_slow_pct: 10,
+            warn_error_pct: 5,
+            error_pct: 25,
+            warn_blocked_pct: 60,
+            warn_latency_ms: 200,
+        },
+        0,
+        None,
+        &|_| wrendns_api::map::GeoAnswer {
+            state: wrendns_api::map::GeoState::Ready,
+            home: None,
+            countries: Vec::new(),
+            cities: Vec::new(),
+            owners: Vec::new(),
+            partial: false,
+            attribution: Some(model.attribution.clone()),
+        },
+    );
+    assert_eq!(world.attribution.as_deref(), Some(custom));
+}

@@ -35,6 +35,10 @@ pub const ENDED_PAGE_LIMIT: usize = 500;
 const ENDED_MAX_STORED: usize = 20_000;
 /// Maximum ticket requests per minute per `(session, companion)` (§7.14.2).
 pub const TICKET_RATE_PER_MINUTE: usize = 10;
+/// REQ: API-912 (T55.2) — maximum companion block write requests (`PUT`/`DELETE`) per minute per token.
+pub const BLOCK_WRITE_RATE_PER_MINUTE: usize = 60;
+/// Maximum distinct token keys retained in the block write rate limiter.
+const BLOCK_WRITE_RATE_MAX_KEYS: usize = 1024;
 /// Maximum pass requests per minute per `(session, companion)` (§8.3).
 pub const PASS_RATE_PER_MINUTE: usize = 10;
 /// Window over which a session's client addresses remain valid for pass binding (§8.3).
@@ -75,12 +79,33 @@ struct StoredTokens {
     tombstones: Vec<StoredTombstone>,
 }
 
+/// Live per-companion token policy pushed from the active configuration (including file-defined
+/// companions) so disabling a companion refuses calls immediately on every node (#389).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionTokenPolicy {
+    pub enabled: bool,
+    pub scopes: Vec<String>,
+}
+
+/// Pairing lifecycle state of a companion's active token (#397).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompanionTokenState {
+    Paired,
+    AwaitingPair,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredTokenEntry {
     token_id: String,
     secret_hash: Vec<u8>,
     scopes: Vec<String>,
     created_at: u64,
+    #[serde(default)]
+    disabled: bool,
+    /// True after a pairing bundle is issued until the companion authenticates once with the
+    /// active token (#397). Preserved across member-removal rotation.
+    #[serde(default)]
+    awaiting_pair: bool,
     /// When rotated by a member removal: old token credentials valid only for one pull within 24h.
     #[serde(default)]
     rotated_old_id: Option<String>,
@@ -167,9 +192,9 @@ pub fn valid_nonce(nonce: &str) -> bool {
         .is_ok_and(|bytes| bytes.len() == 16)
 }
 
-/// REQ: API-906 (T31.21, §7.14.2, §8.12) — whether a companion token is permitted to call
-/// `method path`. Everything outside `/api/v1/companions/self*` and the companion's granted scopes
-/// is refused with `403 companion_token_refused`.
+/// REQ: API-906, API-912 (T31.21, T55.2, §7.14.2, §8.12) — whether a companion token is permitted
+/// to call `method path`. Everything outside `/api/v1/companions/self*` and the companion's granted
+/// scopes is refused with `403 companion_token_refused`.
 #[must_use]
 pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> bool {
     let p = path.trim_end_matches('/');
@@ -196,6 +221,18 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
     {
         return true;
     }
+    // REQ: API-912 (T55.2, ADR-1139 point 5) — companion block entries require `block:write`.
+    if grant.scopes.contains("block:write") {
+        if read && p == "/api/v1/companions/self/blocks" {
+            return true;
+        }
+        if (*method == Method::PUT || *method == Method::DELETE)
+            && p.strip_prefix("/api/v1/companions/self/blocks/")
+                .is_some_and(|e| !e.is_empty() && !e.contains('/'))
+        {
+            return true;
+        }
+    }
     if read
         && grant.scopes.contains("dns:queries:read")
         && matches!(
@@ -211,8 +248,20 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
             p,
             "/api/v1/observations"
                 | "/api/v1/observations/snapshot"
+                | "/api/v1/observations/live"
                 | "/api/v1/observations/status"
         )
+    {
+        return true;
+    }
+    // REQ: DSC-907 (T31.16; ADR-1187) — let the CMDB companion proxy a joined device's effective
+    // DNS policy strictly by registry device ID (`^(ci|dev)_[0-9a-f]{32}$`), never by IP/name.
+    if read
+        && grant.companion_id == "cmdb"
+        && grant.scopes.contains("cmdb:observe")
+        && p.strip_prefix("/api/v1/clients/")
+            .and_then(|r| r.strip_suffix("/policy"))
+            .is_some_and(wrendns_config::is_device_id)
     {
         return true;
     }
@@ -248,6 +297,7 @@ pub(crate) struct CompanionAuthStore {
     ended_lock: Mutex<()>,
     ticket_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
     pass_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
+    block_write_rates: Mutex<HashMap<String, Vec<u64>>>,
     step_up_last: Mutex<HashMap<(String, String), u64>>,
     /// Most recent step-up `(auth_time, amr)` per session hash so B4 assertions carry fresh
     /// step-up proof after the node's dialog succeeds (§7.6, §8.9).
@@ -256,6 +306,41 @@ pub(crate) struct CompanionAuthStore {
     /// [`SESSION_IP_WINDOW_SECS`] (§8.3 pass address binding).
     session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
+    live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
+    /// REQ: DSC-926 (T31.15) — rate-limits `cmdb.alert.refused` audit rows to once per 60 s per
+    /// reason, tracking `(last_emitted_unix_s, suppressed_count)`.
+    alert_refusals: Mutex<HashMap<String, (u64, u64)>>,
+}
+
+impl CompanionAuthStore {
+    /// Returns `Some(suppressed_since_last)` when a refusal audit row for `reason` should be
+    /// emitted now (at most once per 60 seconds per reason).
+    pub(crate) fn take_alert_refusal_slot(&self, reason: &str, now_secs: u64) -> Option<u64> {
+        let mut map = self
+            .alert_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match map.get_mut(reason) {
+            Some((last, suppressed)) if now_secs.saturating_sub(*last) < 60 => {
+                *suppressed = suppressed.saturating_add(1);
+                None
+            }
+            Some((last, suppressed)) => {
+                let omitted = *suppressed;
+                *last = now_secs;
+                *suppressed = 0;
+                Some(omitted)
+            }
+            None => {
+                // Bound map size against unexpected reason strings.
+                if map.len() >= 32 {
+                    map.retain(|_, (last, _)| now_secs.saturating_sub(*last) < 60);
+                }
+                map.insert(reason.to_owned(), (now_secs, 0));
+                Some(0)
+            }
+        }
+    }
 }
 
 /// REQ: API-906 (T31.27, §8.3) — normalizes a client IP for pass address binding: canonicalizes
@@ -334,11 +419,12 @@ fn prune_ended(stored: &mut StoredEnded, now: u64) {
 impl CompanionAuthStore {
     /// Generates and stores a new companion token (`wdt_<id>_<secret>`), invalidating any prior
     /// token immediately (admin registration or `POST /api/v1/companions/{id}/token`).
-    pub(crate) fn issue_token(
+    pub(crate) fn issue_token_with_enabled(
         &self,
         state: &State,
         companion_id: &str,
         scopes: &[String],
+        enabled: bool,
         now: u64,
     ) -> Result<String, Problem> {
         let _g = self
@@ -355,6 +441,8 @@ impl CompanionAuthStore {
             secret_hash: crypto::secret_hash(&secret),
             scopes: normalize_scopes(scopes),
             created_at: now,
+            disabled: !enabled,
+            awaiting_pair: true,
             rotated_old_id: None,
             rotated_old_hash: None,
             rotated_expires: 0,
@@ -364,6 +452,61 @@ impl CompanionAuthStore {
         stored.entries.insert(companion_id.to_owned(), entry);
         save_tokens(state, &stored)?;
         Ok(raw)
+    }
+
+    /// REQ: API-906 (#397) — returns the pairing lifecycle state of every stored companion token.
+    pub(crate) fn token_states(&self, state: &State) -> BTreeMap<String, CompanionTokenState> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Ok(stored) = load_tokens(state) else {
+            return BTreeMap::new();
+        };
+        stored
+            .entries
+            .into_iter()
+            .map(|(id, e)| {
+                let st = if e.awaiting_pair {
+                    CompanionTokenState::AwaitingPair
+                } else {
+                    CompanionTokenState::Paired
+                };
+                (id, st)
+            })
+            .collect()
+    }
+
+    /// REQ: API-906 (#389) — updates the live in-memory policy map (covering file-defined
+    /// companions and replicas) and persists changed `enabled`/`scopes` fields to `state.db`.
+    pub(crate) fn sync_companions(
+        &self,
+        state: &State,
+        policies: BTreeMap<String, CompanionTokenPolicy>,
+    ) -> Result<(), Problem> {
+        self.live_policies
+            .store(std::sync::Arc::new(policies.clone()));
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        let mut changed = false;
+        for (comp_id, policy) in policies {
+            if let Some(entry) = stored.entries.get_mut(&comp_id) {
+                let norm = normalize_scopes(&policy.scopes);
+                let disabled = !policy.enabled;
+                if entry.scopes != norm || entry.disabled != disabled {
+                    entry.scopes = norm;
+                    entry.disabled = disabled;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            save_tokens(state, &stored)?;
+        }
+        Ok(())
     }
 
     /// Updates a companion's granted scopes without rotating its token (guarded non-rotation edit).
@@ -411,6 +554,8 @@ impl CompanionAuthStore {
             secret_hash: crypto::secret_hash(&secret),
             scopes: normalize_scopes(scopes),
             created_at: now,
+            disabled: prev.disabled,
+            awaiting_pair: prev.awaiting_pair,
             rotated_old_id: Some(prev.token_id),
             rotated_old_hash: Some(prev.secret_hash),
             rotated_expires: now.saturating_add(ROTATED_PULL_WINDOW_SECS),
@@ -511,6 +656,34 @@ impl CompanionAuthStore {
         Ok(())
     }
 
+    fn companion_principal(
+        comp_id: String,
+        token_id: &str,
+        scopes: BTreeSet<String>,
+        rotated_pull_only: bool,
+    ) -> Principal {
+        Principal {
+            user_id: 0,
+            username: format!("companion:{comp_id}"),
+            role: Role::Operator,
+            role_name: Role::Operator.as_str().to_owned(),
+            permissions: super::PermissionSet::preset(Role::Operator),
+            is_custom_role: false,
+            via: Via::Token {
+                id: token_id.to_owned(),
+            },
+            agent: None,
+            display: None,
+            relay: None,
+            session: None,
+            companion: Some(CompanionGrant {
+                companion_id: comp_id,
+                scopes,
+                rotated_pull_only,
+            }),
+        }
+    }
+
     /// Authenticates a `wdt_<id>_<secret>` bearer token (§7.14.5).
     pub(crate) fn authenticate_token(
         &self,
@@ -533,28 +706,30 @@ impl CompanionAuthStore {
             .tokens_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let stored = load_tokens(state)?;
+        let mut stored = load_tokens(state)?;
+        let live = self.live_policies.load();
+        let disabled = |comp_id: &str, entry: &StoredTokenEntry| {
+            entry.disabled || live.get(comp_id).is_some_and(|p| !p.enabled)
+        };
+        let refused_disabled = || {
+            Problem::new(
+                Code::CompanionDisabled,
+                "this companion is disabled in WrenDNS",
+            )
+            .hint("Re-enable the companion in Settings -> Companions.")
+        };
+        let mut matched_active: Option<(String, BTreeSet<String>, bool)> = None;
         for (comp_id, entry) in &stored.entries {
             if entry.token_id == id && crypto::ct_eq(&hash, &entry.secret_hash) {
-                let scopes: BTreeSet<String> = entry.scopes.iter().cloned().collect();
-                return Ok(Principal {
-                    user_id: 0,
-                    username: format!("companion:{comp_id}"),
-                    role: Role::Operator,
-                    role_name: Role::Operator.as_str().to_owned(),
-                    permissions: super::PermissionSet::preset(Role::Operator),
-                    is_custom_role: false,
-                    via: Via::Token { id: id.to_owned() },
-                    agent: None,
-                    display: None,
-                    relay: None,
-                    session: None,
-                    companion: Some(CompanionGrant {
-                        companion_id: comp_id.clone(),
-                        scopes,
-                        rotated_pull_only: false,
-                    }),
-                });
+                if disabled(comp_id, entry) {
+                    return Err(refused_disabled());
+                }
+                matched_active = Some((
+                    comp_id.clone(),
+                    entry.scopes.iter().cloned().collect(),
+                    entry.awaiting_pair,
+                ));
+                break;
             }
             if entry.rotated_old_id.as_deref() == Some(id)
                 && entry
@@ -562,28 +737,19 @@ impl CompanionAuthStore {
                     .as_deref()
                     .is_some_and(|h| crypto::ct_eq(&hash, h))
             {
+                if disabled(comp_id, entry) {
+                    return Err(refused_disabled());
+                }
                 if entry.rotated_expires > now {
                     // Within 24h window: allow reaching `POST /self/token/rotated` (which handles
                     // first pull -> 200 or second pull -> 409 token_already_pulled + revoke both).
                     // Every other route rejects `rotated_pull_only` with `401 token_rotated`.
-                    return Ok(Principal {
-                        user_id: 0,
-                        username: format!("companion:{comp_id}"),
-                        role: Role::Operator,
-                        role_name: Role::Operator.as_str().to_owned(),
-                        permissions: super::PermissionSet::preset(Role::Operator),
-                        is_custom_role: false,
-                        via: Via::Token { id: id.to_owned() },
-                        agent: None,
-                        display: None,
-                        relay: None,
-                        session: None,
-                        companion: Some(CompanionGrant {
-                            companion_id: comp_id.clone(),
-                            scopes: BTreeSet::new(),
-                            rotated_pull_only: true,
-                        }),
-                    });
+                    return Ok(Self::companion_principal(
+                        comp_id.clone(),
+                        id,
+                        BTreeSet::new(),
+                        true,
+                    ));
                 }
                 return Err(Problem::new(
                     Code::TokenRotated,
@@ -591,6 +757,13 @@ impl CompanionAuthStore {
                 )
                 .hint("Generate a new pairing bundle in Settings -> Companions."));
             }
+        }
+        if let Some((comp_id, scopes, awaiting)) = matched_active {
+            if awaiting && let Some(entry) = stored.entries.get_mut(&comp_id) {
+                entry.awaiting_pair = false;
+                save_tokens(state, &stored)?;
+            }
+            return Ok(Self::companion_principal(comp_id, id, scopes, false));
         }
         for tomb in &stored.tombstones {
             if tomb.expires_at > now
@@ -721,6 +894,45 @@ impl CompanionAuthStore {
                 format!(
                     "at most {TICKET_RATE_PER_MINUTE} tickets a minute per session and companion"
                 ),
+            )
+            .retry_after(wait));
+        }
+        times.push(now);
+        Ok(())
+    }
+
+    /// REQ: API-912 (T55.2) — enforces at most [`BLOCK_WRITE_RATE_PER_MINUTE`] block writes
+    /// (`PUT`/`DELETE`) per minute per token, bounding tracked keys at [`BLOCK_WRITE_RATE_MAX_KEYS`].
+    pub(crate) fn check_block_write_rate(&self, token_id: &str, now: u64) -> Result<(), Problem> {
+        let mut map = self
+            .block_write_rates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cutoff = now.saturating_sub(60);
+        if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS && !map.contains_key(token_id) {
+            map.retain(|_, v| {
+                v.retain(|t| *t > cutoff);
+                !v.is_empty()
+            });
+            if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS
+                && let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, v)| v.last().copied().unwrap_or(0))
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        let times = map.entry(token_id.to_owned()).or_default();
+        times.retain(|t| *t > cutoff);
+        if times.len() >= BLOCK_WRITE_RATE_PER_MINUTE {
+            let wait = times
+                .first()
+                .map_or(60, |oldest| oldest.saturating_add(60).saturating_sub(now))
+                .max(1);
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!("at most {BLOCK_WRITE_RATE_PER_MINUTE} block writes a minute per token"),
             )
             .retry_after(wait));
         }

@@ -20,6 +20,7 @@ pub(crate) mod disk;
 pub(crate) mod editions;
 pub(crate) mod mmdb;
 pub(crate) mod place;
+pub(crate) mod tar;
 pub(crate) mod ttgeo;
 
 use disk::{Gate, Kind, PartSink, Progress, split_code};
@@ -28,6 +29,12 @@ use ttgeo::{Collector, Db, Limits, OpenError, Reject};
 
 /// The publisher's monthly file (ADR-959 section 1).
 const DEFAULT_URL: &str = "https://download.db-ip.com/free/dbip-country-lite-";
+/// REQ: OBS-902 (T26.11) - `MaxMind` direct download API base URL.
+pub(crate) const MAXMIND_BASE: &str = "https://download.maxmind.com/geoip/databases/";
+/// REQ: OBS-902 (T26.11) - `MaxMind` `GeoLite` EULA attribution text (default when `attribution` is unset).
+pub(crate) const MAXMIND_ATTRIBUTION: &str = "This product includes GeoLite Data created by MaxMind, available from https://www.maxmind.com.";
+/// REQ: OBS-902 (T26.11) - delete `MaxMind` `.prev` files after 7 days (well inside the 30-day EULA rule).
+pub(crate) const MAXMIND_PREV_TTL: u64 = 7 * 86_400;
 /// REQ: OBS-902 (T26.9) - a download that gets no byte for this long is given up (it resumes
 /// at the next attempt). The total limit grows with the size (`disk::total_limit`).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -71,6 +78,21 @@ impl State {
 
 /// The attribution of DB-IP's files (CC BY 4.0), shown on the card and in the world view.
 pub(crate) const ATTRIBUTION: &str = "IP geolocation by DB-IP.com (CC BY 4.0)";
+
+/// REQ: OBS-902 (T26.11) - attribution string for the configured provider.
+pub(crate) fn attribution_for(g: &MapGeoipConfig) -> String {
+    use wrendns_config::GeoipProvider as P;
+    let custom = g
+        .attribution
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match g.provider {
+        P::DbipLite => ATTRIBUTION.to_owned(),
+        P::Maxmind => custom.map_or_else(|| MAXMIND_ATTRIBUTION.to_owned(), str::to_owned),
+        P::Url | P::File => custom.unwrap_or("").to_owned(),
+    }
+}
 
 /// A snapshot of the service for the API.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +141,9 @@ pub(crate) struct Options {
     /// A test's stand-in for `https://download.db-ip.com/free/`, the folder the city and network
     /// owner files are fetched from. Never set outside a test.
     pub(crate) edition_base: Option<String>,
+    /// REQ: OBS-902 (T26.11) - a test's stand-in for `https://download.maxmind.com/geoip/databases/`.
+    /// Never set outside a test (debug builds only).
+    pub(crate) maxmind_base: Option<String>,
     /// REQ: OBS-902 (T26.12) - how long one locate request may spend reading the databases
     /// (ADR-1122 section 6: 250 ms). A test shortens it.
     pub(crate) locate_budget: Duration,
@@ -137,6 +162,7 @@ impl Default for Options {
             retry_pause: Duration::from_secs(2),
             idle: IDLE_TIMEOUT,
             edition_base: None,
+            maxmind_base: None,
             locate_budget: mmdb::BUDGET,
             permit_wait: mmdb::BUDGET,
             locate_permits: None,
@@ -146,9 +172,10 @@ impl Default for Options {
 
 impl Options {
     /// The harness's allowance: `WRENDNS_GEOIP_TEST=1` accepts a small fake database,
-    /// `WRENDNS_GEOIP_TEST_CA=<pem file>` trusts the fake source's certificate and
+    /// `WRENDNS_GEOIP_TEST_CA=<pem file>` trusts the fake source's certificate,
     /// `WRENDNS_GEOIP_TEST_EDITION_BASE=<https folder>` replaces DB-IP's folder of the city and network
-    /// owner files. Debug builds only.
+    /// owner files, and `WRENDNS_GEOIP_TEST_MAXMIND_BASE=<https folder>` replaces `MaxMind`'s base URL.
+    /// Debug builds only.
     pub(crate) fn from_env() -> Self {
         let mut o = Self::default();
         if cfg!(debug_assertions) && std::env::var_os("WRENDNS_GEOIP_TEST").is_some() {
@@ -160,6 +187,13 @@ impl Options {
             && let Some(b) = std::env::var_os("WRENDNS_GEOIP_TEST_EDITION_BASE")
         {
             o.edition_base = Some(b.to_string_lossy().into_owned());
+        }
+        // REQ: OBS-902 (T26.11) - a debug build fetches MaxMind databases from this folder
+        // instead of download.maxmind.com.
+        if cfg!(debug_assertions)
+            && let Some(b) = std::env::var_os("WRENDNS_GEOIP_TEST_MAXMIND_BASE")
+        {
+            o.maxmind_base = Some(b.to_string_lossy().into_owned());
         }
         // REQ: OBS-902 (ADR-1008 (h)) - the bench build (`--features geoip-probe`) trusts the
         // fake source too, with the production limits, so the build is measured as shipped.
@@ -188,8 +222,10 @@ enum Source {
 
 impl Source {
     fn of(g: &MapGeoipConfig) -> Self {
-        g.source_url
+        g.url
+            .country
             .as_ref()
+            .or(g.source_url.as_ref())
             .map_or(Self::Publisher, |u| Self::Custom(u.as_str().to_owned()))
     }
 }
@@ -217,6 +253,8 @@ struct Inner {
     last_error_detail: Option<String>,
     /// The announced size of the last accepted download, for the scheduled update's 30 % rule.
     last_download: Option<u64>,
+    /// REQ: OBS-902 (T26.11) - last provider observed so changing it resets handles and state.
+    last_provider: Option<wrendns_config::GeoipProvider>,
 }
 
 /// The GeoIP service of one node.
@@ -236,10 +274,12 @@ pub(crate) struct GeoIp {
     /// A test hook: the write stops after this many bytes (a crash).
     crash_after: Mutex<Option<u64>>,
     busy: AtomicBool,
-    /// REQ: OBS-902 (T26.10) - the city and network owner databases (`MaxMind` DB format).
-    editions: [editions::Edition; 2],
+    /// REQ: OBS-902 (T26.10, T26.11) - the country, city, and network owner MMDB editions.
+    editions: [editions::Edition; 3],
     /// REQ: OBS-902 (T26.12) - the permits all locate work of the node goes through.
     permits: place::Permits,
+    /// REQ: OBS-902, OPS-014 (T26.11) - encrypted secret store for licensed providers (`MaxMind`).
+    secrets: std::sync::OnceLock<Arc<crate::secrets::SecretStore>>,
 }
 
 impl Default for GeoIp {
@@ -268,6 +308,7 @@ impl GeoIp {
                 probed: false,
                 last_error_detail: None,
                 last_download: None,
+                last_provider: None,
             }),
             db: RwLock::new(None),
             wake: tokio::sync::Notify::new(),
@@ -278,9 +319,38 @@ impl GeoIp {
             jitter: jitter % JITTER_MAX,
             crash_after: Mutex::new(None),
             busy: AtomicBool::new(false),
-            editions: editions::Edition::both(),
+            editions: editions::Edition::all(),
             permits,
+            secrets: std::sync::OnceLock::new(),
         }
+    }
+
+    /// REQ: OBS-902, OPS-014 (T26.11) - attaches the node's secret store (called once at startup).
+    pub(crate) fn set_secrets(&self, s: Arc<crate::secrets::SecretStore>) {
+        let _ = self.secrets.set(s);
+    }
+
+    /// Whether `country` is configured as a CSV download (DB-IP default or a `.csv.gz` custom URL).
+    pub(super) fn country_url_is_csv(g: &MapGeoipConfig) -> bool {
+        use wrendns_config::GeoipProvider as P;
+        match g.provider {
+            P::DbipLite => true,
+            P::Url => g
+                .url
+                .country
+                .as_deref()
+                .or(g.source_url.as_deref())
+                .is_some_and(|u| u.to_ascii_lowercase().ends_with(".csv.gz")),
+            P::Maxmind | P::File => false,
+        }
+    }
+
+    /// Whether `country` is served from the MMDB edition slot rather than `country.ttgeo`.
+    pub(super) fn uses_country_mmdb(&self, g: &MapGeoipConfig) -> bool {
+        self.edition(editions::EditionId::Country)
+            .and_then(editions::Edition::current)
+            .is_some()
+            || !Self::country_url_is_csv(g)
     }
 
     /// The node-specific start delay of scheduled checks, from its name.
@@ -412,7 +482,14 @@ impl GeoIp {
     }
 
     /// "Delete database": removes the files and stops fetching until an admin asks again.
+    #[cfg(test)]
     pub(crate) fn delete(&self) -> std::io::Result<()> {
+        let res = self.delete_country_csv();
+        self.delete_mmdb_edition(editions::EditionId::Country);
+        res
+    }
+
+    pub(super) fn delete_country_csv(&self) -> std::io::Result<()> {
         let mut i = self.inner();
         i.suppressed = true;
         i.generation = i.generation.wrapping_add(1);
@@ -436,6 +513,33 @@ impl GeoIp {
 
     /// The status in the API's words.
     pub(crate) fn model(&self, g: &MapGeoipConfig, now: u64) -> wrendns_api::model::GeoipStatus {
+        let editions = self.edition_models(g, now);
+        let free_bytes = g.enabled.then(|| self.free_now(g)).flatten();
+        let attr = attribution_for(g);
+        if self.uses_country_mmdb(g)
+            && let Some(c) = editions.first()
+        {
+            return wrendns_api::model::GeoipStatus {
+                enabled: g.enabled,
+                state: c.state.clone(),
+                source_month: c.source_month.clone(),
+                updated_at: c.updated_at.clone(),
+                rows: c.node_count.unwrap_or(0),
+                size_bytes: c.size_bytes,
+                next_check_at: c.next_check_at.clone(),
+                last_error: c.last_error.clone(),
+                last_error_detail: c.last_error_detail.clone(),
+                downloaded_bytes: c.downloaded_bytes,
+                download_total_bytes: c.download_total_bytes,
+                free_bytes,
+                free_checked: free_bytes.is_some(),
+                blocked_host: c.blocked_host.clone(),
+                blocked_list: c.blocked_list.clone(),
+                old: c.old,
+                attribution: attr,
+                editions,
+            };
+        }
         let s = self.status(g, now);
         // REQ: UPS-009, OBS-902 (T26.8) - the stored failure of a blocked fetch carries the host and
         // the list; the status shows the code and the two names apart.
@@ -468,8 +572,8 @@ impl GeoIp {
             blocked_host: block.as_ref().map(|b| b.host.clone()),
             blocked_list: block.map(|b| b.list),
             old: s.old,
-            attribution: ATTRIBUTION.to_owned(),
-            editions: self.edition_models(g, now),
+            attribution: attr,
+            editions,
         }
     }
 
@@ -508,16 +612,44 @@ impl GeoIp {
         let data_dir = Path::new(cfg.node.data_dir.as_str());
         let before = self.dir();
         let dir = self.set_dir(data_dir, g);
-        if before.is_some_and(|b| b != dir) {
-            // The directory setting changed: the file there is a different one.
-            self.inner().probed = false;
+        // REQ: OBS-902 (T26.11) - delete expired MaxMind `.prev` files regardless of keep_previous.
+        editions::expire_maxmind_prevs(&dir, now);
+        let dir_changed = before.is_some_and(|b| b != dir);
+        let provider_changed = {
+            let mut i = self.inner();
+            let changed = i.last_provider.is_some_and(|p| p != g.provider);
+            i.last_provider = Some(g.provider);
+            if dir_changed || changed {
+                i.probed = false;
+                if changed {
+                    i.suppressed = false;
+                    i.last_error = None;
+                    i.last_error_detail = None;
+                    i.next_check = None;
+                    i.fetched_from = None;
+                    i.failures = 0;
+                    i.manual = false;
+                }
+            }
+            changed
+        };
+        if dir_changed || provider_changed {
             self.store(None);
             for e in &self.editions {
-                e.forget();
+                if provider_changed {
+                    e.reset_for_provider();
+                } else {
+                    e.forget();
+                }
             }
         }
-        // REQ: OBS-902 (T26.10) - the country file follows its own switch in `databases` as well.
-        self.tick_country(g, &dir, now).await;
+        // REQ: OBS-902 (T26.10, T26.11) - country uses `country.ttgeo` for CSV sources and the
+        // `Country` MMDB edition slot for MaxMind, placed/uploaded files, and non-CSV URLs.
+        if self.uses_country_mmdb(g) {
+            self.inner().manual = false;
+        } else {
+            self.tick_country(g, &dir, now).await;
+        }
         self.tick_editions(g, &dir, now).await;
     }
 
@@ -713,7 +845,7 @@ impl GeoIp {
     /// The urls to try: the admin's, or this month's file and then last month's.
     fn candidate_urls(g: &MapGeoipConfig, now: u64) -> Vec<(String, u32)> {
         let this = month_of(now);
-        match g.source_url.as_ref() {
+        match g.url.country.as_ref().or(g.source_url.as_ref()) {
             Some(u) => vec![(u.as_str().to_owned(), this)],
             None => vec![
                 (default_url(this), this),
@@ -760,7 +892,7 @@ impl GeoIp {
     ) -> Result<(Db, Option<u64>), String> {
         let client = Client::new(crate::node_resolver::shared(), &self.opts.extra_roots)
             .map_err(|_| "client_failed".to_owned())?;
-        let custom = g.source_url.is_some();
+        let custom = g.url.country.is_some() || g.source_url.is_some();
         let gate = self.gate(g, dir, manual);
         let mut last = "download_failed".to_owned();
         let mut got: Option<(disk::Done, u32)> = None;
@@ -832,6 +964,22 @@ impl GeoIp {
         dir: &Path,
         gate: &Gate,
     ) -> Result<disk::Done, String> {
+        self.download_with_auth(target, client, url, g, dir, gate, None)
+            .await
+    }
+
+    /// Like [`Self::download`], with optional HTTP Basic Auth (stripped on cross-origin redirects).
+    #[allow(clippy::too_many_arguments)]
+    async fn download_with_auth(
+        &self,
+        target: &Target<'_>,
+        client: &Client,
+        url: &str,
+        g: &MapGeoipConfig,
+        dir: &Path,
+        gate: &Gate,
+        auth: Option<wrendns_filter::fetch::BasicAuth<'_>>,
+    ) -> Result<disk::Done, String> {
         let (part, progress) = (target.part, target.progress);
         let rate = g.write_rate.bytes();
         let started = Instant::now();
@@ -848,7 +996,7 @@ impl GeoIp {
             };
             progress.touch();
             let got = tokio::select! {
-                r = client.get_into(url, &cond, gate.max_size, &mut sink) => Some(r),
+                r = client.get_into_auth(url, &cond, gate.max_size, &mut sink, auth) => Some(r),
                 () = disk::watchdog(progress, self.opts.idle, started) => None,
             };
             let err = match got {
@@ -926,7 +1074,7 @@ impl GeoIp {
         let dir = self.dir().unwrap_or_else(|| dir_of(&data_dir, g));
         let gate = self.gate(g, &dir, true);
         let urls = Self::candidate_urls(g, now);
-        let custom = g.source_url.is_some();
+        let custom = g.url.country.is_some() || g.source_url.is_some();
         self.check_with(&dir, &gate, urls, custom)
     }
 
@@ -937,6 +1085,18 @@ impl GeoIp {
         gate: &Gate,
         urls: Vec<(String, u32)>,
         custom: bool,
+    ) -> Check {
+        self.check_with_auth(dir, gate, urls, custom, None)
+    }
+
+    /// Like [`Self::check_with`], sending optional HTTP Basic Auth to the initial origin only.
+    pub(crate) fn check_with_auth(
+        &self,
+        dir: &Path,
+        gate: &Gate,
+        urls: Vec<(String, u32)>,
+        custom: bool,
+        auth: Option<(String, crate::secrets::SecretValue)>,
     ) -> Check {
         let dir = dir.to_owned();
         let roots = self.opts.extra_roots.clone();
@@ -951,9 +1111,15 @@ impl GeoIp {
                     .map_err(|_| "build_failed".to_owned())
                     .and_then(|rt| {
                         rt.block_on(async {
+                            let cred =
+                                auth.as_ref()
+                                    .map(|(u, p)| wrendns_filter::fetch::BasicAuth {
+                                        user: u.as_str(),
+                                        pass: p.expose(),
+                                    });
                             tokio::time::timeout(
                                 Duration::from_secs(30),
-                                probe_urls(&urls, custom, &roots, max),
+                                probe_urls_auth(&urls, custom, &roots, max, cred),
                             )
                             .await
                             .unwrap_or_else(|_| Err("timeout".to_owned()))
@@ -1061,11 +1227,12 @@ fn dir_writable(dir: &Path) -> bool {
 }
 
 /// The first url that answers: its address and the length it announces.
-async fn probe_urls(
+async fn probe_urls_auth(
     urls: &[(String, u32)],
     custom: bool,
     roots: &[rustls::pki_types::CertificateDer<'static>],
     max: u64,
+    auth: Option<wrendns_filter::fetch::BasicAuth<'_>>,
 ) -> Result<(String, Option<u64>), String> {
     let client = Client::new(crate::node_resolver::shared(), roots)
         .map_err(|_| "client_failed".to_owned())?;
@@ -1079,7 +1246,7 @@ async fn probe_urls(
             seen: Arc::clone(&seen),
         };
         let r = client
-            .get_into(url, &Conditional::default(), max, &mut sink)
+            .get_into_auth(url, &Conditional::default(), max, &mut sink, auth)
             .await;
         let info = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
         match (r, info) {
@@ -1188,8 +1355,12 @@ pub(crate) fn hint(code: &str, l: &Limits, max_size: u64) -> String {
 /// A failure of the HTTP client as a stable code (never a response body).
 fn error_code(message: &str) -> String {
     let m = message.to_ascii_lowercase();
-    if m.contains("http 404") {
+    if m.contains("http 401") || m.contains("http 403") {
+        "auth_failed"
+    } else if m.contains("http 404") {
         "not_found"
+    } else if m.contains("http 429") {
+        "rate_limited"
     } else if m.contains("refusing redirect") {
         "redirect_refused"
     } else if m.contains("redirects") {

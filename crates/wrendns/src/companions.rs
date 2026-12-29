@@ -45,6 +45,8 @@ use crate::http::Sources;
 
 /// Cluster RPC kind for forwarding a `[[companion]]` write from a replica to the primary.
 pub(crate) const KIND_WRITE: &str = "companions.write";
+/// Cluster RPC kind for forwarding guarded `companions` preview/apply from a replica to primary.
+pub(crate) const KIND_GUARDED: &str = "companions.guarded";
 
 const PROBE_INTERVAL: Duration = Duration::from_secs(30);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -258,10 +260,18 @@ impl Runtime {
 
         let proposed_name = Some(parsed.host.clone());
         let hosts = HostsIndex::read_blocking(cfg).await;
+        let zones = ZoneIndex::read_blocking(cfg).await;
         // A device name is information only: it loses to the companion and never refuses.
-        let name_holder =
-            check_name_holder(&parsed.host, &typed_addrs, cfg, file_cfg, None, &hosts)
-                .or_else(|| device_holder(&parsed.host, device_names));
+        let name_holder = check_name_holder(
+            &parsed.host,
+            &typed_addrs,
+            cfg,
+            file_cfg,
+            None,
+            &hosts,
+            &zones,
+        )
+        .or_else(|| device_holder(&parsed.host, device_names));
 
         Ok(CompanionDiscovery {
             status: raw.status,
@@ -457,19 +467,55 @@ struct RawDiscovery {
 }
 
 /// Collects every IP address bound or advertised by this node and its cluster peers so companion
-/// upstreams/addresses can never target a WrenDNS node (§7.2, §8.2).
+/// upstreams/addresses can never target a WrenDNS node (§7.2, §8.2). Expands unspecified
+/// listeners (`0.0.0.0` to IPv4 host addresses, `::` to IPv4 and IPv6 host addresses, #341).
 pub(crate) fn member_ips_of(src: &Sources) -> Vec<IpAddr> {
     let cfg = src.config.load();
+    let needs_host = cfg.api.listen.ip().is_unspecified()
+        || cfg.listen.iter().any(|l| l.addr.ip().is_unspecified());
+    let host_addrs: Vec<IpAddr> = if needs_host {
+        wrendns_net::local_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| a.ip)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    member_ips_with_host(&cfg, src.cluster.as_deref(), &host_addrs)
+}
+
+pub(crate) fn member_ips_with_host(
+    cfg: &Config,
+    cluster: Option<&wrendns_cluster::net::Cluster>,
+    host_addrs: &[IpAddr],
+) -> Vec<IpAddr> {
     let mut ips = BTreeSet::new();
-    if !cfg.api.listen.ip().is_unspecified() {
-        ips.insert(cfg.api.listen.ip());
-    }
+    let mut any_v4 = false;
+    let mut any_v6 = false;
+    let mut add_listener = |ip: IpAddr| {
+        if ip.is_unspecified() {
+            if ip.is_ipv4() {
+                any_v4 = true;
+            } else {
+                any_v6 = true;
+            }
+        } else {
+            ips.insert(ip);
+        }
+    };
+    add_listener(cfg.api.listen.ip());
     for l in &cfg.listen {
-        if !l.addr.ip().is_unspecified() {
-            ips.insert(l.addr.ip());
+        add_listener(l.addr.ip());
+    }
+    if any_v4 || any_v6 {
+        for &ip in host_addrs {
+            if !ip.is_unspecified() && (any_v6 || ip.is_ipv4()) {
+                ips.insert(ip);
+            }
         }
     }
-    if let Some(c) = src.cluster.as_deref() {
+    if let Some(c) = cluster {
         for a in &c.identity.meta.advertise {
             if let Some(ip) = parse_advertise_ip(a) {
                 ips.insert(ip);
@@ -1557,8 +1603,9 @@ fn classify_health(status: u16, body: &[u8], now: i64) -> Option<HealthReading> 
 }
 
 /// REQ: API-906 (T31.20, §7.3, §7.14.12 P3) — checks whether `host` is already held by a
-/// companion, zone, configured record, hosts-file name, or node name, and whether an ordinary API
-/// `RECORD` matches `typed_addrs` and can be adopted atomically.
+/// companion, configured record, hosts-file name, zone (inline or zone file), or node name, and
+/// whether an ordinary API `RECORD` matches `typed_addrs` and can be adopted atomically.
+/// Precedence mirrors DNS resolution (`policy.local` before `policy.zones`).
 pub(crate) fn check_name_holder(
     host: &str,
     typed_addrs: &[IpAddr],
@@ -1566,6 +1613,7 @@ pub(crate) fn check_name_holder(
     file_cfg: &Config,
     ignore_companion_id: Option<&str>,
     hosts: &HostsIndex,
+    zones: &ZoneIndex,
 ) -> Option<CompanionNameHolder> {
     let target = host.trim_end_matches('.').to_ascii_lowercase();
 
@@ -1580,20 +1628,6 @@ pub(crate) fn check_name_holder(
             return Some(CompanionNameHolder {
                 kind: "companion".to_owned(),
                 detail: format!("managed by companion `{}`", c.label),
-                adoptable: false,
-            });
-        }
-    }
-
-    for z in &cfg.zone {
-        if z.name.as_str().eq_ignore_ascii_case(&target)
-            || z.record
-                .iter()
-                .any(|r| r.name.as_str().eq_ignore_ascii_case(&target))
-        {
-            return Some(CompanionNameHolder {
-                kind: "zone".to_owned(),
-                detail: format!("authoritative zone `{}` holds this name", z.name),
                 adoptable: false,
             });
         }
@@ -1628,14 +1662,28 @@ pub(crate) fn check_name_holder(
         })
         .collect();
     if !api_recs.is_empty() {
-        let adoptable = is_adoptable_record_set(&api_recs, typed_addrs);
+        let mut adoptable = is_adoptable_record_set(&api_recs, typed_addrs);
+        let co_holder = if adoptable {
+            hosts
+                .holder(&target)
+                .map(|f| format!("the hosts file `{f}`"))
+                .or_else(|| zones.holder(&target))
+        } else {
+            None
+        };
+        if co_holder.is_some() {
+            adoptable = false;
+        }
+        let detail = if adoptable {
+            "existing local A/AAAA record with matching address (can be adopted)".to_owned()
+        } else if let Some(other) = co_holder {
+            format!("existing local A/AAAA record matches, but {other} also holds this name")
+        } else {
+            "existing local DNS record holds this name".to_owned()
+        };
         return Some(CompanionNameHolder {
             kind: "record".to_owned(),
-            detail: if adoptable {
-                "existing local A/AAAA record with matching address (can be adopted)".to_owned()
-            } else {
-                "existing local DNS record holds this name".to_owned()
-            },
+            detail,
             adoptable,
         });
     }
@@ -1645,6 +1693,14 @@ pub(crate) fn check_name_holder(
         return Some(CompanionNameHolder {
             kind: "hosts".to_owned(),
             detail: format!("the hosts file `{file}` holds this name"),
+            adoptable: false,
+        });
+    }
+
+    if let Some(detail) = zones.holder(&target) {
+        return Some(CompanionNameHolder {
+            kind: "zone".to_owned(),
+            detail,
             adoptable: false,
         });
     }
@@ -1733,6 +1789,119 @@ impl HostsIndex {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ZoneEntry {
+    apex: String,
+    grouped: bool,
+    file: Option<String>,
+    records: Vec<(String, Option<IpAddr>)>,
+}
+
+/// Normalized authoritative `[[zone]]` records (both `z.file` parsed with [`crate::import::parse_zone`]
+/// and inline `z.record`), ordered most-specific apex first and group-scoped before global to match
+/// `policy.zones` resolution (#341).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ZoneIndex(Vec<ZoneEntry>);
+
+fn normalize_zone_owner(name: &str, apex: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed == "@" {
+        return apex.to_owned();
+    }
+    if let Some(abs) = trimmed.strip_suffix('.') {
+        return abs.to_ascii_lowercase();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == apex || lower.ends_with(&format!(".{apex}")) {
+        lower
+    } else {
+        format!("{lower}.{apex}")
+    }
+}
+
+impl ZoneIndex {
+    pub(crate) fn read(cfg: &Config) -> Self {
+        let mut zones: Vec<ZoneEntry> = cfg
+            .zone
+            .iter()
+            .map(|z| {
+                let apex = z.name.as_str().trim_end_matches('.').to_ascii_lowercase();
+                let mut records = Vec::new();
+                if let Some(path) = z.file.as_deref()
+                    && let Ok(text) = std::fs::read_to_string(path)
+                {
+                    let parsed = crate::import::parse_zone(&text, Some(&apex));
+                    for r in parsed.records {
+                        records.push((
+                            r.name.trim_end_matches('.').to_ascii_lowercase(),
+                            r.value.parse::<IpAddr>().ok(),
+                        ));
+                    }
+                }
+                for r in &z.record {
+                    records.push((
+                        normalize_zone_owner(r.name.as_str(), &apex),
+                        r.value.as_str().parse::<IpAddr>().ok(),
+                    ));
+                }
+                ZoneEntry {
+                    apex,
+                    grouped: !z.groups.is_empty(),
+                    file: z.file.as_ref().map(|f| f.as_str().to_owned()),
+                    records,
+                }
+            })
+            .collect();
+        zones.sort_by(|a, b| {
+            let a_labels = a.apex.split('.').count();
+            let b_labels = b.apex.split('.').count();
+            b_labels
+                .cmp(&a_labels)
+                .then_with(|| b.apex.len().cmp(&a.apex.len()))
+                .then_with(|| b.grouped.cmp(&a.grouped))
+        });
+        Self(zones)
+    }
+
+    /// The same read, off the async runtime's threads.
+    pub(crate) async fn read_blocking(cfg: &Arc<Config>) -> Self {
+        let cfg = Arc::clone(cfg);
+        tokio::task::spawn_blocking(move || Self::read(&cfg))
+            .await
+            .unwrap_or_default()
+    }
+
+    fn holder(&self, target: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|z| z.apex == target || z.records.iter().any(|(n, _)| n == target))
+            .map(|z| match &z.file {
+                Some(file) if z.apex != target => {
+                    format!(
+                        "authoritative zone `{}` (including `{file}`) holds this name",
+                        z.apex
+                    )
+                }
+                _ => format!("authoritative zone `{}` holds this name", z.apex),
+            })
+    }
+
+    fn addresses(&self, target: &str) -> Vec<IpAddr> {
+        for z in &self.0 {
+            let ips: Vec<IpAddr> = z
+                .records
+                .iter()
+                .filter(|(n, _)| n == target)
+                .filter_map(|(_, ip)| *ip)
+                .collect();
+            if !ips.is_empty() {
+                return ips;
+            }
+        }
+        Vec::new()
+    }
+}
+
 /// Whether `c` is new or has a different upstream, address or record than the entry of the same
 /// id in `before`. Only such an entry is checked against the clash rule and the member rule, so
 /// one stale line never blocks a write that does not touch the name.
@@ -1747,16 +1916,19 @@ pub(crate) fn is_moved(before: &Config, c: &CompanionConfig) -> bool {
 /// How long the lookups of one registry write may take together.
 const NAME_LOOKUP_BUDGET: Duration = Duration::from_secs(5);
 
-/// Every address this node itself would answer for `host`: configured and zone records, hosts-file
-/// lines, the managed names of the other companions.
-fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex) -> Vec<IpAddr> {
-    let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(host);
+/// Every address this node itself would answer for `host`: `policy.local` (`cfg.record`,
+/// managed names of other companions, hosts-file lines) wins before `policy.zones` (#341).
+pub(crate) fn local_addresses(
+    host: &str,
+    cfg: &Config,
+    ignore_id: &str,
+    hosts: &HostsIndex,
+    zones: &ZoneIndex,
+) -> Vec<IpAddr> {
+    let target = host.trim_end_matches('.').to_ascii_lowercase();
+    let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(&target);
     let mut out = Vec::new();
-    let records = cfg
-        .record
-        .iter()
-        .chain(cfg.zone.iter().flat_map(|z| z.record.iter()));
-    for r in records.filter(|r| same(r.name.as_str())) {
+    for r in cfg.record.iter().filter(|r| same(r.name.as_str())) {
         if let Ok(ip) = r.value.as_str().parse::<IpAddr>() {
             out.push(ip);
         }
@@ -1769,15 +1941,18 @@ fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex
             out.extend(c.address.iter().copied());
         }
     }
-    out.extend(hosts.addresses(&host.to_ascii_lowercase()));
+    out.extend(hosts.addresses(&target));
+    if out.is_empty() {
+        out.extend(zones.addresses(&target));
+    }
     out
 }
 
 /// REQ: API-906 (T31.20 AC 3, section 7.2) — "same host is refused, by address": for every new or
 /// moved entry, whether or not an address is typed, the name is refused when this node's own data
-/// (records, hosts files, managed names) or a lookup through the node's resolver gives a member's
-/// address or an address of a refused class. The resolver keeps an answer that is one of this
-/// node's own listener addresses, which the fetch resolver would strip. The lookups run together
+/// (records, hosts files, zones, managed names) or a lookup through the node's resolver gives a
+/// member's address or an address of a refused class. The resolver keeps an answer that is one of
+/// this node's own listener addresses, which the fetch resolver would strip. The lookups run together
 /// under one time budget before the write lock is taken; a name that does not resolve, or a budget
 /// that runs out, is accepted. The check is point-in-time: the connect checks the address again at
 /// every probe, and a name that moves afterwards is refused there.
@@ -1786,13 +1961,14 @@ async fn check_names_not_members(
     before: &Config,
     member_ips: &[IpAddr],
     hosts: &HostsIndex,
+    zones: &ZoneIndex,
 ) -> Result<(), Problem> {
     let mut lookups = tokio::task::JoinSet::new();
     for c in companions.iter().filter(|c| is_moved(before, c)) {
         let Some(host) = c.upstream_host() else {
             continue;
         };
-        for ip in local_addresses(&host, before, c.id.as_str(), hosts) {
+        for ip in local_addresses(&host, before, c.id.as_str(), hosts, zones) {
             check_target_ip(ip, member_ips).map_err(|p| {
                 Problem::new(
                     p.code,
@@ -1857,6 +2033,11 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     let snaps = src.companions.snapshots();
     let node = crate::http::node_name(&cfg);
     let now = crate::companion_keys::now_secs();
+    let token_states = src
+        .auth
+        .get()
+        .map(|a| a.companion_token_states())
+        .unwrap_or_default();
     let companions = cfg
         .companion
         .iter()
@@ -1872,6 +2053,20 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
                     entry.reason = status.error_code().map(str::to_owned);
                 }
             }
+            apply_pairing_state(
+                &mut entry,
+                c.enabled,
+                token_states.get(c.id.as_str()).copied(),
+                is_admin,
+            );
+            // REQ: API-912 (T55.2) — active block count is admin-only.
+            entry.active_blocks = is_admin.then(|| {
+                crate::companion_blocks::active_count_for(
+                    &cfg,
+                    c.id.as_str(),
+                    i64::try_from(now).unwrap_or(i64::MAX),
+                )
+            });
             entry
         })
         .collect();
@@ -1884,6 +2079,36 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     CompanionsList {
         companions,
         home_domain,
+    }
+}
+
+/// REQ: API-906 (#397) — surfaces admin-only `paired` status and marks an enabled companion whose
+/// issued bundle has not yet authenticated once as `degraded` / `pairing_needed`.
+fn apply_pairing_state(
+    entry: &mut CompanionEntry,
+    enabled: bool,
+    tok_state: Option<wrendns_api::auth::CompanionTokenState>,
+    is_admin: bool,
+) {
+    use wrendns_api::auth::CompanionTokenState;
+    if is_admin {
+        entry.paired = Some(matches!(tok_state, Some(CompanionTokenState::Paired)));
+    }
+    if enabled
+        && entry.state != "licence_ended"
+        && matches!(tok_state, Some(CompanionTokenState::AwaitingPair))
+        && (entry.state == "available"
+            || entry.state == "degraded"
+            || entry.reason.as_deref() == Some("pending"))
+    {
+        "degraded".clone_into(&mut entry.state);
+        entry.reason = Some("pairing_needed".to_owned());
+        if let Some(nodes) = entry.nodes.as_mut() {
+            for n in nodes {
+                "degraded".clone_into(&mut n.state);
+                n.reason = Some("pairing_needed".to_owned());
+            }
+        }
     }
 }
 
@@ -1968,12 +2193,14 @@ pub(crate) fn entry_from_config(
         cert_warn_days: is_admin.then(|| c.cert_warn_days.map(u16::from)).flatten(),
         header_timeout_s: is_admin.then(|| u16::try_from(c.header_timeout_s).unwrap_or(30)),
         enabled: is_admin.then_some(c.enabled),
+        paired: None,
         product: is_admin
             .then(|| c.product.as_ref().map(ToString::to_string))
             .flatten(),
         cert: if is_admin { cert } else { None },
         skew_seconds: if is_admin { skew_seconds } else { None },
         nodes,
+        active_blocks: None,
     }
 }
 
@@ -2198,6 +2425,365 @@ pub(crate) async fn run_cluster_write_for_test(
     run_cluster_write(src, body).await
 }
 
+/// Serializable relay metadata for forwarding a [`wrendns_api::guarded::GuardedCaller`] to the
+/// primary (`KIND_GUARDED`).
+#[derive(Debug, Serialize, Deserialize)]
+struct WireRelay {
+    reported_ip: IpAddr,
+    correlation_id: Option<[u8; 16]>,
+    from_tunnel_address: bool,
+}
+
+/// Serializable caller context for forwarding guarded `companions` preview/apply to the primary.
+#[derive(Debug, Serialize, Deserialize)]
+struct WireCaller {
+    actor_name: String,
+    actor_kind: String,
+    actor_remote: Option<String>,
+    actor_reason: Option<String>,
+    relay: Option<WireRelay>,
+    username: String,
+    session: Option<String>,
+    signed_in_at: Option<u64>,
+    remote: Option<IpAddr>,
+    peer: Option<IpAddr>,
+    tls: bool,
+}
+
+impl From<&wrendns_api::guarded::GuardedCaller> for WireCaller {
+    fn from(c: &wrendns_api::guarded::GuardedCaller) -> Self {
+        Self {
+            actor_name: c.actor.name.clone(),
+            actor_kind: c.actor.kind.to_owned(),
+            actor_remote: c.actor.remote.clone(),
+            actor_reason: c.actor.reason.clone(),
+            relay: c.actor.relay.as_ref().map(|r| WireRelay {
+                reported_ip: r.reported_ip,
+                correlation_id: r.correlation_id,
+                from_tunnel_address: r.from_tunnel_address,
+            }),
+            username: c.username.clone(),
+            session: c.session.clone(),
+            signed_in_at: c.signed_in_at,
+            remote: c.remote,
+            peer: c.peer,
+            tls: c.tls,
+        }
+    }
+}
+
+impl From<WireCaller> for wrendns_api::guarded::GuardedCaller {
+    fn from(w: WireCaller) -> Self {
+        let kind: &'static str = match w.actor_kind.as_str() {
+            "session" => "session",
+            "token" => "token",
+            "basic" => "basic",
+            _ => "system",
+        };
+        Self {
+            actor: wrendns_api::auth::Actor {
+                name: w.actor_name,
+                kind,
+                remote: w.actor_remote,
+                reason: w.actor_reason,
+                relay: w.relay.map(|r| wrendns_api::auth::RelayContext {
+                    reported_ip: r.reported_ip,
+                    correlation_id: r.correlation_id,
+                    from_tunnel_address: r.from_tunnel_address,
+                }),
+            },
+            username: w.username,
+            session: w.session,
+            signed_in_at: w.signed_in_at,
+            arrived_on: None,
+            remote: w.remote,
+            remote_under_pending: None,
+            peer: w.peer,
+            tls: w.tls,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum ClusterGuardedRequest {
+    Preview {
+        caller: WireCaller,
+        req: wrendns_api::guarded::GuardedPreviewRequest,
+    },
+    Apply {
+        caller: WireCaller,
+        req: wrendns_api::guarded::GuardedApplyRequest,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+enum ClusterGuardedReply {
+    Preview {
+        preview: wrendns_api::guarded::GuardedPreview,
+    },
+    Applied {
+        applied: wrendns_api::guarded::GuardedApplied,
+        #[serde(default)]
+        companions: Option<Vec<CompanionConfig>>,
+    },
+    Refused {
+        code: Code,
+        detail: String,
+        #[serde(default)]
+        hint: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        field: Option<String>,
+        #[serde(default)]
+        retry_after: Option<u64>,
+    },
+}
+
+impl ClusterGuardedReply {
+    fn refused(p: Problem) -> Self {
+        let (reason, field) = p.extra.map_or((None, None), |e| (e.reason, e.field));
+        Self::Refused {
+            code: p.code,
+            detail: p.detail,
+            hint: p.hint,
+            reason,
+            field,
+            retry_after: p.retry_after,
+        }
+    }
+
+    fn into_problem(
+        code: Code,
+        detail: String,
+        hint: Option<String>,
+        reason: Option<String>,
+        field: Option<String>,
+        retry_after: Option<u64>,
+    ) -> Problem {
+        let mut p = Problem::new(code, detail);
+        if let Some(h) = hint {
+            p = p.hint(h);
+        }
+        if let Some(r) = reason {
+            p = p.reason(r);
+        }
+        if let Some(f) = field {
+            p = p.field(f);
+        }
+        p.retry_after = retry_after;
+        p
+    }
+}
+
+/// REQ: API-906, API-902, CLU-002 (#399) — forwards a guarded `companions` preview from a replica
+/// to the primary so validation, preview state, and the confirmation phrase target the primary.
+pub(crate) async fn forward_guarded_preview(
+    src: &Arc<Sources>,
+    caller: &wrendns_api::guarded::GuardedCaller,
+    mut req: wrendns_api::guarded::GuardedPreviewRequest,
+) -> Result<wrendns_api::guarded::GuardedPreview, Problem> {
+    req.node = None;
+    let reply = call_guarded_primary(
+        src,
+        ClusterGuardedRequest::Preview {
+            caller: WireCaller::from(caller),
+            req,
+        },
+    )
+    .await?;
+    match reply {
+        ClusterGuardedReply::Preview { preview } => Ok(preview),
+        ClusterGuardedReply::Refused {
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        } => Err(ClusterGuardedReply::into_problem(
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        )),
+        ClusterGuardedReply::Applied { .. } => {
+            Err(Problem::internal("unexpected reply to companion preview"))
+        }
+    }
+}
+
+/// REQ: API-906, API-902, CLU-002 (#399) — forwards a guarded `companions` apply from a replica
+/// to the primary and waits briefly until the replica's effective config reflects the new list.
+pub(crate) async fn forward_guarded_apply(
+    src: &Arc<Sources>,
+    caller: &wrendns_api::guarded::GuardedCaller,
+    mut req: wrendns_api::guarded::GuardedApplyRequest,
+) -> Result<wrendns_api::guarded::GuardedApplied, Problem> {
+    req.node = None;
+    let reply = call_guarded_primary(
+        src,
+        ClusterGuardedRequest::Apply {
+            caller: WireCaller::from(caller),
+            req,
+        },
+    )
+    .await?;
+    match reply {
+        ClusterGuardedReply::Applied {
+            applied,
+            companions,
+        } => {
+            if let Some(expected) = companions {
+                wait_companions_synced(src, &expected, Duration::from_secs(5)).await;
+            }
+            Ok(applied)
+        }
+        ClusterGuardedReply::Refused {
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        } => Err(ClusterGuardedReply::into_problem(
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        )),
+        ClusterGuardedReply::Preview { .. } => {
+            Err(Problem::internal("unexpected reply to companion apply"))
+        }
+    }
+}
+
+async fn call_guarded_primary(
+    src: &Arc<Sources>,
+    req: ClusterGuardedRequest,
+) -> Result<ClusterGuardedReply, Problem> {
+    let Some(c) = src.cluster.as_deref() else {
+        return Err(Problem::new(
+            Code::NotPrimary,
+            "this node is not the primary and has no cluster link",
+        ));
+    };
+    let Some(primary) = c.reachable_primary() else {
+        return Err(Problem::new(
+            Code::PrimaryUnreachable,
+            "this node cannot reach the primary to save companions",
+        ));
+    };
+    let body = serde_json::to_vec(&req).map_err(|e| Problem::internal(e.to_string()))?;
+    let reply_bytes = c
+        .call(&primary, KIND_GUARDED, body, Duration::from_secs(20))
+        .await
+        .map_err(|e| {
+            if e.starts_with("unknown call `") {
+                Problem::new(
+                    Code::UpgradeRequired,
+                    "the primary node does not support forwarded guarded companion edits yet",
+                )
+                .hint("Upgrade the primary node, or open the UI on the primary to edit companions.")
+            } else {
+                Problem::new(
+                    Code::PrimaryUnreachable,
+                    format!("the primary did not accept the guarded companion request: {e}"),
+                )
+            }
+        })?;
+    serde_json::from_slice(&reply_bytes)
+        .map_err(|e| Problem::internal(format!("bad guarded companion reply: {e}")))
+}
+
+async fn wait_companions_synced(
+    src: &Arc<Sources>,
+    expected: &[CompanionConfig],
+    timeout: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if src.config.load().companion.as_slice() == expected {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Primary RPC handler for `KIND_GUARDED`.
+pub(crate) async fn handle_cluster_guarded(
+    src: Arc<Sources>,
+    cluster: Arc<wrendns_cluster::net::Cluster>,
+    peer: String,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if !cluster.is_primary() {
+        return Err("only the primary handles guarded companion edits".to_owned());
+    }
+    if cluster
+        .identity
+        .registry()
+        .iter()
+        .find(|n| n.node_id == peer)
+        .is_none_or(|n| n.ephemeral)
+    {
+        return Err("an unknown or ephemeral member cannot edit companions".to_owned());
+    }
+    run_cluster_guarded(&src, &body).await
+}
+
+async fn run_cluster_guarded(src: &Arc<Sources>, body: &[u8]) -> Result<Vec<u8>, String> {
+    let req: ClusterGuardedRequest =
+        serde_json::from_slice(body).map_err(|e| format!("bad guarded companion body: {e}"))?;
+    let Some(engine) = src.guarded.get() else {
+        let reply = ClusterGuardedReply::refused(Problem::unavailable(
+            "the guarded settings engine is not ready yet",
+        ));
+        return serde_json::to_vec(&reply).map_err(|e| e.to_string());
+    };
+    let reply = match req {
+        ClusterGuardedRequest::Preview { caller, req } => {
+            let caller = wrendns_api::guarded::GuardedCaller::from(caller);
+            match engine.preview_local(&caller, wrendns_config::guarded::COMPANIONS, &req) {
+                Ok(preview) => ClusterGuardedReply::Preview { preview },
+                Err(p) => ClusterGuardedReply::refused(p),
+            }
+        }
+        ClusterGuardedRequest::Apply { caller, req } => {
+            let caller = wrendns_api::guarded::GuardedCaller::from(caller);
+            match engine
+                .apply_local(&caller, wrendns_config::guarded::COMPANIONS, req)
+                .await
+            {
+                Ok(applied) => ClusterGuardedReply::Applied {
+                    applied,
+                    companions: Some(src.config.load().companion.clone()),
+                },
+                Err(p) => ClusterGuardedReply::refused(p),
+            }
+        }
+    };
+    serde_json::to_vec(&reply).map_err(|e| e.to_string())
+}
+
+/// The primary's side of `KIND_GUARDED` without the cluster handshake, for the tests.
+#[cfg(test)]
+pub(crate) async fn run_cluster_guarded_for_test(
+    src: &Arc<Sources>,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    run_cluster_guarded(src, body).await
+}
+
 #[cfg(test)]
 pub(crate) fn code_from_wire_for_test(code: Option<&str>) -> Code {
     code_from_wire(code)
@@ -2207,15 +2793,11 @@ pub(crate) fn code_from_wire_for_test(code: Option<&str>) -> Code {
 async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Result<(), Problem> {
     // The name checks need the network, so they run before the write lock is taken (a lookup never
     // holds up other writers) and against the configuration read now. An edit never moves a name.
-    let hosts = HostsIndex::read_blocking(&src.config.load_full()).await;
+    let cfg_now = src.config.load_full();
+    let hosts = HostsIndex::read_blocking(&cfg_now).await;
+    let zones = ZoneIndex::read_blocking(&cfg_now).await;
     if let Write::Replace { companions, .. } = &write {
-        check_names_not_members(
-            companions,
-            &src.config.load_full(),
-            &member_ips_of(src),
-            &hosts,
-        )
-        .await?;
+        check_names_not_members(companions, &cfg_now, &member_ips_of(src), &hosts, &zones).await?;
     }
     let _guard = src.config_writes.lock().await;
     if let Some(p) = crate::rollout::surface::pinned_problem(src) {
@@ -2349,11 +2931,47 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         records_to_put.push((lower, recs));
     }
 
+    crate::api_backend::refuse_unadopted(src, &state)?;
+    let plan_cfg = crate::api_backend::plan_files(src);
     let previous_ids: BTreeSet<String> =
         entries.companions.iter().map(|(k, _)| k.clone()).collect();
+    let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
+    let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
     entries.companions = api_companions.clone();
 
-    let merged = crate::managed::merge_on(&file_cfg, &file_cfg, &entries)
+    // REQ: API-912 (T55.2, ADR-1139 point 4) — removing a companion removes every block entry it
+    // owns in the same transaction, with rollback on reload failure and one audit record per
+    // companion that held entries. Strip them before merge_on so merged reflects the deletion.
+    let mut removed_block_counts: Vec<(String, u32)> = Vec::new();
+    let mut rules_to_delete: Vec<String> = Vec::new();
+    let mut prev_rules: Vec<(String, String, String)> = Vec::new();
+    if !to_delete_companions.is_empty() {
+        let rule_rows = state.managed(crate::managed::RULE).ok().unwrap_or_default();
+        for comp_id in &to_delete_companions {
+            let mut count = 0u32;
+            let owner = format!("companion:{comp_id}");
+            for r in &entries.rules {
+                if crate::companion_blocks::owned_by_companion(r, comp_id) {
+                    let rid = r.id.to_string();
+                    if let Some(row) = rule_rows.iter().find(|row| row.name == rid) {
+                        prev_rules.push((rid.clone(), owner.clone(), row.body.clone()));
+                    }
+                    rules_to_delete.push(rid);
+                    count = count.saturating_add(1);
+                }
+            }
+            if count > 0 {
+                removed_block_counts.push((comp_id.clone(), count));
+            }
+        }
+        entries.rules.retain(|r| {
+            !to_delete_companions
+                .iter()
+                .any(|comp_id| crate::companion_blocks::owned_by_companion(r, comp_id))
+        });
+    }
+
+    let merged = crate::managed::merge_on(&plan_cfg, &file_cfg, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
 
     // Check managed name collisions against zones, records, and node hosts.
@@ -2368,6 +2986,7 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
                 &file_cfg,
                 Some(c.id.as_str()),
                 &hosts,
+                &zones,
             )
         {
             return Err(Problem::new(
@@ -2385,12 +3004,39 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     )?;
 
     let now = u64::try_from(unix_now_i64()).unwrap_or(0);
-    let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
-    let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
+
+    // Snapshot rows we are about to overwrite/delete so a failed reload rolls state.db back cleanly.
+    let touched_records: BTreeSet<String> = records_to_delete
+        .iter()
+        .chain(records_to_put.iter().map(|(n, _)| n))
+        .cloned()
+        .collect();
+    let prev_records: Vec<(String, Option<String>)> = touched_records
+        .iter()
+        .map(|n| {
+            let body = state
+                .managed(crate::managed::RECORD)
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.name == *n).map(|r| r.body));
+            (n.clone(), body)
+        })
+        .collect();
+    let prev_companions: Vec<(String, Option<String>)> = to_delete_companions
+        .iter()
+        .chain(api_companions.iter().map(|(id, _)| id))
+        .map(|id| {
+            let body = state
+                .managed(crate::managed::COMPANION)
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.name == *id).map(|r| r.body));
+            (id.clone(), body)
+        })
+        .collect();
 
     let state_write = Arc::clone(&state);
     let by_write = by.clone();
     let del_write = to_delete_companions.clone();
+    let del_rules_write = rules_to_delete.clone();
     let put_write = api_companions.clone();
     tokio::task::spawn_blocking(move || -> Result<(), Problem> {
         for rec_name in &records_to_delete {
@@ -2409,6 +3055,9 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
                     &by_write,
                 )
                 .map_err(|e| Problem::internal(e.to_string()))?;
+        }
+        for rid in &del_rules_write {
+            let _ = state_write.delete_managed(crate::managed::RULE, rid, None);
         }
         for id in &del_write {
             let _ = state_write.delete_managed(crate::managed::COMPANION, id, None);
@@ -2432,6 +3081,71 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     .await
     .map_err(|e| Problem::internal(format!("companion write worker failed: {e}")))??;
 
+    // Trigger live reload so policy, device_dns, and companion probe thread update immediately.
+    let (tx, rx) = oneshot::channel();
+    let reloaded = if src.reload.send(tx).await.is_ok() {
+        rx.await.unwrap_or(false)
+    } else {
+        false
+    };
+    if !reloaded {
+        let state_rb = Arc::clone(&state);
+        let by_rb = by.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for (rec_name, body) in prev_records {
+                match body {
+                    Some(json) => {
+                        let _ = state_rb.put_managed(
+                            crate::managed::RECORD,
+                            &rec_name,
+                            &json,
+                            None,
+                            None,
+                            now,
+                            &by_rb,
+                        );
+                    }
+                    None => {
+                        let _ = state_rb.delete_managed(crate::managed::RECORD, &rec_name, None);
+                    }
+                }
+            }
+            for (rid, owner, json) in prev_rules {
+                let _ = state_rb.put_managed(
+                    crate::managed::RULE,
+                    &rid,
+                    &json,
+                    None,
+                    None,
+                    now,
+                    &owner,
+                );
+            }
+            for (id, body) in prev_companions {
+                match body {
+                    Some(json) => {
+                        let _ = state_rb.put_managed(
+                            crate::managed::COMPANION,
+                            &id,
+                            &json,
+                            None,
+                            None,
+                            now,
+                            &by_rb,
+                        );
+                    }
+                    None => {
+                        let _ = state_rb.delete_managed(crate::managed::COMPANION, &id, None);
+                    }
+                }
+            }
+        })
+        .await;
+        return Err(Problem::internal(
+            "configuration reload failed; companion change rolled back",
+        ));
+    }
+
     // REQ: API-906 (T31.21) — ensure cluster `registry_id` exists on first companion registration,
     // keep companion token scopes in sync, tombstone removed companions (30d `companion_removed`),
     // and send empty `revoke` hints when `Self` changes.
@@ -2439,22 +3153,40 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         let _ = crate::companion_keys::ensure_registry_id(src);
     }
     if let Some(auth) = src.auth.get() {
+        for (id, count) in &removed_block_counts {
+            auth.record(
+                &wrendns_api::auth::Actor::system("companion removed"),
+                "companion.block.remove",
+                &format!("companion:{id}"),
+                &serde_json::json!({
+                    "companion": id,
+                    "via": "companion.removed",
+                    "removed": count,
+                }),
+            );
+        }
         for id in &to_delete_companions {
             let _ = auth.tombstone_companion_token(id, now);
         }
-        for (id, comp) in &api_companions {
-            let scopes: Vec<String> = comp.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-            let _ = auth.update_companion_token_scopes(id, &scopes);
-        }
+        let policies = merged
+            .companion
+            .iter()
+            .map(|c| {
+                (
+                    c.id.to_string(),
+                    wrendns_api::auth::CompanionTokenPolicy {
+                        enabled: c.enabled,
+                        scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                    },
+                )
+            })
+            .collect();
+        let _ = auth.sync_companion_tokens(policies);
     }
 
-    // Trigger live reload so policy, device_dns, and companion probe thread update immediately.
-    let (tx, rx) = oneshot::channel();
-    if src.reload.send(tx).await.is_ok() {
-        let _ = rx.await;
-    }
     let member_ips = member_ips_of(src);
-    src.companions.send_revoke_hints(&merged, &member_ips);
+    let after_cfg = src.config.load_full();
+    src.companions.send_revoke_hints(&after_cfg, &member_ips);
     Ok(())
 }
 
@@ -2491,12 +3223,16 @@ pub(crate) async fn patch_companion(
     .await?;
     let snaps = src.companions.snapshots();
     let node = crate::http::node_name(&src.config.load());
-    Ok(entry_from_config(
-        &updated,
-        snaps.get(updated.id.as_str()),
-        &node,
-        true,
-    ))
+    let mut entry = entry_from_config(&updated, snaps.get(updated.id.as_str()), &node, true);
+    let tok_state = src
+        .auth
+        .get()
+        .and_then(|a| a.companion_token_states().get(updated.id.as_str()).copied());
+    apply_pairing_state(&mut entry, updated.enabled, tok_state, true);
+    if updated.id.as_str() == "cmdb" {
+        src.companion_alerts.on_companion_sync(updated.enabled);
+    }
+    Ok(entry)
 }
 
 /// Applies `DELETE /api/v1/companions/{id}?keepRecord=<bool>` to the cluster configuration (P3).
@@ -2506,7 +3242,12 @@ pub(crate) async fn delete_companion(
     keep_record: bool,
     by: String,
 ) -> Result<(), Problem> {
-    edit_cluster_companions(src, EditOp::Remove { id, keep_record }, by).await
+    let is_cmdb = id == "cmdb";
+    edit_cluster_companions(src, EditOp::Remove { id, keep_record }, by).await?;
+    if is_cmdb {
+        src.companion_alerts.on_companion_sync(false);
+    }
+    Ok(())
 }
 
 /// The list after `op`, taken from the list in force (`cfg`), and the names to keep as ordinary

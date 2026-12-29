@@ -12,7 +12,7 @@
 //! Validation lives here so the file loader, the API and a replica's merge refuse the same tables
 //! with the same words.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,113 @@ pub struct DhcpConfig {
     pub pool: Vec<DhcpPoolConfig>,
     /// Fixed addresses by MAC.
     pub reservation: Vec<DhcpReservation>,
+    /// REQ: OPS-908 (T52.4, ADR-1210) — DHCPv6. Left out while it is at its defaults, so an older
+    /// member still reads the section.
+    #[serde(skip_serializing_if = "DhcpV6Config::is_default")]
+    pub v6: DhcpV6Config,
+}
+
+/// The refresh time a device gets when none is set: one day.
+pub const V6_REFRESH_DEFAULT_SECS: u32 = 86_400;
+/// The shortest refresh time (RFC 8415 section 21.23).
+pub const V6_REFRESH_MIN_SECS: u32 = 600;
+/// The longest refresh time: one week.
+pub const V6_REFRESH_MAX_SECS: u32 = 604_800;
+
+/// REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. A node listens and records
+/// other DHCPv6 servers; it answers with DNS settings only after the guarded switch-on
+/// (`[node] dhcp_v6_serve`). It never gives an address or a prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct DhcpV6Config {
+    /// Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of
+    /// `[dhcp] enabled`.
+    pub enabled: bool,
+    /// REQ: OPS-908 (T52.5) — the DNS servers that devices get, at most 4 IPv6 addresses. Empty: the
+    /// answering node's own stable addresses on the device's network.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<Ipv6Addr>,
+    /// The search domains that devices get, at most 8.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub search: Vec<SafeString>,
+    /// After how many seconds a device asks again: 600 to 604800 (7 days). Default one day.
+    #[serde(skip_serializing_if = "is_default_refresh")]
+    pub refresh_secs: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_default_refresh(v: &u32) -> bool {
+    *v == V6_REFRESH_DEFAULT_SECS
+}
+
+impl Default for DhcpV6Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dns: Vec::new(),
+            search: Vec::new(),
+            refresh_secs: V6_REFRESH_DEFAULT_SECS,
+        }
+    }
+}
+
+impl DhcpV6Config {
+    /// True when a setting of the answers is set, which a member that only listens cannot read.
+    pub fn has_answer_settings(&self) -> bool {
+        *self
+            != Self {
+                enabled: self.enabled,
+                ..Self::default()
+            }
+    }
+
+    /// Every problem in the table, as `(path, message)`.
+    fn problems(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if self.dns.len() > 4 {
+            out.push(("dhcp.v6.dns".into(), "at most 4 DNS servers".into()));
+        }
+        for (i, a) in self.dns.iter().enumerate() {
+            let link_local = a.segments()[0] & 0xffc0 == 0xfe80;
+            if a.is_unspecified()
+                || a.is_loopback()
+                || a.is_multicast()
+                || link_local
+                || a.to_ipv4_mapped().is_some()
+            {
+                out.push((
+                    format!("dhcp.v6.dns[{i}]"),
+                    format!("{a} is not an address that a device can reach: use a unique-local or global IPv6 address"),
+                ));
+            }
+        }
+        if self.search.len() > 8 {
+            out.push(("dhcp.v6.search".into(), "at most 8 search domains".into()));
+        }
+        // The list goes in one packet with the rest of the answer.
+        if self.search.iter().map(|d| d.len() + 2).sum::<usize>() > 1000 {
+            out.push((
+                "dhcp.v6.search".into(),
+                "at most 1000 characters in all".into(),
+            ));
+        }
+        for (i, d) in self.search.iter().enumerate() {
+            if !domain_ok(d.trim()) {
+                out.push((format!("dhcp.v6.search[{i}]"), "not a domain name".into()));
+            }
+        }
+        if !(V6_REFRESH_MIN_SECS..=V6_REFRESH_MAX_SECS).contains(&self.refresh_secs) {
+            out.push((
+                "dhcp.v6.refresh_secs".into(),
+                format!("{V6_REFRESH_MIN_SECS} to {V6_REFRESH_MAX_SECS} seconds"),
+            ));
+        }
+        out
+    }
+    /// True when nothing is set.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl DhcpConfig {
@@ -138,6 +245,257 @@ pub struct DhcpPoolConfig {
     /// sent unicast to `giaddr:67` and local-interface checks skipped for this subnet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relay_agents: Vec<SafeString>,
+    /// REQ: OPS-906 (T52.2, ADR-1210) — network boot: one entry per client type. Only a device that
+    /// says it is of that type gets the boot fields; every other device's reply is unchanged.
+    /// Empty: no boot fields are sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot: Vec<DhcpBootEntry>,
+    /// REQ: OPS-907 (T52.3, ADR-1210) — options for devices of a named vendor class (option 60),
+    /// such as access points and phones. No other device's reply changes. Empty: none are sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vendor: Vec<DhcpVendorEntry>,
+}
+
+/// Most vendor entries in a pool.
+pub const MAX_VENDOR_ENTRIES: usize = 16;
+/// Most sub-options in a vendor entry.
+pub const MAX_SUB_OPTIONS: usize = 16;
+
+/// REQ: OPS-907 — what devices of one vendor class are told, as typed values: `controller` or
+/// `sub_options` (option 43), `tftp_name` (66) and `tftp_servers` (150); at least one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpVendorEntry {
+    /// The vendor class: matches a device whose option 60 starts with it (case matters; the longest
+    /// match wins). 1 to 64 printable ASCII characters. `PXEClient` and `HTTPClient` belong to
+    /// `boot`.
+    pub class: SafeString,
+    /// A UniFi controller's IPv4 address: option 43, sub-option 1. Not with `sub_options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<Ipv4Addr>,
+    /// The sub-options of option 43, in order: at most 16, 255 bytes in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_options: Vec<DhcpSubOption>,
+    /// The TFTP server name (option 66): a host name or an IPv4 address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tftp_name: Option<SafeString>,
+    /// The TFTP server addresses (option 150): at most 4.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tftp_servers: Vec<Ipv4Addr>,
+}
+
+/// REQ: OPS-907 — one sub-option of option 43: a code and exactly one typed value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpSubOption {
+    /// The sub-option's code, 1 to 254. Each at most once in an entry.
+    pub code: u8,
+    /// IPv4 addresses, 1 to 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv4: Vec<Ipv4Addr>,
+    /// Text, 1 to 64 printable ASCII characters (spaces allowed inside).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<SafeString>,
+    /// A number of one byte.
+    #[serde(default, rename = "u8", skip_serializing_if = "Option::is_none")]
+    pub u8_value: Option<u8>,
+    /// A number of two bytes.
+    #[serde(default, rename = "u16", skip_serializing_if = "Option::is_none")]
+    pub u16_value: Option<u16>,
+    /// A number of four bytes.
+    #[serde(default, rename = "u32", skip_serializing_if = "Option::is_none")]
+    pub u32_value: Option<u32>,
+}
+
+impl DhcpSubOption {
+    /// The bytes the value takes on the wire; `None` unless there is exactly one value.
+    fn value_len(&self) -> Option<usize> {
+        let mut lens = [
+            (!self.ipv4.is_empty()).then_some(self.ipv4.len() * 4),
+            self.text.as_ref().map(|t| t.as_str().len()),
+            self.u8_value.map(|_| 1),
+            self.u16_value.map(|_| 2),
+            self.u32_value.map(|_| 4),
+        ]
+        .into_iter()
+        .flatten();
+        let one = lens.next()?;
+        lens.next().is_none().then_some(one)
+    }
+}
+
+impl DhcpVendorEntry {
+    /// Every problem with the entry, as `(field, message)`.
+    fn problems(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut err = |f: &str, m: &str| out.push((f.to_owned(), m.to_owned()));
+        let printable = |s: &str| s.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+        let class = self.class.as_str();
+        if class.trim().is_empty() || class.len() > 64 || !printable(class) {
+            err("class", "1 to 64 printable ASCII characters");
+        } else if class.starts_with("PXEClient") || class.starts_with("HTTPClient") {
+            err("class", "network boot clients have their own list, `boot`");
+        }
+        let unusable = |a: &Ipv4Addr| a.is_unspecified() || a.is_broadcast() || a.is_multicast();
+        if self.controller.as_ref().is_some_and(unusable) {
+            err("controller", "not a server's address");
+        }
+        if self.controller.is_some() && !self.sub_options.is_empty() {
+            err(
+                "sub_options",
+                "write `controller` or `sub_options`, not both",
+            );
+        }
+        if self.controller.is_none()
+            && self.sub_options.is_empty()
+            && self.tftp_name.is_none()
+            && self.tftp_servers.is_empty()
+        {
+            err("class", "the entry gives no option");
+        }
+        if let Some(name) = &self.tftp_name
+            && !domain_ok(name.as_str())
+        {
+            err("tftp_name", "a host name or an IPv4 address");
+        }
+        if self.tftp_servers.len() > 4 || self.tftp_servers.iter().any(unusable) {
+            err("tftp_servers", "at most 4 server addresses");
+        }
+        if self.sub_options.len() > MAX_SUB_OPTIONS {
+            err("sub_options", "at most 16 sub-options");
+        }
+        let mut codes = std::collections::HashSet::new();
+        let mut total = 0;
+        for (k, o) in self.sub_options.iter().enumerate() {
+            let at = format!("sub_options[{k}]");
+            if !(1..=254).contains(&o.code) || !codes.insert(o.code) {
+                err(&format!("{at}.code"), "1 to 254, each code once");
+            }
+            let Some(len) = o.value_len() else {
+                err(&at, "exactly one of `ipv4`, `text`, `u8`, `u16` and `u32`");
+                continue;
+            };
+            total += len + 2;
+            if o.ipv4.len() > 8 {
+                err(&format!("{at}.ipv4"), "at most 8 addresses");
+            }
+            if o.text.as_ref().is_some_and(|t| {
+                t.as_str().is_empty() || t.as_str().len() > 64 || !printable(t.as_str())
+            }) {
+                err(&format!("{at}.text"), "1 to 64 printable ASCII characters");
+            }
+        }
+        if total > 255 {
+            err("sub_options", "more than 255 bytes in all");
+        }
+        out
+    }
+}
+
+/// REQ: OPS-906 — the kinds of network boot client an entry can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DhcpBootClient {
+    /// A BIOS PXE ROM.
+    Bios,
+    /// UEFI PXE, 32-bit x86.
+    UefiX86,
+    /// UEFI PXE, x64.
+    UefiX64,
+    /// UEFI PXE, 64-bit ARM.
+    UefiArm64,
+    /// UEFI HTTP boot, x64.
+    HttpX64,
+    /// UEFI HTTP boot, 64-bit ARM.
+    HttpArm64,
+    /// iPXE, on any architecture.
+    Ipxe,
+}
+
+/// REQ: OPS-906 — what one kind of boot client is told: `server` and `file`, or `url`. WrenDNS
+/// serves no boot files itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpBootEntry {
+    /// The client type: `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or
+    /// `ipxe`. Each at most once in a pool.
+    pub client: DhcpBootClient,
+    /// The TFTP server's IPv4 address, with `file` (`bios`, the `uefi` types and `ipxe`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<Ipv4Addr>,
+    /// The file name on `server`: 1 to 127 printable ASCII characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<SafeString>,
+    /// The boot URL instead of `server` and `file` (the `http` types and `ipxe`): `http`, `https`
+    /// or, for `ipxe`, `tftp`; at most 255 characters, with no user name or password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<SafeString>,
+}
+
+impl DhcpBootEntry {
+    /// The first problem with the entry, as `(field, message)`.
+    fn problem(&self) -> Option<(&'static str, String)> {
+        let http = matches!(
+            self.client,
+            DhcpBootClient::HttpX64 | DhcpBootClient::HttpArm64
+        );
+        let ipxe = self.client == DhcpBootClient::Ipxe;
+        match (&self.server, &self.file, &self.url) {
+            (Some(server), Some(file), None) if !http => {
+                if server.is_unspecified()
+                    || server.is_broadcast()
+                    || server.is_multicast()
+                    || server.is_loopback()
+                {
+                    return Some(("server", format!("{server} is not a server's address")));
+                }
+                let f = file.as_str();
+                (f.is_empty() || f.len() > 127 || !f.bytes().all(|b| b.is_ascii_graphic())).then(
+                    || {
+                        (
+                            "file",
+                            "1 to 127 printable ASCII characters without spaces".into(),
+                        )
+                    },
+                )
+            }
+            (None, None, Some(url)) if http || ipxe => {
+                boot_url_problem(url.as_str(), ipxe).map(|m| ("url", m))
+            }
+            _ if http => Some(("url", "this client type takes `url` alone".into())),
+            _ if ipxe => Some(("url", "write `server` and `file`, or `url` alone".into())),
+            _ => Some((
+                "file",
+                "this client type takes `server` and `file`, and no `url`".into(),
+            )),
+        }
+    }
+}
+
+/// Why `url` is not a boot URL; `None` when it is one.
+fn boot_url_problem(url: &str, tftp: bool) -> Option<String> {
+    if url.len() > 255 || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return Some("at most 255 printable ASCII characters without spaces".into());
+    }
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .or_else(|| url.strip_prefix("tftp://").filter(|_| tftp));
+    let Some(rest) = rest else {
+        return Some(if tftp {
+            "a URL that begins with http://, https:// or tftp://".into()
+        } else {
+            "a URL that begins with http:// or https://".into()
+        });
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.contains('@') {
+        return Some("no user name or password: every device on the network can read it".into());
+    }
+    if host.is_empty() || host.starts_with(':') {
+        return Some("the URL names no server".into());
+    }
+    None
 }
 
 impl DhcpPoolConfig {
@@ -593,6 +951,44 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
             }
         }
     }
+    // REQ: OPS-906 - each client type once, so the order of the entries has no meaning.
+    for (i, p) in dhcp.pool.iter().enumerate() {
+        let mut seen = std::collections::HashSet::new();
+        for (j, b) in p.boot.iter().enumerate() {
+            let at = format!("dhcp.pool[{i}].boot[{j}]");
+            if !seen.insert(b.client) {
+                err(
+                    format!("{at}.client"),
+                    "this client type is listed twice in the pool".into(),
+                );
+            }
+            if let Some((field, m)) = b.problem() {
+                err(format!("{at}.{field}"), m);
+            }
+        }
+    }
+    // REQ: OPS-907 - each class once; the longest match wins, so the order has no meaning either.
+    for (i, p) in dhcp.pool.iter().enumerate() {
+        if p.vendor.len() > MAX_VENDOR_ENTRIES {
+            err(
+                format!("dhcp.pool[{i}].vendor"),
+                format!("at most {MAX_VENDOR_ENTRIES} vendor entries per pool"),
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (j, v) in p.vendor.iter().enumerate() {
+            let at = format!("dhcp.pool[{i}].vendor[{j}]");
+            if !seen.insert(v.class.as_str()) {
+                err(
+                    format!("{at}.class"),
+                    "this class is listed twice in the pool".into(),
+                );
+            }
+            for (field, m) in v.problems() {
+                err(format!("{at}.{field}"), m);
+            }
+        }
+    }
     // No two pools share or overlap relay_agents (giaddr must identify a single pool).
     for (idx, (i, _, a)) in relays.iter().enumerate() {
         for (j, rj, b) in &relays[idx + 1..] {
@@ -620,6 +1016,9 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
                 );
             }
         }
+    }
+    for (p, m) in dhcp.v6.problems() {
+        err(p, m);
     }
     // Reservations.
     let mut macs: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -849,5 +1248,171 @@ relay_agents = ["10.20.0.1"]
 "#;
         let errs = load(overlap).unwrap_err();
         assert!(errs.iter().any(|e| e.path.contains("relay_agents")));
+    }
+
+    fn boot_pool(entries: &str) -> Result<Config, Vec<crate::ConfigError>> {
+        load(&format!("{POOL}boot = [{entries}]\n"))
+    }
+
+    #[test]
+    fn ops_906_boot_entries_load_and_default_to_none() {
+        assert_eq!(load(POOL).unwrap().dhcp.pool[0].boot, Vec::new());
+        // Left out of what is stored, so an older member still reads a pool without entries.
+        let text = serde_json::to_string(&load(POOL).unwrap().dhcp.pool[0]).unwrap();
+        assert!(!text.contains("boot"));
+        let c = boot_pool(
+            r#"{ client = "bios", server = "192.0.2.20", file = "undionly.kpxe" },
+               { client = "uefi-x86", server = "192.0.2.20", file = "ia32/ipxe.efi" },
+               { client = "uefi-x64", server = "192.0.2.20", file = "ipxe.efi" },
+               { client = "uefi-arm64", server = "192.0.2.20", file = "arm64.efi" },
+               { client = "http-x64", url = "https://boot.example.com/ipxe.efi" },
+               { client = "http-arm64", url = "http://192.0.2.20/arm64.efi" },
+               { client = "ipxe", url = "tftp://192.0.2.20/menu.ipxe" }"#,
+        )
+        .unwrap();
+        assert_eq!(c.dhcp.pool[0].boot.len(), 7);
+    }
+
+    #[test]
+    fn ops_906_bad_boot_entries_are_refused_with_the_field() {
+        let long = "a".repeat(128);
+        for (entry, field) in [
+            (r#"client = "bios""#.to_owned(), "file"),
+            (r#"client = "bios", server = "192.0.2.20""#.into(), "file"),
+            (r#"client = "bios", url = "http://192.0.2.20/a""#.into(), "file"),
+            (r#"client = "bios", server = "0.0.0.0", file = "a""#.into(), "server"),
+            (r#"client = "bios", server = "224.0.0.1", file = "a""#.into(), "server"),
+            (r#"client = "bios", server = "192.0.2.20", file = """#.into(), "file"),
+            (r#"client = "bios", server = "192.0.2.20", file = "a b""#.into(), "file"),
+            (format!(r#"client = "bios", server = "192.0.2.20", file = "{long}""#), "file"),
+            (r#"client = "http-x64", server = "192.0.2.20", file = "a""#.into(), "url"),
+            (r#"client = "http-x64", url = "tftp://192.0.2.20/a""#.into(), "url"),
+            (r#"client = "http-x64", url = "http:///a""#.into(), "url"),
+            (r#"client = "http-x64", url = "http://:80/a""#.into(), "url"),
+            (r#"client = "http-x64", url = "http://u:p@192.0.2.20/a""#.into(), "url"),
+            (format!(r#"client = "http-x64", url = "http://192.0.2.20/{long}{long}""#), "url"),
+            (r#"client = "ipxe", url = "file:///a""#.into(), "url"),
+            (
+                r#"client = "ipxe", server = "192.0.2.20", file = "a", url = "http://192.0.2.20/a""#.into(),
+                "url",
+            ),
+        ] {
+            let errs = boot_pool(&format!("{{ {entry} }}")).unwrap_err();
+            let want = format!("dhcp.pool[0].boot[0].{field}");
+            assert!(errs.iter().any(|e| e.path == want), "{entry}: {errs:?}");
+        }
+        let twice = r#"{ client = "bios", server = "192.0.2.20", file = "a" },
+                       { client = "bios", server = "192.0.2.20", file = "b" }"#;
+        let errs = boot_pool(twice).unwrap_err();
+        assert!(errs.iter().any(|e| e.path == "dhcp.pool[0].boot[1].client"));
+        // No raw options, and no client type outside the list.
+        assert!(boot_pool(r#"{ client = "any", server = "192.0.2.20", file = "a" }"#).is_err());
+        assert!(
+            boot_pool(r#"{ client = "ipxe", url = "http://192.0.2.20/a", option = 6 }"#).is_err()
+        );
+    }
+
+    fn vendor_pool(entries: &str) -> Result<Config, Vec<crate::ConfigError>> {
+        load(&format!("{POOL}vendor = [{entries}]\n"))
+    }
+
+    #[test]
+    fn ops_907_vendor_entries_load_and_default_to_none() {
+        let text = serde_json::to_string(&load(POOL).unwrap().dhcp.pool[0]).unwrap();
+        assert!(!text.contains("vendor"));
+        let c = vendor_pool(
+            r#"{ class = "ubnt", controller = "192.0.2.30" },
+               { class = "examplephone", tftp_name = "provision.example.com", tftp_servers = ["192.0.2.31"] },
+               { class = "exampleap", sub_options = [
+                 { code = 1, ipv4 = ["192.0.2.31"] }, { code = 2, text = "site a" },
+                 { code = 3, u8 = 1 }, { code = 4, u16 = 2 }, { code = 254, u32 = 3 } ] }"#,
+        )
+        .unwrap();
+        assert_eq!(c.dhcp.pool[0].vendor[2].sub_options.len(), 5);
+    }
+
+    #[test]
+    fn ops_907_bad_vendor_entries_are_refused_with_the_field() {
+        let long = "a".repeat(65);
+        let full = (1..=4)
+            .map(|c| format!(r#"{{ code = {c}, text = "{}" }}"#, &long[..64]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for (entry, field) in [
+            (r#"class = "ubnt""#.to_owned(), "class"),
+            (r#"class = "", controller = "192.0.2.30""#.into(), "class"),
+            (
+                format!(r#"class = "{long}", controller = "192.0.2.30""#),
+                "class",
+            ),
+            (
+                r#"class = "PXEClient", controller = "192.0.2.30""#.into(),
+                "class",
+            ),
+            (
+                r#"class = "HTTPClient:Arch", controller = "192.0.2.30""#.into(),
+                "class",
+            ),
+            (
+                r#"class = "x", controller = "255.255.255.255""#.into(),
+                "controller",
+            ),
+            (
+                r#"class = "x", tftp_name = "two words""#.into(),
+                "tftp_name",
+            ),
+            (
+                r#"class = "x", controller = "192.0.2.30", sub_options = [{ code = 1, u8 = 1 }]"#
+                    .into(),
+                "sub_options",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 0, u8 = 1 }]"#.into(),
+                "sub_options[0].code",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 255, u8 = 1 }]"#.into(),
+                "sub_options[0].code",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 1, u8 = 1 }, { code = 1, u8 = 2 }]"#.into(),
+                "sub_options[1].code",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 1 }]"#.into(),
+                "sub_options[0]",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 1, u8 = 1, u16 = 1 }]"#.into(),
+                "sub_options[0]",
+            ),
+            (
+                format!(r#"class = "x", sub_options = [{{ code = 1, text = "{long}" }}]"#),
+                "sub_options[0].text",
+            ),
+            (
+                format!(r#"class = "x", sub_options = [{full}]"#),
+                "sub_options",
+            ),
+        ] {
+            let errs = vendor_pool(&format!("{{ {entry} }}")).unwrap_err();
+            let want = format!("dhcp.pool[0].vendor[0].{field}");
+            assert!(errs.iter().any(|e| e.path == want), "{entry}: {errs:?}");
+        }
+        let twice =
+            r#"{ class = "x", controller = "192.0.2.30" }, { class = "x", tftp_name = "a" }"#;
+        let errs = vendor_pool(twice).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.path == "dhcp.pool[0].vendor[1].class")
+        );
+        // No raw bytes and no option number outside the list.
+        for raw in [
+            r#"hex = "0104""#,
+            "option = 6",
+            r#"sub_options = [{ code = 1, hex = "01" }]"#,
+        ] {
+            assert!(vendor_pool(&format!(r#"{{ class = "x", {raw} }}"#)).is_err());
+        }
     }
 }

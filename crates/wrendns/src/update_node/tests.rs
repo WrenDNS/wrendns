@@ -26,6 +26,7 @@ fn rec(id: &str, eligible: bool, witness: bool, ephemeral: bool) -> NodeRecord {
         joined: 1,
         witness,
         ephemeral,
+        assertion_key: String::new(),
     }
 }
 

@@ -16,6 +16,7 @@
 
   let entry = $state<Entry | null>(null);
   let status = $state<S['DiscoveryStatus'] | null>(null);
+  let health = $state<S['DiscoveryHealthResponse'] | null>(null);
   let error = $state<unknown>(null);
   let notice = $state('');
 
@@ -75,9 +76,14 @@
   // or when the poll finds the form unchanged since the stored settings last filled it.
   async function load(force = false) {
     try {
-      const [cfg, st] = await Promise.all([api.configEntries('discovery'), api.discoveryStatus()]);
+      const [cfg, st, hl] = await Promise.all([
+        api.configEntries('discovery'),
+        api.discoveryStatus(),
+        api.discoveryHealth().catch(() => null),
+      ]);
       entry = cfg.items[0] ?? null;
       status = st;
+      health = hl;
       if (force || (!busy && (filledWith === null || filledWith === snapshot()))) {
         fromEntry(entry);
         filledWith = snapshot();
@@ -173,6 +179,9 @@
   };
   const readLabel = (r: string) => READ_LABELS[r] ?? r;
 
+  const fmtBps = (v?: number | null) =>
+    v == null ? '—' : v >= 1e9 ? `${(v / 1e9).toFixed(1)}G` : v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(0)}k` : `${v}`;
+  const fmtNum = (v?: number | null, u = '') => (v == null ? '—' : `${v.toFixed(1)}${u}`);
   const stateText = $derived(
     !status
       ? 'Loading'
@@ -199,6 +208,51 @@
         <span class="muted small" data-testid="inventory-elsewhere">This node doesn't run it; the designated node does.{#if status.node && status.nodeIsLabel} At privacy level 1 that node is shown by its label, not its name: its own Network inventory page says "Runs on this node", and the Designated node field below names it.{/if}</span>
       {/if}
     </p>
+    {#if health?.enabled && health.privacy_level < 2}
+      <p class="small" data-testid="inventory-health">
+        Health store: <strong>{health.device_count}</strong> devices ({health.offline_devices} offline) · <strong>{health.port_count}</strong> ports ({health.flapping_ports} flapping) · <strong>{health.wifi_count}</strong> Wi-Fi ({health.weak_signal_count} weak, {health.roaming_wifi_count} roaming)<HelpButton id="health-store" />
+      </p>
+      {#if health.devices.length > 0 || health.ports.length > 0}
+        <div data-testid="inventory-device-health">
+          {#if health.devices.length > 0}
+            <table class="small" data-testid="health-devices">
+              <thead><tr><th>Device</th><th>State</th><th>CPU</th><th>RAM</th><th>Storage</th><th>Temp</th></tr></thead>
+              <tbody>
+                {#each health.devices as d (d.device_key)}
+                  <tr>
+                    <td>{d.device_key}</td>
+                    <td>{d.offline ? 'offline' : 'online'}</td>
+                    <td>{fmtNum(d.cpu_pct, '%')}</td>
+                    <td>{fmtNum(d.mem_pct, '%')}</td>
+                    <td>{fmtNum(d.storage_pct, '%')}</td>
+                    <td>{fmtNum(d.temp_c, '°C')}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+          {#if health.ports.length > 0}
+            <table class="small" data-testid="health-ports">
+              <thead><tr><th>Device</th><th>Port</th><th>State</th><th>Link</th><th>Rx/Tx bps</th><th>Errors</th><th>PoE</th><th>1h</th></tr></thead>
+              <tbody>
+                {#each health.ports as p (p.device_key + ':' + p.port_id)}
+                  <tr>
+                    <td>{p.device_key}</td>
+                    <td>{p.port_id}</td>
+                    <td>{p.oper ?? '—'}</td>
+                    <td>{p.speed_mbps ?? '—'}{p.full_duplex == null ? '' : p.full_duplex ? ' full' : ' half'}</td>
+                    <td>{fmtBps(p.rx_bps)} / {fmtBps(p.tx_bps)}</td>
+                    <td>{p.rx_errors ?? '—'} / {p.tx_errors ?? '—'}</td>
+                    <td>{fmtNum(p.poe_watts, 'W')}</td>
+                    <td>{p.state_changes_1h}{p.flapping ? ' flap' : ''}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+        </div>
+      {/if}
+    {/if}
     {#if status && status.workers.length > 0}
       <h3>Workers<HelpButton id="discovery-workers" /></h3>
       <table>

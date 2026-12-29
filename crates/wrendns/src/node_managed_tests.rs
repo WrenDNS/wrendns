@@ -555,6 +555,7 @@ fn clu_015_every_settings_kind_is_classified_once() {
         m::SLO,
         m::PROBE,
         m::UPSTREAM_CHECK,
+        m::COMPANION,
     ];
     for k in node {
         assert!(

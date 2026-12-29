@@ -43,6 +43,7 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
         guarded::API_COMPANION_ORIGINS => Some(Arc::new(ApiCompanionOrigins)),
         guarded::TRUSTED_PROXIES => Some(Arc::new(super::trusted_proxies::TrustedProxies)),
         guarded::DHCP_SERVE => Some(Arc::new(super::dhcp::DhcpServe::default())),
+        guarded::DHCP_V6_SERVE => Some(Arc::new(super::dhcp6::DhcpV6Serve)),
         guarded::DHCP_STORE_RESTORED => Some(Arc::new(super::dhcp::DhcpStoreRestored)),
         guarded::DHCP_WAIT_END => Some(Arc::new(super::dhcp::DhcpWaitEnd)),
         guarded::DHCP_MEMBER_REMOVE_STATEMENT => {
@@ -710,6 +711,9 @@ pub(crate) fn overlay_with(
             super::dnstap::keep_file_fields(cfg, own);
         }
     }
+    // REQ: CLD-931 (ADR-1185 point 5) — a device key turned on later, or a web UI that went back to loopback,
+    // ends the passing of the UI at once and is never held up by it.
+    wrendns_config::settle_listener_ui(cfg);
 }
 
 /// The test rows' appliers: they exist only in a build with the cargo feature `e2e`, and in the
@@ -1055,6 +1059,7 @@ pub(crate) mod listen_access_tests {
             max_connections: None,
             max_connections_per_address: None,
             require_client_id: gate,
+            ui: false,
         }
     }
 

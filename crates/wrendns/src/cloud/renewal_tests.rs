@@ -49,18 +49,18 @@ const DAY: u64 = 86_400;
 
 /// Injectable deterministic clock for renewal and 180-day grace tests.
 #[derive(Debug)]
-struct ManualClock(AtomicU64);
+pub(super) struct ManualClock(AtomicU64);
 
 impl ManualClock {
-    fn new(now: u64) -> Arc<Self> {
+    pub(super) fn new(now: u64) -> Arc<Self> {
         Arc::new(Self(AtomicU64::new(now)))
     }
 
-    fn set(&self, now: u64) {
+    pub(super) fn set(&self, now: u64) {
         self.0.store(now, Ordering::SeqCst);
     }
 
-    fn advance(&self, delta: u64) -> u64 {
+    pub(super) fn advance(&self, delta: u64) -> u64 {
         self.0.fetch_add(delta, Ordering::SeqCst) + delta
     }
 }
@@ -186,6 +186,10 @@ fn seed_identity_with_cert(
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
+            device_keys: None,
+            view: None,
         },
     );
     identity.save_binding(&binding).unwrap();
@@ -212,6 +216,7 @@ async fn complete_full_handshake(
             slug: SLUG.into(),
             ca_rollover: None,
             renew_only: false,
+            ..Default::default()
         })),
     })
     .await;
@@ -229,6 +234,74 @@ async fn complete_full_handshake(
     })
     .await;
     (conn, ctrl, node_id)
+}
+
+/// Like [`complete_full_handshake`], but closes and skips dials from any node other than
+/// `expected_node_id` (or dials that end before sending `NodeHello`) until `deadline`.
+async fn complete_full_handshake_for(
+    broker: &mut FakeBroker,
+    tenant_id: [u8; 16],
+    now: u64,
+    lease_status: &str,
+    expected_node_id: [u8; 8],
+    timeout: Duration,
+) -> (BrokerConn, Control) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !left.is_zero(),
+            "timed out waiting for full handshake from {expected_node_id:?}"
+        );
+        let mut conn = tokio::time::timeout(left, broker.accept())
+            .await
+            .expect("timed out waiting for broker accept");
+        let mut ctrl = conn.open_control().await;
+        let Some(hello) = ctrl.recv().await else {
+            ctrl.end();
+            continue;
+        };
+        let Some(Body::NodeHello(h)) = hello.body else {
+            ctrl.end();
+            continue;
+        };
+        let Ok(nid) = <[u8; 8]>::try_from(h.node_id) else {
+            ctrl.end();
+            continue;
+        };
+        if nid != expected_node_id {
+            ctrl.end();
+            continue;
+        }
+        ctrl.send(&TunnelFrame {
+            body: Some(Body::BrokerHello(BrokerHello {
+                protocol: 1,
+                tenant_id: tenant_id.to_vec(),
+                slug: SLUG.into(),
+                ca_rollover: None,
+                renew_only: false,
+                ..Default::default()
+            })),
+        })
+        .await;
+        let Some(hb) = ctrl.recv().await else {
+            ctrl.end();
+            continue;
+        };
+        let Some(Body::Heartbeat(h)) = hb.body else {
+            ctrl.end();
+            continue;
+        };
+        ctrl.send(&TunnelFrame {
+            body: Some(Body::HeartbeatAck(HeartbeatAck {
+                seq: h.seq,
+                broker_time: now * 1000,
+                lease_status: lease_status.into(),
+            })),
+        })
+        .await;
+        return (conn, ctrl);
+    }
 }
 
 async fn recv_cloud_cert_renew(ctrl: &mut Control, timeout: Duration) -> proto::CloudCertRenew {
@@ -740,6 +813,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -799,6 +873,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -937,6 +1012,7 @@ async fn cld_902_renew_only_disagreement_arms_self_bootstrap() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -962,6 +1038,7 @@ async fn cld_902_renew_only_disagreement_arms_self_bootstrap() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -1063,6 +1140,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     site: site.to_owned(),
                     eligible: true,
                     version: crate::build_info::VERSION.to_owned(),
+                    assertion_key: String::new(),
                 },
             )
             .await
@@ -1258,15 +1336,29 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
 
     // Wait for member_b to store the renewed cert and dial a full tunnel (`State::Up`).
     let mut b_full = None;
-    for _ in 0..4 {
-        let mut conn = broker.accept().await;
-        let mut ctrl = conn.open_control().await;
-        let hello = ctrl.recv().await.expect("NodeHello");
-        let nid: [u8; 8] = match hello.body {
-            Some(Body::NodeHello(h)) => h.node_id.try_into().unwrap(),
-            other => panic!("expected NodeHello, got {other:?}"),
+    let b_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < b_deadline {
+        let left = b_deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Ok(mut conn) = tokio::time::timeout(left, broker.accept()).await else {
+            break;
         };
-        assert_eq!(nid, b_node_id);
+        let mut ctrl = conn.open_control().await;
+        let Some(hello) = ctrl.recv().await else {
+            ctrl.end();
+            continue;
+        };
+        let Some(Body::NodeHello(h)) = hello.body else {
+            ctrl.end();
+            continue;
+        };
+        let Ok(nid) = <[u8; 8]>::try_from(h.node_id) else {
+            ctrl.end();
+            continue;
+        };
+        if nid != b_node_id {
+            ctrl.end();
+            continue;
+        }
         let presented_leaf = b_id.load_tls_identity().unwrap().unwrap().0[0].clone();
         if presented_leaf.as_ref() == b_fresh.as_ref() {
             ctrl.send(&TunnelFrame {
@@ -1276,6 +1368,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     slug: SLUG.into(),
                     ca_rollover: None,
                     renew_only: false,
+                    ..Default::default()
                 })),
             })
             .await;
@@ -1301,6 +1394,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     slug: SLUG.into(),
                     ca_rollover: None,
                     renew_only: true,
+                    ..Default::default()
                 })),
             })
             .await;
@@ -1315,6 +1409,10 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
             .is_some_and(|s| s.state == State::Up)
     })
     .await;
+
+    // Stop member_b's tunnel before Part B so stray reconnect dials cannot race member_c.
+    let _ = beta_tunnel_stop.send(true);
+    b_src.cloud.stop().await;
 
     // Part B: Degrade primary's lease (`lease_status != "ok"`), then start expired member_c.
     // Primary answers `NotNow` -> member_c falls back to self-bootstrap renew-only dial!
@@ -1345,15 +1443,29 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
 
     // Accept member_c's fallback renew-only dial carrying `SelfBootstrap` countersignature.
     let mut c_boot = None;
-    for _ in 0..4 {
-        let mut conn = broker.accept().await;
-        let mut ctrl = conn.open_control().await;
-        let hello = ctrl.recv().await.expect("NodeHello");
-        let nid: [u8; 8] = match hello.body {
-            Some(Body::NodeHello(h)) => h.node_id.try_into().unwrap(),
-            other => panic!("expected NodeHello, got {other:?}"),
+    let c_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < c_deadline {
+        let left = c_deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Ok(mut conn) = tokio::time::timeout(left, broker.accept()).await else {
+            break;
         };
-        assert_eq!(nid, c_node_id);
+        let mut ctrl = conn.open_control().await;
+        let Some(hello) = ctrl.recv().await else {
+            ctrl.end();
+            continue;
+        };
+        let Some(Body::NodeHello(h)) = hello.body else {
+            ctrl.end();
+            continue;
+        };
+        let Ok(nid) = <[u8; 8]>::try_from(h.node_id) else {
+            ctrl.end();
+            continue;
+        };
+        if nid != c_node_id {
+            ctrl.end();
+            continue;
+        }
         ctrl.send(&TunnelFrame {
             body: Some(Body::BrokerHello(BrokerHello {
                 protocol: 1,
@@ -1361,10 +1473,14 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
-        let frame = ctrl.recv().await.expect("CloudCertRenew or shutdown");
+        let Some(frame) = ctrl.recv().await else {
+            ctrl.end();
+            continue;
+        };
         if let Some(Body::CloudCertRenew(req)) = frame.body {
             c_boot = Some((conn, ctrl, req));
             break;
@@ -1417,9 +1533,15 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
         .await;
     c_ctrl1.end();
 
-    let (_c_conn2, _c_ctrl2, nid2) =
-        complete_full_handshake(&mut broker, tenant_id, wall_unix, "").await;
-    assert_eq!(nid2, c_node_id);
+    let (_c_conn2, _c_ctrl2) = complete_full_handshake_for(
+        &mut broker,
+        tenant_id,
+        wall_unix,
+        "",
+        c_node_id,
+        Duration::from_secs(10),
+    )
+    .await;
     wait_until(
         "member_c full tunnel up after bootstrap",
         Duration::from_secs(5),
@@ -1432,9 +1554,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
     )
     .await;
 
-    let _ = beta_tunnel_stop.send(true);
     let _ = gamma_tunnel_stop.send(true);
-    b_src.cloud.stop().await;
     c_src.cloud.stop().await;
     let _ = b_stop.send(true);
     let _ = c_stop.send(true);

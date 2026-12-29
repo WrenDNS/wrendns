@@ -93,6 +93,7 @@ async fn clu_009_bootstrap_secret_joins_ephemeral_members_that_expire() {
         site: "k8s".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let pod =
@@ -164,6 +165,7 @@ async fn clu_001_join_then_mutual_stream_registers_both_peers() {
         site: "pi".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let replica =
@@ -320,6 +322,7 @@ async fn clu_001_a_token_for_another_ca_is_refused_before_the_secret_is_sent() {
         site: "x".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let err = join(&token, &req).await.unwrap_err();
     assert!(err.contains("doesn't match the join token"), "{err}");
@@ -547,6 +550,7 @@ async fn clu_003_replicas_fetch_only_changed_blobs_and_converge_fast_over_a_wan(
         site: "k8s".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let replica_id =
@@ -820,6 +824,7 @@ async fn clu_009_a_pod_that_shuts_down_leaves_at_once() {
         site: "k8s".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let pod =
@@ -882,6 +887,7 @@ async fn clu_002_a_pod_that_left_is_not_asked_by_federated_reads() {
         site: "k8s".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let pod =
@@ -928,6 +934,7 @@ fn clu_009_a_bootstrap_join_or_a_hello_cannot_claim_eligibility() {
         site: "k8s".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = primary.identity.accept_join(&req, Some("s3cret")).unwrap();
     let record = |id: &str| {
@@ -995,6 +1002,7 @@ fn clu_009_a_bootstrap_join_or_a_hello_cannot_claim_eligibility() {
         site: "pi".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp2 = primary.identity.accept_join(&req2, Some("s3cret")).unwrap();
     assert!(record(&resp2.node_id).eligible && !record(&resp2.node_id).ephemeral);
@@ -1005,6 +1013,7 @@ fn clu_009_a_bootstrap_join_or_a_hello_cannot_claim_eligibility() {
 // it comes from a voter: an ephemeral member's frames (unsigned, from a resolver pod that
 // could be compromised) never demote it.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn clu_005_only_voters_can_fence_the_primary() {
     let dir = tempfile::tempdir().unwrap();
     let id = Identity::init(
@@ -1034,6 +1043,7 @@ fn clu_005_only_voters_can_fence_the_primary() {
                     site: site.into(),
                     eligible,
                     version: "0.1.0".into(),
+                    assertion_key: String::new(),
                 },
                 None,
             )
@@ -1150,6 +1160,7 @@ fn clu_001_join_tokens_can_be_listed_and_revoked() {
         site: "pi".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     assert!(
         id.accept_join(&join(a.secret.clone()), None).is_err(),
@@ -1181,6 +1192,7 @@ fn clu_001_a_plain_join_token_brings_a_plain_member() {
         site: "pi".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let e = primary
         .identity
@@ -1243,6 +1255,7 @@ fn clu_005_an_unknown_member_is_trusted_with_nothing() {
         site: "k8s".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = primary.identity.accept_join(&req, Some("s3cret")).unwrap();
     let pod = resp.node_id.clone();
@@ -1378,6 +1391,7 @@ async fn clu_003_users_and_tokens_are_not_served_to_pods() {
         site: "k8s".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let pod =
@@ -1515,6 +1529,7 @@ async fn replica_with_a_dead_primary_url(start: Start) {
             site: site.into(),
             eligible,
             version: "0.1.0".into(),
+            assertion_key: String::new(),
         };
         let resp = primary.accept_join(&req, None).unwrap();
         Identity::save_joined(dir, &key.key_pem, &resp, site, eligible, advertise).unwrap()
@@ -1644,6 +1659,7 @@ fn clu_001_primary_urls_leave_out_nodes_known_not_to_be_primary() {
         site: "pi".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = primary.accept_join(&req, None).unwrap();
     let replica =
@@ -1816,6 +1832,7 @@ fn clu_005_a_node_defers_to_an_eligible_git_managed_voter_that_is_up() {
                     site: site.into(),
                     eligible,
                     version: "0.1.0".into(),
+                    assertion_key: String::new(),
                 },
                 None,
             )
@@ -1899,6 +1916,7 @@ fn clu_005_deference_follows_the_lease_not_a_members_hello_flag() {
                 site: "k8s".into(),
                 eligible: true,
                 version: "0.1.0".into(),
+                assertion_key: String::new(),
             },
             None,
         )
@@ -2052,6 +2070,7 @@ fn clu_001_removing_a_node_drops_it_and_refuses_it() {
                     site: site.into(),
                     eligible,
                     version: "0.1.0".into(),
+                    assertion_key: String::new(),
                 },
                 None,
             )
@@ -2332,6 +2351,7 @@ fn clu_005_a_promotion_reaches_a_replica_in_the_heartbeats() {
         site: "pi".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = primary.accept_join(&req, None).unwrap();
     let replica =
@@ -2475,6 +2495,7 @@ fn clu_001_a_replica_learns_that_another_replica_is_up_from_the_primarys_heartbe
         site: "pi".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = primary.accept_join(&req, None).unwrap();
     let replica =
@@ -2805,6 +2826,7 @@ mod voters_linked {
                 site: format!("n{i}"),
                 eligible: true,
                 version: "0.1.0".into(),
+                assertion_key: String::new(),
             };
             let resp = primary.accept_join(&req, None).unwrap();
             let id = Identity::save_joined(
@@ -3118,6 +3140,111 @@ mod voters_linked {
             })
             .await;
             tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+    }
+
+    // REQ: CLU-004, CLU-005 (#39, T24.38) — when the node holding the lowest ID steps down after
+    // another voter wins a higher epoch and the third voter moves away, all three voters stay
+    // linked and direct RPCs between the stepped-down node and the third voter still succeed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clu_005_t24_38_lowest_id_old_primary_redials_mesh_after_step_down() {
+        let mut nodes = three();
+        for n in &mut nodes {
+            n.start();
+        }
+        settled(&nodes).await;
+        let lowest = (0..3)
+            .min_by(|a, b| nodes[*a].id.cmp(&nodes[*b].id))
+            .unwrap();
+        let others: Vec<usize> = (0..3).filter(|i| *i != lowest).collect();
+        let new_primary = others[0];
+        let third = others[1];
+        nodes[lowest].c().set_role(Role::Primary, 2).unwrap();
+        nodes[third].c().set_role(Role::Replica, 2).unwrap();
+        nodes[new_primary].c().set_role(Role::Primary, 3).unwrap();
+        nodes[third].c().sever_main.notify_one();
+
+        wait_until("lowest-ID old primary steps down", || {
+            nodes[lowest].c().role() == (Role::Replica, 3)
+        })
+        .await;
+        wait_until("every voter reaches all three voters", || {
+            nodes.iter().all(|n| n.reachable_voters() == 3)
+        })
+        .await;
+        let third_id = nodes[third].id.clone();
+        let lowest_c = Arc::clone(nodes[lowest].c());
+        // Votes-only handler rejects non-vote RPCs with an app error (proving the stream worked).
+        let res = lowest_c
+            .call(&third_id, "ping", Vec::new(), Duration::from_secs(2))
+            .await;
+        assert_eq!(res.unwrap_err(), "votes only");
+    }
+
+    // REQ: CLU-004, CLU-005 (#39, T24.38) — a restarted old primary (still `(Primary, 1)` on disk)
+    // fences cleanly when another voter has won a higher epoch, and all three nodes reach 3 of 3
+    // voters without flapping.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clu_005_t24_38_restarted_primary_fenced_during_election_reaches_all_voters() {
+        let mut nodes = three();
+        for n in &mut nodes {
+            n.start();
+        }
+        settled(&nodes).await;
+        wait_until(
+            "primary holds lease and replicas hold CA key and saw the lease",
+            || {
+                nodes[0].c().may_publish()
+                    && nodes[1..].iter().all(|n| {
+                        let id = n.c().identity.reload();
+                        id.holds_ca() && id.ballot().epoch >= 1
+                    })
+            },
+        )
+        .await;
+        nodes[0].stop();
+        let elect_wait = std::time::Instant::now();
+        while !nodes[1].c().is_primary() && !nodes[2].c().is_primary() {
+            if elect_wait.elapsed() >= Duration::from_secs(60) {
+                for (i, node) in nodes.iter().enumerate().skip(1) {
+                    let c = node.c();
+                    let id = c.identity.reload();
+                    eprintln!(
+                        "survivor {i}: holds_ca={} ballot={:?} role={:?} view={:?} reachable={:?}",
+                        id.holds_ca(),
+                        id.ballot(),
+                        c.role(),
+                        c.failover_view(),
+                        c.reachable_peers().len()
+                    );
+                }
+                panic!("no survivor won an election while primary was stopped");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let winner_epoch = nodes[1].c().role().1.max(nodes[2].c().role().1);
+        nodes[0].start();
+        wait_until("restarted old primary steps down to winner epoch", || {
+            !nodes[0].c().is_primary() && nodes[0].c().role().1 >= winner_epoch
+        })
+        .await;
+        wait_until(
+            "every node reaches all three voters and replicas link to primary",
+            || {
+                nodes.iter().all(|n| n.reachable_voters() == 3)
+                    && nodes
+                        .iter()
+                        .all(|n| n.c().is_primary() || n.c().main_link_to_primary())
+            },
+        )
+        .await;
+        let r = watch_for(&nodes, 10).await;
+        for (i, (low, moves)) in r.iter().enumerate() {
+            assert_eq!(
+                *low, 3,
+                "node {i} dropped below 3 voters after old primary returned"
+            );
+            assert_eq!(*moves, 0, "node {i} flapped after old primary returned");
         }
     }
 
@@ -3580,6 +3707,7 @@ async fn join_eligible_peer(
         site: "lan".into(),
         eligible: true,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(token, &req).await.unwrap();
     let id = Identity::save_joined(dir, &key.key_pem, &resp, "lan", true, advertise).unwrap();
@@ -3838,6 +3966,7 @@ async fn clu_903_dhcp_inbox_full_drops_without_blocking() {
 // set on eligible non-witness members, linking replicas directly so they can compare heads and
 // replicate without automatic failover; witnesses and ephemeral nodes stay out of the DHCP mesh.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
 async fn clu_903_mesh_connects_manual_eligible_peers_when_dhcp_mesh_on() {
     let (pdir, adir, bdir) = (
         tempfile::tempdir().unwrap(),
@@ -3887,6 +4016,7 @@ async fn clu_903_mesh_connects_manual_eligible_peers_when_dhcp_mesh_on() {
         ephemeral: false,
         advertise: vec![],
         joined: 0,
+        assertion_key: String::new(),
     };
     let pod_rec = crate::node::NodeRecord {
         node_id: "zzzz-pod".into(),
@@ -3896,6 +4026,7 @@ async fn clu_903_mesh_connects_manual_eligible_peers_when_dhcp_mesh_on() {
         ephemeral: true,
         advertise: vec![],
         joined: 0,
+        assertion_key: String::new(),
     };
     let peer_rec = crate::node::NodeRecord {
         node_id: "zzzz-eligible".into(),
@@ -3905,6 +4036,7 @@ async fn clu_903_mesh_connects_manual_eligible_peers_when_dhcp_mesh_on() {
         ephemeral: false,
         advertise: vec![],
         joined: 0,
+        assertion_key: String::new(),
     };
     assert!(!should_mesh_peer(&rep_a.identity, &peer_rec, false, false));
     assert!(should_mesh_peer(&rep_a.identity, &peer_rec, false, true));
@@ -4455,6 +4587,7 @@ async fn clu_009_a_join_after_a_ca_switch_is_signed_by_the_ca_now_in_use() {
         site: "lab".into(),
         eligible: false,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     assert_eq!(
@@ -4469,4 +4602,248 @@ async fn clu_009_a_join_after_a_ca_switch_is_signed_by_the_ca_now_in_use() {
     assert!(pki::verify_issued(&resp.cert_pem, &resp.ca_pem).is_ok());
     drop(rdir);
     let _ = stop_tx.send(true);
+}
+
+// REQ: CLU-005 (#39) — when two peers both claim `primary: true`, `reachable_primary`,
+// `primary_urls`, and `main_link_to_primary` select only the highest-epoch primary.
+#[test]
+fn clu_005_highest_epoch_primary_wins_in_urls_and_main_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(dir.path(), "home", vec!["https://self:8443".into()], "lab").unwrap();
+    let mut reg = id.registry();
+    for (node_id, url) in [
+        ("old-p", "https://old-p:8443"),
+        ("new-p", "https://new-p:8443"),
+    ] {
+        reg.push(crate::node::NodeRecord {
+            node_id: node_id.into(),
+            site: node_id.into(),
+            eligible: true,
+            advertise: vec![url.into()],
+            joined: 0,
+            witness: false,
+            ephemeral: false,
+            assertion_key: String::new(),
+        });
+    }
+    id.save_registry(&reg).unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    c.set_role(Role::Replica, 2).unwrap();
+    let cid = c.identity.meta.cluster_id.clone();
+    let hello = |node_id: &str, url: &str, epoch: u64| Frame {
+        body: Some(Body::Hello(Hello {
+            protocol: PROTOCOL,
+            cluster_id: cid.clone(),
+            node_id: node_id.to_owned(),
+            version: "0.1.0".into(),
+            site: node_id.to_owned(),
+            eligible: true,
+            advertise: vec![url.to_owned()],
+            epoch,
+            applied_seq: 0,
+            primary: true,
+            config_source: String::new(),
+            instance: String::new(),
+            features: Vec::new(),
+            api_url: String::new(),
+            source_commit: String::new(),
+        })),
+    };
+    let echo = EchoSlot::default();
+    let (tx_old, _rx_old) = tokio::sync::mpsc::channel(4);
+    let (tx_new, _rx_new) = tokio::sync::mpsc::channel(4);
+    c.outbox
+        .lock()
+        .unwrap()
+        .insert("old-p".into(), vec![tx_old]);
+    c.outbox
+        .lock()
+        .unwrap()
+        .insert("new-p".into(), vec![tx_new]);
+
+    let mut p_old = Some("old-p".to_owned());
+    c.on_frame(
+        &mut p_old,
+        hello("old-p", "https://old-p:8443", 2),
+        "outbound",
+        &echo,
+    )
+    .unwrap();
+    let mut p_new = Some("new-p".to_owned());
+    c.on_frame(
+        &mut p_new,
+        hello("new-p", "https://new-p:8443", 3),
+        "outbound",
+        &echo,
+    )
+    .unwrap();
+
+    assert_eq!(c.reachable_primary().as_deref(), Some("new-p"));
+    assert_eq!(c.primary_urls(), vec!["https://new-p:8443".to_owned()]);
+    *c.connected.lock().unwrap() = Some(MainLink {
+        url: "https://old-p:8443".into(),
+        node: Some("old-p".into()),
+    });
+    assert!(
+        !c.main_link_to_primary(),
+        "stale epoch-2 primary must not satisfy main_link_to_primary"
+    );
+    *c.connected.lock().unwrap() = Some(MainLink {
+        url: "https://new-p:8443".into(),
+        node: Some("new-p".into()),
+    });
+    assert!(c.main_link_to_primary());
+}
+
+// REQ: CLU-004, CLU-005 (#39) — a peer that finishes TLS but stalls before answering HTTP/2
+// stream open causes `stream_once` to time out and cleans up the peer's outbox entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn clu_005_stream_once_times_out_stalled_handshake_and_cleans_outbox() {
+    let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (listener, addr) = bound_port().await;
+    let url = format!("https://{addr}");
+    let p_id = Identity::init(pdir.path(), "home", vec![url.clone()], "p").unwrap();
+    let token = p_id
+        .create_token_for(
+            600,
+            Some(vec![url.clone()]),
+            crate::node::TokenGrants {
+                eligible: true,
+                witness: false,
+            },
+        )
+        .unwrap();
+    let key = pki::new_node_key().unwrap();
+    let resp = p_id
+        .accept_join(
+            &JoinRequest {
+                witness: false,
+                ephemeral: false,
+                secret: token.secret,
+                csr_pem: key.csr_pem,
+                advertise: vec!["https://127.0.0.1:1".into()],
+                site: "r".into(),
+                eligible: true,
+                version: "0.1.0".into(),
+                assertion_key: String::new(),
+            },
+            None,
+        )
+        .unwrap();
+    let r_id = Identity::save_joined(
+        rdir.path(),
+        &key.key_pem,
+        &resp,
+        "r",
+        true,
+        vec!["https://127.0.0.1:1".into()],
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(server_config(&p_id).unwrap());
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let _tls = acceptor.accept(sock).await.unwrap();
+        // Hold TLS open without sending HTTP/2 SETTINGS or stream response.
+        tokio::time::sleep(CONNECT_TIMEOUT + Duration::from_secs(5)).await;
+    });
+
+    let client = Cluster::new(r_id, "0.1.0");
+    let cfg = client_config(&client.identity).unwrap();
+    let started = std::time::Instant::now();
+    let err = stream_once(
+        Arc::clone(&client),
+        &url,
+        cfg,
+        false,
+        Arc::new(Switch::default()),
+    )
+    .await
+    .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(err.contains("timed out"), "unexpected error: {err}");
+    assert!(
+        elapsed < CONNECT_TIMEOUT + Duration::from_secs(3),
+        "stream_once took {elapsed:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(client.reachable_peers(), Vec::<String>::new());
+    server.abort();
+}
+
+// REQ: API-902, CLU-001 (T27.19; ADR-1163) — KeyShare only carries CA keys (never assertion.key),
+// and record_member (Hello) preserves a member's registered assertion_key verbatim.
+#[test]
+fn clu_001_t27_19_key_share_omits_assertion_key_and_hello_preserves_it() {
+    let pdir = tempfile::tempdir().unwrap();
+    let p_id = Identity::init(
+        pdir.path(),
+        "home",
+        vec!["https://127.0.0.1:8443".into()],
+        "p",
+    )
+    .unwrap();
+    let p_assert_pem = p_id.assertion_key_pem().unwrap();
+    let p_ca_pem = p_id.ca_key_pem().unwrap();
+    let token = p_id
+        .create_token_for(
+            600,
+            None,
+            crate::node::TokenGrants {
+                eligible: true,
+                witness: false,
+            },
+        )
+        .unwrap();
+    let nk = pki::new_node_key().unwrap();
+    let ak = pki::new_assertion_key().unwrap();
+    let resp = p_id
+        .accept_join(
+            &JoinRequest {
+                secret: token.secret,
+                csr_pem: nk.csr_pem,
+                advertise: vec!["https://127.0.0.1:8444".into()],
+                site: "r".into(),
+                eligible: true,
+                version: "1.1.0".into(),
+                witness: false,
+                ephemeral: false,
+                assertion_key: ak.public_hex.clone(),
+            },
+            None,
+        )
+        .unwrap();
+
+    let primary = Cluster::new(p_id, "1.1.0");
+    let frame = primary
+        .key_share_for(&resp.node_id)
+        .expect("eligible key share");
+    match frame.body {
+        Some(Body::KeyShare(ks)) => {
+            assert_eq!(ks.ca_key_pem, p_ca_pem);
+            assert_ne!(ks.ca_key_pem, p_assert_pem);
+            assert!(!ks.next_ca_key_pem.contains(&p_assert_pem));
+        }
+        other => panic!("unexpected frame: {other:?}"),
+    }
+
+    // Seed a Hello-derived member entry and invoke record_member: assertion_key must stay intact.
+    primary.members.lock().unwrap().insert(
+        resp.node_id.clone(),
+        Member {
+            node_id: resp.node_id.clone(),
+            site: "r-renamed".into(),
+            advertise: vec!["https://127.0.0.1:8445".into()],
+            connected: true,
+            ..Member::default()
+        },
+    );
+    primary.record_member(&resp.node_id);
+    let rec = primary
+        .identity
+        .registry()
+        .into_iter()
+        .find(|n| n.node_id == resp.node_id)
+        .unwrap();
+    assert_eq!(rec.site, "r-renamed");
+    assert_eq!(rec.assertion_key, ak.public_hex);
 }

@@ -8,7 +8,7 @@ These are **test data**. They are licensed under the **Apache License, Version 2
 
 **The binding form is [`spec/14-cloud-protocol.md`](../../14-cloud-protocol.md).** If a vector and the specification disagree, the specification wins and the vector is wrong. Where a vector's bytes also stand in the specification (V1 to V8, F1, F2, the framing table of section 14.3, R1 to R3), a test checks that they are identical.
 
-**Every key is a fixed test-only key and a secret of nothing.** An Ed25519 key is the 32-byte seed with every byte equal to one value: `01`, `02`, `03` and `04` are the CA keys of the rollover vectors (R1 to R3), `0a` is the node's cloud key that signs leases. The P-256 keys of R2 are the scalars `11` and `12` of section 14.7. The P-384 key in the key-type vectors was made once and its private half discarded; the RSA key there is a hand-made SubjectPublicKeyInfo.
+**Every key is a fixed test-only key and a secret of nothing.** An Ed25519 key is the 32-byte seed with every byte equal to one value: `01`, `02`, `03` and `04` are the CA keys of the rollover vectors (R1 to R3), `0a` is the node's cloud key that signs leases, and `0b` and `0c` are cluster signing keys, before and after a rotation. The P-256 keys of R2 are the scalars `11` and `12` of section 14.7. The P-384 key in the key-type vectors was made once and its private half discarded; the RSA key there is a hand-made SubjectPublicKeyInfo.
 
 ## The files
 
@@ -28,11 +28,47 @@ One file per frame type (or per kind of input), each holding an array of vectors
 | `member_removed.json` | T36.5's `MemberRemoved`, `MemberRemovedResult` and `Disconnect` (tags 19 to 21) |
 | `move_slug.json` | T36.5's Move slug frames (tags 22 to 24): `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult` |
 | `node_names.json` | T36.5's `NodeNames` and `NodeNamesResult` (tags 25 and 26) |
+| `hosted_cert.json` | `CertRequest` and `CertChain` (tags 32 and 33, section 4.7), and PKCS#10 requests judged alone |
+| `hosted_ui.json` | A node's neutral label, and PKCS#10 requests for the web UI's names judged alone (section 4.8). The frames are those of `hosted_cert.json` |
+| `device_keys.json` | `DeviceKeyRegistered`, `DeviceKeyRevoked`, `DeviceKeyResult` (tags 36 to 38, section 6.6). Their bound has no vector, because the file would be large: 1,024 different key IDs in `entries`, `key_ids` or `revoked_key_ids` are taken, and 1,025 are `close:protocol_error`; a runner makes both itself |
+| `list_source.json` | `ListBlobRequest` and `ListBlobResult` (tags 52 and 53, section 6.5), and one `list_source` blob in the key `blob` |
+| `cluster_key.json` | the statements of the cluster signing key, `ClusterKey` and `ClusterKeyResult` (tags 72 and 73, section 4.6) |
+| `cloud_view.json` | the signed cloud view and `CloudViewStatus` (tag 74, section 6.4) |
+| `accepted.json` | the Accepted statement (tag 75, section 6.4) |
+| `cloud_sync_off.json` | switching off: `CloudSyncOff` and `CloudSyncOffResult` (tags 76 and 77, section 6.4) |
+| `roaming_events.json` | the blob `roaming_events` (section 6.7): batches sealed to a fixed key, judged as objects |
+| `verdict.json` | policies as cloud views, queries, and the verdict of the cloud resolver for each (sections 6.4 and 14.10) |
 | `framing.json` | the control-stream framing and its faults (section 14.3), F1, F2 |
 | `proxy_v2.json` | PROXY v2 headers V1 to V8 and their variants (section 14.1) |
 | `proxy_sanity.json` | the caller-address table of section 14.2 |
 
 Every frame type of the tunnel's first task (tags 1 to 7) and of T36.5's feature group `identity-v1` (tags 16 to 26, the four files above; 116 vectors) has, besides its ordinary vectors, one with an **unknown field number appended** (it must be skipped: `expect` is `accept`) and at least one with **a field out of its range** (refused as the specification says).
+
+The same holds for the frames of `hosted-certs-v1`, `device-keys-v1` and `cloud-view-v1` (tags 32, 33, 36 to 38, 52, 53 and 72 to 77).
+
+**Signed objects of the cluster signing key.** In `cluster_key.json`, `cloud_view.json`, `accepted.json` and `cloud_sync_off.json`, a vector whose `frame` is `(object)` is judged as an object, not as a frame. It has `object` (`ClusterKeySigned`, `CloudViewSigned`, `AcceptedSigned` or `CloudSyncSigned`), `domain`, `key_spki_der_hex` (the pin), `signed_hex` and `sig_hex`; a rotation has `old_key_spki_der_hex` (the pin, which `old_sig_hex` must verify under) as well. For a `ClusterKeySigned`, `sig_hex` verifies under the key that the statement names, and `key_spki_der_hex` is only the key of seed `0b`. The expected owner is the tenant and cluster of the other files. `expect` is `accept`, `bad_signature` (nothing inside is trusted), `wrong_identity`, `unsupported` (another `format`) or `malformed`; these are outcomes for the test, not codes of the protocol. None of them closes the tunnel.
+
+**Certificate requests.** In `hosted_cert.json`, a vector whose `frame` is `(object)` and whose `object` is `CertRequestCsr` is a PKCS#10 request, `csr_hex`, judged alone by section 4.7's checks 1 and 2 for the DNS site in `site`. `expect` is `accept`, `csr_refused` or `cert_names_refused`, which are statuses of `CertChain`. An ECDSA signature is random, so these requests were made once; their P-256 key is the scalar of 32 bytes `21`, and the private half of the RSA key was discarded. In `hosted_ui.json` the key `names` has the two names in place of `site`, and the check is that of section 4.8; the P-256 key is the same.
+
+**Node labels.** In `hosted_ui.json`, a vector whose `object` is `NodeLabel` has a `cluster_id` and a `node_id` (8 bytes each, hexadecimal), and `expect` is the label that section 4.8 works out from them.
+
+**Sealed events.** In `roaming_events.json`, a vector whose `object` is `RoamingEvents` is one blob, `blob_hex`, opened by the node for the tenant and cluster of the other files.
+- The key `keys` at the top of the file has the suite, the recipient's key pair, its `key_id` and the ephemeral key pair. The private keys are 32 bytes `51` and 32 bytes `52`. They are not the events key of `cloud_view.json`, which has no private half.
+- `fields` are the blob's fields, and `body` is the batch inside as JSON (`null` where it is no message).
+- `sealing` has every value on the way, so that a difference can be found: `info_hex`, `aad_hex`, `enc_hex`, `shared_secret_hex`, `key_hex`, `base_nonce_hex`, `plaintext_hex` and `ciphertext_hex`, named as in RFC 9180. Where a blob was changed after it was sealed, `sealing` has the values from before the change.
+- `expect` is `accept` or `blob_invalid`, the reason in `BlobDone`. `step` says where it is refused: `blob` (a field of the blob), `key` (an unknown `key_id`), `open` (HPKE fails) or `body` (what is inside). It is for the test, not a code of the protocol.
+- **Two bounds have no vector,** because the file would be large. A batch of 5,000 events is taken and one of 5,001 is refused in the step `body`; a blob of 1 MiB is taken and one byte more is refused in the step `blob`. A runner makes them itself. Count the events before you decode them: an empty one is two bytes, so a small blob can hold very many.
+
+**Verdicts.** `verdict.json` has two arrays.
+- `policies`: each is a cloud view. `view_hex` is its `CloudViewSigned`, without a signature; `entries`, `lists`, `devices`, `omitted` and `safe_search` are the same as JSON, and each list has its `text` as well. The node's own builder made the view of `home`.
+- `vectors`: each is one query of a device to the cloud resolver. `at` is the time in Unix seconds, `credential` is what the device sends over `transport` (the DoH key or the DoT label), `key_id` and `device_id` are what it is recognised as, and `answers` is what that credential may be answered with (`public_only` or `sent_in_clear`, section 6.4). `upstream`, where it is there, is the answer of an upstream to the query: the targets of a CNAME chain in their order, then the addresses that the last name has.
+- `expect.action` is `resolve` (nothing decides: ask an upstream, or give `upstream` as it is), `block`, `list_rewrite`, `address`, `alias` (answer a CNAME to `target` and resolve that) or `no_data`. A block has the group that answers, `rcode`, `addresses`, `ttl`, and the extended error's code and text. A `list_rewrite` has `addresses`, a `target` or an `rcode`. `rule_kind` and `rule_ref` say what decided, spelled as the query log and `RoamingEvent` spell them; an allow has them with `resolve`.
+- `at_home` is there where the home gives another verdict for the same query, with the reason. In every other vector home gives the same one.
+- A rule's `expires` is compared with the runner's own clock, not with `at`: the two in the file end in 2020 and in 2999.
+
+**The step that refuses.** A `CloudViewSigned` vector can have `step: "policy"`. Its signature, its owner and its fields are good, and `expect` is the answer to what is inside: a body with a field missing, with an unknown field or value, or not in the form of RFC 8785, a group that uses a list or an engine that the view does not hold, a category list that does not say its category (`null` for none), or a schedule that turns nothing on. This crate's `open_view` accepts such a view, because it checks a body only against its hash; the test's own policy check refuses it. A receiver that checks both in one step gives the same `expect`. Without `step`, the object itself is refused or accepted.
+
+The bodies in the accepted vectors hold every field of view revision 1 for each of the five kinds, made from the configuration's own types.
 
 ## The format
 
@@ -44,9 +80,9 @@ Each file is a JSON object `{"format": 1, "spdx_license_identifier": "Apache-2.0
 | `spec` | the section of `spec/14` that fixes the rule (`A` is Appendix A, the field tables) |
 | `adr` | the ADR point that fixed it (`ADR-1117 p58` is point 58 of ADR-1117), or `null` |
 | `direction` | `up`: node to cloud, read by the broker; `down`: cloud to node, read by the node |
-| `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`, and for T36.5 `MemberCertRequest`, `CloudCertRenew`, `CloudCert`, `MemberRemoved`, `MemberRemovedResult`, `Disconnect`, `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult`, `NodeNames`, `NodeNamesResult`), `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
+| `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`, and for T36.5 `MemberCertRequest`, `CloudCertRenew`, `CloudCert`, `MemberRemoved`, `MemberRemovedResult`, `Disconnect`, `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult`, `NodeNames`, `NodeNamesResult`, and the frames of the files above), `(object)` for a signed object judged alone, `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
 | `description` | what the vector shows |
-| `fields` | the frame's fields as a JSON object, named as in Appendix A, bytes as hex; a key left out is the proto3 default; `null` for raw bytes |
+| `fields` | the frame's fields as a JSON object, named as in Appendix A, bytes as hex; a number of 2^53 or more is a string of its decimal digits; a key left out is the proto3 default; `null` for raw bytes |
 | `unknown_field_appended_hex` | present when bytes were appended to the end of the message: a field no version-1 frame defines, which must be skipped |
 | `context` | present when the receiver's state differs from the defaults below |
 | `payload_hex` | the prost bytes of the `TunnelFrame` alone (what follows the length prefix) |
@@ -99,6 +135,12 @@ cargo test -p wrendns-tunnel --features fake-broker -- --ignored write_tunnel_ve
 # check: the files are what the generator builds, every vector reads back with the real decoder,
 # every signature verifies, and the bytes that also stand in spec/14 are identical
 cargo test -p wrendns-tunnel --features fake-broker vector_files
+
+# the same for verdict.json, which needs the node's policy code
+cargo test -p wrendns --bin wrendns -- --ignored write_verdict_vectors
+cargo test -p wrendns --bin wrendns verdict_vectors
 ```
 
-The generator (`crates/wrendns-tunnel/src/vector_files.rs`) states each vector's expected outcome by hand and fails if the crate's decoder disagrees, so a wrong expectation cannot be written to a file.
+The generator (`crates/wrendns-tunnel/src/vector_files.rs`) states each vector's expected outcome by hand and fails if the crate's decoder disagrees, so a wrong expectation cannot be written to a file. `verdict.json` is made the same way in `crates/wrendns/src/cloud/verdict_vectors.rs`: each verdict is written by hand, and must be what a policy made from the view alone gives.
+
+`roaming_events.json` is sealed by the generator's own RFC 9180 code and opened by the node's, which is another implementation.

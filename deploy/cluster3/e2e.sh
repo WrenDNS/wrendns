@@ -15,6 +15,8 @@
 #       (ONLY=routers stops after it);
 #   f. queries sent to each node show up in the primary's query log, labelled by node, and in
 #      the per-node top clients;
+#   f2. (DSC-919, T31.10b) a configured client seen only on replica-a shows lastSeenAt on the
+#       primary within one merge round (WRENDNS_E2E_LAST_SEEN_MERGE_SECS=2 under the e2e feature);
 #   g. upstream #7 on the 2-CPU replica: with the primary paused, 20 concurrent reads each return
 #      within 15 s, and /livez, /metrics and DNS keep answering; replica-a's runtime starts with
 #      two workers; the primary is unpaused after;
@@ -31,6 +33,8 @@
 #   c2. (FLT-901, T24.29) a content category chosen on a replica's API is stored by the primary, which
 #       downloads its list from the fake source once; every node blocks the list's names from the
 #       compiled snapshot, and the fake source saw no request from a replica.
+#   c3. (DSC-925, T44.9) a client created and renamed on the primary reports the same nameOrigin
+#       and nameChangedAt on both replicas.
 #   j. (T24.40, ADR-1019) a cluster upgraded from an older version keeps its API entries: nodes on an
 #      older image (OLD_IMAGE, default wrendns:lapse-base, a build before ADR-1016) take entries
 #      through the API and fail over once, every node is then upgraded, and after two more failovers
@@ -263,6 +267,39 @@ for n in replica-a replica-b; do
   primary_linked "$n" || bad "$n doesn't have its primary connected"
 done
 [ "$(connected_count primary)" = 3 ] || bad "the primary doesn't list three connected nodes"
+# REQ: API-902, CLU-001 (T27.19; ADR-1163) — every member registers a distinct Ed25519 assertion key,
+# and all three views agree on the exact same set of 64-hex SHA-256 fingerprints.
+# Retry up to 30 s so replica-a finishes applying the manifest published after replica-b joins.
+FP_ERR=
+for _ in $(seq 60); do
+  FP_SET=
+  FP_ERR=
+  for n in "${NODES[@]}"; do
+    call "$n" GET /api/v1/cluster
+    if ! CUR_FPS=$(printf '%s' "$RB" | python3 -c '
+import json, re, sys
+d = json.load(sys.stdin)
+fps = [m.get("assertionKeyFingerprint") or "" for m in d["nodes"]]
+assert len(fps) == 3, f"expected 3 nodes, got {fps}"
+for fp in fps:
+    assert re.fullmatch(r"[0-9a-f]{64}", fp), f"bad assertionKeyFingerprint: {fp!r}"
+assert len(set(fps)) == 3, f"duplicate assertionKeyFingerprint: {fps}"
+print(",".join(sorted(fps)))
+' 2>&1); then
+      FP_ERR="$n did not report 3 distinct 64-hex assertionKeyFingerprint values: $CUR_FPS ($RB)"
+      break
+    fi
+    if [ -z "$FP_SET" ]; then
+      FP_SET=$CUR_FPS
+    elif [ "$CUR_FPS" != "$FP_SET" ]; then
+      FP_ERR="$n assertionKeyFingerprint set $CUR_FPS != primary $FP_SET"
+      break
+    fi
+  done
+  [ -z "$FP_ERR" ] && break
+  sleep 0.5
+done
+[ -z "$FP_ERR" ] || bad "$FP_ERR"
 pass "$(connected_count primary) connected nodes"
 
 if [ "${ONLY:-}" != upgrade ] && [ "${ONLY:-}" != prerename ] && [ "${ONLY:-}" != companions ]; then
@@ -350,6 +387,37 @@ for r in replica-a replica-b; do
   grep -F 'url:' <<<"$FS" | grep -F "[::ffff:$rip]" >/dev/null && bad "$r ($rip) downloaded a category list: $FS"
 done
 pass "$asked request(s), all from the primary"
+
+step "c3. a renamed client reports the same nameOrigin and nameChangedAt on both replicas (T44.9)"
+put_json c3-client-a.json '{"match":["203.0.113.77"]}'
+put_json c3-client-b.json '{"name":"c3-origin-b","match":["203.0.113.77"]}'
+call primary PUT /api/v1/clients/c3-origin-a "$E/c3-client-a.json"
+[ "$RS" = 200 ] || bad "creating c3-origin-a on the primary answered $RS: $RB"
+call primary PUT /api/v1/clients/c3-origin-a "$E/c3-client-b.json"
+[ "$RS" = 200 ] || bad "renaming c3-origin-a to c3-origin-b on the primary answered $RS: $RB"
+call primary GET /api/v1/clients
+[ "$RS" = 200 ] || bad "reading primary /api/v1/clients answered $RS: $RB"
+p_origin=$(jget 'next((i.get("nameOrigin","") for i in d["items"] if i["name"]=="c3-origin-b"),"")')
+p_at=$(jget 'next((i.get("nameChangedAt") for i in d["items"] if i["name"]=="c3-origin-b"),"")')
+[ "$p_origin" = "admin_session" ] || bad "expected primary nameOrigin=admin_session for c3-origin-b, got '$p_origin': $RB"
+case "$p_at" in ''|*[!0-9]*|0) bad "expected positive integer nameChangedAt on primary for c3-origin-b, got '$p_at': $RB" ;; esac
+for n in replica-a replica-b; do
+  ok=
+  for _ in $(seq 30); do
+    call "$n" GET /api/v1/clients
+    r_origin=$(jget 'next((i.get("nameOrigin","") for i in d["items"] if i["name"]=="c3-origin-b"),"")' || true)
+    r_at=$(jget 'next((i.get("nameChangedAt") for i in d["items"] if i["name"]=="c3-origin-b"),"")' || true)
+    if [ "$r_origin" = "$p_origin" ] && [ "$r_at" = "$p_at" ]; then
+      ok=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ -n "$ok" ] || bad "$n did not replicate c3-origin-b nameOrigin=$p_origin nameChangedAt=$p_at (last: '$r_origin', '$r_at')"
+done
+call primary DELETE /api/v1/clients/c3-origin-b
+[ "$RS" = 200 ] || [ "$RS" = 204 ] || bad "deleting c3-origin-b answered $RS: $RB"
+pass "origin=$p_origin at=$p_at on all three nodes"
 
 step "d. a secret set on the primary resolves on both replicas and is shown nowhere"
 call primary PUT /api/v1/secrets/cluster3-router-key "$E/secret.json"
@@ -503,6 +571,36 @@ call primary GET "/api/v1/stats/summary?scope=node:replica-a"
 own=$(jget 'd["queries"]')
 [ "$both" -gt "$own" ] || bad "cluster totals ($both) don't exceed replica-a's ($own)"
 pass "queries from all three nodes; cluster $both, replica-a $own"
+
+step "f2. a device seen only on replica-a reaches the primary's lastSeenAt (DSC-919, T31.10b)"
+call primary GET "/api/v1/queries?name=ok.cluster3.test&limit=100"
+c3_client_ip=$(jget 'next((r["client"] for r in d["items"] if r.get("node") == "replica-a" and r.get("client")), "")')
+[ -n "$c3_client_ip" ] || bad "could not determine client IP seen by replica-a from step f"
+put_json c3-member-seen.json "{\"match\":[\"$c3_client_ip\"]}"
+call primary PUT /api/v1/clients/c3-member-seen "$E/c3-member-seen.json"
+[ "$RS" = 200 ] || bad "creating c3-member-seen answered $RS: $RB"
+ok=
+for _ in $(seq 40); do
+  call replica-a GET /api/v1/clients
+  [ "$(jget 'next((c["name"] for c in d["items"] if c["name"] == "c3-member-seen"), "")')" = c3-member-seen ] && { ok=1; break; }
+  sleep 0.5
+done
+[ -n "$ok" ] || bad "replica-a never received c3-member-seen"
+call primary GET /api/v1/clients
+before_seen=$(jget 'next((c.get("lastSeenAt") for c in d["items"] if c["name"] == "c3-member-seen"), None)')
+[ "$before_seen" = None ] || bad "primary already had lastSeenAt=$before_seen for c3-member-seen before replica-a queries"
+for _ in 1 2 3; do dnsans replica-a ok.cluster3.test >/dev/null; done
+merged_seen=None
+for _ in $(seq 60); do
+  call primary GET /api/v1/clients
+  merged_seen=$(jget 'next((c.get("lastSeenAt") for c in d["items"] if c["name"] == "c3-member-seen"), None)')
+  [ "$merged_seen" != None ] && break
+  sleep 0.5
+done
+[ "$merged_seen" != None ] || bad "primary never showed lastSeenAt for c3-member-seen seen only on replica-a"
+call primary DELETE /api/v1/clients/c3-member-seen
+[ "$RS" = 200 ] || [ "$RS" = 204 ] || bad "deleting c3-member-seen answered $RS: $RB"
+pass "c3-member-seen ($c3_client_ip) seen only on replica-a reached primary lastSeenAt=$merged_seen"
 
 step "g. upstream #7: the 2-CPU replica answers while the primary is paused"
 R_CID=$(container replica-a)

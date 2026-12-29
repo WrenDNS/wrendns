@@ -8,27 +8,27 @@
 //! allocating. Anything that needs I/O becomes a deferred future driven by the runtime.
 
 use std::cell::RefCell;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use tokio::sync::Semaphore;
 use wrendns_cache::{Cache, CacheKey, Client, Flight, Lookup, Singleflight};
-use wrendns_config::BlockMode;
 use wrendns_config::{Cidr, RateLimitAction, SpecialConfig};
-use wrendns_filter::matcher::{ClientCtx, Decision, ListMask, Matcher, Scratch};
+use wrendns_filter::matcher::Matcher;
 use wrendns_net::{QueryHandler, RelayedMeta, RequestMeta, Response, Transport};
-use wrendns_policy::{
-    ClientTable, Group, Identity, LocalData, Neighbors, Pause, RateLimiter, RewriteTarget, Special,
-};
+use wrendns_policy::{ClientTable, Identity, LocalData, Neighbors, Pause, RateLimiter, Special};
 use wrendns_proto::{
-    EdnsOut, NameBuf, Query, QueryError, ResponseBuilder, Section, badvers_from_raw, build_query,
-    ede, error_from_raw, parse_query, rcode, records, response_edns, rtype, truncate_for_udp,
-    udp_limit,
+    EdnsOut, NameBuf, Query, QueryError, ResponseBuilder, Section, add_option, badvers_from_raw,
+    build_query, ede, error_from_raw, parse_query, rcode, records, response_edns, rtype,
+    truncate_for_udp, udp_limit,
 };
 use wrendns_telemetry::{Hub, Metrics, Proto, QueryEvent, Rule, RuleKind, Status, UpstreamEvent};
 use wrendns_upstream::{Question, Router};
+use wrendns_verdict::answer::{self, answer_ip};
+use wrendns_verdict::{Action, Cause, Rules, workload_table};
+pub(crate) use wrendns_verdict::{FilterState, ScheduleNow, Who, unix_now};
 
 /// Settings derived from config.
 #[derive(Debug, Clone)]
@@ -75,6 +75,9 @@ pub(crate) struct Policy {
     pub(crate) clients: Arc<ClientTable>,
     /// Quick rules (T6.12, ADR-067), decided before the lists.
     pub(crate) quick: Arc<wrendns_policy::QuickRules>,
+    /// REQ: API-912 (T55.2) — `(rule_id, companion_id)` for companion-owned quick rules, used only
+    /// by Explain (never read on the DNS query hot path).
+    pub(crate) companion_rule_owners: Vec<(Box<str>, Box<str>)>,
     /// REQ: DNS-018 (T7.22) — authoritative zones, most specific first.
     pub(crate) zones: Arc<Vec<Zone>>,
     /// REQ: OBS-018 (T11.5) — lists in `shadow` mode: compiled, never enforced.
@@ -107,9 +110,25 @@ pub(crate) struct Zone {
 }
 
 impl Policy {
+    /// REQ: FLT-005 - one log line for each quick rule that is not applied as written, when the policy
+    /// comes into force. Validation refuses such a rule, so this says that something got past it.
+    fn warn_passed_over(&self) {
+        for p in self.quick.passed_over() {
+            tracing::warn!(rule = %p.rule, "a quick rule is not applied as written: {}", p.why);
+        }
+    }
+
     pub(crate) fn from_config(cfg: &wrendns_config::Config, local: LocalData) -> Self {
         let clients = ClientTable::from_config(cfg);
         let quick = Arc::new(wrendns_policy::QuickRules::from_config(cfg, &clients));
+        let companion_rule_owners = cfg
+            .rule
+            .iter()
+            .filter_map(|r| {
+                let comp = r.created_by.as_deref()?.strip_prefix("companion:")?;
+                Some((Box::from(r.id.as_str()), Box::from(comp)))
+            })
+            .collect();
         Self {
             allowed: cfg.access.allowed_networks.clone(),
             limiter: RateLimiter::new(&cfg.ratelimit),
@@ -118,6 +137,7 @@ impl Policy {
             ddr: wrendns_policy::ddr_records(cfg),
             local: Arc::new(local),
             quick,
+            companion_rule_owners,
             clients: Arc::new(clients),
             zones: Arc::default(),
             shadow_lists: cfg
@@ -151,126 +171,6 @@ impl Policy {
     }
 }
 
-/// REQ: FLT-010 (T7.10) — which schedules are on, per group (`ClientTable` order), as the
-/// 15-second ticker last computed it. Empty vectors when nothing is on.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct ScheduleNow {
-    /// Per group: the block-everything schedule that's on (its block reason and query-log
-    /// reference).
-    pub(crate) block_all: Vec<Option<(String, u16)>>,
-    /// Per group: the lists (and `svc-` service lists) schedules add right now.
-    pub(crate) extras: Vec<Vec<String>>,
-    /// Lists and services that only schedules turn on: off for a group outside its windows,
-    /// even when it uses every list.
-    pub(crate) scheduled: Vec<String>,
-    /// Every schedule's query-log reference and name.
-    pub(crate) names: Vec<(u16, String)>,
-}
-
-impl ScheduleNow {
-    /// The state at `now` for `groups` (`ClientTable` order).
-    pub(crate) fn compute(
-        cfg: &wrendns_config::Config,
-        compiled: &[wrendns_config::schedule::Compiled],
-        groups: &[wrendns_policy::Group],
-        now: i64,
-    ) -> Self {
-        let on: Vec<bool> = compiled.iter().map(|s| s.is_on(now)).collect();
-        let mut block_all = vec![None; groups.len()];
-        let mut extras = vec![Vec::new(); groups.len()];
-        for (i, g) in groups.iter().enumerate() {
-            let Some(gc) = cfg.group.iter().find(|x| x.name.as_str() == &*g.name) else {
-                continue;
-            };
-            for (s, on) in compiled.iter().zip(&on) {
-                if !*on || !gc.schedules.iter().any(|n| n.as_str() == s.name) {
-                    continue;
-                }
-                if s.action == wrendns_config::ScheduleAction::BlockAll {
-                    if block_all[i].is_none() {
-                        block_all[i] = Some((
-                            format!("blocked by schedule {}", s.name),
-                            wrendns_policy::quick_ref(&s.name),
-                        ));
-                    }
-                } else {
-                    extras[i].extend(s.list_names());
-                }
-            }
-        }
-        let mut scheduled: Vec<String> = compiled
-            .iter()
-            .flat_map(wrendns_config::schedule::Compiled::list_names)
-            .collect();
-        scheduled.sort();
-        scheduled.dedup();
-        Self {
-            block_all: if block_all.iter().any(Option::is_some) {
-                block_all
-            } else {
-                Vec::new()
-            },
-            extras: if extras.iter().any(|e| !e.is_empty()) {
-                extras
-            } else {
-                Vec::new()
-            },
-            scheduled,
-            names: compiled
-                .iter()
-                .map(|s| (wrendns_policy::quick_ref(&s.name), s.name.clone()))
-                .collect(),
-        }
-    }
-}
-
-/// The active filter (`spec/03` §3 step 6): a matcher plus, per client, which lists apply.
-#[derive(Debug)]
-pub(crate) struct FilterState {
-    pub(crate) matcher: Arc<Matcher>,
-    /// The client table the masks were computed for.
-    pub(crate) clients: Arc<ClientTable>,
-    /// Union of each configured client's groups' lists, by client index (FLT-005).
-    pub(crate) client_masks: Vec<ListMask>,
-    /// Lists for unknown clients (the `default` group).
-    pub(crate) default_mask: ListMask,
-    /// Lists per group, for devices that take their network's group (ADR-050).
-    pub(crate) group_masks: Vec<ListMask>,
-    /// EDE text per list ID, built once so blocking doesn't allocate.
-    pub(crate) reasons: Vec<String>,
-    /// The same for blocks found through a CNAME target (FLT-007).
-    pub(crate) cname_reasons: Vec<String>,
-    /// The snapshot's list names, by list ID.
-    pub(crate) list_names: Vec<String>,
-    /// REQ: OBS-018 (T11.5) — the `shadow` lists' IDs, and per group the lists it enforces plus
-    /// the shadow lists it would use: what the telemetry thread decides with to find would-be
-    /// blocks. Empty when no list is in shadow mode (nothing to do).
-    pub(crate) shadow_ids: ListMask,
-    pub(crate) shadow_group_masks: Vec<ListMask>,
-}
-
-/// Who sent a query, as far as identification needs (carried into deferred answers).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Who {
-    /// The sender's address; for a relayed stream only what the relay reported (see `relayed`).
-    pub(crate) peer: IpAddr,
-    /// REQ: CLD-901 (T36.4) — the query came over a relayed stream: `peer` describes and limits
-    /// but never identifies, so it is left out of every match (`addr`).
-    pub(crate) relayed: bool,
-    pub(crate) mac: Option<[u8; 6]>,
-    /// From the DoT SNI or the DoH path.
-    pub(crate) client_id: Option<wrendns_net::ClientId>,
-}
-
-impl Who {
-    /// The address to match rules and tables against: `None` for a relayed stream, whose address
-    /// is the cloud's claim (REQ: CLD-901, spec/14 §12.2).
-    #[inline]
-    pub(crate) fn addr(&self) -> Option<&IpAddr> {
-        (!self.relayed).then_some(&self.peer)
-    }
-}
-
 /// Drops a swapped-out value on a background thread after a grace period (T2.7). Readers
 /// hold short-lived guards, so after the pause this is the last reference, and freeing a
 /// large snapshot (tens of MB of FST and index) never lands on a DNS worker mid-query.
@@ -286,233 +186,6 @@ fn retire<T: Send + 'static>(old: T) {
     drop(spawned);
 }
 
-/// REQ: DNS-021 (T12.4) — appends an NSID option (RFC 5001) holding `id` to the response's OPT
-/// record and returns the new length. Only when the OPT is the message's last record (ours
-/// always is) and the option fits in `out`; otherwise the answer goes out as it was.
-fn add_nsid(out: &mut [u8], len: usize, id: &[u8]) -> Option<usize> {
-    let opt = records(out.get(..len)?)
-        .ok()?
-        .flatten()
-        .find(|r| r.section == Section::Additional && r.rtype == rtype::OPT)?;
-    let end = opt.rdata_off + usize::from(opt.rdlen);
-    let id_len = u16::try_from(id.len()).ok()?;
-    let rdlen = opt.rdlen.checked_add(4)?.checked_add(id_len)?;
-    let new_len = end.checked_add(4 + id.len())?;
-    if end != len || new_len > out.len() {
-        return None;
-    }
-    out[opt.rdata_off - 2..opt.rdata_off].copy_from_slice(&rdlen.to_be_bytes());
-    out[end..end + 2].copy_from_slice(&wrendns_proto::consts::opt::NSID.to_be_bytes());
-    out[end + 2..end + 4].copy_from_slice(&id_len.to_be_bytes());
-    out[end + 4..new_len].copy_from_slice(id);
-    Some(new_len)
-}
-
-pub(crate) fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-impl FilterState {
-    #[allow(clippy::too_many_lines)] // the masks of every group, one pass
-    pub(crate) fn new(
-        matcher: Arc<Matcher>,
-        clients: Arc<ClientTable>,
-        sched: &ScheduleNow,
-        shadow: &[Box<str>],
-    ) -> Self {
-        let names: Vec<String> = matcher
-            .snapshot()
-            .map(|s| s.manifest.lists.iter().map(|l| l.name.clone()).collect())
-            .unwrap_or_default();
-        // REQ: OBS-018 (T11.5) — shadow lists are never in an enforcing mask.
-        let mut shadow_ids = ListMask::default();
-        for (i, n) in names.iter().enumerate() {
-            if shadow.iter().any(|s| **s == **n)
-                && let Ok(id) = u16::try_from(i)
-            {
-                shadow_ids.set(id);
-            }
-        }
-        let mut shadow_group_masks = Vec::new();
-        // A group's lists → list IDs in this snapshot (a group naming a list that isn't
-        // compiled yet simply doesn't get it until it is). REQ: FLT-012 (T7.9) — blocked
-        // services (`svc-<id>` lists) apply only to the groups that name them, also when a
-        // group uses every list.
-        // REQ: FLT-010 (T7.10) — lists and services a schedule turns on apply during its
-        // windows only (unless the group always uses them).
-        let group_masks: Vec<ListMask> = clients
-            .groups()
-            .iter()
-            .enumerate()
-            .map(|(gi, g)| {
-                let extra = sched.extras.get(gi);
-                let mut m = ListMask::default();
-                for (i, n) in names.iter().enumerate() {
-                    let now = extra.is_some_and(|e| e.iter().any(|x| x == n));
-                    let explicit = g
-                        .lists
-                        .as_ref()
-                        .is_some_and(|l| l.iter().any(|l| **l == **n));
-                    // REQ: FLT-901 — category lists apply only to the groups whose categories
-                    // use them, never through the "every enabled list" default.
-                    let by_category = g.cat_lists.iter().any(|x| **x == **n);
-                    let wanted = now
-                        || by_category
-                        || match wrendns_config::services::of_list(n) {
-                            Some(s) => g.services.iter().any(|x| **x == *s.id),
-                            None if wrendns_config::categories::is_category_list(n) => false,
-                            None if sched.scheduled.iter().any(|x| x == n) => explicit,
-                            None => g.lists.is_none() || explicit,
-                        };
-                    if wanted && let Ok(id) = u16::try_from(i) {
-                        m.set(id);
-                    }
-                }
-                // REQ: OBS-018 (T11.5) — what the group enforces plus the shadow lists it would
-                // use; the shadow lists then leave the enforcing mask.
-                if !shadow.is_empty() {
-                    shadow_group_masks.push(m.clone());
-                    let mut enforced = ListMask::default();
-                    for i in 0..names.len() {
-                        if let Ok(id) = u16::try_from(i)
-                            && m.contains(id)
-                            && !shadow_ids.contains(id)
-                        {
-                            enforced.set(id);
-                        }
-                    }
-                    m = enforced;
-                }
-                m
-            })
-            .collect();
-        let union = |groups: &[u16]| {
-            let mut m = ListMask::default();
-            for &g in groups {
-                if let Some(gm) = group_masks.get(usize::from(g)) {
-                    for i in 0..names.len() {
-                        let Ok(id) = u16::try_from(i) else { break };
-                        if gm.contains(id) {
-                            m.set(id);
-                        }
-                    }
-                }
-            }
-            m
-        };
-        // REQ: FLT-901 - the category a list stands for: a `cat-` list, or the list a file defines
-        // that provides a catalog source to some group.
-        let label_of = |n: &str| {
-            wrendns_config::categories::label_of_list(n).or_else(|| {
-                clients
-                    .groups()
-                    .iter()
-                    .flat_map(|g| g.cat_labels.iter())
-                    .find(|(l, _)| **l == *n)
-                    .map(|(_, c)| c.to_string())
-            })
-        };
-        let unknown = Identity {
-            client: None,
-            source: wrendns_policy::IdSource::Default,
-            net: None,
-        };
-        Self {
-            client_masks: clients.clients().iter().map(|c| union(&c.groups)).collect(),
-            default_mask: union(clients.group_ids(unknown)),
-            group_masks: (0..clients.groups().len())
-                .map(|g| union(&[u16::try_from(g).unwrap_or(0)]))
-                .collect(),
-            reasons: names
-                .iter()
-                .map(|n| match wrendns_config::services::of_list(n) {
-                    Some(s) => format!("blocked service {}", s.name),
-                    // REQ: FLT-901 — a category list names the category it stands for.
-                    None => match label_of(n) {
-                        Some(c) => format!("blocked by category {c} (list {n})"),
-                        None => format!("blocked by list {n}"),
-                    },
-                })
-                .collect(),
-            cname_reasons: names
-                .iter()
-                .map(|n| match wrendns_config::services::of_list(n) {
-                    Some(s) => format!("CNAME target blocked: service {}", s.name),
-                    None => match label_of(n) {
-                        Some(c) => format!("CNAME target blocked by category {c} (list {n})"),
-                        None => format!("CNAME target blocked by list {n}"),
-                    },
-                })
-                .collect(),
-            list_names: names,
-            shadow_ids,
-            shadow_group_masks,
-            clients,
-            matcher,
-        }
-    }
-
-    pub(crate) fn mask(&self, id: Identity) -> &ListMask {
-        if let Some(c) = id.client
-            && self
-                .clients
-                .clients()
-                .get(usize::from(c))
-                .is_some_and(|c| !c.inherit)
-            && let Some(m) = self.client_masks.get(usize::from(c))
-        {
-            return m;
-        }
-        id.net
-            .and_then(|g| self.group_masks.get(usize::from(g)))
-            .unwrap_or(&self.default_mask)
-    }
-
-    /// REQ: FLT-014 (T9.20), FLT-013 — the `$dnsrewrite` answer for this client, if a list it
-    /// uses has one for the name and blocking isn't paused for its group. One shared function
-    /// for the pipeline and `explain`, so they can't disagree. `identify` runs only when some
-    /// list has rewrites (the common case costs one bool check): it gets the table the masks
-    /// were built for.
-    pub(crate) fn list_rewrite(
-        &self,
-        q: &Query<'_>,
-        identify: impl FnOnce(&ClientTable) -> Identity,
-        // `None`: a relayed stream (REQ: CLD-901), whose address no `$client` rule may match.
-        ip: Option<&IpAddr>,
-        client_id: Option<&str>,
-        pause: &Pause,
-        workloads: &wrendns_policy::Workloads,
-    ) -> Option<(wrendns_filter::rewrite::ListRewrite, u16)> {
-        if !self.matcher.has_rewrites() {
-            return None;
-        }
-        let ident = identify(&self.clients);
-        if pause.is_paused(&self.clients.primary_group(ident).name, unix_now) {
-            return None;
-        }
-        let wl = workload_table(ident, workloads);
-        let client = ClientCtx {
-            ip: ip
-                .copied()
-                .unwrap_or(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)),
-            name: client_name(
-                &self.clients,
-                ident,
-                wl.as_deref().map(Arc::as_ref),
-                ip.copied()
-                    .unwrap_or(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)),
-            ),
-            client_id,
-            relayed: ip.is_none(),
-        };
-        self.matcher
-            .rewrites(q.qname.as_wire(), q.qtype, &client, self.mask(ident))
-    }
-}
-
-/// REQ: FLT-017 — the workload table, loaded only for a query a workload asked.
 /// REQ: CLU-014 — a device's `[[client]]` name and groups as identification sees them from its
 /// address alone (no MAC or client ID): drill targets and reports, off the query path.
 pub(crate) fn name_and_groups(
@@ -542,30 +215,7 @@ pub(crate) fn group_of(p: &Pipeline, ip: std::net::IpAddr) -> Option<String> {
     name_and_groups(p, ip).1.first().map(ToString::to_string)
 }
 
-pub(crate) fn workload_table(
-    ident: Identity,
-    workloads: &wrendns_policy::Workloads,
-) -> Option<arc_swap::Guard<Arc<wrendns_policy::WorkloadTable>>> {
-    (ident.source == wrendns_policy::IdSource::Workload).then(|| workloads.load())
-}
-
-/// The name `$client` rules see: a configured device's name, or a workload's text form
-/// (`media/deploy/jellyfin`, FLT-017).
-pub(crate) fn client_name<'a>(
-    clients: &'a ClientTable,
-    ident: Identity,
-    workloads: Option<&'a wrendns_policy::WorkloadTable>,
-    ip: IpAddr,
-) -> Option<&'a str> {
-    clients
-        .client(ident)
-        .map(|c| &*c.name)
-        .or_else(|| workloads.and_then(|t| t.get(ip)).map(|h| &*h.workload.text))
-}
-
 thread_local! {
-    /// Per-thread regex caches for the matcher (allocated on first use and after swaps).
-    static FILTER_SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
     /// REQ: DNS-007, DNS-008 — cache refreshes a UDP worker thread queued while answering,
     /// started by `Handler::sent` once the batch's answers are out.
     static REFRESHES: RefCell<Vec<Refresh>> = const { RefCell::new(Vec::new()) };
@@ -608,13 +258,16 @@ impl Refresh {
 pub(crate) struct Dynamic {
     pub(crate) router: Arc<Router>,
     pub(crate) policy: Policy,
+    /// The number of this configuration, which its events carry
+    /// ([`wrendns_telemetry::numbered`]).
+    pub(crate) number: u16,
 }
 
 /// Shared state for every query.
 #[derive(Debug)]
 pub(crate) struct Pipeline {
     settings: Settings,
-    cache: Arc<Cache>,
+    pub(crate) cache: Arc<Cache>,
     /// Routing and policy, swapped atomically on reload (OPS-009); readers never lock.
     state: ArcSwap<Dynamic>,
     /// The filter, swapped atomically whenever a snapshot is compiled or indexed (FLT-004).
@@ -649,6 +302,12 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-023 (T22.1) — the device names answered in DNS, built off the query path by
     /// `device_dns::run`; empty while `[local] device_domain` is unset.
     pub(crate) device_names: arc_swap::ArcSwap<crate::device_dns::DeviceNames>,
+    /// REQ: DSC-917 (T36.10f) - the public names of the configured entries with the addresses last written,
+    /// for `device_dns::run`; never read on the query path.
+    pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
+    /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
+    /// the query path by `cloud::hosted_names::run`; one branch while there is none.
+    pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
     /// REQ: CLU-002 (ADR-125) — the names other nodes' routers and mDNS know (after this
     /// node's own).
     pub(crate) peer_names: arc_swap::ArcSwap<crate::devices::Names>,
@@ -666,6 +325,8 @@ pub(crate) struct Pipeline {
     pub(crate) telemetry: Arc<Hub>,
     /// REQ: DNS-901 (T36.2) — the known-ID gate's counters and refusal limits.
     pub(crate) keys: crate::key_gate::KeyGate,
+    /// REQ: FLT-011 — the safe-search table: the built-in one.
+    safe_search: &'static wrendns_verdict::SafeSearch,
     /// Queries dropped because they carried our own loop tag.
     loops: std::sync::atomic::AtomicU64,
     /// Per-process qname hash seed (keeps remote clients from precomputing collisions).
@@ -679,6 +340,8 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-906 (T40.5) — the root trust anchors RFC 5011 keeps, shared by every validator
     /// and kept across reloads.
     pub(crate) rollover: Arc<wrendns_upstream::rfc5011::Rollover>,
+    /// REQ: DNS-908 (T40.7) — cookies, keepalive and padding in answers.
+    pub(crate) edns: crate::edns_answers::EdnsAnswers,
     /// REQ: OBS-019 (T11.4) — per-upstream answer quality (EDE codes, DNSSEC verdicts, second
     /// opinions), kept across reloads.
     pub(crate) quality: Arc<crate::upstream_checks::Quality>,
@@ -752,6 +415,13 @@ fn bogus_text(code: u16) -> &'static str {
     }
 }
 
+/// REQ: OBS-004 (ADR-1206) — the analytics know the groups of `policy` before an event carries its
+/// `number`.
+fn put_groups(telemetry: &Hub, number: u16, policy: &Policy) {
+    let groups: Vec<&str> = policy.clients.groups().iter().map(|g| &*g.name).collect();
+    telemetry.put_groups(number, &groups);
+}
+
 impl Pipeline {
     pub(crate) fn new(
         settings: Settings,
@@ -759,13 +429,20 @@ impl Pipeline {
         router: Arc<Router>,
         policy: Policy,
     ) -> Arc<Self> {
+        policy.warn_passed_over();
+        let telemetry = Hub::new(settings.ring_bytes);
+        put_groups(&telemetry, 0, &policy);
         Arc::new(Self {
             inflight: Arc::new(Semaphore::new(settings.max_inflight.max(1))),
             metrics: Arc::new(Metrics::new(wrendns_net::default_workers() * 2 + 4)),
-            telemetry: Hub::new(settings.ring_bytes),
+            telemetry,
             settings,
             cache,
-            state: ArcSwap::from_pointee(Dynamic { router, policy }),
+            state: ArcSwap::from_pointee(Dynamic {
+                router,
+                policy,
+                number: 0,
+            }),
             filter: ArcSwapOption::empty(),
             filter_lock: std::sync::Mutex::new(()),
             neighbors: Arc::new(Neighbors::default()),
@@ -781,19 +458,30 @@ impl Pipeline {
             mdns_names: Arc::default(),
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
+            published_names: arc_swap::ArcSwap::default(),
+            hosted_names: crate::cloud::hosted_names::HostedNames::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),
             flights: Singleflight::new(),
             seed: rand::random(),
             keys: crate::key_gate::KeyGate::default(),
+            safe_search: wrendns_verdict::SafeSearch::builtin(),
             loops: std::sync::atomic::AtomicU64::new(0),
             rt: tokio::runtime::Handle::try_current().ok(),
             dnssec: ArcSwapOption::empty(),
             dnssec_stats: Arc::default(),
             rollover: Arc::default(),
+            edns: crate::edns_answers::EdnsAnswers::default(),
             quality: Arc::default(),
             checker: ArcSwapOption::empty(),
         })
+    }
+
+    /// REQ: DNS-908 (T40.7) — the EDNS options of answers, and padding towards upstreams.
+    pub(crate) fn set_edns(&self, cfg: &wrendns_config::Config) {
+        let e = &cfg.edns;
+        self.edns.set(e.cookies, e.padding, e.keepalive);
+        wrendns_upstream::set_query_padding(e.padding);
     }
 
     /// REQ: OBS-019 (T11.4) — second opinions on or off for `cfg` (at start and on reload).
@@ -856,12 +544,15 @@ impl Pipeline {
         let st = self.state.load();
         st.router
             .group("default")
-            .or_else(|| st.router.group_by_view(0))
+            .or_else(|| st.router.first_group())
             .cloned()
     }
 
     pub(crate) fn set_dnssec(&self, cfg: &wrendns_config::Config) {
         use wrendns_config::DnssecMode;
+        // REQ: DNS-909 — the root zone copy is checked against these with validation off too.
+        self.rollover
+            .use_file(cfg.dnssec.trust_anchors_file.as_deref());
         let permissive = match cfg.dnssec.mode {
             DnssecMode::Off => {
                 self.rollover.set_mode(wrendns_upstream::rfc5011::Mode::Off);
@@ -907,6 +598,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
+        let hosted = self.hosted_names.sites();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -915,6 +607,7 @@ impl Pipeline {
             pause: &self.pause,
             schedules: &schedules,
             devices: Some(&devices),
+            hosted: hosted.as_deref(),
         };
         f(&st)
     }
@@ -929,6 +622,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
+        let hosted = self.hosted_names.sites();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -937,16 +631,37 @@ impl Pipeline {
             pause: &self.pause,
             schedules: &schedules,
             devices: Some(&devices),
+            hosted: hosted.as_deref(),
         };
         crate::explain::explain(&st, req, source)
     }
 
     /// Swaps in new routing/policy (OPS-009). In-flight queries finish with the state they
     /// started with; new queries see the new state immediately.
+    ///
+    /// Whoever reads devices from events by their place must know the places of
+    /// [`Self::next_number`] before.
     pub(crate) fn reload(&self, router: Arc<Router>, policy: Policy) {
-        retire(self.state.swap(Arc::new(Dynamic { router, policy })));
+        policy.warn_passed_over();
+        // REQ: DNS-006, UPS-007 (ADR-1209) — before the first query can be routed by it.
+        let old = self.state.load_full();
+        if !Arc::ptr_eq(&old.router, &router) && !router.keep_views(&old.router) {
+            self.cache.flush_all();
+        }
+        let number = self.next_number();
+        put_groups(&self.telemetry, number, &policy);
+        retire(self.state.swap(Arc::new(Dynamic {
+            router,
+            policy,
+            number,
+        })));
         // Group/client changes re-derive the per-client list masks for the current snapshot.
         self.set_filter(None);
+    }
+
+    /// The number the configuration of the next [`Self::reload`] gets.
+    pub(crate) fn next_number(&self) -> u16 {
+        wrendns_telemetry::numbered::next(self.state.load().number)
     }
 
     /// Installs `matcher` (or, with `None`, re-installs the current one) with masks for the
@@ -966,12 +681,9 @@ impl Pipeline {
         let state = self.state.load();
         let clients = Arc::clone(&state.policy.clients);
         let sched = self.schedules.load();
-        retire(self.filter.swap(Some(Arc::new(FilterState::new(
-            matcher,
-            clients,
-            &sched,
-            &state.policy.shadow_lists,
-        )))));
+        let mut filter = FilterState::new(matcher, clients, &sched, &state.policy.shadow_lists);
+        filter.number = state.number;
+        retire(self.filter.swap(Some(Arc::new(filter))));
     }
 
     /// The current routing/policy state.
@@ -989,7 +701,7 @@ impl Pipeline {
         )
     }
 
-    fn key(&self, q: &Query<'_>, view: u16) -> CacheKey {
+    pub(crate) fn key(&self, q: &Query<'_>, view: u16) -> CacheKey {
         CacheKey::new(q, q.qname.hash64(self.seed), view)
     }
 
@@ -1004,7 +716,7 @@ impl Pipeline {
             st.policy
                 .nsid
                 .as_deref()
-                .and_then(|id| add_nsid(out, len, id))
+                .and_then(|id| add_option(out, len, wrendns_proto::consts::opt::NSID, id))
                 .unwrap_or(len)
         } else {
             len
@@ -1101,10 +813,22 @@ impl Pipeline {
             peer: meta.peer.ip(),
             relayed: RELAYED,
             mac: q.edns.as_ref().and_then(wrendns_proto::Edns::client_mac),
-            client_id: meta.client_id,
+            client_id: crate::key_gate::presented(meta, &st.policy.clients),
         };
-        let ident = self.identify_as::<RELAYED>(&st.policy.clients, who);
+        let ident = self.identify_who(&st.policy.clients, who);
         oc.client_ref = ident.client.map_or(0, |c| u32::from(c) + 1);
+        // REQ: API-908 (T42.5) - plain DNS has no client ID and stops at the first test.
+        if let Some(id) = &who.client_id
+            && ident.source == wrendns_policy::IdSource::ClientId
+        {
+            use wrendns_telemetry::event::{ATTEMPTS_BY_ID, ATTEMPTS_ID_IN_PATH};
+            oc.id_marks = if id.in_path() {
+                ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH
+            } else {
+                ATTEMPTS_BY_ID
+            };
+        }
+        oc.numbered = st.number;
         oc.group = st
             .policy
             .clients
@@ -1146,10 +870,20 @@ impl Pipeline {
                 return Response::Close;
             }
         }
-        let special = match self.pre_checks(&q, meta, out, start, oc) {
+        let special = match self.pre_checks(&q, meta, who.client_id.as_ref(), out, start, oc) {
             Ok(special) => special,
             Err(early) => return early,
         };
+        // REQ: CLD-927 (ADR-1180 point 8) — the DNS site at home, never for a relayed query. Before the
+        // rule for a key sent in clear: that is how a phone's DoT asks, and the site is no secret.
+        if !RELAYED
+            && let Some(len) = self.hosted_names.answer(&q, who.peer, meta.gated, out, || {
+                response_edns(&q, self.settings.edns_payload, None)
+            })
+        {
+            oc.status = Status::Local;
+            return Response::Ready(self.finish(&q, out, len, meta.transport));
+        }
         // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear (DoT, DoQ) is treated as leaked:
         // public answers only, so no local, device, zone or inventory record is answered.
         if !public_only(meta)
@@ -1159,75 +893,47 @@ impl Pipeline {
             oc.status = Status::Local;
             return Response::Ready(self.finish(&q, out, len, meta.transport));
         }
-        // REQ: FLT-005 (T6.12, ADR-067) — quick rules decide before any list.
-        match self.quick_decision(&st.policy, q.qname.as_wire(), ident, who) {
-            Some(m) if m.allow => oc.rule = Some(quick_rule(&st.policy, m)),
-            Some(m) => {
-                oc.status = Status::Blocked;
-                oc.rule = Some(quick_rule(&st.policy, m));
-                let len = self.block_answer(
-                    &q,
-                    out,
-                    st.policy.clients.primary_group(ident),
-                    "quick rule",
-                );
-                return ready(len.map(|l| self.finish(&q, out, l, meta.transport)));
-            }
-            // REQ: FLT-003 — the filter decision (`spec/03` §3 step 6), before the cache.
-            None => {
-                // REQ: FLT-010 (T7.10) — a schedule blocking everything for the group (bedtime).
-                if let Some(len) = self.schedule_block(&q, out, &st.policy, ident, oc) {
-                    return ready(Some(self.finish(&q, out, len, meta.transport)));
-                }
-                // REQ: FLT-014 (T9.20) — list rewrites (`$dnsrewrite`) win over blocking.
-                // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear does not get one that points
-                // at a private address: that answer is an inside fact (the name goes on to the
-                // filter and the upstream like any other).
-                if let Some(r) = self
-                    .list_rewrite(&q, who)
-                    .filter(|(rw, _)| !(public_only(meta) && rewrite_is_private(rw)))
-                {
-                    let groups = st.policy.clients.group_names(ident);
-                    return self.list_rewrite_answer(req, &q, r, groups, who, meta, out, start, oc);
-                }
-                if let Some(blocked) = self.filter_block(&q, meta, out, oc, who) {
-                    return blocked;
-                }
-            }
-        }
-        // REQ: FLT-016 (T12.5) — the group's devices get no IPv6 addresses (after local data
-        // and blocking, before rewrites and upstreams).
-        if q.qtype == rtype::AAAA && st.policy.clients.primary_group(ident).filter_aaaa {
-            oc.status = Status::Special;
-            return self.simple(&q, out, rcode::NOERROR, None, meta);
+        // REQ: FLT-003, FLT-005, FLT-010, FLT-011, FLT-014, FLT-016 — the verdict (`spec/03` §3
+        // step 6 and the rewrites after it), before the cache: `wrendns_verdict` holds the order.
+        let filter = self.filter.load();
+        let schedules = self.schedules.load();
+        let verdict = wrendns_verdict::decide(
+            &self.rules(&st.policy, filter.as_ref()),
+            &schedules,
+            &q,
+            ident,
+            &who,
+            if public_only(meta) {
+                wrendns_verdict::Answers::SentInClear
+            } else {
+                wrendns_verdict::Answers::All
+            },
+        );
+        if let Some(cause) = verdict.cause {
+            oc.rule = Some(rule_of(&st.policy, cause));
         }
         let groups = st.policy.clients.group_names(ident);
-        // REQ: DNS-016 (T9.10) — RFC 6147 §5.3.1: a reverse name inside the NAT64 prefix is
-        // the IPv4 address's (a CNAME to its in-addr.arpa name, resolved like any other).
-        if q.qtype == rtype::PTR
-            && let Some(prefix) = st.policy.clients.primary_group(ident).dns64
-            && let Some(target) = dns64_reverse_target(&q.qname, prefix)
-        {
-            return self.safe_search(req, &q, &target, groups, who, meta, out, start, oc);
-        }
-        // REQ: FLT-014 (T7.20) — the group's rewrites (blocks above still win).
-        // REQ: DNS-901 (ADR-1090 point 3) — an address rewrite is an owner-set internal answer
-        // like a local record, so a key sent in clear does not get it (a name rewrite goes on
-        // through `safe_search`, where the route and private-PTR checks apply).
-        match st.policy.clients.primary_group(ident).rewrite_for(&q.qname) {
-            Some(RewriteTarget::Addr(_)) if public_only(meta) => {}
-            Some(RewriteTarget::Addr(ip)) => {
-                oc.status = Status::Local;
-                return self.rewrite_answer(&q, ip, out, meta);
+        match verdict.action {
+            Action::Block(block) => {
+                oc.status = Status::Blocked;
+                let len = answer::block(&q, out, block, self.settings.edns_payload);
+                return ready(len.map(|l| self.finish(&q, out, l, meta.transport)));
             }
-            Some(RewriteTarget::Name(target)) => {
+            Action::ListRewrite(r) => {
+                return self.list_rewrite_answer(req, &q, r, groups, who, meta, out, start, oc);
+            }
+            Action::NoData => {
+                oc.status = Status::Special;
+                return self.simple(&q, out, rcode::NOERROR, None, meta);
+            }
+            Action::Address(ip) => {
+                oc.status = Status::Local;
+                return self.rewrite_answer(&q, &[ip], out, meta);
+            }
+            Action::Alias(target) => {
                 return self.safe_search(req, &q, &target, groups, who, meta, out, start, oc);
             }
-            None => {}
-        }
-        // REQ: FLT-011 (T7.11) — safe search: the engine's safe name instead.
-        if let Some(target) = Self::safe_search_target(&q, st.policy.clients.primary_group(ident)) {
-            return self.safe_search(req, &q, &target, groups, who, meta, out, start, oc);
+            Action::Resolve => {}
         }
         self.resolve_or_defer(req, &q, special, groups, who, meta, out, start, oc)
     }
@@ -1332,7 +1038,10 @@ impl Pipeline {
         }) {
             return Some(len);
         }
-        let exists = q.qname == z.apex || z.data.has_below(&q.qname);
+        // REQ: DSC-917 (T36.10f) - a published name exists, whatever the type asked for.
+        let exists = q.qname == z.apex
+            || z.data.has_below(&q.qname)
+            || devices.is_some_and(|(d, _)| d.published.holds(&q.qname, q.qtype).0);
         let rc = if exists {
             rcode::NOERROR
         } else {
@@ -1617,53 +1326,39 @@ impl Pipeline {
     /// identified by its client ID alone: never by its address, a MAC or a network.
     #[inline]
     fn identify_who(&self, clients: &ClientTable, who: Who) -> Identity {
-        if who.relayed {
-            self.identify_as::<true>(clients, who)
-        } else {
-            self.identify_as::<false>(clients, who)
-        }
+        wrendns_verdict::identify(clients, &who, &self.neighbors, &self.workloads)
     }
 
-    /// [`Self::identify_who`] where the caller knows which (the stage of the query path, compiled
-    /// for both, so the socket path has no test for it).
-    #[inline]
-    fn identify_as<const RELAYED: bool>(&self, clients: &ClientTable, who: Who) -> Identity {
-        let client_id = who.client_id.as_ref().map(wrendns_net::ClientId::as_str);
-        if RELAYED {
-            return clients.identify_relayed(client_id);
-        }
-        clients.identify(
-            who.peer,
-            client_id,
-            who.mac,
-            &self.neighbors,
-            &self.workloads,
-        )
-    }
-
-    /// REQ: FLT-014 (T9.20) — the `$dnsrewrite` answer for this client, if a list it uses has
-    /// one for the name. One bool check when no list has rewrites.
-    // REQ: NFR-001 — called from the one query stage, which is compiled twice (`RELAYED`): left
-    // to the compiler, a second caller keeps it out of line on the UDP path, which cost it a call,
-    // the arguments' spills and a copy of the question per query. Forced in, as it was before.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
-    fn list_rewrite(
+    /// REQ: CLD-903 (T36.7) — the `[[client]]` entry, by its index, that a query with these facts would
+    /// be logged for. Not on the query path.
+    pub(crate) fn client_of(
         &self,
-        q: &Query<'_>,
-        who: Who,
-    ) -> Option<(wrendns_filter::rewrite::ListRewrite, u16)> {
-        let guard = self.filter.load();
-        let f = guard.as_ref()?;
-        let client_id = who.client_id.as_ref().map(wrendns_net::ClientId::as_str);
-        f.list_rewrite(
-            q,
-            |clients| self.identify_who(clients, who),
-            who.addr(),
-            client_id,
-            &self.pause,
-            &self.workloads,
-        )
+        meta: &wrendns_net::RequestMeta,
+        relayed: bool,
+    ) -> Option<usize> {
+        let st = self.current();
+        let who = Who {
+            peer: meta.peer.ip(),
+            relayed,
+            mac: None,
+            client_id: crate::key_gate::presented(meta, &st.policy.clients),
+        };
+        let ident = self.identify_who(&st.policy.clients, who);
+        ident.client.map(usize::from)
+    }
+
+    /// The policy in force, as `wrendns_verdict` reads it.
+    #[inline]
+    fn rules<'a>(&'a self, policy: &'a Policy, filter: Option<&'a Arc<FilterState>>) -> Rules<'a> {
+        Rules {
+            clients: &policy.clients,
+            quick: &policy.quick,
+            filter: filter.map(Arc::as_ref),
+            pause: &self.pause,
+            neighbors: &self.neighbors,
+            workloads: &self.workloads,
+            safe_search: self.safe_search,
+        }
     }
 
     /// REQ: FLT-014 (T9.20) — answers with a list rewrite: addresses of the asked family (60 s),
@@ -1673,7 +1368,7 @@ impl Pipeline {
         self: &Arc<Self>,
         req: &[u8],
         q: &Query<'_>,
-        (rewrite, list): (wrendns_filter::rewrite::ListRewrite, u16),
+        rewrite: wrendns_filter::rewrite::ListRewrite,
         groups: &[Box<str>],
         who: Who,
         meta: &RequestMeta,
@@ -1683,95 +1378,29 @@ impl Pipeline {
     ) -> Response {
         use wrendns_filter::rewrite::ListRewrite;
         oc.status = Status::Local;
-        oc.rule = Some(Rule {
-            list,
-            kind: RuleKind::Modifier,
-            allow: false,
-        });
         match rewrite {
             ListRewrite::Rcode(rc) => self.simple(q, out, rc, None, meta),
             ListRewrite::Cname(target) => match NameBuf::from_presentation(&target) {
                 Ok(t) => self.safe_search(req, q, &t, groups, who, meta, out, start, oc),
                 Err(_) => self.simple(q, out, rcode::SERVFAIL, None, meta),
             },
-            ListRewrite::Addrs(ips) => {
-                let edns = response_edns(q, self.settings.edns_payload, None);
-                let built = ResponseBuilder::new(q, out, rcode::NOERROR)
-                    .ok()
-                    .and_then(|mut b| {
-                        for ip in &ips {
-                            match ip {
-                                std::net::IpAddr::V4(a) => b.answer_a(60, *a).ok()?,
-                                std::net::IpAddr::V6(a) => b.answer_aaaa(60, *a).ok()?,
-                            };
-                        }
-                        b.finish(edns).ok()
-                    });
-                match built {
-                    Some(len) => Response::Ready(self.finish(q, out, len, meta.transport)),
-                    None => self.simple(q, out, rcode::SERVFAIL, None, meta),
-                }
-            }
+            ListRewrite::Addrs(ips) => self.rewrite_answer(q, &ips, out, meta),
         }
     }
 
-    /// REQ: FLT-014 (T7.20) — a rewrite to an address: A or AAAA as asked (no data for the
+    /// REQ: FLT-014 (T7.20) — a rewrite to addresses: A or AAAA as asked (no data for the
     /// other family and other types).
     fn rewrite_answer(
         &self,
         q: &Query<'_>,
-        ip: std::net::IpAddr,
+        ips: &[IpAddr],
         out: &mut [u8],
         meta: &RequestMeta,
     ) -> Response {
-        let edns = response_edns(q, self.settings.edns_payload, None);
-        let built = ResponseBuilder::new(q, out, rcode::NOERROR)
-            .ok()
-            .and_then(|mut b| {
-                match (q.qtype, ip) {
-                    (rtype::A, std::net::IpAddr::V4(v4)) => {
-                        b.answer_a(60, v4).ok()?;
-                    }
-                    (rtype::AAAA, std::net::IpAddr::V6(v6)) => {
-                        b.answer_aaaa(60, v6).ok()?;
-                    }
-                    _ => {}
-                }
-                b.finish(edns).ok()
-            });
-        match built {
+        match answer::addresses(q, out, ips, self.settings.edns_payload) {
             Some(len) => Response::Ready(self.finish(q, out, len, meta.transport)),
             None => self.simple(q, out, rcode::SERVFAIL, None, meta),
         }
-    }
-
-    /// REQ: FLT-011 (T7.11) — the safe-search name for this query, when the group has safe
-    /// search and the name is an engine's. Never allocates: the name is rebuilt in presentation
-    /// form on the stack (the engine tables only hold letters, digits, and hyphens, so a label
-    /// with anything else can't match), which is what the groups that use this feature (the
-    /// kids' devices, typically) pay per query (review 02-06). Shared with `explain` (FLT-013).
-    pub(crate) fn safe_search_target(q: &Query<'_>, group: &Group) -> Option<NameBuf> {
-        let youtube = group.safe_search?;
-        // A wire name is at most 255 bytes, its presentation form at most 253.
-        let mut buf = [0u8; 255];
-        let mut n = 0;
-        for (i, label) in q.qname.labels().enumerate() {
-            if i > 0 {
-                *buf.get_mut(n)? = b'.';
-                n += 1;
-            }
-            for &b in label {
-                if !(b.is_ascii_alphanumeric() || b == b'-') {
-                    return None;
-                }
-                *buf.get_mut(n)? = b.to_ascii_lowercase();
-                n += 1;
-            }
-        }
-        let name = std::str::from_utf8(buf.get(..n)?).ok()?;
-        let target =
-            wrendns_config::safesearch::target_in(name, youtube, &group.safe_search_engines)?;
-        NameBuf::from_presentation(target).ok()
     }
 
     /// REQ: FLT-011 (T7.11) — answers `q` as `CNAME target` plus the target's records of the
@@ -1815,14 +1444,15 @@ impl Pipeline {
         let orig = req.to_vec();
         let target = *target;
         let transport = meta.transport;
-        // A private reverse name stays local (RFC 6303), as when asked directly (T9.10).
+        // A private reverse name stays local (RFC 6303), as when asked directly (T9.10);
+        // REQ: DNS-910 — so does an `onion` name.
         let special = wrendns_policy::classify(&tq, &self.state.load().policy.special)
-            .filter(|s| *s == Special::PrivatePtr);
+            .filter(|s| matches!(s, Special::PrivatePtr | Special::Onion));
         match self.resolve_or_defer(&treq, &tq, special, groups, who, meta, out, start, oc) {
             Response::Ready(n) => {
                 oc.answer_at = 0;
                 let resp = out[..n].to_vec();
-                match self.safe_search_answer(&orig, &target, &resp, out) {
+                match answer::alias(&orig, &target, &resp, out, self.settings.edns_payload) {
                     Some(len) => Response::Ready(self.finish(q, out, len, transport)),
                     None => self.simple(q, out, rcode::SERVFAIL, None, meta),
                 }
@@ -1832,7 +1462,8 @@ impl Pipeline {
                 Response::Deferred(Box::pin(async move {
                     let resp = f.await?;
                     let mut o = vec![0u8; MAX_RESPONSE];
-                    let len = this.safe_search_answer(&orig, &target, &resp, &mut o)?;
+                    let len =
+                        answer::alias(&orig, &target, &resp, &mut o, this.settings.edns_payload)?;
                     let oq = parse_query(&orig).ok()?;
                     let len = this.finish(&oq, &mut o, len, transport);
                     o.truncate(len);
@@ -1841,32 +1472,6 @@ impl Pipeline {
             }
             r @ (Response::Drop | Response::Close) => r,
         }
-    }
-
-    /// The answer to `orig` from the target's answer `resp`: `CNAME target` and the target's
-    /// records of the asked type (owned by the target). A failed target fails the same way.
-    fn safe_search_answer(
-        &self,
-        orig: &[u8],
-        target: &NameBuf,
-        resp: &[u8],
-        out: &mut [u8],
-    ) -> Option<usize> {
-        let oq = parse_query(orig).ok()?;
-        let rc = u16::from(resp.get(3)? & 0x0F);
-        let mut b = ResponseBuilder::new(&oq, out, rc).ok()?;
-        if rc == rcode::NOERROR {
-            b.answer_rdata(None, rtype::CNAME, 300, target.as_wire())
-                .ok()?;
-            for r in records(resp).ok()?.flatten() {
-                if r.section == Section::Answer && r.rtype == oq.qtype {
-                    b.answer_rdata(Some(target), r.rtype, r.ttl, r.rdata(resp))
-                        .ok()?;
-                }
-            }
-        }
-        b.finish(response_edns(&oq, self.settings.edns_payload, None))
-            .ok()
     }
 
     /// `spec/03` §3 steps 2–4: access, rate limit, loop tag, ANY, special names. Returns the
@@ -1880,6 +1485,7 @@ impl Pipeline {
         &self,
         q: &Query<'_>,
         meta: &RequestMeta,
+        client_id: Option<&wrendns_net::ClientId>,
         out: &mut [u8],
         start: Instant,
         oc: &mut Outcome,
@@ -1892,7 +1498,7 @@ impl Pipeline {
         // REFUSED (DoH never gets here: it was answered 404 by `admit`).
         let mut known_key = false;
         if meta.gated {
-            match self.keys.check(meta, &st.policy.clients) {
+            match self.keys.check(meta, client_id, &st.policy.clients) {
                 crate::key_gate::Verdict::Known => known_key = true,
                 crate::key_gate::Verdict::Refuse => {
                     return Err(self.simple(
@@ -2035,10 +1641,17 @@ impl Pipeline {
         // REQ: FLT-005, UPS-007 — routes can match the client's groups.
         let selection = st.router.select(&question, groups);
         // Private reverse lookups stay local unless a route explicitly forwards them (RFC 6303);
-        // REQ: DNS-019 (ADR-904) — so do single-label names with domain-needed on.
-        if matches!(special, Some(Special::PrivatePtr | Special::SingleLabel))
-            && (public_only(meta) || !selection.is_some_and(|s| s.routed))
-        {
+        // REQ: DNS-019 (ADR-904) — so do single-label names with domain-needed on;
+        // REQ: DNS-910 — and `onion` names, unless a route names them (RFC 7686): one that sends
+        // all queries of a group somewhere must not take them along.
+        let stays = match special {
+            Some(Special::PrivatePtr | Special::SingleLabel) => {
+                !selection.is_some_and(|s| s.routed)
+            }
+            Some(Special::Onion) => !selection.is_some_and(|s| s.named),
+            _ => false,
+        };
+        if stays || (special.is_some() && public_only(meta)) {
             return self.simple(&q, out, rcode::NXDOMAIN, None, meta);
         }
         // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear gets public answers only, and a
@@ -2179,164 +1792,14 @@ impl Pipeline {
         ede: Option<(u16, &str)>,
         meta: &RequestMeta,
     ) -> Response {
-        let edns = response_edns(q, self.settings.edns_payload, ede);
-        let len = ResponseBuilder::new(q, out, rc).ok().and_then(|mut b| {
-            if rc == rcode::NXDOMAIN {
-                b.authoritative(true).authority_soa(300).ok()?;
-            }
-            b.finish(edns).ok()
-        });
+        let len = answer::empty(q, out, rc, ede, self.settings.edns_payload);
         ready(len.map(|l| self.finish(q, out, l, meta.transport)))
     }
 
-    /// Answers a blocked query (NXDOMAIN + EDE 15 naming the list; block modes are T2.6), or
-    /// returns `None` to resolve normally. Allocation-free on the steady state.
-    /// Runs the client's filter on `name` (wire format). `None` when there's no filter or
-    /// blocking is paused for the client's group (FLT-009).
-    fn decide_for(
-        &self,
-        f: &FilterState,
-        who: Who,
-        name: &[u8],
-        qtype: u16,
-    ) -> Option<(Identity, Decision)> {
-        let ident = self.identify_who(&f.clients, who);
-        let group = f.clients.primary_group(ident);
-        if self.pause.is_paused(&group.name, unix_now) {
-            return None;
-        }
-        let wl = workload_table(ident, &self.workloads);
-        let client = ClientCtx {
-            ip: who.peer,
-            name: client_name(&f.clients, ident, wl.as_deref().map(Arc::as_ref), who.peer),
-            client_id: who.client_id.as_ref().map(wrendns_net::ClientId::as_str),
-            relayed: who.relayed,
-        };
-        let decision = FILTER_SCRATCH.with(|s| {
-            f.matcher
-                .decide(name, qtype, &client, f.mask(ident), &mut s.borrow_mut())
-        });
-        Some((ident, decision))
-    }
-
-    /// Builds the block answer for the client's group (FLT-008): null IP, NXDOMAIN, NODATA,
-    /// REFUSED, or custom IPs, always with EDE 15/17 and (unless turned off) the list.
-    fn block_answer(
-        &self,
-        q: &Query<'_>,
-        out: &mut [u8],
-        group: &Group,
-        reason: &str,
-    ) -> Option<usize> {
-        let b = &group.block;
-        let text = if b.ede_text { reason } else { "" };
-        let edns = response_edns(q, self.settings.edns_payload, Some((b.ede_code, text)));
-        let rc = match b.mode {
-            BlockMode::Nxdomain => rcode::NXDOMAIN,
-            BlockMode::Refused => rcode::REFUSED,
-            BlockMode::NullIp | BlockMode::Nodata | BlockMode::CustomIp => rcode::NOERROR,
-        };
-        let mut r = ResponseBuilder::new(q, out, rc).ok()?;
-        if b.mode != BlockMode::Refused {
-            r.authoritative(true);
-        }
-        let (v4, v6): (&[Ipv4Addr], &[Ipv6Addr]) = match b.mode {
-            BlockMode::NullIp => (&[Ipv4Addr::UNSPECIFIED], &[Ipv6Addr::UNSPECIFIED]),
-            BlockMode::CustomIp => (&b.v4, &b.v6),
-            _ => (&[], &[]),
-        };
-        let mut answered = false;
-        match q.qtype {
-            wrendns_proto::rtype::A => {
-                for ip in v4 {
-                    r.answer_a(b.ttl, *ip).ok()?;
-                    answered = true;
-                }
-            }
-            wrendns_proto::rtype::AAAA => {
-                for ip in v6 {
-                    r.answer_aaaa(b.ttl, *ip).ok()?;
-                    answered = true;
-                }
-            }
-            _ => {}
-        }
-        // NXDOMAIN and NODATA carry an SOA so clients cache the block for `ttl`.
-        if !answered && b.mode != BlockMode::Refused {
-            r.authority_soa(b.ttl).ok()?;
-        }
-        r.finish(edns).ok()
-    }
-
-    /// REQ: FLT-010 (T7.10) — the block answer when a block-everything schedule is on for the
-    /// client's group (and blocking isn't paused). One load and an index when nothing is on.
-    // REQ: NFR-001 — called from the one query stage, which is compiled twice (`RELAYED`): left
-    // to the compiler, a second caller keeps it out of line on the UDP path, which cost it a call,
-    // the arguments' spills and a copy of the question per query. Forced in, as it was before.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // measured: the UDP path's instruction count (spec/10, T36.4)
-    fn schedule_block(
-        &self,
-        q: &Query<'_>,
-        out: &mut [u8],
-        policy: &Policy,
-        ident: Identity,
-        oc: &mut Outcome,
-    ) -> Option<usize> {
-        let now = self.schedules.load();
-        if now.block_all.is_empty() {
-            return None;
-        }
-        let g = *policy.clients.group_ids(ident).first()?;
-        let (reason, r) = now.block_all.get(usize::from(g))?.as_ref()?;
-        let group = policy.clients.primary_group(ident);
-        if self.pause.is_paused(&group.name, unix_now) {
-            return None;
-        }
-        oc.status = Status::Blocked;
-        oc.rule = Some(Rule {
-            list: *r,
-            kind: RuleKind::Schedule,
-            allow: false,
-        });
-        self.block_answer(q, out, group, reason)
-    }
-
-    /// REQ: FLT-003, FLT-008 — answers a blocked query, or returns `None` to resolve normally.
-    /// Allocation-free on the steady state.
-    fn filter_block(
-        &self,
-        q: &Query<'_>,
-        meta: &RequestMeta,
-        out: &mut [u8],
-        oc: &mut Outcome,
-        who: Who,
-    ) -> Option<Response> {
-        let guard = self.filter.load();
-        let f = guard.as_ref()?;
-        let (ident, decision) = self.decide_for(f, who, q.qname.as_wire(), q.qtype)?;
-        // REQ: FLT-013 — every block or allow decision is attributed in the event.
-        let a = match decision {
-            Decision::None => return None,
-            Decision::Allow(a) => {
-                oc.rule = Some(rule_of(&a, true));
-                return None;
-            }
-            Decision::Block(a) => a,
-        };
-        oc.status = Status::Blocked;
-        oc.rule = Some(rule_of(&a, false));
-        let reason = f
-            .reasons
-            .get(usize::from(a.list))
-            .map_or("blocked", String::as_str);
-        let len = self.block_answer(q, out, f.clients.primary_group(ident), reason);
-        Some(ready(len.map(|l| self.finish(q, out, l, meta.transport))))
-    }
-
-    /// REQ: FLT-007 — CNAME deep inspection: if any CNAME target in the answer is blocked for
-    /// this client, replace the answer with the block answer and return its length. Runs on
-    /// cache hits too, since cached answers are policy-neutral. Allocation-free.
+    /// REQ: FLT-007, FLT-015 — if the answer in `out[..len]` names a CNAME target that is blocked
+    /// for this client, or holds an address its group refuses, replaces it with the block answer
+    /// and returns its length. Runs on cache hits too, since cached answers are policy-neutral.
+    /// Allocation-free.
     fn cname_block(
         &self,
         q: &Query<'_>,
@@ -2345,112 +1808,11 @@ impl Pipeline {
         len: usize,
     ) -> Option<(usize, Rule)> {
         let st = self.state.load();
-        let guard = self.filter.load();
-        let f = guard.as_ref();
-        let answers_on = st.policy.clients.any_answers();
-        if f.is_none() && st.policy.quick.is_empty() && !answers_on {
-            return None;
-        }
-        // REQ: FLT-015 (T7.20) — the client's answer filter, if its group has one.
-        let answer_filter = answers_on
-            .then(|| {
-                let ident = self.identify_who(&st.policy.clients, who);
-                st.policy.clients.primary_group(ident)
-            })
-            .filter(|g| g.answers.is_some());
-        let mut target = wrendns_proto::NameBuf::default();
-        for r in wrendns_proto::records(out.get(..len)?).ok()?.flatten() {
-            if r.section != wrendns_proto::Section::Answer {
-                continue;
-            }
-            if let Some(group) = answer_filter
-                && let Some(af) = &group.answers
-                && let Some(ip) = answer_ip(r.rtype, r.rdata(&out[..len]))
-                && !self.paused_for(group)
-            {
-                let mut owner = wrendns_proto::NameBuf::default();
-                let _ = wrendns_proto::read_name(&out[..len], r.name_off, &mut owner);
-                let allowed = af.allow.iter().any(|a| q.qname.is_subdomain_of(a));
-                if let Some(why) = af.refuses(&owner, ip).filter(|_| !allowed) {
-                    let len = self.block_answer(q, out, group, why)?;
-                    return Some((
-                        len,
-                        Rule {
-                            list: 0,
-                            kind: RuleKind::AnswerIp,
-                            allow: false,
-                        },
-                    ));
-                }
-            }
-            if r.rtype != wrendns_proto::rtype::CNAME {
-                continue;
-            }
-            if wrendns_proto::read_name(&out[..len], r.rdata_off, &mut target).is_err() {
-                continue;
-            }
-            // REQ: FLT-005 (ADR-067) — quick rules decide CNAME targets too, before the lists.
-            if !st.policy.quick.is_empty() {
-                let ident = self.identify_who(&st.policy.clients, who);
-                if let Some(m) = self.quick_decision(&st.policy, target.as_wire(), ident, who) {
-                    if m.allow {
-                        continue;
-                    }
-                    let group = st.policy.clients.primary_group(ident);
-                    let len = self.block_answer(q, out, group, "quick rule")?;
-                    return Some((len, quick_rule(&st.policy, m)));
-                }
-            }
-            let Some(f) = f else { continue };
-            match self.decide_for(f, who, target.as_wire(), q.qtype) {
-                None => return None, // paused: nothing to inspect
-                Some((ident, Decision::Block(a))) => {
-                    let reason = f
-                        .cname_reasons
-                        .get(usize::from(a.list))
-                        .map_or("blocked", String::as_str);
-                    let len = self.block_answer(q, out, f.clients.primary_group(ident), reason)?;
-                    return Some((len, cname_rule(a.list)));
-                }
-                Some(_) => {}
-            }
-        }
-        None
-    }
-
-    /// Blocking is paused for this group (FLT-009): no answer is refused either.
-    fn paused_for(&self, group: &Group) -> bool {
-        self.pause.is_paused(&group.name, unix_now)
-    }
-
-    /// REQ: FLT-005 (T6.12, ADR-067) — the quick rule deciding `name` (wire format) for this
-    /// client, if any. A paused group (FLT-009) gets no blocks from quick rules either.
-    fn quick_decision(
-        &self,
-        policy: &Policy,
-        name: &[u8],
-        ident: Identity,
-        who: Who,
-    ) -> Option<wrendns_policy::QuickMatch> {
-        if policy.quick.is_empty() {
-            return None;
-        }
-        let now = i64::try_from(unix_now()).unwrap_or(i64::MAX);
-        let m = policy.quick.decide_at(
-            name,
-            ident,
-            who.addr(),
-            policy.clients.group_ids(ident),
-            now,
-        )?;
-        if !m.allow
-            && self
-                .pause
-                .is_paused(&policy.clients.primary_group(ident).name, unix_now)
-        {
-            return None;
-        }
-        Some(m)
+        let filter = self.filter.load();
+        let rules = self.rules(&st.policy, filter.as_ref());
+        let (block, cause) = wrendns_verdict::inspect(&rules, q, &who, out.get(..len)?)?;
+        let len = answer::block(q, out, block, self.settings.edns_payload)?;
+        Some((len, rule_of(&st.policy, cause)))
     }
 
     /// FLT-007 for deferred (upstream or stale) answers: re-checks the final message.
@@ -2962,6 +2324,8 @@ pub(crate) struct Outcome {
     pub(crate) qtype: u16,
     /// Configured client index + 1 (0 = unknown) and primary group (OBS-001).
     pub(crate) client_ref: u32,
+    /// The number of the configuration both are of.
+    pub(crate) numbered: u16,
     pub(crate) group: u16,
     /// The block or allow rule that decided (FLT-013).
     pub(crate) rule: Option<Rule>,
@@ -2977,6 +2341,8 @@ pub(crate) struct Outcome {
     /// REQ: OBS-902 (ADR-1122 section 1) — the answer is rebuilt for another name (safe search, a
     /// name rewrite): the query that resolves the target records no address.
     pub(crate) no_answer: bool,
+    /// REQ: API-908 (T42.5) - `ATTEMPTS_BY_ID` and `ATTEMPTS_ID_IN_PATH` for the event; 0 without a client ID.
+    pub(crate) id_marks: u8,
 }
 
 /// REQ: OBS-902 — `Outcome::answer_at` for a DNS64-synthesized answer, whose recorded address is
@@ -3014,9 +2380,11 @@ fn answer_bytes<'a>(resp: Option<&'a [u8]>, oc: &'a Outcome) -> &'a [u8] {
     &r[at..at + len]
 }
 
-fn rule_of(a: &wrendns_filter::matcher::Attribution, allow: bool) -> Rule {
-    use wrendns_filter::matcher::RuleRef;
-    Rule {
+/// REQ: FLT-013 — what decided, as the query's event records it. A quick rule's stable reference
+/// stands as its "list" (ADR-067).
+fn rule_of(policy: &Policy, cause: Cause) -> Rule {
+    use wrendns_filter::matcher::{Attribution, RuleRef};
+    let by_list = |a: Attribution, allow| Rule {
         list: a.list,
         kind: match a.rule {
             RuleRef::Domain { .. } => RuleKind::Domain,
@@ -3024,28 +2392,31 @@ fn rule_of(a: &wrendns_filter::matcher::Attribution, allow: bool) -> Rule {
             RuleRef::Regex { .. } => RuleKind::Regex,
         },
         allow,
-    }
-}
-
-/// REQ: FLT-013 (ADR-067) — a quick rule's attribution: its stable reference as the "list".
-fn quick_rule(policy: &Policy, m: wrendns_policy::QuickMatch) -> Rule {
-    let id = policy
-        .quick
-        .rules()
-        .get(m.rule as usize)
-        .map_or("", |r| &r.id);
-    Rule {
-        list: wrendns_policy::quick_ref(id),
-        kind: RuleKind::Quick,
-        allow: m.allow,
-    }
-}
-
-fn cname_rule(list: u16) -> Rule {
-    Rule {
+    };
+    let block = |list, kind| Rule {
         list,
-        kind: RuleKind::Cname,
+        kind,
         allow: false,
+    };
+    match cause {
+        Cause::Quick(m) => {
+            let id = policy
+                .quick
+                .rules()
+                .get(m.rule as usize)
+                .map_or("", |r| &r.id);
+            Rule {
+                list: wrendns_policy::quick_ref(id),
+                kind: RuleKind::Quick,
+                allow: m.allow,
+            }
+        }
+        Cause::Schedule(reference) => block(reference, RuleKind::Schedule),
+        Cause::ListRewrite(list) => block(list, RuleKind::Modifier),
+        Cause::Allowed(a) => by_list(a, true),
+        Cause::Blocked(a) => by_list(a, false),
+        Cause::Cname(list) => block(list, RuleKind::Cname),
+        Cause::AnswerIp => block(0, RuleKind::AnswerIp),
     }
 }
 
@@ -3099,6 +2470,7 @@ impl Pipeline {
             ts_us: self.telemetry.ts_us(start),
             client_ip: ip.octets(),
             client_ref: oc.client_ref,
+            numbered: oc.numbered,
             group: oc.group,
             qtype: oc.qtype,
             qclass,
@@ -3110,11 +2482,12 @@ impl Pipeline {
             upstream: oc.upstream,
             // REQ: CLD-901 (spec/14 §12.2) — the row says the address is the relay's claim.
             // (arithmetic, not a branch: this runs for every UDP query too)
-            attempts: if RELAYED {
-                wrendns_telemetry::event::ATTEMPTS_RELAYED
-            } else {
-                0
-            },
+            attempts: oc.id_marks
+                | if RELAYED {
+                    wrendns_telemetry::event::ATTEMPTS_RELAYED
+                } else {
+                    0
+                },
             t_total_us: micros(start.elapsed()),
             t_upstream_us: micros(t_upstream),
             resp_size: resp.map_or(0, |r| u16::try_from(r.len()).unwrap_or(u16::MAX)),
@@ -3172,51 +2545,6 @@ fn dns64_excluded(ip: std::net::IpAddr, exclude: &[Cidr]) -> bool {
         || exclude.iter().any(|c| c.contains(ip))
 }
 
-/// REQ: DNS-016 (T9.10) — RFC 6147 §5.3.1: for a reverse name inside the NAT64 /96
-/// (`….b.9.f.f.4.6.0.0.ip6.arpa`), the embedded IPv4 address's `in-addr.arpa` name.
-fn dns64_reverse_target(qname: &NameBuf, prefix: std::net::Ipv6Addr) -> Option<NameBuf> {
-    let mut name = qname.display().to_string();
-    name.make_ascii_lowercase();
-    let body = name.trim_end_matches('.').strip_suffix(".ip6.arpa")?;
-    let mut nibbles = [0u8; 32];
-    let mut n = 0;
-    for label in body.split('.') {
-        let &[c] = label.as_bytes() else { return None };
-        let v = char::from(c).to_digit(16)?;
-        *nibbles.get_mut(31usize.checked_sub(n)?)? = u8::try_from(v).ok()?;
-        n += 1;
-    }
-    if n != 32 {
-        return None;
-    }
-    let mut addr = [0u8; 16];
-    for (i, b) in addr.iter_mut().enumerate() {
-        *b = (nibbles[2 * i] << 4) | nibbles[2 * i + 1];
-    }
-    if addr[..12] != prefix.octets()[..12] {
-        return None;
-    }
-    NameBuf::from_presentation(&format!(
-        "{}.{}.{}.{}.in-addr.arpa",
-        addr[15], addr[14], addr[13], addr[12]
-    ))
-    .ok()
-}
-
-/// REQ: FLT-015 — the address in an A or AAAA record's RDATA.
-fn answer_ip(rt: u16, rdata: &[u8]) -> Option<std::net::IpAddr> {
-    match (rt, rdata.len()) {
-        (rtype::A, 4) => Some(std::net::IpAddr::from([
-            rdata[0], rdata[1], rdata[2], rdata[3],
-        ])),
-        (rtype::AAAA, 16) => {
-            let b: [u8; 16] = rdata.try_into().ok()?;
-            Some(std::net::IpAddr::from(b))
-        }
-        _ => None,
-    }
-}
-
 fn proto(t: Transport) -> Proto {
     match t {
         Transport::Udp => Proto::Udp,
@@ -3242,18 +2570,6 @@ fn public_only(meta: &RequestMeta) -> bool {
     meta.gated && matches!(meta.transport, Transport::Dot | Transport::Doq)
 }
 
-/// REQ: DNS-901 (ADR-1090 point 3) — a list rewrite to an address that is not public. A rewrite
-/// to a public address or to a name is not an inside fact and stays.
-fn rewrite_is_private(rw: &wrendns_filter::rewrite::ListRewrite) -> bool {
-    match rw {
-        wrendns_filter::rewrite::ListRewrite::Addrs(ips) => {
-            ips.iter().any(|ip| !wrendns_config::is_public_address(*ip))
-        }
-        wrendns_filter::rewrite::ListRewrite::Rcode(_)
-        | wrendns_filter::rewrite::ListRewrite::Cname(_) => false,
-    }
-}
-
 impl Handler {
     /// [`QueryHandler::handle`] and `handle_relayed`: one body, compiled for each, so a UDP query
     /// runs the code it ran before relayed streams existed (REQ: CLD-901, NFR-001).
@@ -3270,12 +2586,14 @@ impl Handler {
             status: Status::Dropped,
             qtype: 0,
             client_ref: 0,
+            numbered: 0,
             group: 0,
             rule: None,
             upstream: 0,
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let resp = self
             .0
@@ -3327,22 +2645,73 @@ impl Handler {
     }
 }
 
+impl Handler {
+    /// REQ: DNS-908 (T40.7) — the answer with the EDNS options its client asked for; as it is,
+    /// for one relaxed load, while every option is off.
+    #[inline]
+    fn with_options(
+        &self,
+        req: &[u8],
+        meta: &RequestMeta,
+        out: &mut [u8],
+        resp: Response,
+    ) -> Response {
+        if !self.0.edns.any() {
+            return resp;
+        }
+        let payload = self.0.settings.edns_payload;
+        #[allow(clippy::cast_possible_truncation)] // cookie times are the low 32 bits
+        let now = unix_now() as u32;
+        match resp {
+            Response::Ready(len) => {
+                Response::Ready(self.0.edns.apply(req, meta, out, len, payload, now))
+            }
+            Response::Deferred(f) => {
+                let (this, req, meta) = (Arc::clone(&self.0), req.to_vec(), *meta);
+                Response::Deferred(Box::pin(async move {
+                    let mut out = f.await?;
+                    let len = out.len();
+                    // Room for a cookie, the timeout and one block of padding.
+                    out.resize(len + crate::edns_answers::ROOM, 0);
+                    let len = this.edns.apply(&req, &meta, &mut out, len, payload, now);
+                    out.truncate(len);
+                    Some(out)
+                }))
+            }
+            r @ (Response::Drop | Response::Close) => r,
+        }
+    }
+}
+
 impl QueryHandler for Handler {
     /// REQ: DNS-901 (T36.2) — DoH and DoH3 ask before reading the body.
     fn admit(&self, meta: &RequestMeta) -> bool {
-        !meta.gated
-            || self.0.keys.check(meta, &self.0.state.load().policy.clients)
-                == crate::key_gate::Verdict::Known
+        if !meta.gated {
+            return true;
+        }
+        let st = self.0.state.load();
+        let clients = &st.policy.clients;
+        let id = crate::key_gate::presented(meta, clients);
+        self.0.keys.check(meta, id.as_ref(), clients) == crate::key_gate::Verdict::Known
+    }
+
+    /// REQ: CLD-903 (ADR-1186) — the listeners ask once for each gated connection.
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        let st = self.0.state.load();
+        let clients = &st.policy.clients;
+        crate::key_gate::known(crate::key_gate::presented(meta, clients).as_ref(), clients)
     }
 
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
         // REQ: NFR-001 — the UDP and socket path, the stage compiled without the relayed
         // branches. Only the relayed entries set `relayed`, and they call `handle_relayed`.
-        self.handle_as::<false>(req, meta, out)
+        let resp = self.handle_as::<false>(req, meta, out);
+        self.with_options(req, meta, out, resp)
     }
 
     fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
-        self.handle_as::<true>(req, meta.meta(), out)
+        let resp = self.handle_as::<true>(req, meta.meta(), out);
+        self.with_options(req, meta.meta(), out, resp)
     }
 
     /// REQ: DNS-007, DNS-008 — the batch's answers are out: start the refreshes it queued.
@@ -3416,6 +2785,8 @@ pub(crate) mod tests_support {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
     use wrendns_cache::CachePolicy;
     use wrendns_proto::{NameBuf, build_query, rtype, summarize};
 
@@ -5047,24 +4418,30 @@ groups = ["kids"]
         );
         let r = ask_from(&p, "10.0.0.5", "v4ex.example", rtype::AAAA);
         assert_eq!(summarize(&r).unwrap().answers, 0);
-        // Reverse: 64:ff9b::192.0.2.33 → 33.2.0.192.in-addr.arpa's PTR.
+        // Reverse: 64:ff9b::192.0.0.170 → 170.0.0.192.in-addr.arpa's PTR (RFC 7050's address: a
+        // documentation address would stay local, DNS-910).
         let host = NameBuf::from_presentation("host.example").unwrap();
         cache_records(
             &p,
-            "33.2.0.192.in-addr.arpa",
+            "170.0.0.192.in-addr.arpa",
             rtype::PTR,
             &[(rtype::PTR, host.as_wire().to_vec())],
         );
-        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c000:221"), rtype::PTR);
+        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c000:aa"), rtype::PTR);
         let sr = summarize(&r).unwrap();
         assert_eq!((sr.rcode, sr.answers), (rcode::NOERROR, 2), "CNAME + PTR");
         assert!(contains(&r, host.as_wire()));
-        // An embedded private address stays local (RFC 6303).
-        let r = ask_from(&p, "10.0.0.5", &rev6("64:ff9b::c0a8:105"), rtype::PTR);
-        assert_eq!(summarize(&r).unwrap().rcode, rcode::NXDOMAIN);
+        // An embedded private address stays local (RFC 6303); REQ: DNS-910 — a documentation
+        // address too.
+        for stays in ["64:ff9b::c0a8:105", "64:ff9b::c000:221"] {
+            let r = ask_from(&p, "10.0.0.5", &rev6(stays), rtype::PTR);
+            assert_eq!(summarize(&r).unwrap().rcode, rcode::NXDOMAIN, "{stays}");
+        }
         // Outside the prefix: not ours.
         let other = NameBuf::from_presentation(&rev6("2001:db8::c000:221")).unwrap();
-        assert!(dns64_reverse_target(&other, "64:ff9b::".parse().unwrap()).is_none());
+        assert!(
+            wrendns_verdict::dns64_reverse_target(&other, "64:ff9b::".parse().unwrap()).is_none()
+        );
     }
 
     /// REQ: FLT-015 (T7.20) — rebinding protection: a private address for a public name is
@@ -6743,6 +6120,7 @@ members = [\"u\"]
             ts_us: 1,
             client_ip: Ipv4Addr::new(10, 0, 0, 5).to_ipv6_mapped().octets(),
             client_ref: 0,
+            numbered: pipe.current().number,
             group: 0,
             qtype: rtype::A,
             qclass: 1,
@@ -6781,6 +6159,75 @@ members = [\"u\"]
         let v = shadow.lists_view(&["candidate".into()]);
         assert_eq!((v[0].hits, v[0].devices), (1, 1));
         assert_eq!(v[0].top_names[0].name, "shop.example");
+    }
+
+    /// REQ: OBS-018 — a trial rule for one device, and a reload that swaps it with another: a query of
+    /// before that is still to come is not judged for the device that stands in its place now.
+    #[test]
+    fn obs_018_a_trial_is_never_judged_for_another_device() {
+        use wrendns_telemetry::ring::Sink as _;
+        let tablet = "[[client]]\nname = \"tablet\"\nmatch = [\"10.0.0.5\"]\n";
+        let tv = "[[client]]\nname = \"tv\"\nmatch = [\"10.0.0.6\"]\n";
+        let pipe = pipeline_with(UPSTREAM, "");
+        let reload = |clients: &str| {
+            let cfg = wrendns_config::Loader::new()
+                .toml_str("t.toml", format!("{UPSTREAM}{clients}"))
+                .env(Vec::<(String, String)>::new())
+                .load()
+                .unwrap()
+                .config;
+            let policy = Policy {
+                clients: Arc::new(ClientTable::from_config(&cfg)),
+                shadow_lists: vec!["candidate".into()],
+                ..Policy::open()
+            };
+            pipe.reload(Arc::clone(&pipe.current().router), policy);
+            pipe.current().number
+        };
+        let first = reload(&format!("{tablet}{tv}"));
+        install_lists(&pipe, &[("candidate", "||shop.example^$client=tablet\n")]);
+        let shadow = Arc::new(crate::shadow::Shadow::new(0, 0));
+        let mut sink = crate::shadow::ShadowSink::new(Arc::clone(&shadow), Arc::clone(&pipe));
+        let mut hits = |host: u8, client_ref: u32, numbered: u16| {
+            let ev = QueryEvent {
+                ts_us: 1,
+                client_ip: Ipv4Addr::new(10, 0, 0, host).to_ipv6_mapped().octets(),
+                client_ref,
+                numbered,
+                group: 0,
+                qtype: rtype::A,
+                qclass: 1,
+                rcode: Some(0),
+                status: Status::Cached,
+                proto: Proto::Udp,
+                flags: 0,
+                rule: None,
+                upstream: 0,
+                attempts: 0,
+                t_total_us: 10,
+                t_upstream_us: 0,
+                resp_size: 60,
+                answers: 1,
+            };
+            let wire = NameBuf::from_presentation("shop.example").unwrap();
+            sink.record(&wrendns_telemetry::event::Record::Query(
+                ev,
+                wrendns_telemetry::event::Name::from_wire(wire.as_wire()),
+                wrendns_telemetry::event::Answer::NONE,
+            ));
+            shadow.hits().first().map_or(0, |(_, n)| *n)
+        };
+        assert_eq!(hits(5, 1, first), 1, "the tablet");
+        assert_eq!(hits(6, 2, first), 1, "the tv");
+        let second = reload(&format!("{tv}{tablet}"));
+        assert_ne!(first, second);
+        assert_eq!(
+            hits(6, 2, first),
+            1,
+            "the tv, of before: the tablet's place now"
+        );
+        assert_eq!(hits(5, 2, second), 2, "the tablet");
+        assert_eq!(hits(6, 1, second), 2, "the tv");
     }
 
     /// REQ: DNS-021 (T12.4) — a query that asks for NSID gets this node's name in the answer's
@@ -7728,12 +7175,14 @@ value = "10.50.5.100"
                 status: Status::Dropped,
                 qtype: 0,
                 client_ref: 0,
+                numbered: 0,
                 group: 0,
                 rule: None,
                 upstream: 0,
                 answer_at: 0,
                 synth: [0; 4],
                 no_answer: false,
+                id_marks: 0,
             };
             let req = raw.unwrap_or(&buf[..len]);
             let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
@@ -7950,6 +7399,25 @@ mod key_gate_tests {
         assert_eq!(p.keys.counts().0, [3, 0, 0]);
     }
 
+    /// REQ: CLD-903 (ADR-1186) — the question at the opening of a gated connection has the gate's own
+    /// answer and counts nothing: the queries that follow are counted.
+    #[tokio::test]
+    async fn cld_903_knows_is_the_gates_answer_and_counts_nothing() {
+        let (p, _) = node().await;
+        let h = Handler(Arc::clone(&p));
+        for (id, known) in [
+            (Some(KEY), true),
+            (Some(OTHER), false),
+            (Some("kids-tablet"), false),
+            (None, false),
+        ] {
+            for t in [Transport::Dot, Transport::Doq] {
+                assert_eq!(h.knows(&meta(PUBLIC, t, id, true)), known, "{id:?}");
+            }
+        }
+        assert_eq!(p.keys.counts(), ([0, 0, 0], 0));
+    }
+
     /// Refusals past the per-address limit get no answer on DoT (and are counted); a known key
     /// from the same address still resolves.
     #[tokio::test]
@@ -7988,6 +7456,65 @@ mod key_gate_tests {
             }
         }
         assert_eq!(answered, 60);
+    }
+
+    // REQ: CLD-927 (T36.7a AC 7 and 8) — the DNS site at home: before a block list with its suffix, on a
+    // gated DoT listener only for a client at home, and never for a relayed query.
+    #[tokio::test]
+    async fn cld_927_the_dns_site_is_answered_at_home_only() {
+        use wrendns_net::RelayedMeta;
+        const INSIDE: &str = "192.168.1.9:4000";
+        let (p, _) = node().await;
+        super::tests::install_filter(
+            &p,
+            "||wrendns.net^\n",
+            wrendns_filter::matcher::Lookup::Indexed,
+        );
+        let home = "192.0.2.10";
+        let phone = format!("{KEY}.example-dns.wrendns.net");
+        let query = a_query(&phone);
+        let addressed = |out: &[u8]| {
+            let ip: std::net::Ipv4Addr = home.parse().unwrap();
+            out.windows(4).any(|w| w == ip.octets())
+        };
+        let ask = |m: &RequestMeta| {
+            let mut out = [0u8; 4096];
+            match Handler(Arc::clone(&p)).handle(&query, m, &mut out) {
+                Response::Ready(n) => addressed(&out[..n]),
+                _ => false,
+            }
+        };
+        let plain = meta(INSIDE, Transport::Udp, None, false);
+        assert!(!ask(&plain), "no site, no answer");
+        p.hosted_names.set(crate::cloud::hosted_names::tests::fixed(
+            home,
+            "192.168.0.0/16",
+        ));
+        assert!(ask(&plain));
+        assert!(ask(&meta(INSIDE, Transport::Dot, Some(KEY), false)));
+        // Gated: at home it is answered, also with the key in clear; from outside it is not.
+        assert!(ask(&meta(INSIDE, Transport::Dot, Some(KEY), true)));
+        let away = "198.51.100.77:4000";
+        assert!(!ask(&meta(away, Transport::Dot, Some(KEY), true)));
+        for transport in [Transport::Dot, Transport::Doh] {
+            let m = RelayedMeta::new(meta(INSIDE, transport, Some(KEY), true));
+            let mut out = [0u8; 4096];
+            let n = match Handler(Arc::clone(&p)).handle_relayed(&query, &m, &mut out) {
+                Response::Ready(n) => n,
+                _ => 0,
+            };
+            assert!(!addressed(&out[..n]), "{transport:?}");
+        }
+        // Another name of the suffix is blocked as the list says.
+        let mut out = [0u8; 4096];
+        let other = a_query("other.wrendns.net");
+        let Response::Ready(n) = Handler(Arc::clone(&p)).handle(&other, &plain, &mut out) else {
+            panic!("blocked at once");
+        };
+        assert!(!addressed(&out[..n]));
+        p.hosted_names
+            .set(crate::cloud::hosted_names::Sites::default());
+        assert!(!ask(&plain));
     }
 
     /// A key in clear (DoT, DoQ) gets public answers only: a local record is not answered and the
@@ -8272,12 +7799,14 @@ mod relayed_tests {
             status: Status::Dropped,
             qtype: 0,
             client_ref: 0,
+            numbered: 0,
             group: 0,
             rule: None,
             upstream: 0,
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
         (oc.status, oc.client_ref, oc.group)
@@ -8395,6 +7924,44 @@ mod relayed_tests {
         assert!(rows.iter().all(|e| e.attempts_made() == 0));
     }
 
+    /// Serves from a table in which `key` is the DoH key of a device, kept as its hash.
+    fn with_a_device_key(p: &Pipeline, key: &str) {
+        let id = "dev_00000000000000000000000000000001";
+        let mut cfg: wrendns_config::Config = toml::from_str(&format!(
+            "[[client]]\nname = \"phone\"\nid = \"{id}\"\nmatch = [\"192.0.2.1\"]\n"
+        ))
+        .unwrap();
+        cfg.device_key = vec![wrendns_config::device_key::DeviceKey {
+            key_id: [7; 16],
+            device: id.into(),
+            secret: wrendns_config::device_key::KeySecret::DohSha256(crate::key_gate::doh_sha256(
+                key,
+            )),
+            created: 1,
+            until: 0,
+        }];
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        p.reload(
+            Arc::clone(&p.current().router),
+            Policy::from_config(&cfg, local),
+        );
+    }
+
+    /// Serves from a policy whose `default` group has safe search, and asks for `name`.
+    fn with_safe_search(p: &Pipeline, name: &str) -> Vec<u8> {
+        let cfg: wrendns_config::Config =
+            toml::from_str("[[group]]\nname = \"default\"\nsafe_search = true\n").unwrap();
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        let mut policy = Policy::from_config(&cfg, local);
+        policy.allowed = vec![Cidr::parse("192.168.0.0/16").unwrap()];
+        p.reload(Arc::clone(&p.current().router), policy);
+        let n = NameBuf::from_presentation(name).unwrap();
+        let mut buf = [0u8; 512];
+        let len =
+            build_query(&mut buf, 9, &n, rtype::A, 1, true, Some(EdnsOut::new(1232))).unwrap();
+        buf[..len].to_vec()
+    }
+
     /// A measurement tool for AGENTS rule 4, not a gate (it asserts no budget) — what the
     /// pipeline's handler costs for a cache hit, on the path the UDP workers call (`handle`) and
     /// on the relayed one (`handle_relayed`), with no socket and no load generator.
@@ -8407,7 +7974,9 @@ mod relayed_tests {
     /// --cache-sim=yes --branch-sim=yes` with `COUNT_N=2000` and with `COUNT_N=6000`, seven times,
     /// and divides the difference of the two totals by 4000: the instructions, branches,
     /// mispredicted branches and D1 misses per query, the median of the 7 runs last. `COUNT_LISTS=1`
-    /// loads a filter; `COUNT_PATH=relayed` counts the relayed entry instead. Build both trees the
+    /// loads a filter; `COUNT_PATH=relayed` counts the relayed entry instead, and
+    /// `COUNT_PATH=device_key` the same query with a DoH key that is kept as its hash (REQ: CLD-923,
+    /// ADR-1177 point 3): their difference is what recognising such a key costs. Build both trees the
     /// same way (release profile, the same flags: the mispredicted-branch count moves by whole
     /// units with the layout of the code, see T26.7 in spec/10) and compare the medians.
     #[tokio::test]
@@ -8426,7 +7995,10 @@ mod relayed_tests {
             );
         }
         let handler = Handler(Arc::clone(&p));
-        let req = query();
+        // REQ: FLT-011 — `COUNT_SAFE=<name>`: the group has safe search, and this name is asked: one
+        // that an engine covers, or one that none does.
+        let req =
+            std::env::var("COUNT_SAFE").map_or_else(|_| query(), |n| with_safe_search(&p, &n));
         let mut out = [0u8; 4096];
         let udp = RequestMeta {
             peer: INSIDE.parse().unwrap(),
@@ -8445,14 +8017,23 @@ mod relayed_tests {
         if let Ok(n) = std::env::var("COUNT_N") {
             let n: u64 = n.parse().unwrap();
             let relayed = RelayedMeta::new(meta(INSIDE, Some(KEY), true, true).m);
-            let on_relayed = std::env::var("COUNT_PATH").is_ok_and(|p| p == "relayed");
+            let path = std::env::var("COUNT_PATH").unwrap_or_default();
+            if path == "device_key" {
+                with_a_device_key(&p, KEY);
+            }
+            let on_relayed = path == "relayed" || path == "device_key";
             for _ in 0..n {
                 let reply = if on_relayed {
                     handler.handle_relayed(&req, &relayed, &mut out)
                 } else {
                     handler.handle(&req, &udp, &mut out)
                 };
-                assert!(matches!(reply, Response::Ready(_)));
+                // A rewritten name's answer is put together in a future, also from the cache.
+                match reply {
+                    Response::Ready(_) => {}
+                    Response::Deferred(f) => assert!(f.await.is_some()),
+                    Response::Drop | Response::Close => panic!("no answer"),
+                }
             }
             return;
         }

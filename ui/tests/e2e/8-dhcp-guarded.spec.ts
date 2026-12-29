@@ -227,6 +227,79 @@ test.describe('ops_905 DHCP guarded controls', () => {
     }
   });
 
+  // REQ: OPS-908, API-902 (T52.5) — "Check now" asks once per press, and the switch-on is guarded:
+  // preview, typed phrase, then the card says that the node answers.
+  test('ops_908 DHCPv6 answers: check now, then the guarded switch-on', async ({ browser }) => {
+    let serving = false;
+    let checks = 0;
+    const page = await signedIn(browser, ADMIN, async (p) => {
+      await mockBaseDhcp(p);
+      await p.route('**/api/v1/dhcp/status', (route) =>
+        route.fulfill({
+          json: {
+            enabled: false,
+            privacyLevel: 0,
+            pools: [],
+            v6: {
+              enabled: true,
+              state: serving ? 'answering' : 'listen_only',
+              serve: serving,
+              answered: serving ? 3 : 0,
+              unanswered: {},
+              listenOnlySecs: 700,
+              links: [{ name: 'eth0', listening: true, routerFlag: 'set', dns: ['fd00::53'] }],
+              messages: {},
+              serversSeenCount: 0,
+              serversSeen: [],
+            },
+          },
+        }),
+      );
+      await p.route('**/api/v1/dhcp/v6/check', (route) => {
+        checks += 1;
+        return route.fulfill({ json: { servers: [] } });
+      });
+      await p.route('**/api/v1/guarded/dhcp-v6-serve/preview', (route) =>
+        route.fulfill({
+          json: {
+            previewId: 'pv-v6-1',
+            id: 'dhcp-v6-serve',
+            mode: 'immediate',
+            nodes: ['node-a'],
+            effect: 'node-a answers DHCPv6 information requests. Devices that ask get these DNS servers: eth0: fd00::53.',
+            phrase: 'dhcp-v6-serve on node-a',
+            weakening: true,
+            needsRecentSignIn: false,
+            restartRequired: false,
+            warnings: [],
+            checks: [],
+          },
+        }),
+      );
+      await p.route('**/api/v1/guarded/dhcp-v6-serve', (route) => {
+        expect(route.request().postDataJSON()).toMatchObject({ value: { serve: true }, confirm: 'dhcp-v6-serve on node-a' });
+        serving = true;
+        return route.fulfill({ json: { status: 'applied', message: 'DHCPv6 answers on.' } });
+      });
+    });
+    try {
+      const card = page.getByTestId('dhcp-v6-card');
+      await card.getByTestId('dhcp-v6-check').click();
+      await expect(card.getByTestId('dhcp-v6-check-result')).toContainText('No other DHCPv6 server answered');
+      expect(checks).toBe(1);
+      await card.getByTestId('guarded-start-dhcp-v6-serve').click();
+      await expect(card.getByTestId('guarded-preview')).toContainText('fd00::53');
+      await card.getByTestId('guarded-phrase-input').fill('dhcp-v6-serve on node-a');
+      await card.getByTestId('guarded-apply').click();
+      await expect(card.getByTestId('dhcp-v6-state')).toHaveText('answering');
+      await expect(card.getByTestId('dhcp-v6-answered')).toContainText('3 device questions answered');
+      await expect(card.getByTestId('guarded-result')).toContainText('DHCPv6 answers on');
+      expect(checks).toBe(1);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   test('clu_903 lease store restored guarded action completes with typed phrase', async ({
     browser,
   }) => {

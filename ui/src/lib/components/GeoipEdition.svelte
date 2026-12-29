@@ -32,6 +32,35 @@
   let checking = $state(false);
   let checked = $state<S['GeoipCheck'] | null>(null);
   let confirmDelete = $state(false);
+  let uploading = $state(false);
+  let uploadLoaded = $state(0);
+  let uploadTotal = $state(0);
+  let uploadInput = $state<HTMLInputElement>();
+
+  async function onUploadFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    uploading = true;
+    uploadLoaded = 0;
+    uploadTotal = file.size;
+    notice = '';
+    try {
+      await api.geoipUpload(edition, file, (loaded, total) => {
+        uploadLoaded = loaded;
+        uploadTotal = total;
+      });
+      checked = null;
+      error = null;
+      notice = `Uploaded and verified ${file.name}.`;
+      await onchange();
+    } catch (err) {
+      error = err;
+    } finally {
+      uploading = false;
+    }
+  }
 
   async function check() {
     checking = true;
@@ -79,7 +108,7 @@
 
 {#if entry && entry.enabled}
   <section class="edition" data-testid={`geoip-${id}`} data-state={entry.state} aria-label={`${info?.title ?? edition} database`}>
-    <h3>{info?.title} database <span class="muted small">({info?.product})</span></h3>
+    <h3>{info?.title} database <span class="muted small">({entry.databaseType ?? info?.product})</span></h3>
     <ErrorNote {error} />
     {#if notice}<p class="notice small" role="status" data-testid={`geoip-${id}-notice`}>{notice}</p>{/if}
     <dl class="sys">
@@ -125,10 +154,15 @@
     {/if}
     {#if isAdmin}
       <div class="row">
-        <button type="button" disabled={busy || checking || entry.state === 'downloading' || locked} onclick={check} data-testid={`geoip-${id}-check-btn`}>Check size</button>
-        <button type="button" disabled={busy || entry.state === 'downloading' || !checked?.ok || locked} onclick={updateNow} data-testid={`geoip-${id}-update`} title={checked?.ok ? '' : 'Check the size first'}>Download</button>
+        <button type="button" disabled={busy || checking || uploading || entry.state === 'downloading' || locked} onclick={check} data-testid={`geoip-${id}-check-btn`}>Check size</button>
+        <button type="button" disabled={busy || uploading || entry.state === 'downloading' || !checked?.ok || locked} onclick={updateNow} data-testid={`geoip-${id}-update`} title={checked?.ok ? '' : 'Check the size first'}>Download</button>
+        <button type="button" disabled={busy || uploading || entry.state === 'downloading'} onclick={() => uploadInput?.click()} data-testid={`geoip-${id}-upload-btn`}>Upload file</button>
+        <input type="file" accept=".mmdb,.gz,.tar.gz,.tgz" bind:this={uploadInput} onchange={onUploadFile} hidden data-testid={`geoip-${id}-upload-input`} />
+        {#if uploading}
+          <span class="small muted" data-testid={`geoip-${id}-upload-progress`}>{size(uploadLoaded)} of {size(uploadTotal)} ({percent(uploadLoaded, uploadTotal)}%)</span>
+        {/if}
         {#if !confirmDelete}
-          <button type="button" disabled={busy || entry.sizeBytes === 0 || entry.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid={`geoip-${id}-delete`}>Delete database</button>
+          <button type="button" disabled={busy || uploading || entry.sizeBytes === 0 || entry.state === 'downloading'} onclick={() => (confirmDelete = true)} data-testid={`geoip-${id}-delete`}>Delete database</button>
         {:else}
           <span class="row" role="group" aria-label={`Confirm deleting the ${info?.title.toLowerCase()} database`}>
             <span class="small">Delete the {info?.title.toLowerCase()} database on this node?</span>

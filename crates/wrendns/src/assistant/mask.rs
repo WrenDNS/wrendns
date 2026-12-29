@@ -48,9 +48,16 @@ pub(crate) fn mask_event<'a>(
     let k = key.trim();
     let has_key = k.len() >= 8 && ev.data.contains(k);
     if ev.event == "error" {
+        let data = match serde_json::from_str::<serde_json::Value>(&ev.data) {
+            Ok(mut val) => {
+                mask_json_value(&mut val, key);
+                serde_json::to_string(&val).unwrap_or_else(|_| mask_key(&ev.data, key))
+            }
+            Err(_) => mask_key(&ev.data, key),
+        };
         return Cow::Owned(super::sse::Event {
             event: ev.event.clone(),
-            data: mask_key(&ev.data, key),
+            data,
         });
     }
     if !has_key && !ev.data.contains("sk-ant-") {
@@ -81,6 +88,25 @@ fn mask_keys(text: &str, out: &mut String) {
         rest = &tail[end..];
     }
     out.push_str(rest);
+}
+
+fn mask_json_value(val: &mut serde_json::Value, key: &str) {
+    match val {
+        serde_json::Value::String(s) => *s = mask_key(s, key),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                mask_json_value(item, key);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let old = std::mem::take(map);
+            for (k, mut v) in old {
+                mask_json_value(&mut v, key);
+                map.insert(mask_key(&k, key), v);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+    }
 }
 
 /// What a non-admin is told about a failed call: a sentence by HTTP status, never the API's
@@ -149,5 +175,42 @@ mod tests {
             mask_event(&plain, key),
             std::borrow::Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn agt_904_error_event_with_x_api_key_stays_valid_json() {
+        use super::super::sse::Event;
+        let key = "planted-model-key-5a1f";
+        let err = Event {
+            event: "error".into(),
+            data: serde_json::json!({
+                "type": "error",
+                "error": {
+                    "type": "authentication_error",
+                    "message": format!("bad X-Api-Key: secret sk-ant-api03-AbC {key}")
+                },
+                "x-api-key: raw": "nested sk-ant-api03-XyZ"
+            })
+            .to_string(),
+        };
+        let m = mask_event(&err, key);
+        assert!(
+            !m.data.contains(key)
+                && !m.data.contains("secret")
+                && !m.data.contains("AbC")
+                && !m.data.contains("XyZ")
+                && !m.data.contains("raw"),
+            "masked data leaked secret: {}",
+            m.data
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&m.data).expect("valid JSON");
+        assert_eq!(parsed["type"], "error");
+        assert_eq!(parsed["error"]["type"], "authentication_error");
+        assert!(
+            parsed["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("[masked]")
+        );
     }
 }

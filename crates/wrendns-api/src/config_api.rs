@@ -122,6 +122,10 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             put(put_upstream_check_settings).delete(delete_upstream_check_settings),
         )
         .route(
+            "/api/v1/edns-settings/default",
+            put(put_edns_settings).delete(delete_edns_settings),
+        )
+        .route(
             "/api/v1/anomaly-settings/default",
             put(put_anomaly_settings).delete(delete_anomaly_settings),
         )
@@ -167,6 +171,14 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/dns-providers/{name}",
             put(put_dns_provider).delete(delete_dns_provider),
+        )
+        .route(
+            "/api/v1/dynamic-dns/{location}",
+            put(put_dynamic_dns).delete(delete_dynamic_dns),
+        )
+        .route(
+            "/api/v1/public-names/{name}",
+            put(put_public_name).delete(delete_public_name),
         )
         // REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools and reservations (admin-only, shared; no agent).
         .route(
@@ -258,6 +270,11 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/cmdb-feed-settings/default",
             put(put_cmdb_feed_settings).delete(delete_cmdb_feed_settings),
+        )
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]`: admin-only, no agent scope.
+        .route(
+            "/api/v1/identify-settings/default",
+            put(put_identify_settings).delete(delete_identify_settings),
         )
         .with_state((backend, auth))
 }
@@ -1308,6 +1325,177 @@ pub(crate) async fn delete_dns_provider(
     .await
 }
 
+/// Add or change a location's dynamic DNS.
+///
+/// DSC-915 (T36.10e, ADR-1083, ADR-1230). The body has the fields of `[[dynamic_dns]]` (the location's
+/// slug comes from the path): `name` (the public name, inside the provider's zone and outside every
+/// location's own names), `provider`, `router`, `wan`, `enabled`, `ipv4`, `ipv6`, `ttl`,
+/// `debounce_secs` and `min_interval_secs`. The address is the WAN address the router reports; no
+/// outside service is asked. Saving it writes nothing by itself: the record follows once the address
+/// has stood for the debounce, through the provider's write engine (dry run, ownership ledger, rate
+/// limits, audit). Admins only, never agents (403). An entry the config files define is read-only
+/// here (409 `set_by_file`). The first entry waits until every cluster member's build knows the
+/// table (409 `upgrade_required`; dry runs too).
+#[utoipa::path(put, path = "/api/v1/dynamic-dns/{location}", tag = "config",
+    params(("location" = String, Path, description = "The location's slug."), DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can change dynamic DNS."),
+        (status = 409, body = Problem, description = "`set_by_file`, or `upgrade_required`."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong; the message names it."),
+    ))]
+pub(crate) async fn put_dynamic_dns(
+    State((backend, auth)): State<Ctx>,
+    Path(location): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /dynamic-dns/{location} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        location,
+        Op::Managed(ManagedKind::DynamicDns, Some(input)),
+    )
+    .await
+}
+
+/// Remove a location's dynamic DNS that the API added.
+///
+/// DSC-915 (T36.10e). The node stops following the address. The record already published stays at the
+/// DNS host: to take it away, turn the entry off and use `POST .../withdraw` first. Admins only.
+#[utoipa::path(delete, path = "/api/v1/dynamic-dns/{location}", tag = "config",
+    params(("location" = String, Path, description = "The location's slug."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove dynamic DNS."),
+        (status = 404, body = Problem, description = "The location has no dynamic DNS."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+    ))]
+pub(crate) async fn delete_dynamic_dns(
+    State((backend, auth)): State<Ctx>,
+    Path(location): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /dynamic-dns/{location}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        location,
+        Op::Managed(ManagedKind::DynamicDns, None),
+    )
+    .await
+}
+
+/// Publish a local name in a public zone, or change how it is published.
+///
+/// DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
+/// up. The body has the fields of `[[public_name]]` (the public name comes from the path):
+/// `provider`, one of `device` (a configured device, whose address the routers report), `record`
+/// (a configured A or AAAA record) and `location` (that location's router's WAN address, for port
+/// forwarding, with `router` and `wan` as in `[[dynamic_dns]]`; only from a signed-in session, API
+/// tokens and Basic credentials get 403), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+/// `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
+/// `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
+/// are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
+/// `mac`, `address4` and `address6` of its `after` back with the write: when the device or record
+/// changed in between, the write is refused (422). Leave out a field that `after` does not have: a
+/// device without a picked address is followed. When someone changes them later, nothing more is
+/// written until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a
+/// private location, is refused (422). Saving it writes nothing by itself: the record follows after the
+/// debounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,
+/// never agents (403). An entry the config files define is read-only here (409 `set_by_file`). The
+/// first entry waits until every cluster member's build knows the table (409 `upgrade_required`;
+/// dry runs too).
+#[utoipa::path(put, path = "/api/v1/public-names/{name}", tag = "config",
+    params(("name" = String, Path, description = "The public name, such as `nas.example.net`."), DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can publish a name."),
+        (status = 409, body = Problem, description = "`set_by_file`, or `upgrade_required`."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong, or the name or address may not be published; the message says why."),
+    ))]
+pub(crate) async fn put_public_name(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /public-names/{name} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::PublicName, Some(input)),
+    )
+    .await
+}
+
+/// Stop publishing a local name that the API added.
+///
+/// DSC-917 (T36.10f). The record already published stays at the DNS host: to take it away, turn the
+/// entry off and use `POST .../withdraw` first. Admins only.
+#[utoipa::path(delete, path = "/api/v1/public-names/{name}", tag = "config",
+    params(("name" = String, Path, description = "The public name."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove a published name."),
+        (status = 404, body = Problem, description = "The name is not published."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+    ))]
+pub(crate) async fn delete_public_name(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /public-names/{name}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::PublicName, None),
+    )
+    .await
+}
+
 /// Add or change a DHCP pool.
 ///
 /// OPS-008, CLU-903 (T51.3, ADR-1132). The body has the fields of `[[dhcp.pool]]` (the name comes
@@ -1568,9 +1756,11 @@ pub(crate) async fn delete_oidc_provider(
 
 /// Add or change an event sink.
 ///
-/// API-016, OBS-010 (T23.11, ADR-903 section 7, ADR-984). The body has the fields of
+/// API-016, OBS-010, OBS-905, OBS-906 (T23.11, T55.1, ADR-903 section 7, ADR-984, ADR-1139). The body has the fields of
 /// `[[telemetry.sink]]` (the name comes from the path): `type` (`file`, `syslog` or `webhook`),
-/// `address`, `url`, `format`, `batch`, `flush_secs`, `max_buffer`, `statuses`, `spill_max_bytes`.
+/// `address`, `url`, `format` (`json_lines`, `cef`, `leef`, `ecs`; `json_array` and `otlp_logs` for webhooks only),
+/// `events` (array of `query`, `block`, `audit`; empty/omitted means `query` and `block`),
+/// `batch`, `flush_secs`, `max_buffer`, `statuses`, `spill_max_bytes`.
 /// A file sink's `path` is a file name, written under the node's data directory (`sinks/`).
 /// A webhook's token is a name, never a value: `token_ref` names a stored secret (422
 /// `secret_missing` when none has that name); `token_file`, `tls_ca` and a password in a URL are
@@ -2669,17 +2859,18 @@ pub(crate) async fn delete_local(
 
 /// Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).
 ///
-/// Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which
-/// names devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`
-/// stays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent
-/// can change it.
+/// `mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that
+/// announce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a
+/// linked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).
+/// `mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and
+/// no agent can change it.
 #[utoipa::path(put, path = "/api/v1/clients-settings/default", tag = "config",
     params(DryRun),
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
-        (status = 403, body = Problem, description = "Only an admin may change `mdns`; agents never."),
-        (status = 409, body = Problem, description = "`set_by_file`: the config files set `mdns`, and they win."),
+        (status = 403, body = Problem, description = "Only an admin may change these; agents never."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files set the field, and they win."),
         (status = 422, body = Problem, description = "A field is unknown (`mdns_port` is set in the file)."),
     ))]
 pub(crate) async fn put_clients_settings(
@@ -2761,6 +2952,70 @@ pub(crate) async fn delete_discovery_settings(
         ext,
         ManagedKind::Discovery,
         "DELETE /discovery-settings/default",
+    )
+    .await
+}
+
+/// Set device identification's settings (API-016, OBS-025, T23.13): whether identification runs
+/// (`enabled`) and how many devices each node tracks (`max_clients`, 1 to 65,536).
+///
+/// Admin only: an operator's change is 403, and no agent can change it. `signatures_file` stays
+/// file-only and is shown read-only on the Clients page. The configuration files win field by
+/// field (`set_by_file`). Changes apply on every node on reload with no restart.
+#[utoipa::path(put, path = "/api/v1/identify-settings/default", tag = "config",
+    params(DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin may change device identification; agents never."),
+        (status = 409, body = Problem, description = "`set_by_file`: the configuration files set that field, and they win."),
+        (status = 422, body = Problem, description = "A field is unknown (`signatures_file` is file-only) or out of range."),
+    ))]
+pub(crate) async fn put_identify_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    put_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        b,
+        ManagedKind::Identify,
+        "/identify-settings/default",
+    )
+    .await
+}
+
+/// Go back to the config file's `[identify]` section (API-016, OBS-025, T23.13).
+///
+/// Removes what the API stored, so the file's settings (or the defaults: on, up to 1,024 devices)
+/// apply again on every node on reload. Admin only; no agent.
+#[utoipa::path(delete, path = "/api/v1/identify-settings/default", tag = "config",
+    params(DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin may change device identification; agents never."),
+        (status = 404, body = Problem, description = "Nothing was changed through the API: the file's settings are in effect already."),
+    ))]
+pub(crate) async fn delete_identify_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    delete_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        ManagedKind::Identify,
+        "DELETE /identify-settings/default",
     )
     .await
 }
@@ -3084,6 +3339,67 @@ pub(crate) async fn delete_upstream_check_settings(
     .await
 }
 
+/// Set the EDNS options of answers (`[edns]`): `cookies` (DNS cookies over UDP and TCP), `padding` (encrypted answers to clients that pad, and queries to encrypted upstreams) and `keepalive` (the idle timeout over TCP and DoT). All are off by default. Operators change them.
+///
+/// REQ: DNS-908 (T40.7, ADR-1202). Operators; agents never. 409 `upgrade_required` while a cluster member runs a build that does not know the section.
+/// The configuration files win field by field (`set_by_file`), and a field left out takes its default.
+#[utoipa::path(put, path = "/api/v1/edns-settings/default", tag = "config",
+    params(DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Not allowed for this role, or an agent."),
+        (status = 409, body = Problem, description = "`set_by_file`: a field the configuration files set."),
+        (status = 422, body = Problem, description = "A field is unknown or out of range."),
+    ))]
+pub(crate) async fn put_edns_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    put_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        b,
+        ManagedKind::Edns,
+        "/edns-settings/default",
+    )
+    .await
+}
+
+/// Go back to the configuration file's `[edns]` settings (ADR-1007).
+///
+/// Removes what the API stored, so the file's settings apply again on every node (ADR-1007).
+#[utoipa::path(delete, path = "/api/v1/edns-settings/default", tag = "config",
+    params(DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Not allowed for this role, or an agent."),
+        (status = 404, body = Problem, description = "Nothing was changed through the API: the file's settings are in effect already."),
+    ))]
+pub(crate) async fn delete_edns_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    delete_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        ManagedKind::Edns,
+        "DELETE /edns-settings/default",
+    )
+    .await
+}
+
 /// Set device anomaly detection (`[telemetry.anomaly]`): on or off, the learning period, sensitivity, the device and domain limits and the NXDOMAIN storm thresholds. Admins only: the whole kind is admin-only, and no agent can change it.
 ///
 /// REQ: OBS-013 (T27.5, ADR-1007). Admin only for the telemetry sections; operators for the rest. Agents never.
@@ -3345,7 +3661,7 @@ pub(crate) async fn delete_dnstap_settings(
     params(DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
-        (status = 403, body = Problem, description = "Only an admin may change `mdns`; agents never."),
+        (status = 403, body = Problem, description = "Only an admin may change these; agents never."),
         (status = 404, body = Problem, description = "Nothing was changed through the API: the file's setting is in effect already."),
     ))]
 pub(crate) async fn delete_clients_settings(
@@ -4134,6 +4450,8 @@ impl Op {
             Self::Managed(ManagedKind::Zone, _) => "zone",
             Self::Managed(ManagedKind::Location, _) => "location",
             Self::Managed(ManagedKind::DnsProvider, _) => "dns_provider",
+            Self::Managed(ManagedKind::DynamicDns, _) => "dynamic_dns",
+            Self::Managed(ManagedKind::PublicName, _) => "public_name",
             // REQ: OPS-008 (T51.3) - the action is `dhcp.pool.create`, `.update` or `.delete`.
             Self::Managed(ManagedKind::DhcpPool, _) => "dhcp.pool",
             Self::Managed(ManagedKind::DhcpReservation, _) => "dhcp.reservation",
@@ -4164,6 +4482,7 @@ impl Op {
             Self::Managed(ManagedKind::Discovery, _) => "discovery",
             Self::Managed(ManagedKind::Cmdb, _) => "cmdb",
             Self::Managed(ManagedKind::CmdbFeed, _) => "cmdb_feed",
+            Self::Managed(ManagedKind::Identify, _) => "identify",
             Self::Managed(ManagedKind::Cache, _) => "cache",
             Self::Managed(ManagedKind::Support, _) => "support",
             Self::Managed(ManagedKind::Updates, _) => "updates",
@@ -4174,6 +4493,7 @@ impl Op {
             Self::Managed(ManagedKind::Slo, _) => "slo",
             Self::Managed(ManagedKind::Probe, _) => "probe",
             Self::Managed(ManagedKind::UpstreamCheck, _) => "upstream_check",
+            Self::Managed(ManagedKind::Edns, _) => "edns",
             Self::Managed(ManagedKind::Assistant, _) => "assistant_settings",
             Self::Managed(ManagedKind::TelemetryAnomaly, _) => "anomaly_settings",
             Self::Managed(ManagedKind::TelemetryQlog, _) => "qlog_settings",
@@ -4718,6 +5038,26 @@ pub(crate) async fn delete_forward(
     .await
 }
 
+fn check_companion_rule_admin(id: &str, ext: &axum::http::Extensions) -> Result<(), Problem> {
+    if !wrendns_config::companion::is_companion_rule_id(id) {
+        return Ok(());
+    }
+    let p = principal(ext)?;
+    if p.is_custom_role
+        || p.role != crate::auth::Role::Admin
+        || p.agent.is_some()
+        || p.companion.is_some()
+        || p.display.is_some()
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            "companion block rules (ids starting with `c-`) can only be changed or removed by an administrator",
+        )
+        .hint("Use an administrator account or remove the entry from Settings → Companions."));
+    }
+    Ok(())
+}
+
 /// Create or replace a quick rule (T6.12, ADR-067).
 ///
 /// Allows or blocks `domain` and its subdomains for `devices`, `groups`, or everyone (neither
@@ -4731,6 +5071,7 @@ pub(crate) async fn delete_forward(
     request_body = crate::model::RuleInput,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Companion block rule IDs (`c-…`) require an administrator."),
         (status = 409, body = Problem, description = "Defined in the config files, or an Idempotency-Key reused."),
         (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
         (status = 422, body = Problem, description = "An unknown device or group, a bad domain, or an expiry in the past."),
@@ -4743,6 +5084,9 @@ pub(crate) async fn put_rule(
     ext: axum::http::Extensions,
     b: Result<Json<crate::model::RuleInput>, JsonRejection>,
 ) -> Response {
+    if let Err(p) = check_companion_rule_admin(&id, &ext) {
+        return p.into_response();
+    }
     let input = match body(b) {
         Ok(i) => i,
         Err(p) => return p.into_response(),
@@ -4770,6 +5114,7 @@ pub(crate) async fn put_rule(
     params(("id" = String, Path, description = "The rule's ID."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Companion block rule IDs (`c-…`) require an administrator."),
         (status = 404, body = Problem, description = "No rule with that ID was created through the API."),
         (status = 409, body = Problem, description = "Defined in the config files."),
         (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
@@ -4781,6 +5126,9 @@ pub(crate) async fn delete_rule(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    if let Err(p) = check_companion_rule_admin(&id, &ext) {
+        return p.into_response();
+    }
     let request = format!("DELETE /rules/{id}");
     write(
         backend,
@@ -4984,7 +5332,16 @@ async fn write_inner(
             Err(e) => return Problem::internal(e.to_string()).into_response(),
         }
     }
-    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let mut actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let assistant_meta = ext
+        .get::<crate::assistant_api::AssistantAuditMeta>()
+        .cloned();
+    if let Some(meta) = &assistant_meta {
+        actor.reason = Some(crate::assistant_api::format_assistant_audit_reason(
+            &p.username,
+            &meta.reason,
+        ));
+    }
     let mut action = format!(
         "{}.{}",
         op.audit_kind(),
@@ -5097,6 +5454,16 @@ async fn write_inner(
         // REQ: OBS-007, API-905 (T40.13) - a per-node change (the dnstap settings) names its node.
         if let Some(node) = c.get("node").filter(|n| !n.is_null()) {
             detail["node"] = node.clone();
+        }
+        // REQ: AGT-902 (T59.4; ADR-1149 decision 3) - record assistant proposal provenance.
+        if let Some(meta) = &assistant_meta {
+            detail["via"] = serde_json::json!(format!("assistant:{}", meta.conversation_id));
+            detail["proposalId"] = serde_json::json!(meta.proposal_id);
+            detail["summary"] = serde_json::json!(format!(
+                "proposed by the assistant, approved by {}",
+                p.username
+            ));
+            detail["assistantReason"] = serde_json::json!(meta.reason);
         }
         // REQ: OPS-008 (T51.3) - a DHCP write is `create` when nothing was there before, else `update`.
         if create_update && !action.ends_with(".delete") {

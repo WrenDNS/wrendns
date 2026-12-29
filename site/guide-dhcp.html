@@ -27,7 +27,21 @@
     <li><b>Docker Compose on the host network (<code>network_mode: host</code>):</b> supported for direct LAN and relayed pools; the shipped Compose bundle grants <code>CAP_NET_BIND_SERVICE</code>.</li>
     <li><b>Kubernetes:</b> <b>relay-only and untested.</b> Pods do not run host-network broadcast DHCP; if you experiment with DHCP on Kubernetes, configure a router DHCP relay pointing at the serving pods' routable IPv4 addresses (never a floating VIP).</li>
   </ul>
-  <p class="muted">DHCPv4 only for now: DHCPv6, router advertisements, PXE/vendor options, and host interfaces per VLAN are separate later decisions (ADR-1132 points 3, 4, and 9).</p>
+  <p class="muted">Addresses are DHCPv4 only. For IPv6, WrenDNS can hand out <a href="#dhcpv6">DNS settings over DHCPv6</a>; addresses and router advertisements stay with your router. Host interfaces per VLAN are a separate later decision (ADR-1132 point 4).</p>
+</section>
+
+<section id="dhcpv6">
+  <h2>DNS settings over DHCPv6</h2>
+  <p>Many devices use IPv6 next to IPv4 and take a DNS server from the router. With stateless DHCPv6, WrenDNS tells devices that ask which DNS servers and search domains to use. It never gives an IPv6 address or a prefix.</p>
+<pre><code>[dhcp.v6]
+enabled = true                 # listen on UDP port 547
+dns = ["fd00::53"]             # empty: the answering node's own stable addresses
+search = ["home.arpa"]</code></pre>
+  <ul>
+    <li><b>Off by default, listening first.</b> Enabled, a node only listens. An admin switches answers on for it on the <b>DHCP</b> page with a preview and a typed phrase.</li>
+    <li><b>The same guard as DHCPv4:</b> refused before 10 minutes of listening, while another DHCPv6 server was seen, and with no DNS server to give. In a cluster only the active node answers.</li>
+    <li><b>Your router decides whether devices ask:</b> it must set the &ldquo;other configuration&rdquo; flag in its advertisements. The page shows whether it does. Android does not take DNS servers from DHCPv6.</li>
+  </ul>
 </section>
 
 <section id="setup">
@@ -73,6 +87,38 @@ relay_agents = ["10.20.0.1"]</code></pre>
   <ul>
     <li>Relayed pools do not require a local interface on <code>network</code>. Incoming relayed requests (<code>giaddr != 0</code>) match by <code>giaddr</code>, and replies go unicast to <code>giaddr:67</code> from the node's own non-VIP IPv4 address (which also goes in option 54).</li>
     <li>Point your router's DHCP relay at each eligible serving node's own IPv4 address (never a floating VIP). In a cluster, every member must run a build announcing <code>dhcp_relay</code> before a relayed pool is saved.</li>
+  </ul>
+</section>
+
+<section id="network-boot">
+  <h2>Network boot (PXE, UEFI HTTP boot, iPXE)</h2>
+  <p>A pool can tell machines that boot from the network which file to load. Each client type has its own entry:</p>
+  <pre><code>[[dhcp.pool]]
+name = "lab"
+# network, range and the rest as above
+boot = [
+  { client = "bios", server = "192.0.2.20", file = "undionly.kpxe" },
+  { client = "uefi-x64", server = "192.0.2.20", file = "ipxe.efi" },
+  { client = "ipxe", url = "http://192.0.2.20/menu.ipxe" },
+]</code></pre>
+  <ul>
+    <li>The types are <code>bios</code>, <code>uefi-x86</code>, <code>uefi-x64</code>, <code>uefi-arm64</code>, <code>http-x64</code>, <code>http-arm64</code> and <code>ipxe</code>. Every other device gets the same answer as before.</li>
+    <li>WrenDNS serves no boot files: run a TFTP or web server for them.</li>
+    <li><b>Take care:</b> a machine that boots this way runs the file with full control, and network boot has no proof of who answers. Use <code>https</code> or Secure Boot where the firmware has it.</li>
+  </ul>
+</section>
+
+<section id="vendor-options">
+  <h2>Vendor options (access points, phones)</h2>
+  <p>Some devices look for their controller or provisioning server in DHCP. Name their vendor class and give them an address:</p>
+  <pre><code>vendor = [
+  { class = "ubnt", controller = "192.0.2.30" },
+  { class = "examplephone", tftp_name = "provision.example.com" },
+]</code></pre>
+  <ul>
+    <li><code>class</code> matches a device whose vendor class starts with it. The longest match wins, and every other device gets the same answer as before.</li>
+    <li>Option 43 takes typed sub-options (<code>sub_options</code>), and options 66 and 150 are <code>tftp_name</code> and <code>tftp_servers</code>.</li>
+    <li><b>Take care:</b> a device may take all its settings from the server named here.</li>
   </ul>
 </section>
 

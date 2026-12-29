@@ -88,6 +88,21 @@ pub fn time_zone(name: Option<&str>) -> Result<TimeZone, String> {
     }
 }
 
+/// REQ: CLD-922 (`spec/14` §6.4) — the IANA name of the zone that a schedule without `tz` uses here.
+///
+/// # Errors
+/// The system's zone has no name (it is given as rules, or as a file outside the database). A caller
+/// must not guess one: the windows would be at other hours elsewhere.
+pub fn own_zone_name() -> Result<String, String> {
+    zone_name(&time_zone(None)?)
+}
+
+fn zone_name(tz: &TimeZone) -> Result<String, String> {
+    tz.iana_name()
+        .map(str::to_owned)
+        .ok_or_else(|| "this node's time zone has no name".to_owned())
+}
+
 /// REQ: CLU-014 (owner 2026-10-19) — the day of the month (1 to 7) `node`'s scheduled drill
 /// falls on in `year`/`month`: picked from the three, so it moves around the first week and two
 /// nodes rarely share it.
@@ -153,26 +168,86 @@ impl Compiled {
     }
 }
 
-/// Every schedule in `cfg` that parses (validation reports the others).
+/// REQ: CLD-922, FLT-010 — a schedule that is never on, though the configuration names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotCompiled {
+    pub name: String,
+    pub why: NotCompiledWhy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotCompiledWhy {
+    /// This machine does not know the time zone (its name): the schedule can be right and the machine
+    /// not.
+    Zone(String),
+    /// A window can't be read, with the reason.
+    Window(String),
+    /// No such schedule is configured, and this group names it.
+    Missing { group: String },
+}
+
+impl std::fmt::Display for NotCompiledWhy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Zone(z) => write!(f, "the time zone `{z}` is unknown here"),
+            Self::Window(why) => f.write_str(why),
+            Self::Missing { group } => {
+                write!(f, "group `{group}` names it, and it is not configured")
+            }
+        }
+    }
+}
+
+/// Every schedule in `cfg` that parses ([`compile_all`] names the others).
 pub fn compile(cfg: &Config) -> Vec<Compiled> {
-    cfg.schedule
-        .iter()
-        .filter_map(|s| {
-            Some(Compiled {
-                name: s.name.to_string(),
-                action: s.action,
-                lists: s.lists.iter().map(ToString::to_string).collect(),
-                services: s.services.iter().map(ToString::to_string).collect(),
-                tz: time_zone(s.tz.as_ref().map(crate::types::SafeString::as_str)).ok()?,
-                windows: s
-                    .window
-                    .iter()
-                    .map(parse_window)
-                    .collect::<Result<_, _>>()
-                    .ok()?,
-            })
+    compile_all(cfg).0
+}
+
+/// REQ: CLD-922, FLT-010 — every schedule in `cfg` that compiles, and each that does not or that a
+/// group names and nothing defines. Validation refuses the second kind, by the time zone database of
+/// the machine it runs on; a caller with another database must look, because a bedtime that is never
+/// on shows nowhere.
+pub fn compile_all(cfg: &Config) -> (Vec<Compiled>, Vec<NotCompiled>) {
+    let one = |s: &crate::schema::ScheduleConfig| -> Result<Compiled, NotCompiledWhy> {
+        let zone = s.tz.as_ref().map(crate::types::SafeString::as_str);
+        Ok(Compiled {
+            name: s.name.to_string(),
+            action: s.action,
+            lists: s.lists.iter().map(ToString::to_string).collect(),
+            services: s.services.iter().map(ToString::to_string).collect(),
+            tz: time_zone(zone)
+                .map_err(|_| NotCompiledWhy::Zone(zone.unwrap_or_default().to_owned()))?,
+            windows: s
+                .window
+                .iter()
+                .map(parse_window)
+                .collect::<Result<_, _>>()
+                .map_err(NotCompiledWhy::Window)?,
         })
-        .collect()
+    };
+    let (mut ok, mut bad) = (Vec::new(), Vec::new());
+    for s in &cfg.schedule {
+        match one(s) {
+            Ok(c) => ok.push(c),
+            Err(why) => bad.push(NotCompiled {
+                name: s.name.to_string(),
+                why,
+            }),
+        }
+    }
+    for g in &cfg.group {
+        for n in &g.schedules {
+            if !cfg.schedule.iter().any(|s| s.name == *n) {
+                bad.push(NotCompiled {
+                    name: n.to_string(),
+                    why: NotCompiledWhy::Missing {
+                        group: g.name.to_string(),
+                    },
+                });
+            }
+        }
+    }
+    (ok, bad)
 }
 
 #[cfg(test)]
@@ -257,6 +332,15 @@ mod tests {
         assert_eq!(drill_slot(&off, "home-pi", at(day, 3)), None, "off");
     }
 
+    // REQ: CLD-922 — a zone without a name is an error and never UTC.
+    #[test]
+    fn cld_922_only_a_named_zone_goes_to_the_cloud() {
+        let named = time_zone(Some("Europe/Berlin")).unwrap();
+        assert_eq!(zone_name(&named).as_deref(), Ok("Europe/Berlin"));
+        assert_eq!(zone_name(&TimeZone::UTC).as_deref(), Ok("UTC"));
+        assert!(zone_name(&TimeZone::fixed(jiff::tz::offset(2))).is_err());
+    }
+
     #[test]
     fn flt_010_time_zone() {
         assert!(time_zone(Some("Mars/Olympus_Mons")).is_err());
@@ -272,5 +356,36 @@ mod tests {
         let monday_1030 = 1_791_196_200;
         assert!(s.is_on(monday_1030));
         assert!(!s.is_on(monday_1030 + 3600));
+    }
+
+    /// REQ: CLD-922, FLT-010 — a schedule that can't be compiled is named with the reason, and the
+    /// others go on; a good configuration names none.
+    #[test]
+    fn cld_922_a_schedule_that_does_not_compile_is_named() {
+        let schedule = |name: &str, tz: &str, start: &str| {
+            format!(
+                "[[schedule]]\nname = \"{name}\"\naction = \"block_all\"\ntz = \"{tz}\"\n\
+                 window = [{{ days = [\"daily\"], start = \"{start}\", end = \"07:00\" }}]\n"
+            )
+        };
+        let good = schedule("good", "UTC", "21:00");
+        let cfg: Config = toml::from_str(&format!(
+            "[[group]]\nname = \"kids\"\nschedules = [\"good\", \"gone\"]\n{good}{}{}",
+            schedule("zone", "Mars/Olympus", "21:00"),
+            schedule("window", "UTC", "late")
+        ))
+        .unwrap();
+        let (ok, bad) = compile_all(&cfg);
+        let names: Vec<&str> = ok.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["good"]);
+        let names: Vec<&str> = bad.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["zone", "window", "gone"]);
+        assert_eq!(bad[0].why, NotCompiledWhy::Zone("Mars/Olympus".into()));
+        assert!(matches!(&bad[1].why, NotCompiledWhy::Window(w) if !w.is_empty()));
+        let group = "kids".to_owned();
+        assert_eq!(bad[2].why, NotCompiledWhy::Missing { group });
+        let good = format!("[[group]]\nname = \"kids\"\nschedules = [\"good\"]\n{good}");
+        let cfg: Config = toml::from_str(&good).unwrap();
+        assert_eq!(compile_all(&cfg).1, []);
     }
 }

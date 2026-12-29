@@ -68,7 +68,7 @@ fn scope_model(s: &Scope) -> DnsProviderScope {
 /// The hold answers 409 only for a name the held build has (`unheld` is the build the hold took the
 /// entries out of): a name that is in no build is 404 whatever hold stands, so a mistyped name never
 /// reads as "held".
-fn find(src: &Sources, name: &str) -> Result<DnsProviderConfig, Problem> {
+pub(crate) fn find(src: &Sources, name: &str) -> Result<DnsProviderConfig, Problem> {
     let held = crate::upgrade_gate::HOLD.held_features();
     if !held.is_empty() {
         let unheld = src.unheld.load();
@@ -104,7 +104,7 @@ fn find(src: &Sources, name: &str) -> Result<DnsProviderConfig, Problem> {
 }
 
 /// The provider for an entry, with its credential read from the stored secrets.
-fn handle(src: &Sources, cfg: &DnsProviderConfig) -> Result<Handle, Problem> {
+pub(crate) fn handle(src: &Sources, cfg: &DnsProviderConfig) -> Result<Handle, Problem> {
     if cfg.is_delegated() {
         return Err(
             Problem::new(Code::Conflict, registry::BuildError::Delegated.to_string())

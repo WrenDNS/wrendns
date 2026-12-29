@@ -14,6 +14,7 @@
   import WallDisplays from '../lib/components/WallDisplays.svelte';
   // REQ: API-004 (T36.3) — custom RBAC roles editor (admins).
   import RolesEditor from '../lib/components/RolesEditor.svelte';
+  import ApiKeyCard from '../lib/components/ApiKeyCard.svelte';
   import BackupCard from '../lib/components/BackupCard.svelte';
   // REQ: OPS-011, OPS-012 (T27.11) — this node's support-log and update switches (admins).
   import NodeSwitches from '../lib/components/NodeSwitches.svelte';
@@ -57,6 +58,7 @@
   import { navigate, route } from '../lib/router.svelte';
   // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud status and guarded LAN-only admin controls.
   import CloudCard from '../lib/components/CloudCard.svelte';
+  import CloudSync from '../lib/components/CloudSync.svelte';
   // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
   import CompanionsCard from '../lib/components/CompanionsCard.svelte';
   import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
@@ -77,7 +79,7 @@
       ...(can('operator') ? [{ id: 'telemetry', label: 'Telemetry' }] : []),
       // REQ: API-007 (T24.18) — importing a Pi-hole export is an admin's (never an agent's); REQ: API-005
       // (T24.10) — so is the Pi-hole compatible API (statistics and blocking on/off for Pi-hole clients).
-      ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole' }] : []),
+      ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole and Unbound' }] : []),
       // REQ: AGT-904 (T59.2) — the assistant's settings: admins change them, operators read them.
       ...(can('operator') ? [{ id: 'assistant', label: 'Assistant' }] : []),
       // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud: everyone sees status; LAN admins control linking and settings.
@@ -479,14 +481,13 @@
       return !q || `${a.summary} ${a.actor ?? ''} ${a.node ?? ''}`.toLowerCase().includes(q);
     }),
   );
-  // REQ: OBS-020 — every node's listener probes, refreshed while the tab is open.
+  // REQ: OBS-020 — every node's listener probes and opt-in network DNS checks, refreshed while the tab is open.
   let probes = $state<S['ProbeResult'][] | null>(null);
+  let networkDns = $state<S['NetworkDnsCheck'][] | null>(null);
   async function loadProbes() {
-    try {
-      probes = (await api.probes()).items;
-    } catch {
-      probes = [];
-    }
+    const [p, n] = await Promise.allSettled([api.probes(), api.networkDns()]);
+    probes = p.status === 'fulfilled' ? p.value.items : [];
+    networkDns = n.status === 'fulfilled' ? n.value.items : [];
   }
 
   $effect(() => {
@@ -788,6 +789,8 @@
          T24.10, ADR-961) the Pi-hole compatible API. -->
     <PiholeApi />
     <PiholeImport />
+    <!-- REQ: API-903 (T40.10) — and the Unbound import beside it. -->
+    <PiholeImport unbound />
   {:else if tab === 'users' && can('admin')}
     <section class="card">
       <h2>Users<HelpButton id="users" /></h2>
@@ -950,6 +953,7 @@
     <AssistantCard />
   {:else if tab === 'cloud'}
     <CloudCard />
+    <CloudSync />
   {:else if tab === 'companions' && can('operator')}
     {#if can('admin')}<CompanionsCard />{/if}
     <CmdbFeedCard />
@@ -1115,6 +1119,45 @@
       {/if}
       <p class="muted small">Every 30 s each node asks each of its listeners a question through the listener's own protocol, the way a device would. With HTTPS on the web UI (<code>[api] tls</code>), it's checked too: compare its SHA-256 fingerprint with the one your browser shows before trusting a self-signed certificate.</p>
     </section>
+    <!-- REQ: OBS-020, API-901 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers. -->
+    <section class="card" data-testid="network-dns">
+      <h2>Network DNS checks<HelpButton id="network-dns-checks" /></h2>
+      {#if networkDns == null}
+        <p class="empty">Loading…</p>
+      {:else if networkDns.length === 0}
+        <p class="empty">Off or no servers yet. Enable under <strong>Listener checks → Change the listener checks</strong> or <code>[probe.network_dns] enabled = true</code>.</p>
+      {:else}
+        <div class="table-wrap">
+          <table class="compact">
+            <thead><tr>{#if networkDns.some((x) => x.node)}<th>Node</th>{/if}<th>Server</th><th>External</th><th>Local</th><th>Notes</th></tr></thead>
+            <tbody>
+              {#each networkDns as x (`${x.node ?? ''}|${x.server}`)}
+                <tr data-testid="network-dns-row">
+                  {#if networkDns.some((r) => r.node)}<td>{x.node ?? ''}</td>{/if}
+                  <td><div class="mono">{x.server}</div><div class="muted small">{x.role}{#if x.networks?.length} · {x.networks.join(', ')}{/if}</div></td>
+                  <td>
+                    {#if x.ok && x.consecutiveSlow >= 2}<span class="badge warn">slow</span>
+                    {:else if x.ok}<span class="badge ok">answers</span>
+                    {:else if x.consecutiveFailures >= 2}<span class="badge bad">not answering</span>
+                    {:else}<span class="badge warn">missed once</span>{/if}
+                    {#if x.latencyMs != null}<span class="small muted"> {x.latencyMs.toFixed(1)} ms</span>{/if}
+                  </td>
+                  <td>
+                    {#if x.localSkipped}<span class="badge">skipped</span>
+                    {:else if x.localOk}<span class="badge ok">ok</span>
+                    {:else if x.localOk === false}<span class="badge bad">failed</span>
+                    {:else}–{/if}
+                    {#if x.localName && !x.localSkipped}<span class="mono small"> {x.localName}</span>{/if}
+                  </td>
+                  <td class="small">{[x.error, x.localError, x.localSkipped].filter(Boolean).join('; ')}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      <p class="muted small">Off by default; failures never affect WrenDNS's own health or <code>/readyz</code>. Local names are never sent to public IPs.</p>
+    </section>
     <!-- REQ: API-902, DNS-001 (T27.14c) — the node's DNS listeners (admins edit through the guarded window), with the cluster's allowed networks read-only below. -->
     {#if info}
       <Listeners rows={info.listenerAccess ?? []} probes={probes ?? []} editable={can('admin')} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
@@ -1169,6 +1212,8 @@
       <WebApi web={info?.api} probes={probes ?? []} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
     {/if}
     {#if can('admin')}
+      <!-- REQ: API-908 (T42.5) — the key linked computers know this node by. -->
+      <ApiKeyCard />
       <!-- REQ: API-902 (T27.13, ADR-956) - the guarded settings' state, the restart, and the recovery steps. -->
       <GuardedCard />
       <!-- REQ: API-007 (T6.7, T23.9) -->
@@ -1223,6 +1268,12 @@
     </details>
   {:else if tab === 'queries'}
     <DnssecCard />
+    <!-- REQ: DNS-908 (T40.7) — cookies, padding and keepalive in answers. -->
+    <section class="card" data-testid="edns-card">
+      <h2>Cookies, padding and keepalive</h2>
+      <p class="small">Extras a device can ask for in its queries. All are off until you turn them on; a device that does not ask gets the same answers as before.</p>
+      <TuningSettings which="edns" />
+    </section>
     <!-- REQ: DNS-006 (T6.15) — the cache has its own page now. -->
     <section class="card">
       <h2>Cache</h2>

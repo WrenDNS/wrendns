@@ -30,4 +30,23 @@ export const alertConditions: string[] = [
   // start, Retry and Continue the primary performed (sent to every destination without a rule).
   'update_failed',
   'update_action',
+  // REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network DNS servers.
+  'dns_down',
+  'dns_slow',
+  'dns_local',
+  // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — configured device unseen for quiet_after_hours.
+  'device_quiet',
+  // REQ: DSC-919 (T46.1, ADR-1131 point 11) — M46 node alert rules.
+  'infra_offline',
+  'half_duplex',
+  'interface_errors',
+  'link_flapping',
+  'infra_cpu',
+  'infra_memory',
+  'infra_temperature',
+  'ip_conflict',
+  'new_devices_burst',
+  'dhcp_pool_full',
+  // REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB companion.
+  'cmdb_companion',
 ];

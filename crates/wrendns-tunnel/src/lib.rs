@@ -62,12 +62,15 @@ compile_error!("the wrendns-tunnel fake-broker feature must never be enabled in 
 
 pub mod backoff;
 pub mod client;
+pub mod cloud;
 pub mod conn;
 pub mod frame;
+pub mod hosted;
 mod pipe_body;
 pub mod proto;
 pub mod relay;
 pub mod requests;
+pub mod roaming;
 mod special;
 pub mod status;
 mod streams;
@@ -75,6 +78,9 @@ pub mod tls;
 
 #[cfg(any(test, feature = "fake-broker"))]
 pub mod fake_broker;
+#[cfg(any(test, feature = "fake-broker"))]
+#[allow(clippy::expect_used)] // for tests only
+pub mod view_policy;
 
 #[cfg(test)]
 mod rollover_vectors;
@@ -82,6 +88,8 @@ mod rollover_vectors;
 mod tests_blob;
 #[cfg(test)]
 mod tests_close;
+#[cfg(test)]
+mod tests_cloud;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
@@ -92,6 +100,8 @@ mod tests_inbound;
 mod tests_relay;
 #[cfg(test)]
 mod tests_reset;
+#[cfg(test)]
+mod tests_roaming;
 #[cfg(test)]
 mod tests_session;
 #[cfg(test)]

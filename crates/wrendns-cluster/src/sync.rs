@@ -210,10 +210,32 @@ impl Signed {
     }
 }
 
-/// REQ: API-902 (T27.13, ADR-956 §5) — signs `bytes` with the CA key (the primary's), for what the
-/// primary vouches for besides manifests (a forwarded guarded request's assertion).
-pub fn sign_bytes(bytes: &[u8], ca_key_pem: &str) -> Result<Vec<u8>, String> {
-    Ok(ed25519_key(ca_key_pem)?.sign(bytes).as_ref().to_vec())
+/// REQ: API-902, CLU-001 (T27.13, T27.19; ADR-956 §5, ADR-1163) — signs `bytes` with an Ed25519
+/// PKCS#8 PEM key (the primary's local `assertion.key`, or `ca.key` only during N-1 fallback).
+pub fn sign_bytes(bytes: &[u8], key_pem: &str) -> Result<Vec<u8>, String> {
+    Ok(ed25519_key(key_pem)?.sign(bytes).as_ref().to_vec())
+}
+
+/// REQ: API-902, CLU-001 (T27.19; ADR-1163) — verifies an Ed25519 signature over `bytes` against a
+/// registered 64-hex raw public key (never falls back to any CA certificate).
+pub fn verify_ed25519_hex(bytes: &[u8], sig: &[u8], pub_hex: &str) -> bool {
+    let Ok(raw) = pki::parse_assertion_key_hex(pub_hex) else {
+        return false;
+    };
+    UnparsedPublicKey::new(&ED25519, &raw)
+        .verify(bytes, sig)
+        .is_ok()
+}
+
+/// REQ: API-902, CLU-001 (T27.19; ADR-1163) — whether `pub_hex` matches the public key of any CA
+/// certificate in `ca_cert_pem` (assertion keys must never equal the shared CA key).
+pub fn matches_any_ca_key(pub_hex: &str, ca_cert_pem: &str) -> bool {
+    let Ok(raw) = pki::parse_assertion_key_hex(pub_hex) else {
+        return false;
+    };
+    pki::certs_of(ca_cert_pem)
+        .iter()
+        .any(|ca| ca_public_key(ca).is_ok_and(|k| k.as_slice() == raw.as_slice()))
 }
 
 /// Whether `sig` over `bytes` verifies against any CA certificate of `ca_cert_pem` (a bundle,

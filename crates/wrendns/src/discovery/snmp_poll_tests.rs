@@ -16,7 +16,9 @@ use wrendns_config::SnmpTable;
 use wrendns_snmp::oid::Oid;
 use wrendns_snmp::pdu::{Value, VarBind};
 
-use super::super::snmp_fixtures::{Behaviour, Clock, FakeMib, GATEWAY, SWITCH, parse_walk};
+use super::super::snmp_fixtures::{
+    Behaviour, Clock, FakeMib, GATEWAY, STACKED_SWITCH, STANDALONE_SWITCH, SWITCH, parse_walk,
+};
 use super::super::snmp_job::{AuthSpec, Secret, SnmpRequest};
 use super::super::snmp_tables::Row;
 use super::*;
@@ -113,13 +115,21 @@ fn dsc_004_capabilities_probed_not_assumed() {
     let clock = Clock::new();
     let mut gw = FakeMib::from_walk(GATEWAY, &clock);
     let o = run(&mut gw, &mut clock.clone(), &request(&ALL), false);
-    // The gateway has no BRIDGE, Q-BRIDGE or LLDP MIB.
-    for part in ["forwarding", "ports", "vlans", "neighbours", "local_ports"] {
+    // The gateway has no BRIDGE, Q-BRIDGE, ENTITY or LLDP MIB.
+    for part in [
+        "entity",
+        "forwarding",
+        "ports",
+        "vlans",
+        "neighbours",
+        "local_ports",
+        "local_chassis",
+    ] {
         assert_eq!(choice(&o, part), None, "{part}");
     }
     assert_eq!(choice(&o, "interfaces"), Some("ifTable"));
     assert_eq!(choice(&o, "addresses"), Some("ipAddressTable"));
-    for prefix in ["1.3.6.1.2.1.17.", "1.0.8802."] {
+    for prefix in ["1.3.6.1.2.1.47.", "1.3.6.1.2.1.17.", "1.0.8802."] {
         let kinds: Vec<&str> = gw
             .log
             .borrow()
@@ -139,7 +149,7 @@ fn dsc_004_capabilities_probed_not_assumed() {
         .iter()
         .filter(|w| w.stop == "skipped")
         .count();
-    assert_eq!(skipped, 5, "{:?}", o.result.walks);
+    assert_eq!(skipped, 7, "{:?}", o.result.walks);
     assert_eq!(gw.rounds(), (1, 1));
     let cap = o.result.capability.clone().unwrap();
     assert_eq!(cap.level, "v2c");
@@ -155,6 +165,7 @@ fn dsc_004_capabilities_probed_not_assumed() {
     req.known = Some(cap.choices);
     let o2 = run(&mut again, &mut clock.clone(), &req, false);
     assert!(o2.result.capability.is_none());
+    assert_eq!(again.requests_under("1.3.6.1.2.1.47"), 0);
     assert_eq!(again.requests_under("1.3.6.1.2.1.17"), 0);
     assert_eq!(again.requests_under("1.0.8802"), 0);
     assert!(
@@ -435,5 +446,42 @@ fn dsc_004_walk_byte_cap() {
     assert!(got.bytes <= 20_000 + 400 && !got.rows.is_empty());
     for vb in &got.rows {
         assert!(matches!(&vb.value, Value::OctetString(b) if b.len() == 255));
+    }
+}
+
+/// REQ: DSC-918, DSC-920 (`dsc_918_entity_and_local_chassis_are_probed_and_walked`, T31.9d) —
+/// standalone and stacked switch fixtures probe and walk `entPhysicalTable` and `lldpLocChassisId`,
+/// emitting `Row::Entity` and `Row::LldpLocChassis` using read-only requests only.
+#[test]
+fn dsc_918_entity_and_local_chassis_are_probed_and_walked() {
+    for (walk, expected_entities) in [(STANDALONE_SWITCH, 4usize), (STACKED_SWITCH, 6usize)] {
+        let clock = Clock::new();
+        let mut mib = FakeMib::from_walk(walk, &clock);
+        let o = run(
+            &mut mib,
+            &mut clock.clone(),
+            &request(&[SnmpTable::Ifmib, SnmpTable::Lldp]),
+            false,
+        );
+        assert_eq!(choice(&o, "entity"), Some("entPhysicalTable"));
+        assert_eq!(choice(&o, "local_chassis"), Some("lldpLocChassisId"));
+        let entities = o
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Entity { .. }))
+            .count();
+        let local_chassis = o
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::LldpLocChassis { .. }))
+            .count();
+        assert_eq!(entities, expected_entities);
+        assert_eq!(local_chassis, 1);
+        assert!(
+            mib.log
+                .borrow()
+                .iter()
+                .all(|(_, k, _)| matches!(*k, "get" | "next" | "bulk"))
+        );
     }
 }

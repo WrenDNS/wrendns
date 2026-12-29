@@ -125,7 +125,9 @@ pub(crate) fn status(src: &Sources) -> SecretsStatus {
     let mut items: Vec<SecretMeta> = st
         .secrets
         .iter()
-        .filter(|s| !s.deleted)
+        // REQ: DNS-908 (ADR-1204) — nobody sets or clears the cluster's cookie secret, and a node
+        // without it answers as well: it is not listed.
+        .filter(|s| !s.deleted && s.name != crate::cookie_secret::NAME)
         .map(|s| SecretMeta {
             name: s.name.clone(),
             kind: s.kind.clone(),

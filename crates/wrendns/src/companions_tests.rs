@@ -1554,7 +1554,7 @@ impl EntTestKeys {
     }
 }
 
-fn write_test_cloud_binding(data_dir: &std::path::Path, tenant_id: &str, now: u64) {
+pub(crate) fn write_test_cloud_binding(data_dir: &std::path::Path, tenant_id: &str, now: u64) {
     use crate::cloud::binding::{BindingFile, CloudState, FILE_FORMAT, LinkBinding};
     use crate::cloud::identity::{Identity, NodeKind};
     let id = Identity::open(
@@ -1585,6 +1585,10 @@ fn write_test_cloud_binding(data_dir: &std::path::Path, tenant_id: &str, now: u6
             names_seq: 0,
             names_result: None,
             unlink: None,
+            key_statements: Vec::new(),
+            cluster_key: None,
+            device_keys: None,
+            view: None,
         },
     };
     id.save_binding(&file).unwrap();
@@ -2317,4 +2321,257 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
             .code,
         Code::CompanionNotLicensed
     );
+}
+
+/// REQ: API-906 (#341) — `member_ips_with_host` expands `0.0.0.0` to IPv4 host addresses and `::`
+/// to both IPv4 and IPv6 host addresses while ignoring unspecified addresses.
+#[test]
+fn api_906_member_ips_expand_wildcard_listeners() {
+    let v4_host: IpAddr = "192.0.2.10".parse().unwrap();
+    let v6_host: IpAddr = "2001:db8::10".parse().unwrap();
+    let host_addrs = [v4_host, v6_host, "0.0.0.0".parse().unwrap()];
+
+    let mut cfg = Config::default();
+    cfg.api.listen = "0.0.0.0:8080".parse().unwrap();
+    cfg.listen.clear();
+    let v4_only = crate::companions::member_ips_with_host(&cfg, None, &host_addrs);
+    assert!(v4_only.contains(&v4_host));
+    assert!(!v4_only.contains(&v6_host));
+    assert!(!v4_only.contains(&"0.0.0.0".parse::<IpAddr>().unwrap()));
+
+    cfg.api.listen = "[::]:8080".parse().unwrap();
+    let dual = crate::companions::member_ips_with_host(&cfg, None, &host_addrs);
+    assert!(dual.contains(&v4_host));
+    assert!(dual.contains(&v6_host));
+}
+
+/// REQ: API-906, DNS-010 (#341) — `ZoneIndex` parses `z.file` and normalizes relative/`@` inline
+/// zone records; `policy.local` answers before `policy.zones`; and P3 `adoptable` stays `false`
+/// when a hosts file or zone also holds the name.
+#[test]
+fn api_906_zone_file_holders_precedence_and_adoptable_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let zone_path = dir.path().join("lab.zone");
+    std::fs::write(
+        &zone_path,
+        "$ORIGIN lab.example.\n$TTL 300\nhub IN A 192.0.2.77\n@ IN A 192.0.2.70\n",
+    )
+    .unwrap();
+    let hosts_path = dir.path().join("hosts");
+    std::fs::write(&hosts_path, "192.0.2.88 shared.lab.example\n").unwrap();
+
+    let cfg_toml = format!(
+        r#"
+[[record]]
+name = "hub.lab.example"
+type = "A"
+value = "192.0.2.55"
+
+[[record]]
+name = "shared.lab.example"
+type = "A"
+value = "192.0.2.88"
+
+[[zone]]
+name = "lab.example"
+file = "{}"
+record = [
+  {{ name = "rel", type = "A", value = "192.0.2.91" }},
+  {{ name = "@", type = "A", value = "192.0.2.90" }},
+]
+
+[local]
+hosts_files = ["{}"]
+"#,
+        zone_path.display(),
+        hosts_path.display()
+    );
+    let cfg: Config = toml::from_str(&cfg_toml).unwrap();
+    let file_cfg = Config::default();
+    let hosts = crate::companions::HostsIndex::read(&cfg);
+    let zones = crate::companions::ZoneIndex::read(&cfg);
+    let hub_ip: IpAddr = "192.0.2.55".parse().unwrap();
+
+    // Relative inline zone record is caught as a zone holder.
+    let rel = crate::companions::check_name_holder(
+        "rel.lab.example",
+        &["192.0.2.91".parse().unwrap()],
+        &cfg,
+        &file_cfg,
+        None,
+        &hosts,
+        &zones,
+    )
+    .expect("relative zone record holds name");
+    assert_eq!(rel.kind, "zone");
+    assert!(!rel.adoptable);
+
+    // Zone-file name shadowed by local record: local wins in local_addresses, and P3 adoptable is
+    // guarded to false because the zone file also holds the name.
+    assert_eq!(
+        crate::companions::local_addresses("hub.lab.example", &cfg, "", &hosts, &zones),
+        vec![hub_ip]
+    );
+    let hub = crate::companions::check_name_holder(
+        "hub.lab.example",
+        &[hub_ip],
+        &cfg,
+        &file_cfg,
+        None,
+        &hosts,
+        &zones,
+    )
+    .expect("hub held by record and zone");
+    assert_eq!(hub.kind, "record");
+    assert!(!hub.adoptable, "zone-file co-holder blocks P3 adoption");
+
+    // Local record also held by hosts file -> P3 adoptable guarded to false.
+    let shared = crate::companions::check_name_holder(
+        "shared.lab.example",
+        &["192.0.2.88".parse().unwrap()],
+        &cfg,
+        &file_cfg,
+        None,
+        &hosts,
+        &zones,
+    )
+    .expect("shared held by record and hosts");
+    assert_eq!(shared.kind, "record");
+    assert!(!shared.adoptable, "hosts-file co-holder blocks P3 adoption");
+}
+
+/// REQ: API-906 (#395) — `companion_origins_status` works without `SecretStore`, reports
+/// `publicUrlSet`, excludes wildcard SANs from `consoleOrigins`, and returns `frameOrigins`.
+#[tokio::test]
+async fn api_906_origins_status_checks_public_url_and_frame_origins() {
+    let fx = Fixture::new(|_, cfg| {
+        cfg.api.public_url =
+            Some(wrendns_config::SafeString::new("https://dns.home.example.net").unwrap());
+        let comp: CompanionConfig = serde_json::from_value(sample_companion_json(
+            "hub",
+            "hub.home.example.net",
+            "192.0.2.40",
+        ))
+        .unwrap();
+        cfg.companion.push(comp);
+    });
+    let status = crate::companion_keys::companion_origins_status(&fx.src)
+        .await
+        .expect("origins status");
+    assert!(status.public_url_set);
+    assert!(
+        status
+            .console_origins
+            .iter()
+            .any(|o| o.origin == "https://dns.home.example.net"),
+        "expected public_url origin in {:?}",
+        status.console_origins
+    );
+    assert!(
+        status
+            .console_origins
+            .iter()
+            .all(|o| !o.origin.contains('*')),
+        "wildcard SANs must stay excluded: {:?}",
+        status.console_origins
+    );
+    assert_eq!(
+        status.frame_origins.get("hub").map(Vec::as_slice),
+        Some(&["https://dns.home.example.net".to_owned()][..])
+    );
+    fx.reload.abort();
+}
+
+/// REQ: API-906, CLU-010 (#399) — a restarting primary whose published config already contains
+/// `[[companion]]` announces `Feature::Companions` so `upgrade_gate::HOLD` does not strip them.
+#[test]
+fn api_906_published_features_includes_companions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    let cdir = wrendns_cluster::node::dir_of(dir.path());
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(
+        cdir.join("published-config.json"),
+        serde_json::to_vec(&json!({
+            "companion": [sample_companion_json("hub", "hub.home.example.net", "192.0.2.40")]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        crate::replication::published_features(&cfg)
+            .contains(&wrendns_cluster::gate::Feature::Companions),
+        "published_features must include Feature::Companions when companion[] is non-empty"
+    );
+}
+
+/// REQ: API-906, API-902, CLU-002 (#399) — a guarded `companions` preview and apply forwarded to
+/// the primary runs against the primary's engine (phrase names the primary's node ID, audit lands
+/// on the primary, and the companion edit takes effect).
+#[tokio::test]
+async fn api_906_replica_guarded_companions_forwards_preview_and_apply_to_primary() {
+    let fx = Fixture::new(|_, _| {});
+    let _ = fx.src.guarded.set(Arc::clone(&fx.engine));
+    let val = json!({
+        "companion": [sample_companion_json("hub", "hub.home.example.net", "192.0.2.41")]
+    });
+    let wire_caller = json!({
+        "actor_name": "admin",
+        "actor_kind": "session",
+        "actor_remote": "192.0.2.1",
+        "actor_reason": "move companion",
+        "relay": null,
+        "username": "admin",
+        "session": "sess-1",
+        "signed_in_at": crate::guarded::now_secs(),
+        "remote": "192.0.2.1",
+        "peer": "192.0.2.1",
+        "tls": true,
+    });
+    let prev_body = serde_json::to_vec(&json!({
+        "op": "preview",
+        "caller": wire_caller,
+        "req": { "value": val, "options": {} }
+    }))
+    .unwrap();
+    let prev_bytes = crate::companions::run_cluster_guarded_for_test(&fx.src, &prev_body)
+        .await
+        .expect("preview rpc");
+    let prev_json: serde_json::Value = serde_json::from_slice(&prev_bytes).unwrap();
+    assert_eq!(prev_json["reply"], "preview", "{prev_json}");
+    let phrase = prev_json["preview"]["phrase"].as_str().unwrap();
+    let preview_id = prev_json["preview"]["previewId"].as_str().unwrap();
+    assert!(
+        phrase.contains("node-a") || prev_json["preview"]["node"].as_str().is_some(),
+        "phrase targets primary node: {prev_json}"
+    );
+    let apply_body = serde_json::to_vec(&json!({
+        "op": "apply",
+        "caller": wire_caller,
+        "req": {
+            "previewId": preview_id,
+            "confirm": phrase,
+            "reason": "move companion",
+            "value": val,
+            "options": {}
+        }
+    }))
+    .unwrap();
+    let apply_bytes = crate::companions::run_cluster_guarded_for_test(&fx.src, &apply_body)
+        .await
+        .expect("apply rpc");
+    let apply_json: serde_json::Value = serde_json::from_slice(&apply_bytes).unwrap();
+    assert_eq!(apply_json["reply"], "applied", "{apply_json}");
+    assert_eq!(apply_json["applied"]["status"], "applied", "{apply_json}");
+    assert_eq!(
+        fx.src.config.load().companion.len(),
+        1,
+        "primary applied the forwarded companion"
+    );
+    assert_eq!(
+        fx.src.config.load().companion[0].address[0],
+        "192.0.2.41".parse::<std::net::IpAddr>().unwrap()
+    );
+    fx.reload.abort();
 }

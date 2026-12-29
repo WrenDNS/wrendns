@@ -39,14 +39,15 @@ check "off by default: no companion Service" no "name: cmdbtest-wrendns-cmdb"
 check "on: a Deployment" yes "kind: Deployment" "${on[@]}"
 check "on: its Service" yes "name: cmdbtest-wrendns-cmdb" "${on[@]}"
 check "on: its PVC" yes "kind: PersistentVolumeClaim" "${on[@]}"
-check "on: its own image at the chart's version" yes "image: \"ghcr.io/nbacheller/wrendns-cmdb:$app\"" "${on[@]}"
+check "on: its own image at the chart's version" yes "image: \"ghcr.io/wrendns/wrendns-cmdb:$app\"" "${on[@]}"
 check "on: non-root" yes "runAsNonRoot: true" "${on[@]}"
 check "on: read-only root" yes "readOnlyRootFilesystem: true" "${on[@]}"
 check "on: no privilege escalation" yes "allowPrivilegeEscalation: false" "${on[@]}"
 check "on: readiness probe on /healthz" yes "readinessProbe:" "${on[@]}"
 check "on: liveness probe on /healthz" yes "path: /healthz" "${on[@]}"
 check "on: listens on every address in the pod" yes '"0.0.0.0:8090"' "${on[@]}"
-check "on: pulls from this release's API Service" yes '"http://cmdbtest-wrendns-api:8053"' "${on[@]}"
+check "on, paired use: no node URL set" no "WRENDNS_CMDB_NODE_URL" "${on[@]}"
+check "on, unpaired (a Secret): pulls from this release's API Service" yes '"http://cmdbtest-wrendns-api:8053"' "${on[@]}" --set cmdb.nodeToken.existingSecret=cmdb-token
 check "on: a node address set by value" yes '"https://node-a.example.test:8443"' "${on[@]}" --set cmdb.nodeUrl=https://node-a.example.test:8443
 check "on: the token file named" yes "/etc/wrendns-cmdb-token/token" "${on[@]}"
 check "on, no Secret: an empty token directory (the pull off)" yes "sizeLimit: 1Mi" "${on[@]}"
@@ -103,8 +104,19 @@ if render "${on[@]}" --set cmdb.nodeUrl=node-a:8443 >/dev/null 2>&1; then
 else
   echo "ok:   the schema refuses a node address without a scheme"
 fi
+# REQ: DSC-918 (#367) - with networkPolicy.enabled and apiFrom set, this release's CMDB companion
+# pod is still allowed to pull from the node API.
+np=(--set networkPolicy.enabled=true --set "networkPolicy.apiFrom={10.0.0.0/8}")
+check "networkPolicy: allows CMDB companion pod on apiFrom" yes "app.kubernetes.io/component: cmdb" --show-only templates/networkpolicy.yaml "${on[@]}" "${np[@]}"
+check "networkPolicy: no CMDB podSelector when off" no "app.kubernetes.io/component: cmdb" --show-only templates/networkpolicy.yaml "${np[@]}"
+if out=$(render --show-only templates/networkpolicy.yaml "${on[@]}" "${np[@]}") && grep -A4 -- "- podSelector:" <<<"$out" | grep -q "app.kubernetes.io/component: cmdb"; then
+  echo "ok:   networkPolicy: podSelector targets CMDB companion"
+else
+  echo "FAIL: networkPolicy: no podSelector targeting CMDB companion"
+  fail=1
+fi
 # Lint, on and with scaled mode (the DNS Service there selects by the node's pod labels).
-for extra in "" "--set mode=scaled" "--set cmdb.tls.existingSecret=cmdb-tls"; do
+for extra in "" "--set mode=scaled" "--set cmdb.tls.existingSecret=cmdb-tls" "--set networkPolicy.enabled=true --set networkPolicy.apiFrom={10.0.0.0/8}"; do
   # shellcheck disable=SC2086
   if helm lint "$chart" --strict "${on[@]}" $extra >/dev/null; then
     echo "ok:   helm lint --strict cmdb.enabled=true $extra"

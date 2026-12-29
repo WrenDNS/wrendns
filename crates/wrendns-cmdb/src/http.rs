@@ -14,7 +14,10 @@ pub enum Code {
     InvalidParameter,
     Unauthorized,
     Forbidden,
+    AgentNotAllowed,
+    NotFound,
     Conflict,
+    RateLimited,
     PayloadTooLarge,
     Unavailable,
     Internal,
@@ -28,6 +31,8 @@ pub struct Problem {
     pub detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    #[serde(skip)]
+    pub retry_after: Option<u64>,
 }
 
 impl Problem {
@@ -37,6 +42,7 @@ impl Problem {
             code,
             detail: detail.into(),
             hint: None,
+            retry_after: None,
         }
     }
 
@@ -46,8 +52,22 @@ impl Problem {
         self
     }
 
+    #[must_use]
+    pub fn retry_after(mut self, secs: u64) -> Self {
+        self.retry_after = Some(secs);
+        self
+    }
+
     pub fn invalid(detail: impl Into<String>) -> Self {
         Self::new(422, Code::InvalidParameter, detail)
+    }
+
+    pub fn not_found(detail: impl Into<String>) -> Self {
+        Self::new(404, Code::NotFound, detail)
+    }
+
+    pub fn agent_not_allowed(detail: impl Into<String>) -> Self {
+        Self::new(403, Code::AgentNotAllowed, detail)
     }
 
     pub fn unauthorized() -> Self {
@@ -65,12 +85,18 @@ impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let body = serde_json::to_vec(&self).unwrap_or_default();
-        (
+        let mut resp = (
             status,
             [(header::CONTENT_TYPE, "application/problem+json")],
             body,
         )
-            .into_response()
+            .into_response();
+        if let Some(secs) = self.retry_after
+            && let Ok(v) = header::HeaderValue::from_str(&secs.to_string())
+        {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        resp
     }
 }
 

@@ -1,8 +1,9 @@
 {{- /*
 REQ: DSC-918, DSC-920 (T31.11c; ADR-1118 point 9) - the optional CMDB companion: its own
 Deployment (one replica: the store is one SQLite file), Service, PersistentVolumeClaim and the
-node token from a Secret. Off unless cmdb.enabled. It pulls from this release's API Service unless
-cmdb.nodeUrl names another node. Non-root (65532), read-only root, no capabilities; the probes ask
+node token from a Secret. Off unless cmdb.enabled. Paired, it pulls from the pairing's addresses
+and no node URL is set; for unpaired use (cmdb.nodeUrl or cmdb.nodeToken.existingSecret) it pulls
+from cmdb.nodeUrl, else this release's API Service. Non-root (65532), read-only root, no capabilities; the probes ask
 /healthz on its port. Without cmdb.nodeToken.existingSecret it starts with the pull off and says so.
 With cmdb.tls.existingSecret it serves HTTPS only (T31.24) and the probes ask https://.
 */ -}}
@@ -87,8 +88,12 @@ spec:
               value: "0.0.0.0:8090"
             - name: WRENDNS_CMDB_DATA_DIR
               value: /var/lib/wrendns-cmdb
+            {{- /* A paired companion needs no node URL (it pulls from the pairing's addresses), so it
+            is set only for unpaired use: cmdb.nodeUrl, or a token Secret (this release's API Service). */}}
+            {{- if or .Values.cmdb.nodeUrl .Values.cmdb.nodeToken.existingSecret }}
             - name: WRENDNS_CMDB_NODE_URL
               value: {{ .Values.cmdb.nodeUrl | default (printf "http://%s-api:%v" (include "wrendns.fullname" .) .Values.service.api.port) | quote }}
+            {{- end }}
             - name: WRENDNS_CMDB_NODE_TOKEN_FILE
               value: /etc/wrendns-cmdb-token/{{ .Values.cmdb.nodeToken.key }}
             {{- if .Values.cmdb.tls.existingSecret }}

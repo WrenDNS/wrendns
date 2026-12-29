@@ -10,6 +10,7 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { E2E_ROOT } from './ports';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -130,8 +131,7 @@ test('dsc_906 cmdb settings: a file-set field is set by file, an operator reads,
   await expect
     .poll(async () => ((await (await page.request.get('/api/v1/cmdb/status')).json()) as { running: boolean }).running, { timeout: 30_000 })
     .toBe(true);
-  await page.goto('/#/');
-  await page.goto('/#/cmdb');
+  await reopen(page, '/#/cmdb');
   await expect(page.getByTestId('cmdb-state')).toHaveText('Runs on this node', { timeout: 30_000 });
   await expect(page.getByTestId('cmdb-counts')).toContainText('devices');
 });

@@ -77,7 +77,11 @@ async function setCompanions(companions: unknown[]) {
   await page.unroute('**/api/v1/companions');
   await page.route('**/api/v1/companions', (route) => route.fulfill(json({ homeDomain: 'home.example.net', companions })));
   await page.goto('/#/');
-  await page.evaluate(() => window.dispatchEvent(new Event('wrendns:companions-changed')));
+  await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/companions'),
+    page.evaluate(() => window.dispatchEvent(new Event('wrendns:companions-changed'))),
+  ]);
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
 }
 
 /** The CMDB runs with one device CI, so the page has a CI to open and the write controls to look for. */

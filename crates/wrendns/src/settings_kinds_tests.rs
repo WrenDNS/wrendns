@@ -693,3 +693,248 @@ async fn dns_014_access_write_waits_for_every_members_build() {
     let _ = new.stop.send(true);
     crate::upgrade_gate::forget_held();
 }
+
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — a cluster member without `network_dns_checks` blocks
+/// non-default `[probe.network_dns]` settings and `dns_down`/`dns_slow`/`dns_local` alert rules,
+/// while allowing routine default `[probe]` saves (omitting `network_dns`).
+#[tokio::test]
+async fn clu_010_t47_1_network_dns_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::NetworkDnsChecks)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+
+    // Routine [probe] save with default network_dns succeeds and omits network_dns.
+    let (s, _, v) = h
+        .call("PUT", PROBE, Some(&json!({ "interval_secs": 45 })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let stored = h.auth.state().managed("probe").unwrap();
+    let row: serde_json::Value = serde_json::from_str(&stored[0].body).unwrap();
+    assert!(row.get("network_dns").is_none(), "{row}");
+
+    // Non-default [probe.network_dns] is refused with upgrade_required.
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            PROBE,
+            Some(&json!({ "interval_secs": 45, "network_dns": { "enabled": true } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "upgrade_required", "{v}");
+
+    // Each new alert condition is refused with upgrade_required.
+    for when in ["dns_down", "dns_slow", "dns_local"] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                &format!("/api/v1/alerts/rules/{when}"),
+                Some(&json!({ "when": when, "to": ["hook"] })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{when}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{when}: {v}");
+    }
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}
+
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — a cluster member without `snmp_health_tables` blocks
+/// saving an SNMP agent that enables any opt-in health table, while allowing default-table agents.
+#[tokio::test]
+async fn clu_010_t45_1_snmp_health_tables_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::SnmpHealthTables)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+    let url = "/api/v1/discovery-settings/default";
+    let cred = json!([{ "name": "c", "role": "infrastructure", "version": "v2c", "community_file": "/run/secrets/c" }]);
+
+    // Default tables succeed even with an N-1 member.
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            url,
+            Some(&json!({
+                "enabled": false,
+                "snmp_credential": cred,
+                "snmp_agent": [{ "name": "sw", "address": "10.0.0.2", "credential": "c", "tables": ["arp", "ifmib", "bridge", "lldp"] }]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // Each opt-in health table is refused with upgrade_required.
+    for table in [
+        "if_counters",
+        "etherlike",
+        "host_resources",
+        "entity_sensor",
+    ] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                url,
+                Some(&json!({
+                    "enabled": false,
+                    "snmp_credential": cred,
+                    "snmp_agent": [{ "name": "sw", "address": "10.0.0.2", "credential": "c", "tables": ["ifmib", table] }]
+                })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{table}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{table}: {v}");
+    }
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}
+
+/// REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — a cluster member without `device_quiet`
+/// blocks saving a `device_quiet` alert rule (default or with `quiet_after_hours`), while allowing
+/// unrelated alert rules.
+#[tokio::test]
+async fn clu_010_t31_10b_device_quiet_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::DeviceQuiet)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/alerts/rules/up",
+            Some(&json!({ "when": "upstream_down", "to": ["hook"] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    for body in [
+        json!({ "when": "device_quiet", "to": ["hook"] }),
+        json!({ "when": "device_quiet", "quiet_after_hours": 48, "to": ["hook"] }),
+    ] {
+        let (s, _, v) = h
+            .call("PUT", "/api/v1/alerts/rules/quiet", Some(&body))
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{body}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{body}: {v}");
+    }
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}
+
+/// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — a cluster member without
+/// `network_alert_rules` blocks saving any of the 10 M46 node alert conditions while allowing
+/// unrelated alert rules.
+#[tokio::test]
+async fn clu_010_t46_1_network_alert_rules_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::NetworkAlertRules)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/alerts/rules/up",
+            Some(&json!({ "when": "upstream_down", "to": ["hook"] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    for when in [
+        "infra_offline",
+        "half_duplex",
+        "interface_errors",
+        "link_flapping",
+        "infra_cpu",
+        "infra_memory",
+        "infra_temperature",
+        "ip_conflict",
+        "new_devices_burst",
+        "dhcp_pool_full",
+    ] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                "/api/v1/alerts/rules/net",
+                Some(&json!({ "when": when, "to": ["hook"] })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{when}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{when}: {v}");
+    }
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}
+
+/// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — a cluster member without `cmdb_companion`
+/// blocks saving a `cmdb_companion` alert rule while allowing unrelated alert rules.
+#[tokio::test]
+async fn clu_010_t31_15_cmdb_companion_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::CmdbCompanion)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/alerts/rules/up",
+            Some(&json!({ "when": "upstream_down", "to": ["hook"] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/alerts/rules/cmdb",
+            Some(&json!({ "when": "cmdb_companion", "to": ["hook"] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "upgrade_required", "{v}");
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}

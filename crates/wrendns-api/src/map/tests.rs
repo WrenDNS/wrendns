@@ -1804,6 +1804,7 @@ fn obs_902_world_cities_and_owners() {
                 })
                 .collect(),
             partial: false,
+            attribution: None,
         },
     );
     assert_eq!(w.regions[0].cities.len(), MAX_CITIES);

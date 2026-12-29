@@ -9,7 +9,8 @@
 #   - a tampered companion is refused, nothing installed;
 #   - `install.sh --with-cmdb` installs the binary, the wrendns-cmdb user, the settings file
 #     (0640 root:wrendns-cmdb), the unit (no capabilities, the sandbox), starts it after the node,
-#     and the companion answers on 127.0.0.1:8090: unpaired, its pull off with no token file yet;
+#     and the companion answers on 127.0.0.1:8090: unpaired, no node URL set by default; with an
+#     unpaired node URL added, its pull off with no token file yet;
 #   - with a token file (0400, owned by wrendns-cmdb, outside the data directory) and a restart it
 #     reads the token and asks the node, which refuses the made-up token (the health reason says so);
 #   - a re-run without the flag upgrades the installed companion and keeps the settings file;
@@ -68,7 +69,7 @@ WRENDNS_RELEASE_PUBKEY="$(sed -n 2p "$WORK/test.pub")"
 export WRENDNS_RELEASE_PUBKEY
 
 # DNS on an address and port this test owns (see e2e.sh: a runner may hold port 53); the API on
-# its default 127.0.0.1:8053-reachable port, which the companion pulls from.
+# its default 127.0.0.1:8053-reachable port (HTTPS self-signed from compose/wrendns.toml).
 install -d -m 0755 /etc/wrendns
 {
   cat "$HERE/../compose/wrendns.toml"
@@ -112,8 +113,23 @@ systemctl is-active --quiet wrendns-cmdb || fail "the companion is not running"
 /usr/local/bin/wrendns-cmdb health >/dev/null || fail "wrendns-cmdb health"
 probe() { curl -fsS http://127.0.0.1:8090/.well-known/wrendns-companion/v1/health || true; }
 h="$(probe)"
-grep -q node_token_missing_pull_off <<<"$h" || fail "health before the token: $h"
+# No node URL by default: a paired companion pulls from the pairing's addresses.
+grep -q '^#WRENDNS_CMDB_NODE_URL=' /etc/wrendns-cmdb/wrendns-cmdb.env || fail "the settings file sets a node URL by default"
+grep -q '^WRENDNS_CMDB_NODE_URL=' /etc/wrendns-cmdb/wrendns-cmdb.env && fail "the settings file sets a node URL by default"
+grep -q node_token_missing <<<"$h" && fail "health with no node URL: $h"
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/v1/status)" = 401 ] || fail "the API answers without a sign-in"
+
+echo "== unpaired use: a node URL without a token file (the pull off, said so)"
+install -m 0440 -o root -g wrendns-cmdb /var/lib/wrendns/api-tls/cert.pem /etc/wrendns-cmdb/node-ca.pem
+echo "WRENDNS_CMDB_NODE_URL=https://127.0.0.1:8053" >> /etc/wrendns-cmdb/wrendns-cmdb.env
+echo "WRENDNS_CMDB_NODE_CA=/etc/wrendns-cmdb/node-ca.pem" >> /etc/wrendns-cmdb/wrendns-cmdb.env
+systemctl restart wrendns-cmdb
+for _ in $(seq 1 30); do
+  h="$(probe)"
+  grep -q node_token_missing_pull_off <<<"$h" && break
+  sleep 1
+done
+grep -q node_token_missing_pull_off <<<"$h" || fail "health before the token: $h"
 
 echo "== the node token: 0400, owned by wrendns-cmdb, outside the data directory"
 ( umask 077; echo cmdb-e2e-not-a-real-token > /etc/wrendns-cmdb/node-token )
@@ -135,6 +151,13 @@ out="$(sh "$HERE/install.sh" --yes --no-update-helper 2>&1)" || fail "the re-run
 grep -q "Verified wrendns-cmdb" <<<"$out" || fail "the re-run did not take the companion: $out"
 grep -q "^# kept$" /etc/wrendns-cmdb/wrendns-cmdb.env || fail "the settings file was overwritten"
 systemctl is-active --quiet wrendns-cmdb || fail "the companion is not running after the re-run"
+
+echo "== a re-run without the flag and a release without the companion keeps the installed one"
+publish "$BIN"
+out="$(sh "$HERE/install.sh" --yes --no-update-helper 2>&1)" || fail "the re-run without companion asset failed: $(tail -n 8 <<<"$out" | tr '\n' ' ')"
+grep -q "keeping the installed CMDB companion" <<<"$out" || fail "no warning about keeping companion: $out"
+cmp -s /usr/local/bin/wrendns-cmdb "$CMDB" || fail "the installed companion changed"
+systemctl is-active --quiet wrendns-cmdb || fail "the companion is not running after node-only upgrade"
 
 echo "== uninstall --purge"
 sh "$HERE/install.sh" --uninstall --purge --yes >/dev/null

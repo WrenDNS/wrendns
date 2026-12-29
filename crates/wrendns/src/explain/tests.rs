@@ -85,7 +85,10 @@ fn setup_with(extra: &str) -> (Arc<Pipeline>, HashMap<String, Vec<u8>>) {
         Settings::default(),
         Arc::new(Cache::new(CachePolicy::default())),
         Arc::new(Router::from_config(&cfg).unwrap()),
-        Policy::from_config(&cfg, local),
+        Policy {
+            zones: Arc::new(crate::server::load_zones(&cfg).unwrap()),
+            ..Policy::from_config(&cfg, local)
+        },
     );
     let mut sources = HashMap::new();
     // REQ: FLT-901 - the lists the groups' categories make are in the compile too, each with one
@@ -847,6 +850,136 @@ fn dns_019_special_names_are_explained() {
     }
     // resolver.arpa has no switch: never forwarded.
     assert!(served(&p, "x.resolver.arpa", "10.0.0.9").is_some());
+}
+
+/// REQ: DNS-910 (ADR-1203) — the names WrenDNS answers "no such name" by itself: the pipeline
+/// forwards none of them, and the explanation says which rule it was.
+#[test]
+fn dns_910_names_no_upstream_is_asked() {
+    let rcode = |a: &[u8]| a[3] & 0x0F;
+    let zeros = |n: usize| "0.".repeat(n);
+    let unspecified = format!("{}ip6.arpa", zeros(32));
+    let doc = format!("1.{}8.b.d.0.1.0.0.2.ip6.arpa", zeros(23));
+    let (p, sources) = setup();
+    for (name, key) in [
+        ("onion", "onion"),
+        ("shop.onion", "onion"),
+        ("9.2.0.192.in-addr.arpa", "private_ptr"),
+        ("9.100.51.198.in-addr.arpa", "private_ptr"),
+        ("9.113.0.203.in-addr.arpa", "private_ptr"),
+        ("255.255.255.255.in-addr.arpa", "private_ptr"),
+        (unspecified.as_str(), "private_ptr"),
+        (doc.as_str(), "private_ptr"),
+    ] {
+        let a = served(&p, name, "10.0.0.9").unwrap_or_else(|| panic!("{name}: forwarded"));
+        assert_eq!(rcode(&a), 3, "{name}");
+        let e = ask(&p, &sources, name, "10.0.0.9");
+        assert_eq!(
+            (e.outcome, e.special),
+            (Outcome::Special, Some(key)),
+            "{name}"
+        );
+    }
+    // Not part of the decision: still forwarded.
+    for name in ["test", "x.test", "home.arpa", "x.home.arpa"] {
+        assert!(served(&p, name, "10.0.0.9").is_none(), "{name}");
+        let e = ask(&p, &sources, name, "10.0.0.9");
+        assert_eq!(e.outcome, Outcome::Resolved, "{name}: {}", e.summary);
+    }
+}
+
+/// REQ: DNS-910 — what the owner configured for such a name wins: a record, a zone, a group's
+/// rewrite, a list's rewrite, a route.
+#[test]
+fn dns_910_configured_names_win() {
+    let answer = [10, 0, 0, 77];
+    let zeros = "0.".repeat(23);
+    let names = [
+        ("onion", "shop.onion".to_owned()),
+        ("2.0.192.in-addr.arpa", "9.2.0.192.in-addr.arpa".to_owned()),
+        (
+            "100.51.198.in-addr.arpa",
+            "9.100.51.198.in-addr.arpa".to_owned(),
+        ),
+        (
+            "113.0.203.in-addr.arpa",
+            "9.113.0.203.in-addr.arpa".to_owned(),
+        ),
+        (
+            "255.255.255.in-addr.arpa",
+            "255.255.255.255.in-addr.arpa".to_owned(),
+        ),
+        ("0.0.ip6.arpa", format!("{}ip6.arpa", "0.".repeat(32))),
+        (
+            "8.b.d.0.1.0.0.2.ip6.arpa",
+            format!("1.{zeros}8.b.d.0.1.0.0.2.ip6.arpa"),
+        ),
+    ];
+    for (zone, name) in &names {
+        for (kind, toml) in [
+            (
+                "record",
+                format!("[[record]]\nname = \"{name}\"\ntype = \"A\"\nvalue = \"10.0.0.77\"\n"),
+            ),
+            (
+                "zone",
+                format!(
+                    "[[zone]]\nname = \"{zone}\"\n[[zone.record]]\nname = \"{name}\"\ntype = \"A\"\nvalue = \"10.0.0.77\"\n"
+                ),
+            ),
+            (
+                "rewrite",
+                format!(
+                    "[[group]]\nname = \"rw\"\nnetworks = [\"10.0.0.0/24\"]\n[[group.rewrite]]\ndomain = \"{name}\"\nanswer = \"10.0.0.77\"\n"
+                ),
+            ),
+            (
+                "list rewrite",
+                format!(
+                    "[[list]]\nname = \"mine\"\nrules = [\"||{zone}^$dnsrewrite=NOERROR;A;10.0.0.77\"]\n[[group]]\nname = \"rw\"\nnetworks = [\"10.0.0.0/24\"]\nlists = [\"mine\"]\n"
+                ),
+            ),
+        ] {
+            let (p, sources) = setup_with(&toml);
+            let a = served(&p, name, "10.0.0.9").unwrap_or_else(|| panic!("{kind} {name}"));
+            assert!(contains(&a, &answer), "{kind} {name}: {a:?}");
+            let e = ask(&p, &sources, name, "10.0.0.9");
+            assert_ne!(e.outcome, Outcome::Special, "{kind} {name}: {}", e.summary);
+        }
+        let (p, sources) = setup_with(&format!(
+            "[[route]]\nmatch_suffix = [\"{zone}\"]\nupstream_group = \"lan\"\n"
+        ));
+        assert!(
+            served(&p, name, "10.0.0.9").is_none(),
+            "route {name}: forwarded"
+        );
+        let e = ask(&p, &sources, name, "10.0.0.9");
+        assert_eq!(e.outcome, Outcome::Resolved, "route {name}: {}", e.summary);
+        assert_eq!(e.route.unwrap().group, "lan", "{name}");
+    }
+}
+
+/// REQ: DNS-910 — a route that sends a group's queries somewhere, without naming `onion`, does
+/// not take the Tor names along.
+#[test]
+fn dns_910_a_group_route_does_not_leak_onion() {
+    for toml in [
+        "[[route]]\nmatch_group = [\"kids\"]\nupstream_group = \"lan\"\n",
+        "[[group]]\nname = \"den\"\nnetworks = [\"10.0.8.0/24\"]\nupstreams = \"lan\"\n",
+    ] {
+        let (p, sources) = setup_with(toml);
+        let client = if toml.contains("den") {
+            "10.0.8.5"
+        } else {
+            "10.0.0.5"
+        };
+        let e = ask(&p, &sources, "www.example.org", client);
+        assert_eq!(e.route.unwrap().group, "lan", "the route works: {toml}");
+        let a = served(&p, "shop.onion", client).expect("forwarded");
+        assert_eq!(a[3] & 0x0F, 3, "{toml}");
+        let e = ask(&p, &sources, "shop.onion", client);
+        assert_eq!(e.special, Some("onion"), "{}", e.summary);
+    }
 }
 
 /// REQ: DNS-019 (T24.12, ADR-914) — a special-name outcome names the rule that answered, so the

@@ -31,7 +31,7 @@
     onChanged?.();
   };
 
-  type D = { id: number; proto: string; addr: string; cert: string; tkey: string; path: string; max: string; per: string; gone: boolean; fresh: boolean; edit: boolean; from?: S['ListenerAccess'] };
+  type D = { id: number; proto: string; addr: string; cert: string; tkey: string; path: string; max: string; per: string; ui: boolean; gone: boolean; fresh: boolean; edit: boolean; from?: S['ListenerAccess'] };
   let seq = 0;
   const PORT: Record<string, string> = { udp: '53', tcp: '53', dot: '853', doq: '853', doh: '443', doh3: '443' };
   const tls = (p: string) => p === 'dot' || p === 'doh' || p === 'doh3' || p === 'doq';
@@ -39,7 +39,7 @@
   const split = (l: string) => [l.slice(0, l.indexOf('://')), l.slice(l.indexOf('://') + 3)];
   const mk = (l: S['ListenerAccess']): D => {
     const [proto, addr] = split(l.listener);
-    return { id: seq++, proto, addr, cert: l.tlsCert ?? '', tkey: l.tlsKey ?? '', path: l.path ?? '', max: String(l.maxConnections ?? ''), per: String(l.maxConnectionsPerAddress ?? ''), gone: false, fresh: false, edit: false, from: l };
+    return { id: seq++, proto, addr, cert: l.tlsCert ?? '', tkey: l.tlsKey ?? '', path: l.path ?? '', max: String(l.maxConnections ?? ''), per: String(l.maxConnectionsPerAddress ?? ''), ui: !!l.ui, gone: false, fresh: false, edit: false, from: l };
   };
   let draft = $state<D[]>([]);
   let keepOld = $state(true);
@@ -60,6 +60,8 @@
     path: http(d.proto) && d.path.trim() ? d.path.trim() : null,
     maxConnections: d.proto === 'udp' ? null : num(d.max),
     maxConnectionsPerAddress: d.proto === 'udp' ? null : num(d.per),
+    // Only when it is on: a member with an older version refuses a field it doesn't know.
+    ...(d.proto === 'doh' && d.ui ? { ui: true } : {}),
   });
   const baseline = $derived(JSON.stringify(rows.map((l) => entry(mk(l)))));
   const addsAndRemoves = $derived(draft.some((d) => d.gone) && draft.some((d) => !d.gone && (d.fresh || d.edit)));
@@ -90,7 +92,7 @@
     d.proto = p;
     d.addr = d.addr.replace(/:\d+$/, `:${PORT[p]}`);
   };
-  const add = () => (draft = [...draft, { id: seq++, proto: 'dot', addr: `0.0.0.0:${PORT.dot}`, cert: '', tkey: '', path: '', max: '', per: '', gone: false, fresh: true, edit: true }]);
+  const add = () => (draft = [...draft, { id: seq++, proto: 'dot', addr: `0.0.0.0:${PORT.dot}`, cert: '', tkey: '', path: '', max: '', per: '', ui: false, gone: false, fresh: true, edit: true }]);
   const drop = (d: D) => (draft = d.fresh ? draft.filter((x) => x !== d) : draft.map((x) => (x === d ? { ...x, gone: !x.gone } : x)));
 </script>
 
@@ -124,6 +126,7 @@
                   <input aria-label="Key path" data-testid="listeners-key" bind:value={d.tkey} placeholder="/path/to/key.pem" />
                   {#if http(d.proto)}<input aria-label="Path" bind:value={d.path} placeholder="/dns-query" />{/if}
                 {/if}
+                {#if d.proto === 'doh'}<label class="small"><input type="checkbox" bind:checked={d.ui} data-testid="listeners-ui" /> Also open the web UI at home by its WrenDNS Cloud name</label>{/if}
                 {#if d.proto !== 'udp'}
                   <details><summary class="small">Advanced</summary>
                     <input aria-label="Connections open at once" bind:value={d.max} inputmode="numeric" placeholder="1024" />
@@ -134,7 +137,7 @@
             {:else}
               <td class="mono">{d.proto}</td>
               <td class="mono">{d.addr}</td>
-              <td class="small">{certText(d)}</td>
+              <td class="small">{certText(d)}{d.ui ? ' + web UI' : ''}</td>
             {/if}
             <td class="small">{d.from ? (d.from.requireClientId ? 'required' : d.from.canCarryKey ? 'not required' : '') : ''}{#if d.from?.canCarryKey} <a href="#/settings?tab=system">Listener access</a>{/if}</td>
             <td class="small">{d.from?.proxyProtocol ? 'on (file only)' : ''}</td>

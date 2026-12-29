@@ -66,7 +66,7 @@ pub enum ImportError {
     /// The node answered 401 or 403: it refuses the companion's credential for the export. Trying
     /// again does not help until someone changes the token (or skips the import).
     #[error(
-        "the node refused the export ({status}, {code}): the companion's node token needs the scope `ops:cmdb_export` (grant it to the token, or run `wrendns-cmdb skip-node-import` to start pulling without the import); nothing was imported"
+        "the node refused the export ({status}, {code}): the companion's credential needs the scope `ops:cmdb_export` (a paired companion's own token has it from the cmdb preset; an unpaired companion's token file needs it), or run `wrendns-cmdb skip-node-import` to start pulling without the import); nothing was imported"
     )]
     Refused { status: u16, code: String },
     #[error("the store: {0}")]
@@ -1062,7 +1062,7 @@ pub(crate) async fn first_import_polling<P: Pages>(
                     reason = %e,
                     tries,
                     retry_in_secs = wait.as_secs(),
-                    "the node refused the import of its CMDB: the pull of the node's records waits; grant the companion's token the scope `ops:cmdb_export`, or run `wrendns-cmdb skip-node-import`; trying again"
+                    "the node refused the import of its CMDB: the pull of the node's records waits; the companion's credential needs the scope `ops:cmdb_export` (re-pair the companion, or grant it to an unpaired companion's token), or run `wrendns-cmdb skip-node-import`; trying again"
                 );
             }
             Err(e) => {

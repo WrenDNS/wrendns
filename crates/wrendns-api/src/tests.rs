@@ -8,6 +8,7 @@ use tower::ServiceExt;
 use super::*;
 
 mod agt_904_assistant;
+mod api_001_routes;
 mod api_004_custom_roles;
 mod api_906_companions;
 mod api_910_updates;
@@ -24,8 +25,8 @@ mod t36_6_hosted_auth;
 
 /// Records what it was asked for; returns fixed data.
 #[derive(Default)]
-struct Fake {
-    seen: Mutex<Vec<String>>,
+pub(crate) struct Fake {
+    seen: Arc<Mutex<Vec<String>>>,
     /// REQ: OBS-014 — acknowledged finding IDs.
     acks: Mutex<Vec<String>>,
     /// REQ: OBS-033 — markers written.
@@ -70,11 +71,15 @@ struct Fake {
     /// REQ: CLD-901, CLD-902 (T36.5) — controllable WrenDNS Cloud state for API/MCP tests.
     cloud_state: Mutex<Option<crate::cloud_api::CloudStatus>>,
     cloud_calls: Mutex<Vec<String>>,
+    /// REQ: CLD-903 — what the nodes know of the DNS site's devices, and the members that say nothing.
+    hosted_use: Mutex<(crate::cloud_api::HostedUse, Vec<String>)>,
     /// REQ: API-004, CLD-902 (T36.6 AC 10) — accept `ManagedKind::Rule` writes when set.
     rules_ok: std::sync::atomic::AtomicBool,
     /// REQ: API-906 (T31.20) — companion entries and enabled origins served by the fake backend.
     companions: Mutex<Vec<crate::companions_api::CompanionEntry>>,
     companion_origins: Mutex<Vec<String>>,
+    /// REQ: DSC-907 (T31.16) — registry ID -> device name map for `client_name_of_id`.
+    device_ids: Mutex<BTreeMap<String, String>>,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -113,6 +118,33 @@ fn fake_finding_id() -> String {
 const NOW: u64 = 1_791_072_000;
 
 impl Backend for Fake {
+    fn hosted_use(&self) -> crate::cloud_api::HostedUse {
+        self.hosted_use.lock().unwrap().0.clone()
+    }
+    fn ct_watch_ack(
+        &self,
+        w: crate::cloud_api::CtWatchAck,
+    ) -> crate::BoxFuture<Result<crate::cloud_api::CloudCtWatch, Problem>> {
+        (self.cloud_calls.lock().unwrap()).push(format!("ct.ack {}", w.ids.join(",")));
+        Box::pin(std::future::ready(Ok(
+            crate::cloud_api::CloudCtWatch::default(),
+        )))
+    }
+    fn own_certificates(&self) -> Vec<crate::cloud_api::CloudCertificate> {
+        vec![crate::cloud_api::CloudCertificate {
+            node_id: "00000000000000aa".into(),
+            node: Some("pi-a".into()),
+            removed: true,
+            site: "example-dns.wrendns.net".into(),
+            key_sha256: "ab".repeat(32),
+            asked_at: NOW,
+            heard_at: NOW,
+            ..crate::cloud_api::CloudCertificate::default()
+        }]
+    }
+    fn missing_nodes(&self) -> Vec<String> {
+        self.hosted_use.lock().unwrap().1.clone()
+    }
     fn now_unix_seconds(&self) -> u64 {
         NOW
     }
@@ -368,6 +400,56 @@ impl Backend for Fake {
         self.geoip_status()
             .ok_or_else(|| Problem::not_found("no database"))
     }
+    fn geoip_upload_begin(
+        &self,
+        edition: &str,
+        announced_bytes: Option<u64>,
+    ) -> Result<Box<dyn crate::GeoipUpload>, Problem> {
+        const FAKE_MAX: u64 = 1024;
+        struct FakeUpload {
+            seen: Arc<Mutex<Vec<String>>>,
+            status: crate::model::GeoipStatus,
+            edition: String,
+            len: u64,
+        }
+        impl crate::GeoipUpload for FakeUpload {
+            fn chunk(&mut self, data: &[u8]) -> Result<(), Problem> {
+                self.len = self.len.saturating_add(data.len() as u64);
+                if self.len > FAKE_MAX {
+                    return Err(Problem::new(
+                        crate::problem::Code::BodyTooLarge,
+                        "too_large: exceeds fake limit",
+                    ));
+                }
+                Ok(())
+            }
+            fn finish(self: Box<Self>) -> Result<crate::model::GeoipStatus, Problem> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("geoip upload {} {}", self.edition, self.len));
+                Ok(self.status)
+            }
+        }
+        if self.geoip.lock().unwrap().is_none() {
+            return Err(Problem::not_found("no database"));
+        }
+        if announced_bytes.is_some_and(|n| n > FAKE_MAX) {
+            return Err(Problem::new(
+                crate::problem::Code::BodyTooLarge,
+                "too_large: exceeds fake limit",
+            ));
+        }
+        let status = self
+            .geoip_status()
+            .ok_or_else(|| Problem::not_found("no database"))?;
+        Ok(Box::new(FakeUpload {
+            seen: Arc::clone(&self.seen),
+            status,
+            edition: edition.to_owned(),
+            len: 0,
+        }))
+    }
     // REQ: OBS-902 (T26.12) - 203.0.113.0/24 is in Amsterdam; 192.0.2.250 stands for "the privacy
     // level is above 0" and 192.0.2.251 for "the budget ran out"; the rest have no entry.
     fn geoip_place(&self, ips: &[std::net::IpAddr]) -> crate::locate::PlaceAnswer {
@@ -411,9 +493,11 @@ impl Backend for Fake {
         if !status.enabled {
             return crate::map::GeoAnswer::default();
         }
+        let attribution = (!status.attribution.is_empty()).then(|| status.attribution.clone());
         if status.state != "ready" {
             return crate::map::GeoAnswer {
                 state: crate::map::GeoState::Missing,
+                attribution,
                 ..crate::map::GeoAnswer::default()
             };
         }
@@ -429,6 +513,7 @@ impl Backend for Fake {
                         .map(|(_, c)| c.clone())
                 })
                 .collect(),
+            attribution,
             ..crate::map::GeoAnswer::default()
         }
     }
@@ -727,6 +812,7 @@ impl Backend for Fake {
                 max_connections_per_address: Some(16),
                 proxy_protocol: Some(true),
                 tls_cert_name: Some("dns.pem".into()),
+                ui: false,
             }],
             query_log: true,
             record_answers: false,
@@ -863,6 +949,7 @@ impl Backend for Fake {
         // REQ: OBS-902 (T26.12) - rows with answer addresses for the located-rows tests.
         if q.name.as_deref() == Some("located") {
             let row = |i: u64, answer: Option<&str>| QueryRow {
+                id: None,
                 time: "2026-10-04T12:00:00.000Z".into(),
                 ts_unix_micros: from_us + i,
                 client: "198.51.100.20".into(),
@@ -892,6 +979,7 @@ impl Backend for Fake {
                     row(4, None),
                 ],
                 next_cursor: None,
+                has_more: None,
                 scanned: ScanStats::default(),
                 missing_nodes: Vec::new(),
                 client_truncated: false,
@@ -900,6 +988,7 @@ impl Backend for Fake {
         }
         // OBS-017 — two queries logged in the microsecond a trace ID names.
         let row = |name: &str| QueryRow {
+            id: None,
             time: "2026-10-04T12:00:00.000Z".into(),
             ts_unix_micros: from_us,
             client: "192.168.1.20".into(),
@@ -941,6 +1030,7 @@ impl Backend for Fake {
         };
         Ok(QueryPage {
             next_cursor: q.trace.is_some().then(|| "more".into()),
+            has_more: None,
             items,
             scanned: ScanStats::default(),
             missing_nodes: Vec::new(),
@@ -963,6 +1053,7 @@ impl Backend for Fake {
                 .enumerate()
             {
                 tx.try_send(crate::model::TailItem::Query(Box::new(QueryRow {
+                    id: None,
                     time: "2026-10-04T12:00:00.000Z".into(),
                     ts_unix_micros: 1_791_072_000_000_000 + i as u64,
                     client: "198.51.100.20".into(),
@@ -989,6 +1080,7 @@ impl Backend for Fake {
             return Ok(rx);
         }
         tx.try_send(crate::model::TailItem::Query(Box::new(QueryRow {
+            id: None,
             time: "2026-10-04T12:00:00.000Z".into(),
             ts_unix_micros: 1_791_072_000_000_000,
             client: "192.168.1.20".into(),
@@ -1017,6 +1109,9 @@ impl Backend for Fake {
         }))
         .unwrap();
         Ok(rx) // the sender drops here, so the stream ends after these two
+    }
+    fn client_name_of_id(&self, id: &str) -> Option<String> {
+        self.device_ids.lock().unwrap().get(id).cloned()
     }
     fn client_policy(&self, client: &str) -> Result<crate::policy_api::ClientPolicy, Problem> {
         if client != "tv" {
@@ -2877,98 +2972,12 @@ async fn flt_006_client_policy_over_http() {
 }
 
 #[tokio::test]
-async fn api_001_openapi_is_served_and_documents_every_route() {
+async fn api_001_openapi_is_served_with_a_text_for_every_operation() {
     let (app, _) = app();
     let (status, _, v) = get(&app, "/api/v1/openapi.json").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["openapi"], "3.1.0");
     let paths = v["paths"].as_object().unwrap();
-    // 86 with OPS-010's /nodes/{id}/maintenance, OBS-024's /simulate and
-    // /simulate-settings/default, and OBS-025's /clients/identities and /clients/{id}/identity;
-    // 93 with CLU-013's /cluster/rollout-settings/default, /cluster/rollout, …/promote, …/abort,
-    // /cluster/versions, /cluster/versions/{version}/pin, and /cluster/pin; 94 with OBS-033's
-    // /annotations; 95 with OBS-027's /stats/slo/attribution; 96 with OBS-029's
-    // /stats/heatmap; 98 with OBS-030's /stats/latency/heatmap and /exemplars; 99 with
-    // OBS-032's /stats/flow.
-    // 100 with OBS-028's /cluster/compare; 101 with OBS-031's /clients/{id}/rhythm; 102 with
-    // OBS-034's /clients/{id}/timeline.
-    // 105 with OBS-035's /auth/display, /displays and /displays/{id}.
-    // 108 with FLT-017's /kubernetes/workloads, /kubernetes/status and /kubernetes/map/{key}.
-    // 112 with CLU-014's /nodes/{id}/drill, /drills, /drills/{id} and /clients/affinity.
-    // 113 with CLU-001's /cluster/nodes/{id}.
-    // 114 with OBS-038's /anomaly-mutes/{name}; 116 with OPS-011's /system/support-package and
-    // /system/support-package/{id}/map.
-    // 117 with API-013's /networks; 118 with FLT-004's /lists/refresh; 120 with API-015's
-    // /secrets and /secrets/{name}; 123 with DNS-019's /special-names/default and DNS-023's
-    // /local-settings/default and /clients-settings/default; 127 with API-016's /routers,
-    // /routers/{name}, /checks/router and /checks/router-certificate; 129 with DSC-001's
-    // /discovery-settings/default and DSC-014's /discovery/status; 132 with API-007's
-    // /import/pihole, /import/pihole/plans/{id}/apply and /import/pihole/plans/{id}; 142 with
-    // API-005's /pihole-api and /pihole-api/token (T24.10) and the Pi-hole compatible paths
-    // /api/auth, /api/stats/{summary,top_domains,top_clients,upstreams}, /api/info/version,
-    // /api/dns/blocking and /admin/api.php; 147 with OBS-901's /map, /map/stream, /map/world,
-    // /map/health and /map-settings/default (T26.2); 149 with API-016's /oidc-providers and
-    // /oidc-providers/{id} (T23.10); 153 with API-016's /sinks, /sinks/{name}, /otlp and
-    // /otlp/default (T23.11); 158 with API-902's /guarded, /guarded/{id},
-    // /guarded/{id}/preview, /guarded/pending/{id}/confirm and /guarded/pending/{id}/cancel (T27.13);
-    // 170 with DNS-006's /node-settings, /node-settings/{node} and /cache-settings/{node}, OPS-011's
-    // /support-settings/{node}, OPS-012's /updates-settings/{node}, and DNS-011's, FLT-004's and
-    // CLU-014's /dnssec-settings/default, /filter-settings/default and /drill-settings/default
-    // (T27.2, T27.11), plus FLT-004's /lists/overlap, /lists/prune-plan and /lists/prune (T24.28) and
-    // FLT-006's /clients/{id}/policy (T24.30), which the merge of feat/ipam-integrations adds.
-    // 171 with UPS-004's /upstream-presets (T24.36), from the same merge.
-    // 172 with DSC-004's /discovery/snmp/test (T25.6).
-    // 173 with DNS-010's /zones/{name} (T27.7), from the merge of feat/t27.5-t27.7-settings.
-    // 179 with the tuning sections' /slo-settings/default, /probe-settings/default,
-    // /upstream-check-settings/default, /anomaly-settings/default, /qlog-settings/default and
-    // /metrics-settings/default (T27.5), from the same merge.
-    // 181 with OBS-902's /map/geoip and /map/geoip/update (T26.4), from the merge of
-    // feat/ipam-integrations into feat/t26.4-t26.5-world.
-    // 186 with FLT-901's /categories, /categories/budget and /groups/{name}/content and FLT-902's
-    // /groups/{name}/sources and /profiles/devices (T24.29; its /filter-settings/default is the one above).
-    // 195 with DSC-901's /cmdb-settings/default and DSC-902's /cmdb/status, /cmdb/cis,
-    // /cmdb/cis/{id}, /cmdb/proposals and DSC-903's /cmdb/cis/{id}/link, /unlink, /merge and /split
-    // (T31.2).
-    // 200 with DNS-904's /recursor/trace (T40.3), DNS-014's /access-settings/default (T27.14h), API-902's GET
-    // /guarded/pending/{id} (T27.14b) and DSC-913's /locations and /locations/{slug} (T36.10a).
-    // 201 with OBS-007's /dnstap-settings/default (T40.13).
-    // 202 with DNS-906's /dnssec/anchors (T40.5).
-    // 204 with CLD-904's /dns-providers and /dns-providers/{name} (T36.10b).
-    // 207 with CLD-904's /dns-providers/{name}/test and CLD-919's /dns-providers/{name}/records and
-    // /dns-providers/{name}/records/adopt (T36.10b step b3).
-    // 208 with API-902's GET /guarded/nodes/{node}/api (T27.14g0).
-    // 209 with CLD-904's /dns-providers/{name}/verify (T36.10b step b5).
-    // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
-    // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
-    // 212 with OBS-902's POST /map/geoip/check (T26.9).
-    // 218 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
-    // /updates/rollout/nodes/{node}/retry and /skip (T43.6).
-    // 220 with API-910's /updates/proof/oidc and /updates/proof/code (T43.6 criterion 4).
-    // 221 with DSC-919's PUT /clients/{id}/cmdb-hint (T31.10a).
-    // 225 with DSC-918's /cmdb-feed-settings/default, /observations, /observations/snapshot and
-    // /observations/status (T31.9b).
-    // 229 with OPS-008's /dhcp/pools, /dhcp/pools/{name}, /dhcp/reservations and
-    // /dhcp/reservations/{mac} (T51.3 stage 1).
-    // 231 with OPS-008/OPS-905's /dhcp/status and /dhcp/observations (T51.3 stage 2).
-    // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
-    // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
-    // 236 with CLU-903's POST /dhcp/record/new and /dhcp/members/{name}/retire (T51.7).
-    // 239 with API-906's /companions, /companions/discover and /companions/{id} (T31.20).
-    // 248 with API-906's /companions/{id}/token, /companions/keys/rotate, /companions/{id}/ticket,
-    // /companions/self, /self/keys, /self/ended-sessions, /self/introspect, /self/token/rotated,
-    // and /self/entitlement (T31.21) plus Stage 2 /pass and /pass/step-up routes.
-    // 256 with CLD-901/CLD-902's /cloud/status, /cloud/link/start, /cloud/link/poll/{attempt_id},
-    // /cloud/unlink, /cloud/key/new, /cloud/move-slug, /cloud/retry, and /cloud/settings (T36.5 B5).
-    // 273 with API-004/API-016/CLD-902's 17 hosted sign-in, self-service node-factor, subject
-    // approval, hosted settings, and CT-alert routes (T36.6).
-    // 276 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
-    // 278 with API-004's /roles and /roles/{name} (T36.3).
-    // 279 with FLT-005/OBS-903's /queries/match-preview (T58.3).
-    // 280 with OBS-907's /queries/compare (T58.4).
-    // 281 with DSC-918's /cmdb/export (T31.9c).
-    // 283 with AGT-904's /assistant/settings and /assistant/usage (T59.2).
-    // 284 with CLD-919's /dns-providers/{name}/records/release (release, the inverse of adopt).
-    assert_eq!(paths.len(), 284);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -7264,6 +7273,7 @@ async fn obs_902_located_page_places_rows_when_asked() {
 fn obs_902_locate_page_reports_privacy_and_budget_and_caps_addresses() {
     let fake = Fake::default();
     let row = |i: u32, answer: String| QueryRow {
+        id: None,
         time: String::new(),
         ts_unix_micros: u64::from(i),
         client: "198.51.100.20".into(),
@@ -7292,6 +7302,7 @@ fn obs_902_locate_page_reports_privacy_and_budget_and_caps_addresses() {
             .map(|(i, a)| row(u32::try_from(i).unwrap(), a))
             .collect(),
         next_cursor: None,
+        has_more: None,
         scanned: ScanStats::default(),
         missing_nodes: Vec::new(),
         client_truncated: false,
@@ -7371,6 +7382,7 @@ async fn obs_902_located_stream_places_rows() {
 
 fn stream_row(answer: Option<&str>) -> QueryRow {
     QueryRow {
+        id: None,
         time: String::new(),
         ts_unix_micros: 1,
         client: "198.51.100.20".into(),
@@ -7645,4 +7657,135 @@ fn flt_005_a_plain_rule_body_has_no_match_key() {
     )
     .unwrap();
     assert_eq!(serde_json::to_value(&regex).unwrap()["match"], "regex");
+}
+
+// REQ: OBS-003 (#202) — validates forward cursor parameter combinations before querying any node.
+#[tokio::test]
+async fn obs_003_queries_forward_validation() {
+    let (app, _) = app();
+    let valid = crate::federation::encode_forward_cursor(&crate::federation::ForwardBounds {
+        start_us: 100,
+        nodes: std::collections::BTreeMap::new(),
+    });
+    for bad in [
+        format!("/api/v1/queries?after={valid}&cursor=x"),
+        format!("/api/v1/queries?after={valid}&order=desc"),
+        "/api/v1/queries?order=asc&cursor=x".to_owned(),
+        "/api/v1/queries?order=asc&trace=00000000000000000000000000000000".to_owned(),
+        "/api/v1/queries?after=not-a-cursor".to_owned(),
+    ] {
+        let (s, _, v) = get(&app, &bad).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    let (s, _, v) = get(&app, "/api/v1/queries?order=asc").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _, v) = get(&app, &format!("/api/v1/queries?order=asc&after={valid}")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// REQ: AGT-902, API-913 (T59.4; design §§8.4, 8.5) — every `x-assistant-proposable` mark in the
+/// OpenAPI document matches the reviewed version 1 allowlist exactly, and no forbidden or guarded
+/// route is ever marked.
+#[test]
+fn agt_902_proposable_routes_match_reviewed_allowlist_and_never_mark_forbidden() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&generated_openapi_document()).expect("valid OpenAPI JSON");
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    let mut actual = std::collections::BTreeSet::new();
+    for (path, item) in paths {
+        for (method, op) in item.as_object().expect("path item object") {
+            if let Some(ext) = op.get("x-assistant-proposable") {
+                let m = method.to_ascii_uppercase();
+                let validator = ext["validator"]
+                    .as_str()
+                    .expect("validator string on x-assistant-proposable");
+                assert!(
+                    ext["impact"].as_str().is_some(),
+                    "impact missing on {m} {path}"
+                );
+                assert!(
+                    ext["linkPage"].as_str().is_some(),
+                    "linkPage missing on {m} {path}"
+                );
+                assert!(
+                    !path.starts_with("/api/v1/plans")
+                        && !path.starts_with("/api/v1/assistant")
+                        && !path.starts_with("/api/v1/secrets")
+                        && !path.starts_with("/api/v1/guarded"),
+                    "forbidden prefix marked proposable: {m} {path}"
+                );
+                assert!(
+                    !crate::guarded::is_guarded_path(path),
+                    "guarded path marked proposable: {m} {path}"
+                );
+                actual.insert((m, path.clone(), validator.to_owned()));
+            }
+        }
+    }
+
+    let expected: std::collections::BTreeSet<(String, String, String)> = [
+        ("PUT", "/api/v1/rules/{id}", "quick_rule"),
+        ("DELETE", "/api/v1/rules/{id}", "quick_rule_remove"),
+        ("PUT", "/api/v1/exclusions/default", "log_exclusions"),
+        ("POST", "/api/v1/cache/flush", "cache_flush"),
+        ("PUT", "/api/v1/clients/{id}", "client"),
+        ("PUT", "/api/v1/records/{name}", "local_record"),
+        ("DELETE", "/api/v1/records/{name}", "local_record_remove"),
+        ("PUT", "/api/v1/forwards/{domain}", "forward"),
+        ("DELETE", "/api/v1/forwards/{domain}", "forward_remove"),
+        ("PUT", "/api/v1/upstream-groups/{name}", "upstream_group"),
+        ("PUT", "/api/v1/lists/{name}", "list_toggle"),
+        ("PUT", "/api/v1/groups/{name}", "group_filter_toggle"),
+    ]
+    .into_iter()
+    .map(|(m, p, v)| (m.to_owned(), p.to_owned(), v.to_owned()))
+    .collect();
+
+    assert_eq!(actual, expected);
+
+    let from_const: std::collections::BTreeSet<(String, String, String)> =
+        crate::assistant_api::PROPOSABLE_ROUTES
+            .iter()
+            .map(|r| {
+                assert!(
+                    !crate::guarded::is_guarded_path(r.template),
+                    "PROPOSABLE_ROUTES contains guarded path {}",
+                    r.template
+                );
+                (
+                    r.method.to_owned(),
+                    r.template.to_owned(),
+                    r.validator.to_owned(),
+                )
+            })
+            .collect();
+    assert_eq!(from_const, expected);
+
+    let forbidden_ops: &[(&str, &str)] = &[
+        ("PUT", "/api/v1/upstreams/{name}"),
+        ("DELETE", "/api/v1/groups/{name}"),
+        ("DELETE", "/api/v1/lists/{name}"),
+        ("DELETE", "/api/v1/upstreams/{name}"),
+        ("DELETE", "/api/v1/upstream-groups/{name}"),
+        ("DELETE", "/api/v1/schedules/{name}"),
+        ("PUT", "/api/v1/schedules/{name}"),
+        ("PUT", "/api/v1/groups/{name}/content"),
+        ("PUT", "/api/v1/groups/{name}/sources"),
+        ("PUT", "/api/v1/filter-settings/default"),
+        ("DELETE", "/api/v1/exclusions/default"),
+        ("POST", "/api/v1/lists/refresh"),
+        ("POST", "/api/v1/blocking/pause"),
+    ];
+    for (m, p) in forbidden_ops {
+        let lower = m.to_ascii_lowercase();
+        assert!(
+            paths
+                .get(*p)
+                .and_then(|item| item.get(&lower))
+                .and_then(|op| op.get("x-assistant-proposable"))
+                .is_none(),
+            "forbidden operation marked proposable: {m} {p}"
+        );
+    }
 }
