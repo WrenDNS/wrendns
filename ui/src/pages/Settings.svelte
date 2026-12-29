@@ -2,6 +2,7 @@
   // REQ: API-003, API-005 — my account (password, two-factor), API tokens, users (admin),
   // and system information.
   import { api, type S } from '../lib/api';
+  import { afterChange, mayBeApplied } from '../lib/after-change';
   import { can, session, refreshSession } from '../lib/session.svelte';
   import { ago, dateTime, duration } from '../lib/format';
   import { poll } from '../lib/poll';
@@ -218,7 +219,7 @@
       recovery = (await api.totpEnable(totpCode)).codes;
       totp = null;
       totpCode = '';
-      await refreshSession();
+      await afterChange(refreshSession);
     } catch (err) {
       totpError = err;
     }
@@ -230,7 +231,7 @@
       await api.totpDisable(totpPassword);
       totpPassword = '';
       recovery = [];
-      await refreshSession();
+      await afterChange(refreshSession);
     } catch (err) {
       totpError = err;
     }
@@ -308,16 +309,17 @@
       newToken = t.token;
       tokenName = '';
       tokenBackupRead = false;
-      await loadTokens();
+      await afterChange(loadTokens);
     } catch (err) {
       tokenError = err;
+      if (mayBeApplied(err)) await afterChange(loadTokens);
     }
   }
   async function revoke(id: string) {
     tokenError = null;
     try {
       await api.deleteToken(id);
-      await loadTokens();
+      await afterChange(loadTokens);
     } catch (err) {
       tokenError = err;
     }
@@ -353,17 +355,18 @@
     try {
       await api.createUser({ ...nu });
       nu = { username: '', password: '', role: 'viewer', allowBasicApi: false };
-      await loadUsers();
+      await afterChange(loadUsers);
       rolesRev++;
     } catch (err) {
       userError = err;
+      if (mayBeApplied(err)) await afterChange(loadUsers);
     }
   }
   async function patchUser(u: S['UserInfo'], b: S['UpdateUser']) {
     userError = null;
     try {
       await api.updateUser(u.id, b);
-      await loadUsers();
+      await afterChange(loadUsers);
       rolesRev++;
     } catch (err) {
       userError = err;
@@ -375,7 +378,7 @@
     userError = null;
     try {
       await api.deleteUser(u.id);
-      await loadUsers();
+      await afterChange(loadUsers);
       rolesRev++;
     } catch (err) {
       userError = err;
@@ -401,7 +404,10 @@
     userError = null;
     try {
       await api.revokeUserToken(u.id, token);
-      userTokens = (await api.userTokens(u.id)).items;
+      await afterChange(async () => {
+        const items = (await api.userTokens(u.id)).items;
+        if (tokensOf === u.id) userTokens = items;
+      });
     } catch (err) {
       userError = err;
     }
