@@ -9,30 +9,39 @@
 //! - **Entry node (replica).** The auth middleware has already authenticated the caller and
 //!   checked CSRF. [`maybe_forward`] sends the method, the path, the body and an attestation of the
 //!   caller: the username, how they signed in, when (the session's own creation time on this node),
-//!   and the client address. A token caller's bearer token goes along so the primary checks it
-//!   itself (tokens are replicated). Agent tokens, companion tokens, wall displays, HTTP Basic and
+//!   the state of the account that the session lives under ([`session_stamp`]), and the client
+//!   address. A token caller's bearer token goes along so the primary checks it itself (tokens are
+//!   replicated). Agent tokens, companion tokens, wall displays, HTTP Basic, hosted sign-ins and
 //!   relayed requests are never forwarded. A path that names a user by ID carries that user's name
 //!   too: user IDs differ between nodes.
 //! - **Primary.** [`serve_forwarded`] accepts only the identity routes, translates a user ID, and
 //!   replays the request through its own API router with a [`Forwarded`] marker (a request
 //!   extension, which no HTTP client can set). The middleware then builds the principal from the
-//!   attestation, with the role from the primary's own user database, and every check of a direct
-//!   request runs: role, session-only routes, recent sign-in (from the original sign-in time), rate
-//!   limits keyed on the real client, password and TOTP verification, and the audit record. A
-//!   second audit record names the entry node.
+//!   attestation, with the role from the primary's own user database. It refuses a session that the
+//!   primary has ended itself: the stamp changes with each password change and each time all of a
+//!   user's sign-ins are ended. Then every check of a direct request runs: role, session-only
+//!   routes, recent sign-in (from the original sign-in time), rate limits keyed on the real client,
+//!   password and TOTP verification, and the audit record. A second audit record names the entry
+//!   node.
+//! - **The answer.** A request that did not reach the primary's handler is 503: nothing was changed.
+//!   One that was sent and got no answer is 504 `outcome_unknown`: it may have been applied. The
+//!   entry node writes an audit record for each of them.
 //!
 //! Bodies and answers (passwords, TOTP secrets, one-time tokens, recovery codes) are never logged
-//! or stored on the entry node: their `Debug` shows only the method, path and status.
+//! or stored on the entry node: their `Debug` shows only the method, path and status. The buffers
+//! this module makes for them are wiped when dropped.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use wrendns_store::state::password_forward::NewCredentials;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use super::{Actor, Auth, Principal, Via};
 use crate::problem::{Code, Problem};
@@ -43,6 +52,9 @@ pub const MAX_BODY: usize = 64 * 1024;
 const MAX_ANSWER: usize = 1024 * 1024;
 /// The prefix of the session-hash stand-in for a forwarded session on the primary.
 const FORWARDED_HASH_PREFIX: &[u8] = b"fwd:";
+
+/// How far ahead of the primary's clock an entry node's sign-in time may be.
+const MAX_AHEAD_SECS: u64 = 300;
 
 /// How the caller signed in on the entry node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +74,10 @@ pub struct Caller {
     pub username: String,
     /// When the session was created on the entry node (Unix seconds); 0 for a token.
     pub auth_time: u64,
+    /// The [`session_stamp`] of the account on the entry node, whose sessions it ends when the
+    /// stamp changes. Empty for a token.
+    #[serde(default)]
+    pub session_stamp: String,
     pub origin: String,
     pub auth_kind: String,
     pub host_class: String,
@@ -72,39 +88,151 @@ pub struct Caller {
     pub target_user: Option<String>,
 }
 
+/// REQ: CLU-003 — a digest of what the sign-ins of an account live under: the account itself, its
+/// password, and the last time all its sign-ins were ended. The identity sync ends a replica's
+/// sessions on the same three, so a session with another stamp than the primary's is one the
+/// primary has already ended.
+#[must_use]
+pub fn session_stamp(u: &wrendns_store::state::User) -> String {
+    let text = Zeroizing::new(format!(
+        "{}\n{}\n{}",
+        u.created, u.sessions_epoch, u.password_hash
+    ));
+    super::crypto::hex(&super::crypto::secret_hash(&text))
+}
+
 /// An identity request, as sent to the primary. Its `Debug` never shows the body or the token.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ForwardedCall {
+    pub meta: CallMeta,
+    pub bearer: Option<Zeroizing<String>>,
+    pub body: Zeroizing<Vec<u8>>,
+}
+
+/// The part of a [`ForwardedCall`] that holds no secret.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallMeta {
     pub method: String,
     pub path: String,
     pub content_type: Option<String>,
     pub reason: Option<String>,
     pub client: Option<String>,
     pub host: Option<String>,
-    pub bearer: Option<String>,
-    pub body: String,
     pub caller: Caller,
+}
+
+/// Three parts on the wire: a line of JSON without secrets, a line with the first secret (may be
+/// empty) and the rest. The secrets are copied once each, into a buffer that never grows, so no
+/// stray copy stays behind (a JSON string would leave some while it is escaped and read back).
+fn to_wire(meta: &impl Serialize, line: &str, rest: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    let meta = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
+    if line.contains('\n') {
+        return Err("a line break in a token".into());
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(meta.len() + line.len() + rest.len() + 2));
+    out.extend_from_slice(&meta);
+    out.push(b'\n');
+    out.extend_from_slice(line.as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(rest);
+    Ok(out)
+}
+
+type WireParts<T> = (T, Option<Zeroizing<String>>, Zeroizing<Vec<u8>>);
+
+fn from_wire<T: serde::de::DeserializeOwned>(wire: &[u8]) -> Result<WireParts<T>, String> {
+    let mut parts = wire.splitn(3, |b| *b == b'\n');
+    let (Some(meta), Some(line), Some(rest)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err("a truncated identity message".into());
+    };
+    let meta = serde_json::from_slice(meta).map_err(|_| "an unreadable identity message")?;
+    let line = std::str::from_utf8(line).map_err(|_| "an unreadable identity message")?;
+    Ok((
+        meta,
+        (!line.is_empty()).then(|| Zeroizing::new(line.to_owned())),
+        Zeroizing::new(rest.to_vec()),
+    ))
+}
+
+impl ForwardedCall {
+    /// The bytes sent to the primary.
+    pub fn to_wire(&self) -> Result<Zeroizing<Vec<u8>>, String> {
+        let bearer = self.bearer.as_ref().map_or("", |b| b.as_str());
+        to_wire(&self.meta, bearer, &self.body)
+    }
+
+    /// Reads what [`Self::to_wire`] wrote.
+    pub fn from_wire(wire: &[u8]) -> Result<Self, String> {
+        let (meta, bearer, body) = from_wire(wire)?;
+        Ok(Self { meta, bearer, body })
+    }
 }
 
 impl std::fmt::Debug for ForwardedCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ForwardedCall")
-            .field("method", &self.method)
-            .field("path", &self.path)
-            .field("user", &self.caller.username)
-            .field("kind", &self.caller.kind)
+            .field("method", &self.meta.method)
+            .field("path", &self.meta.path)
+            .field("user", &self.meta.caller.username)
+            .field("kind", &self.meta.caller.kind)
             .finish_non_exhaustive()
     }
 }
 
 /// The primary's answer, returned to the caller unchanged. Its `Debug` shows only the status.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ForwardedAnswer {
     pub status: u16,
     pub content_type: Option<String>,
-    pub body: String,
+    pub body: Zeroizing<Vec<u8>>,
+    /// Set when the caller changed their own password: the entry node stores it, as the identity
+    /// sync would a moment later, and keeps the session that made the change.
+    pub password: Option<ChangedPassword>,
+}
+
+/// The credentials the primary stored with a password change.
+#[derive(Clone)]
+pub struct ChangedPassword {
+    pub hash: Zeroizing<String>,
+    pub changed: u64,
+    pub sessions_epoch: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerMeta {
+    status: u16,
+    content_type: Option<String>,
+    changed: u64,
+    sessions_epoch: i64,
+}
+
+impl ForwardedAnswer {
+    /// The bytes sent back to the entry node.
+    pub fn to_wire(&self) -> Result<Zeroizing<Vec<u8>>, String> {
+        let p = self.password.as_ref();
+        let meta = AnswerMeta {
+            status: self.status,
+            content_type: self.content_type.clone(),
+            changed: p.map_or(0, |p| p.changed),
+            sessions_epoch: p.map_or(0, |p| p.sessions_epoch),
+        };
+        to_wire(&meta, p.map_or("", |p| p.hash.as_str()), &self.body)
+    }
+
+    /// Reads what [`Self::to_wire`] wrote.
+    pub fn from_wire(wire: &[u8]) -> Result<Self, String> {
+        let (meta, hash, body) = from_wire::<AnswerMeta>(wire)?;
+        Ok(Self {
+            status: meta.status,
+            content_type: meta.content_type,
+            body,
+            password: hash.map(|hash| ChangedPassword {
+                hash,
+                changed: meta.changed,
+                sessions_epoch: meta.sessions_epoch,
+            }),
+        })
+    }
 }
 
 impl std::fmt::Debug for ForwardedAnswer {
@@ -115,13 +243,53 @@ impl std::fmt::Debug for ForwardedAnswer {
     }
 }
 
+/// Why a forward brought no answer. The text says what happened; it never holds a secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForwardError {
+    /// The primary did not run the request: it never got it, or refused it before handling it.
+    NotApplied(String),
+    /// The request was sent and no answer came: the primary may have applied it.
+    Unknown(String),
+}
+
+impl ForwardError {
+    /// REQ: CLU-003 — 503 only when nothing was changed for certain; else 504 `outcome_unknown`.
+    #[must_use]
+    pub fn problem(&self) -> Problem {
+        match self {
+            Self::NotApplied(why) => Problem::unavailable(format!(
+                "the cluster's primary keeps users, passwords, two-factor settings, and tokens, and it didn't take this change: {why}; nothing was changed"
+            ))
+            .hint("Retry when the primary is back; DNS keeps working meanwhile. The Cluster page shows the primary."),
+            Self::Unknown(why) => Problem::new(
+                Code::OutcomeUnknown,
+                format!(
+                    "this change was sent to the cluster's primary, but no answer came back: {why}. It may have been applied"
+                ),
+            )
+            .hint("Look at the list, or at the audit log on the primary, before you try again. If a new token is there, revoke it: its value can't be shown again. If you changed your password, try the new one first."),
+        }
+    }
+
+    /// The outcome in the entry node's audit record.
+    fn outcome(&self) -> &'static str {
+        match self {
+            Self::NotApplied(_) => "not_applied",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
 /// The cluster side of forwarding, set by the node when it runs in a cluster.
 pub trait IdentityForwarder: Send + Sync {
     /// Whether every member announces `identity_forward`; while one does not, the replica keeps
     /// the 409 that says to make the change on the primary.
     fn enabled(&self) -> bool;
-    /// Sends the call to the primary. An unreachable primary is 503: nothing was applied.
-    fn forward(&self, call: ForwardedCall) -> BoxFuture<'static, Result<ForwardedAnswer, Problem>>;
+    /// Sends the call to the primary and returns its answer, or what is known without one.
+    fn forward(
+        &self,
+        call: ForwardedCall,
+    ) -> BoxFuture<'static, Result<ForwardedAnswer, ForwardError>>;
 }
 
 impl std::fmt::Debug for dyn IdentityForwarder {
@@ -164,10 +332,80 @@ pub struct ForwardedSession {
     pub csrf: String,
 }
 
-/// REQ: CLU-003 — the identity routes, and whether the path's third segment names a user by ID.
-/// Every handler that calls [`Auth::identity_writable`] is listed (a test checks it).
+/// What a forwarded session stands for on the primary, while its request runs.
+#[derive(Clone)]
+pub(crate) struct StandIn {
+    auth_time: u64,
+    /// Set by a password change that this request made.
+    password: Option<ChangedPassword>,
+}
+
+impl std::fmt::Debug for ChangedPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChangedPassword").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for StandIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StandIn")
+            .field("auth_time", &self.auth_time)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Removes the stand-in of a forwarded session when its request ends, also when it is cancelled.
+struct StandInGuard {
+    auth: Arc<Auth>,
+    id_hash: Vec<u8>,
+}
+
+impl StandInGuard {
+    fn new(auth: &Arc<Auth>, s: &ForwardedSession) -> Self {
+        auth.stand_ins().insert(
+            s.id_hash.clone(),
+            StandIn {
+                auth_time: s.caller.auth_time,
+                password: None,
+            },
+        );
+        Self {
+            auth: Arc::clone(auth),
+            id_hash: s.id_hash.clone(),
+        }
+    }
+
+    fn password(&self) -> Option<ChangedPassword> {
+        self.auth
+            .stand_ins()
+            .get(&self.id_hash)
+            .and_then(|s| s.password.clone())
+    }
+}
+
+impl Drop for StandInGuard {
+    fn drop(&mut self) {
+        self.auth.stand_ins().remove(&self.id_hash);
+    }
+}
+
+/// The kinds of identity route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityRoute {
+    /// The path means the same on every node.
+    Plain,
+    /// The path's third segment names a user by this node's ID.
+    NamesUser,
+    /// Hosted sign-in administration: only from a session made on the local network, over a
+    /// connection from there (which the entry node alone can tell).
+    HostedAdmin,
+}
+
+/// REQ: CLU-003 — the identity routes a replica forwards. Every handler that calls
+/// [`Auth::identity_writable`] is here or in the refused list of
+/// `clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose`.
 #[must_use]
-pub fn identity_route(method: &Method, path: &str) -> Option<bool> {
+pub fn identity_route(method: &Method, path: &str) -> Option<IdentityRoute> {
     let p: Vec<&str> = path
         .strip_prefix("/api/v1/")?
         .trim_end_matches('/')
@@ -182,11 +420,90 @@ pub fn identity_route(method: &Method, path: &str) -> Option<bool> {
             | ["auth", "totp", "setup" | "enable" | "disable"],
         )
         | ("DELETE", ["displays" | "tokens", _])
-        | ("PATCH" | "DELETE", ["roles", _]) => Some(false),
-        ("PATCH" | "DELETE", ["users", _]) | ("DELETE", ["users", _, "tokens", _]) => Some(true),
+        | ("PATCH" | "DELETE", ["roles", _]) => Some(IdentityRoute::Plain),
+        ("PATCH" | "DELETE", ["users", _]) | ("DELETE", ["users", _, "tokens", _]) => {
+            Some(IdentityRoute::NamesUser)
+        }
+        ("PUT" | "DELETE", ["cloud", "hosted", "subjects", _])
+        | (
+            "DELETE",
+            ["cloud", "hosted", "subjects", _, "totp"]
+            | ["cloud", "hosted", "subjects", _, "passkeys", _],
+        )
+        | (
+            "POST",
+            ["cloud", "hosted", "subjects", _, "totp", "setup" | "enable"]
+            | [
+                "cloud",
+                "hosted",
+                "subjects",
+                _,
+                "passkeys",
+                "begin" | "finish",
+            ],
+        ) => Some(IdentityRoute::HostedAdmin),
         _ => None,
     };
     hit.filter(|_| p.iter().all(|s| !s.is_empty()))
+}
+
+/// A session that this node forwards: made here or by a sign-in through the local network, never
+/// a hosted sign-in or one made over the remote connection.
+fn own_session(origin: super::SessionOrigin, kind: super::hosted::SessionAuthKind) -> bool {
+    use super::hosted::SessionAuthKind as K;
+    origin == super::SessionOrigin::Lan && kind != K::HostedOidc && kind != K::Display
+}
+
+/// REQ: CLU-003, API-001 — the answers that a forwarded route can give on a replica, in the
+/// OpenAPI document.
+pub(crate) struct ForwardedAnswers;
+
+impl utoipa::Modify for ForwardedAnswers {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::{ContentBuilder, Ref, ResponseBuilder};
+        for (path, item) in &mut api.paths.paths {
+            for (method, op) in [
+                (Method::POST, item.post.as_mut()),
+                (Method::PUT, item.put.as_mut()),
+                (Method::PATCH, item.patch.as_mut()),
+                (Method::DELETE, item.delete.as_mut()),
+            ] {
+                let Some(op) = op.filter(|_| identity_route(&method, path).is_some()) else {
+                    continue;
+                };
+                for (status, text) in [
+                    (
+                        "409",
+                        "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+                    ),
+                    (
+                        "503",
+                        "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+                    ),
+                    (
+                        "504",
+                        "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+                    ),
+                ] {
+                    op.responses
+                        .responses
+                        .entry(status.to_owned())
+                        .or_insert_with(|| {
+                            ResponseBuilder::new()
+                                .description(text)
+                                .content(
+                                    "application/json",
+                                    ContentBuilder::new()
+                                        .schema(Some(Ref::from_schema_name("Problem")))
+                                        .build(),
+                                )
+                                .build()
+                                .into()
+                        });
+                }
+            }
+        }
+    }
 }
 
 impl Auth {
@@ -205,36 +522,50 @@ impl Auth {
             .clone()
     }
 
+    fn stand_ins(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Vec<u8>, StandIn>> {
+        self.forwarded_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The original sign-in time of a forwarded session stand-in, while its request runs.
     pub(crate) fn forwarded_auth_time(&self, id_hash: &[u8]) -> Option<u64> {
         if !id_hash.starts_with(FORWARDED_HASH_PREFIX) {
             return None;
         }
-        self.forwarded_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id_hash)
-            .copied()
+        self.stand_ins().get(id_hash).map(|s| s.auth_time)
     }
 
-    fn set_forwarded_session(&self, id_hash: &[u8], auth_time: Option<u64>) {
-        let mut m = self
-            .forwarded_sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match auth_time {
-            Some(t) => {
-                m.insert(id_hash.to_vec(), t);
-            }
-            None => {
-                m.remove(id_hash);
-            }
+    /// REQ: CLU-003 — `id_hash` (a forwarded caller's stand-in; any other session: nothing) changed
+    /// its own password to `hash`: the answer carries the stored credentials to the entry node.
+    /// Not when someone else changed or disabled the account meanwhile. Blocking.
+    pub(crate) fn note_forwarded_password(&self, id_hash: &[u8], user_id: i64, hash: &str) {
+        if self.forwarded_auth_time(id_hash).is_none() {
+            return;
+        }
+        let Ok(Some(u)) = self.state.user(user_id) else {
+            return;
+        };
+        if u.password_hash == hash
+            && !u.disabled
+            && let Some(s) = self.stand_ins().get_mut(id_hash)
+        {
+            s.password = Some(ChangedPassword {
+                hash: Zeroizing::new(u.password_hash),
+                changed: u.password_changed,
+                sessions_epoch: u.sessions_epoch,
+            });
         }
     }
 
     /// REQ: CLU-003 — the principal of a forwarded session caller, built on the primary from its
-    /// own user database (the role is the primary's, never the entry node's). Blocking.
-    pub(crate) fn forwarded_principal(&self, s: &ForwardedSession) -> Result<Principal, Problem> {
+    /// own user database (the role is the primary's, never the entry node's). A session that the
+    /// primary has ended itself, or that lacks what is needed to tell, is refused. Blocking.
+    pub(crate) fn forwarded_principal(
+        &self,
+        s: &ForwardedSession,
+        now: u64,
+    ) -> Result<Principal, Problem> {
         use super::hosted::{HostClass, SessionAuthKind, SessionOrigin, SessionProvenance};
         let c = &s.caller;
         if c.kind != CallerKind::Session {
@@ -245,7 +576,7 @@ impl Auth {
         }
         let origin = SessionOrigin::parse(&c.origin);
         let auth_kind = SessionAuthKind::parse(&c.auth_kind);
-        if origin == SessionOrigin::Relayed || auth_kind == SessionAuthKind::HostedOidc {
+        if !own_session(origin, auth_kind) {
             return Err(Problem::new(
                 Code::Forbidden,
                 "a remote (hosted) session can't change identities through another node",
@@ -261,6 +592,21 @@ impl Auth {
             .map(|u| u.id)
             .ok_or_else(|| Problem::new(Code::Unauthorized, "this account is disabled or gone"))?;
         let user = self.active_user(id)?;
+        // REQ: CLU-003 — the same reasons end a session here: its account's stamp changed (a new
+        // password, a disabled account), or it is past its lifetime. A sign-in time that is
+        // missing or in the future proves nothing.
+        let ended = c.session_stamp.is_empty()
+            || c.session_stamp != session_stamp(&user)
+            || c.auth_time == 0
+            || c.auth_time > now.saturating_add(MAX_AHEAD_SECS)
+            || now.saturating_sub(c.auth_time) >= self.settings.session_ttl_secs;
+        if ended {
+            return Err(Problem::new(
+                Code::Unauthorized,
+                "this sign-in has ended on the cluster's primary; nothing was changed",
+            )
+            .hint("Sign in again, then retry."));
+        }
         let resolved = self.resolve_role(&user.role)?;
         let is_custom_role = resolved.is_custom();
         Ok(Principal {
@@ -291,19 +637,19 @@ impl Auth {
     }
 }
 
+/// The kind of caller, its token, and its session's hash.
+type SignedIn = (CallerKind, Option<Zeroizing<String>>, Option<Vec<u8>>);
+
 /// How a caller that may be forwarded signed in: a session (its hash), or a WrenDNS API token (its
 /// value, which the primary checks itself). `None` for HTTP Basic and anything else.
-fn how_signed_in(
-    principal: &Principal,
-    headers: &axum::http::HeaderMap,
-) -> Option<(CallerKind, Option<String>, Option<Vec<u8>>)> {
+fn how_signed_in(principal: &Principal, headers: &axum::http::HeaderMap) -> Option<SignedIn> {
     match &principal.via {
         Via::Session { id_hash, .. } => Some((CallerKind::Session, None, Some(id_hash.clone()))),
         Via::Token { .. } => headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             .and_then(|a| a.strip_prefix("Bearer "))
-            .map(|t| t.trim().to_owned())
+            .map(|t| Zeroizing::new(t.trim().to_owned()))
             .filter(|t| t.starts_with("tt_"))
             .map(|t| (CallerKind::Token, Some(t), None)),
         Via::Basic => None,
@@ -326,6 +672,16 @@ fn refused_agent() -> Problem {
     .hint("A person makes these changes, signed in to the web UI.")
 }
 
+/// What the entry node knows of the caller and the target when it forwards.
+struct Looked {
+    /// The session's sign-in time (0: no such session).
+    auth_time: u64,
+    session_stamp: String,
+    /// The account's password hash and sessions epoch, which its session lives under.
+    before: (Zeroizing<String>, i64),
+    target_user: Option<String>,
+}
+
 /// REQ: CLU-003 — on a replica, sends an identity request to the primary and returns its answer;
 /// `Err(req)` gives the request back to run here (no forwarding: not an identity route, a single
 /// node or the primary, a member without the feature, or a caller that is never forwarded, whose
@@ -339,7 +695,7 @@ pub(crate) async fn maybe_forward(
     relayed: bool,
 ) -> Result<Response, Box<Request<Body>>> {
     let path = req.uri().path().to_owned();
-    let Some(names_user) = identity_route(req.method(), &path) else {
+    let Some(route) = identity_route(req.method(), &path) else {
         return Err(Box::new(req));
     };
     if auth.identity_primary().is_none() || relayed {
@@ -348,161 +704,293 @@ pub(crate) async fn maybe_forward(
     let Some(fwd) = auth.identity_forwarder().filter(|f| f.enabled()) else {
         return Err(Box::new(req));
     };
-    if principal.agent.is_some() {
+    // The hosted routes answer an agent themselves (`agent_not_allowed`).
+    if principal.agent.is_some() && route != IdentityRoute::HostedAdmin {
         return Ok(refused_agent().into_response());
     }
-    if principal.companion.is_some() || principal.display.is_some() {
+    if principal.agent.is_some() || principal.companion.is_some() || principal.display.is_some() {
+        return Err(Box::new(req));
+    }
+    if principal
+        .session
+        .as_ref()
+        .is_some_and(|s| !own_session(s.origin, s.auth_kind))
+    {
         return Err(Box::new(req));
     }
     let headers = req.headers();
-    let text = |h: &str| {
-        headers
-            .get(h)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-    };
+    // Only this node can tell how the request came in: the handler here answers the refusal.
+    if route == IdentityRoute::HostedAdmin
+        && !super::routes::session_made_on_lan(auth, principal, req.extensions(), headers)
+    {
+        return Err(Box::new(req));
+    }
     let Some((kind, bearer, id_hash)) = how_signed_in(principal, headers) else {
         return Err(Box::new(req));
     };
-    let (reason, client, host, content_type) = (
-        text("x-wrendns-reason"),
-        text("x-wrendns-client"),
-        text("host"),
-        text("content-type"),
-    );
-    let query = req
-        .uri()
-        .query()
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
-    let segments: Vec<String> = path.split('/').map(str::to_owned).collect();
-    let prov = principal.session.clone();
-    let looked_up = look_up(auth, id_hash, names_user.then_some(segments)).await;
-    let (auth_time, target_user) = match looked_up {
+    let names_user = route == IdentityRoute::NamesUser;
+    let target = names_user.then(|| path.split('/').nth(4).unwrap_or_default().to_owned());
+    let looked = match look_up(auth, principal.user_id, id_hash.clone(), target).await {
         Ok(v) => v,
         Err(p) => return Ok(p.into_response()),
     };
-    if names_user && target_user.is_none() {
+    if names_user && looked.target_user.is_none() {
         return Err(Box::new(req)); // an unknown user: the handler answers 404 or 409 here
     }
-    if kind == CallerKind::Session && auth_time == 0 {
+    if kind == CallerKind::Session && looked.auth_time == 0 {
         return Err(Box::new(req));
     }
-    let method = req.method().as_str().to_owned();
+    let meta = call_meta(principal, &req, kind, &looked, client_ip, https);
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else {
         return Ok(
             Problem::new(Code::BodyTooLarge, "the request body is too large").into_response(),
         );
     };
-    let Ok(body) = String::from_utf8(bytes.to_vec()) else {
-        return Ok(Problem::invalid("the request body is not UTF-8").into_response());
-    };
-    let caller = Caller {
-        kind,
-        username: principal.username.clone(),
-        auth_time,
-        origin: provenance(prov.as_ref(), |p| p.origin.as_str(), "lan"),
-        auth_kind: provenance(prov.as_ref(), |p| p.auth_kind.as_str(), ""),
-        host_class: provenance(prov.as_ref(), |p| p.host_class.as_str(), ""),
-        made_on_lan: prov.as_ref().is_some_and(|p| p.made_on_lan),
-        https,
-        client_ip: Some(client_ip),
-        target_user,
-    };
     let call = ForwardedCall {
-        method: method.clone(),
-        path: format!("{path}{query}"),
-        content_type,
-        reason: reason.clone(),
-        client,
-        host,
+        meta,
         bearer,
-        body,
-        caller,
+        body: wiped_copy(bytes),
     };
-    let answer = match fwd.forward(call).await {
-        Ok(a) => a,
-        Err(p) => return Ok(p.into_response()),
-    };
-    record_forward(
-        auth,
-        principal,
-        kind,
-        client_ip,
-        reason,
-        &path,
-        &method,
-        answer.status,
-    )
-    .await;
-    Ok(answer_response(answer))
+    // In a task of its own: a client that goes away does not stop the record of what was sent.
+    let (auth, principal) = (Arc::clone(auth), principal.clone());
+    let done = tokio::spawn(async move {
+        forward_and_record(&auth, &principal, fwd.as_ref(), call, id_hash, looked).await
+    });
+    Ok(done.await.unwrap_or_else(|_| {
+        ForwardError::Unknown("the request worker failed".into())
+            .problem()
+            .into_response()
+    }))
 }
 
-/// The entry node's own record of a forward: no body, no answer.
-#[allow(clippy::too_many_arguments)]
-async fn record_forward(
+fn call_meta(
+    principal: &Principal,
+    req: &Request<Body>,
+    kind: CallerKind,
+    looked: &Looked,
+    client_ip: IpAddr,
+    https: bool,
+) -> CallMeta {
+    let text = |h: &str| {
+        req.headers()
+            .get(h)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let prov = principal.session.as_ref();
+    let session = kind == CallerKind::Session;
+    CallMeta {
+        method: req.method().as_str().to_owned(),
+        path: req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| req.uri().path().to_owned(), |p| p.as_str().to_owned()),
+        content_type: text("content-type"),
+        reason: text("x-wrendns-reason"),
+        client: text("x-wrendns-client"),
+        host: text("host"),
+        caller: Caller {
+            kind,
+            username: principal.username.clone(),
+            auth_time: looked.auth_time,
+            session_stamp: if session {
+                looked.session_stamp.clone()
+            } else {
+                String::new()
+            },
+            origin: provenance(prov, |p| p.origin.as_str(), "lan"),
+            auth_kind: provenance(prov, |p| p.auth_kind.as_str(), ""),
+            host_class: provenance(prov, |p| p.host_class.as_str(), ""),
+            made_on_lan: prov.is_some_and(|p| p.made_on_lan),
+            https,
+            client_ip: Some(client_ip),
+            target_user: looked.target_user.clone(),
+        },
+    }
+}
+
+/// `b` in a buffer that is wiped when dropped; `b` itself is wiped when nothing else holds it.
+fn wiped_copy(b: Bytes) -> Zeroizing<Vec<u8>> {
+    let out = Zeroizing::new(b.to_vec());
+    if let Ok(mut b) = b.try_into_mut() {
+        b[..].zeroize();
+    }
+    out
+}
+
+/// The caller's session on the entry node, held through the identity sync while its password
+/// change is on the way (see `wrendns_store::state::password_forward`). Dropped without an answer,
+/// it is settled as an unknown outcome.
+struct HeldSession {
+    auth: Arc<Auth>,
+    user_id: i64,
+    id_hash: Vec<u8>,
+    before: (Zeroizing<String>, i64),
+    settled: bool,
+}
+
+impl HeldSession {
+    fn new(
+        auth: &Arc<Auth>,
+        user_id: i64,
+        id_hash: Vec<u8>,
+        before: (Zeroizing<String>, i64),
+    ) -> Self {
+        auth.state.hold_session(&id_hash);
+        Self {
+            auth: Arc::clone(auth),
+            user_id,
+            id_hash,
+            before,
+            settled: false,
+        }
+    }
+
+    /// Blocking.
+    fn settle(&mut self, new: Option<&ChangedPassword>) {
+        self.settled = true;
+        let new = new.map(|p| NewCredentials {
+            password_hash: &p.hash,
+            password_changed: p.changed,
+            sessions_epoch: p.sessions_epoch,
+        });
+        match self.auth.state.settle_session(
+            self.user_id,
+            &self.id_hash,
+            (&self.before.0, self.before.1),
+            new.as_ref(),
+        ) {
+            Ok(ended) => {
+                self.auth
+                    .record_ended_sessions(&ended, super::routes::now(), "password_changed");
+            }
+            Err(e) => tracing::warn!("a session could not be settled after a password change: {e}"),
+        }
+        if new.is_some() {
+            self.auth.forget_basic(self.user_id);
+        }
+    }
+}
+
+impl Drop for HeldSession {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.settle(None);
+        }
+    }
+}
+
+/// Sends `call`, keeps the caller signed in after a change of their own password, and records the
+/// forward here whatever came of it.
+async fn forward_and_record(
     auth: &Arc<Auth>,
     principal: &Principal,
-    kind: CallerKind,
-    client_ip: IpAddr,
-    reason: Option<String>,
-    path: &str,
-    method: &str,
-    status: u16,
-) {
-    // REQ: CLU-002 — the entry node records only that it forwarded (no body, no answer).
+    fwd: &dyn IdentityForwarder,
+    call: ForwardedCall,
+    id_hash: Option<Vec<u8>>,
+    looked: Looked,
+) -> Response {
+    let meta = call.meta.clone();
+    let own_password = meta
+        .path
+        .split('?')
+        .next()
+        .is_some_and(|p| p.trim_end_matches('/') == "/api/v1/auth/password");
+    let held = id_hash
+        .filter(|_| own_password)
+        .map(|h| HeldSession::new(auth, principal.user_id, h, looked.before));
+    let result = fwd.forward(call).await;
+    if let Some(mut held) = held {
+        let new = result.as_ref().ok().and_then(|a| a.password.clone());
+        let _ = super::routes::blocking(move || {
+            held.settle(new.as_ref());
+            Ok(())
+        })
+        .await;
+    }
+    let detail = match &result {
+        Ok(a) => {
+            serde_json::json!({ "method": meta.method, "status": a.status, "primary": auth.identity_primary() })
+        }
+        Err(e) => serde_json::json!({
+            "method": meta.method,
+            "status": e.problem().code_status().as_u16(),
+            "outcome": e.outcome(),
+            "primary": auth.identity_primary(),
+        }),
+    };
+    record_forward(auth, meta, detail).await;
+    match result {
+        Ok(a) => answer_response(a),
+        Err(e) => e.problem().into_response(),
+    }
+}
+
+/// REQ: CLU-002 — the entry node's own record of a forward: no body, no answer.
+async fn record_forward(auth: &Arc<Auth>, meta: CallMeta, detail: serde_json::Value) {
     let actor = Actor {
-        name: principal.username.clone(),
-        kind: if kind == CallerKind::Session {
+        name: meta.caller.username,
+        kind: if meta.caller.kind == CallerKind::Session {
             "session"
         } else {
             "token"
         },
-        remote: Some(client_ip.to_string()),
-        reason,
+        remote: meta.caller.client_ip.map(|ip| ip.to_string()),
+        reason: meta.reason,
         relay: None,
     };
-    let (auth3, path) = (Arc::clone(auth), path.to_owned());
-    let detail = serde_json::json!({ "method": method, "status": status, "primary": auth.identity_primary() });
+    let path = meta.path.split('?').next().unwrap_or_default().to_owned();
+    let auth = Arc::clone(auth);
     let _ = super::routes::blocking(move || {
-        auth3.record(&actor, "identity.forward", &path, &detail);
+        auth.record(&actor, "identity.forward", &path, &detail);
         Ok(())
     })
     .await;
 }
 
-/// The entry node's session sign-in time (0: none) and the name of the user a path names.
+/// The entry node's session of the caller, what it lives under, and the name of the user whose ID
+/// on this node is `target`.
 async fn look_up(
     auth: &Arc<Auth>,
+    user_id: i64,
     id_hash: Option<Vec<u8>>,
-    segments: Option<Vec<String>>,
-) -> Result<(u64, Option<String>), Problem> {
-    let auth2 = Arc::clone(auth);
+    target: Option<String>,
+) -> Result<Looked, Problem> {
+    let auth = Arc::clone(auth);
     super::routes::blocking(move || {
+        // The account first, then its session: a sync in between ends the session, and never gives
+        // an ended session the new account's stamp.
+        let user = auth
+            .state
+            .user(user_id)
+            .map_err(super::db)?
+            .ok_or_else(|| Problem::new(Code::Unauthorized, "this account is disabled or gone"))?;
         let auth_time = match &id_hash {
-            Some(h) => auth2
+            Some(h) => auth
                 .state
                 .session(h)
                 .map_err(super::db)?
+                .filter(|s| s.user_id == user_id)
                 .map_or(0, |s| s.created),
             None => 0,
         };
-        let id = segments
-            .as_ref()
-            .and_then(|s| s.get(4))
-            .and_then(|s| s.parse::<i64>().ok());
-        let target = match id {
-            Some(id) => auth2.state.user(id).map_err(super::db)?.map(|u| u.username),
+        let target_user = match target.and_then(|t| t.parse::<i64>().ok()) {
+            Some(id) => auth.state.user(id).map_err(super::db)?.map(|u| u.username),
             None => None,
         };
-        Ok((auth_time, target))
+        Ok(Looked {
+            auth_time,
+            session_stamp: session_stamp(&user),
+            before: (Zeroizing::new(user.password_hash), user.sessions_epoch),
+            target_user,
+        })
     })
     .await
 }
 
 fn answer_response(a: ForwardedAnswer) -> Response {
     let status = StatusCode::from_u16(a.status).unwrap_or(StatusCode::BAD_GATEWAY);
-    let mut r = (status, a.body).into_response();
+    let mut r = (status, Body::from(Bytes::from_owner(a.body))).into_response();
     let h = r.headers_mut();
     h.remove(header::CONTENT_TYPE);
     if let Some(ct) = a.content_type.and_then(|c| HeaderValue::from_str(&c).ok()) {
@@ -513,17 +1001,7 @@ fn answer_response(a: ForwardedAnswer) -> Response {
 }
 
 async fn problem_answer(p: Problem) -> ForwardedAnswer {
-    let r = p.into_response();
-    let ForwardedAnswer {
-        status,
-        content_type,
-        body,
-    } = read_answer(r).await;
-    ForwardedAnswer {
-        status,
-        content_type,
-        body,
-    }
+    read_answer(p.into_response()).await
 }
 
 async fn read_answer(r: Response) -> ForwardedAnswer {
@@ -535,12 +1013,13 @@ async fn read_answer(r: Response) -> ForwardedAnswer {
         .map(str::to_owned);
     let body = axum::body::to_bytes(r.into_body(), MAX_ANSWER)
         .await
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map(wiped_copy)
         .unwrap_or_default();
     ForwardedAnswer {
         status,
         content_type,
         body,
+        password: None,
     }
 }
 
@@ -575,46 +1054,50 @@ fn replay_request(
     call: ForwardedCall,
     method: &Method,
     uri: &str,
-) -> Result<(Request<Body>, Option<ForwardedSession>, Caller), Problem> {
+) -> Result<(Request<Body>, Option<ForwardedSession>), Problem> {
+    let ForwardedCall { meta, bearer, body } = call;
     let mut b = Request::builder().method(method.clone()).uri(uri);
     for (name, value) in [
-        ("content-type", &call.content_type),
-        ("x-wrendns-reason", &call.reason),
-        ("x-wrendns-client", &call.client),
-        ("host", &call.host),
+        ("content-type", &meta.content_type),
+        ("x-wrendns-reason", &meta.reason),
+        ("x-wrendns-client", &meta.client),
+        ("host", &meta.host),
     ] {
         if let Some(v) = value {
             b = b.header(name, v);
         }
     }
-    let session = match call.caller.kind {
+    let session = match meta.caller.kind {
         CallerKind::Session => {
             let mut id_hash = FORWARDED_HASH_PREFIX.to_vec();
             id_hash.extend_from_slice(&rand::random::<[u8; 16]>());
             let csrf = super::crypto::random_secret();
             b = b.header("x-csrf-token", &csrf);
             Some(ForwardedSession {
-                caller: call.caller.clone(),
+                caller: meta.caller,
                 id_hash,
                 csrf,
             })
         }
         CallerKind::Token => {
-            match &call.bearer {
-                Some(t) if t.starts_with("tt_") => {
-                    b = b.header("authorization", format!("Bearer {t}"));
-                }
-                _ => {
-                    return Err(Problem::new(Code::Unauthorized, "no token was forwarded"));
-                }
-            }
+            let Some(t) = bearer.filter(|t| t.starts_with("tt_")) else {
+                return Err(Problem::new(Code::Unauthorized, "no token was forwarded"));
+            };
+            let mut line = Zeroizing::new(Vec::with_capacity(t.len() + 7));
+            line.extend_from_slice(b"Bearer ");
+            line.extend_from_slice(t.as_bytes());
+            let mut v = HeaderValue::from_maybe_shared(Bytes::from_owner(line)).map_err(|_| {
+                Problem::new(Code::Unauthorized, "an unreadable token was forwarded")
+            })?;
+            v.set_sensitive(true);
+            b = b.header(header::AUTHORIZATION, v);
             None
         }
     };
     let req = b
-        .body(Body::from(call.body))
+        .body(Body::from(Bytes::from_owner(body)))
         .map_err(|_| Problem::invalid("unreadable forwarded request"))?;
-    Ok((req, session, call.caller))
+    Ok((req, session))
 }
 
 /// REQ: CLU-003, CLU-002 — runs a forwarded identity request here (the primary) through `router`
@@ -625,30 +1108,35 @@ pub async fn serve_forwarded(
     call: ForwardedCall,
     entry_node: &str,
 ) -> ForwardedAnswer {
-    let Ok(method) = Method::from_bytes(call.method.as_bytes()) else {
+    let Ok(method) = Method::from_bytes(call.meta.method.as_bytes()) else {
         return problem_answer(Problem::invalid("unknown method")).await;
     };
-    let (path, query) = match call.path.split_once('?') {
+    let (path, query) = match call.meta.path.split_once('?') {
         Some((p, q)) => (p.to_owned(), Some(q.to_owned())),
-        None => (call.path.clone(), None),
+        None => (call.meta.path.clone(), None),
     };
     // Only the identity routes are replayed: a member can't use this to call anything else.
-    let Some(names_user) = identity_route(&method, &path) else {
+    let Some(route) = identity_route(&method, &path) else {
         return problem_answer(Problem::new(
             Code::Forbidden,
             "only identity changes are forwarded to the primary",
         ))
         .await;
     };
+    // The local-network checks and the rate limits need the real client.
+    let Some(ip) = call.meta.caller.client_ip else {
+        return problem_answer(Problem::invalid("no client address was forwarded")).await;
+    };
     if auth.identity_primary().is_some() {
         return problem_answer(
-            Problem::unavailable("this node isn't the primary any more")
+            Problem::unavailable("this node isn't the primary any more; nothing was changed")
                 .hint("Retry: the entry node forwards to the current primary."),
         )
         .await;
     }
-    let path = if names_user {
-        match primary_user_path(auth, &path, call.caller.target_user.clone()).await {
+    let caller = call.meta.caller.clone();
+    let path = if route == IdentityRoute::NamesUser {
+        match primary_user_path(auth, &path, caller.target_user.clone()).await {
             Ok(p) => p,
             Err(p) => return problem_answer(p).await,
         }
@@ -659,36 +1147,29 @@ pub async fn serve_forwarded(
         Some(q) => format!("{path}?{q}"),
         None => path.clone(),
     };
-    let reason = call.reason.clone();
-    let (mut req, session, caller) = match replay_request(call, &method, &uri) {
+    let reason = call.meta.reason.clone();
+    let (mut req, session) = match replay_request(call, &method, &uri) {
         Ok(v) => v,
         Err(p) => return problem_answer(p).await,
     };
-    let ip = caller
-        .client_ip
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::new(ip, 0)));
     if caller.https {
         req.extensions_mut().insert(super::routes::TlsConnection);
     }
-    if let Some(s) = &session {
-        auth.set_forwarded_session(&s.id_hash, Some(caller.auth_time));
-    }
+    // Gone when this function ends, or when it is dropped at the handler's time limit.
+    let stand_in = session.as_ref().map(|s| StandInGuard::new(auth, s));
     req.extensions_mut().insert(Forwarded {
         entry_node: entry_node.to_owned(),
-        session: session.clone(),
+        session,
     });
-    let r = tower::ServiceExt::oneshot(router, req).await;
-    if let Some(s) = &session {
-        auth.set_forwarded_session(&s.id_hash, None);
-    }
-    let Ok(r) = r;
-    let ForwardedAnswer {
-        status,
-        content_type,
-        body,
-    } = read_answer(r).await;
+    let Ok(r) = tower::ServiceExt::oneshot(router, req).await;
+    let mut answer = read_answer(r).await;
+    answer.password = stand_in
+        .as_ref()
+        .filter(|_| (200..300).contains(&answer.status))
+        .and_then(StandInGuard::password);
+    drop(stand_in);
     // REQ: CLU-002 — the primary's audit log shows the user and the entry node (the handler's own
     // record shows the change itself).
     let actor = Actor {
@@ -698,103 +1179,200 @@ pub async fn serve_forwarded(
         reason,
         relay: None,
     };
-    let detail = serde_json::json!({ "method": method.as_str(), "status": status });
+    let detail = serde_json::json!({ "method": method.as_str(), "status": answer.status });
     let auth2 = Arc::clone(auth);
     let _ = super::routes::blocking(move || {
         auth2.record(&actor, "identity.forwarded", &path, &detail);
         Ok(())
     })
     .await;
-    ForwardedAnswer {
-        status,
-        content_type,
-        body,
-    }
+    answer
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn caller(auth_time: u64) -> Caller {
-        Caller {
-            kind: CallerKind::Session,
-            username: "ana".into(),
-            auth_time,
-            origin: "lan".into(),
-            auth_kind: String::new(),
-            host_class: String::new(),
-            made_on_lan: true,
-            https: false,
-            client_ip: None,
-            target_user: None,
+    const NOW: u64 = 1_000_000;
+
+    fn auth() -> Arc<Auth> {
+        let state = Arc::new(wrendns_store::state::State::in_memory().unwrap());
+        let auth = Auth::new(state, super::super::Settings::default());
+        auth.create_user(
+            "ana",
+            "correct horse battery",
+            super::super::Role::Admin,
+            false,
+            1,
+        )
+        .unwrap();
+        Arc::new(auth)
+    }
+
+    fn ana(auth: &Auth) -> wrendns_store::state::User {
+        auth.state.user_by_name("ana").unwrap().unwrap()
+    }
+
+    fn session(auth: &Auth, auth_time: u64) -> ForwardedSession {
+        ForwardedSession {
+            caller: Caller {
+                kind: CallerKind::Session,
+                username: "ana".into(),
+                auth_time,
+                session_stamp: session_stamp(&ana(auth)),
+                origin: "lan".into(),
+                auth_kind: "password".into(),
+                host_class: "direct".into(),
+                made_on_lan: true,
+                https: false,
+                client_ip: None,
+                target_user: None,
+            },
+            id_hash: b"fwd:0123456789abcdef".to_vec(),
+            csrf: "c".into(),
         }
     }
 
     /// REQ: CLU-003 — recent sign-in is judged from the original session's sign-in time on the
-    /// entry node, not the time of the forward; the stand-in is gone once the request ends.
+    /// entry node, not the time of the forward; the stand-in is gone once its guard is dropped,
+    /// as a cancelled request does.
     #[test]
     fn clu_003_recent_sign_in_uses_the_original_sign_in_time() {
-        let state = Arc::new(wrendns_store::state::State::in_memory().unwrap());
-        let auth = Auth::new(state, super::super::Settings::default());
-        auth.create_user(
-            "ana",
-            "correct horse battery",
-            super::super::Role::Admin,
-            false,
-            1,
-        )
-        .unwrap();
-        let now = 1_000_000;
+        let auth = auth();
         for (age, fresh) in [(60, true), (super::super::RECENT_SIGN_IN_SECS + 60, false)] {
-            let mut id_hash = FORWARDED_HASH_PREFIX.to_vec();
-            id_hash.extend_from_slice(&[7; 16]);
-            let s = ForwardedSession {
-                caller: caller(now - age),
-                id_hash: id_hash.clone(),
-                csrf: "c".into(),
-            };
-            auth.set_forwarded_session(&id_hash, Some(now - age));
-            let p = auth.forwarded_principal(&s).unwrap();
-            assert_eq!(auth.recent_sign_in(&p, now).is_ok(), fresh, "{age}");
-            assert_eq!(auth.sign_in_time(&p), Some(now - age));
-            auth.set_forwarded_session(&id_hash, None);
-            assert!(
-                auth.recent_sign_in(&p, now).is_err(),
-                "gone after the request"
+            let s = session(&auth, NOW - age);
+            let guard = StandInGuard::new(&auth, &s);
+            let p = auth.forwarded_principal(&s, NOW).unwrap();
+            assert_eq!(auth.recent_sign_in(&p, NOW).is_ok(), fresh, "{age}");
+            assert_eq!(auth.sign_in_time(&p), Some(NOW - age));
+            drop(guard);
+            assert!(auth.recent_sign_in(&p, NOW).is_err(), "gone with its guard");
+            assert!(auth.stand_ins().is_empty());
+        }
+    }
+
+    /// REQ: CLU-003 — a replay that is cancelled half-way leaves no stand-in behind.
+    #[tokio::test]
+    async fn clu_003_a_cancelled_replay_leaves_nothing() {
+        let auth = auth();
+        let hang = axum::Router::new().fallback(std::future::pending::<StatusCode>);
+        let mut caller = session(&auth, NOW).caller;
+        caller.client_ip = Some(IpAddr::from([192, 0, 2, 1]));
+        let call = ForwardedCall {
+            meta: CallMeta {
+                method: "POST".into(),
+                path: "/api/v1/tokens".into(),
+                content_type: None,
+                reason: None,
+                client: None,
+                host: None,
+                caller,
+            },
+            bearer: None,
+            body: Zeroizing::default(),
+        };
+        let run = serve_forwarded(hang, &auth, call, "pi");
+        let mut run = Box::pin(run);
+        let short = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(short, &mut run).await.is_err());
+        assert_eq!(auth.stand_ins().len(), 1);
+        drop(run);
+        assert!(auth.stand_ins().is_empty());
+    }
+
+    /// REQ: CLU-003 — the primary refuses a session it has ended itself, one past its lifetime, and
+    /// one whose attestation lacks what is needed to tell.
+    #[test]
+    fn clu_003_the_primary_refuses_a_session_it_has_ended() {
+        let auth = auth();
+        let id = ana(&auth).id;
+        let ok = session(&auth, NOW - 60);
+        assert!(auth.forwarded_principal(&ok, NOW).is_ok());
+        let refused = |s: &ForwardedSession| {
+            auth.forwarded_principal(s, NOW).unwrap_err().code == Code::Unauthorized
+        };
+        let with = |f: &dyn Fn(&mut Caller)| {
+            let mut s = ok.clone();
+            f(&mut s.caller);
+            refused(&s)
+        };
+        assert!(with(&|c| c.auth_time = 0), "no sign-in time");
+        assert!(with(&|c| c.session_stamp.clear()), "no stamp");
+        assert!(with(&|c| c.auth_time = NOW + MAX_AHEAD_SECS + 1), "future");
+        let ttl = auth.settings().session_ttl_secs;
+        assert!(with(&|c| c.auth_time = NOW - ttl), "past its lifetime");
+        assert!(with(&|c| c.username = "nobody".into()), "an unknown user");
+
+        // A new password; and an account disabled, then enabled again.
+        auth.state.set_password(id, "another", NOW).unwrap();
+        assert!(refused(&ok), "the password changed");
+        let ok2 = session(&auth, NOW - 60);
+        auth.state.update_user(id, None, Some(true), None).unwrap();
+        assert!(auth.forwarded_principal(&ok2, NOW).is_err(), "disabled");
+        auth.state.delete_user_sessions(id, None).unwrap();
+        auth.state.update_user(id, None, Some(false), None).unwrap();
+        assert!(refused(&ok2), "its sign-ins were ended");
+        assert!(
+            auth.forwarded_principal(&session(&auth, NOW - 60), NOW)
+                .is_ok(),
+            "a sign-in from after that"
+        );
+    }
+
+    /// REQ: CLU-003 — a hosted, relayed or display session is never accepted through another node.
+    #[test]
+    fn clu_003_remote_sessions_are_not_forwarded() {
+        let auth = auth();
+        for (origin, kind) in [
+            ("relayed", "password"),
+            ("lan", "hosted_oidc"),
+            ("lan", "display"),
+        ] {
+            let mut s = session(&auth, NOW - 60);
+            s.caller.origin = origin.into();
+            s.caller.auth_kind = kind.into();
+            assert_eq!(
+                auth.forwarded_principal(&s, NOW).unwrap_err().code,
+                Code::Forbidden,
+                "{origin} {kind}"
             );
         }
     }
 
-    /// A hosted or relayed session is never accepted through another node.
+    /// REQ: CLU-003 — the wire form carries the secrets as they are, and a cut one is refused.
     #[test]
-    fn clu_003_remote_sessions_are_not_forwarded() {
-        let state = Arc::new(wrendns_store::state::State::in_memory().unwrap());
-        let auth = Auth::new(state, super::super::Settings::default());
-        auth.create_user(
-            "ana",
-            "correct horse battery",
-            super::super::Role::Admin,
-            false,
-            1,
-        )
-        .unwrap();
-        let mut c = caller(1);
-        c.origin = "relayed".into();
-        let s = ForwardedSession {
-            caller: c,
-            id_hash: b"fwd:x".to_vec(),
-            csrf: "c".into(),
+    fn clu_003_the_wire_form_round_trips() {
+        let a = ForwardedAnswer {
+            status: 204,
+            content_type: None,
+            body: Zeroizing::new(b"a\nb\n\xff".to_vec()),
+            password: Some(ChangedPassword {
+                hash: Zeroizing::new("$argon2id$x".into()),
+                changed: 7,
+                sessions_epoch: -9,
+            }),
         };
-        assert!(auth.forwarded_principal(&s).is_err());
-        let s = ForwardedSession {
-            caller: Caller {
-                username: "nobody".into(),
-                ..caller(1)
-            },
-            id_hash: b"fwd:x".to_vec(),
-            csrf: "c".into(),
-        };
-        assert!(auth.forwarded_principal(&s).is_err(), "an unknown user");
+        let wire = a.to_wire().unwrap();
+        let b = ForwardedAnswer::from_wire(&wire).unwrap();
+        assert_eq!((b.status, &b.body[..]), (204, &b"a\nb\n\xff"[..]));
+        let p = b.password.unwrap();
+        assert_eq!(
+            (p.hash.as_str(), p.changed, p.sessions_epoch),
+            ("$argon2id$x", 7, -9)
+        );
+        assert!(ForwardedAnswer::from_wire(b"{}").is_err());
+        assert!(ForwardedCall::from_wire(b"{}\n\n").is_err());
+    }
+
+    /// REQ: CLU-003 — only a request that did not run says that nothing was changed.
+    #[test]
+    fn clu_003_an_unknown_outcome_never_says_nothing_changed() {
+        let p = ForwardError::NotApplied("no stream".into()).problem();
+        assert_eq!(p.code_status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(p.detail.contains("nothing was changed"), "{}", p.detail);
+        let p = ForwardError::Unknown("a timeout".into()).problem();
+        assert_eq!(p.code_status(), StatusCode::GATEWAY_TIMEOUT);
+        assert!(p.detail.contains("may have been applied"), "{}", p.detail);
+        assert!(!p.detail.contains("nothing was changed") && p.hint.is_some());
     }
 }

@@ -120,6 +120,8 @@ mod identify;
 #[cfg(test)]
 mod identify_settings_tests;
 mod identity_forward;
+#[cfg(test)]
+mod identity_forward_tests;
 mod import;
 mod key_gate;
 mod kubernetes;

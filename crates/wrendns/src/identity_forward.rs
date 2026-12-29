@@ -10,74 +10,86 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wrendns_api::auth::identity_forward::{
-    ForwardedAnswer, ForwardedCall, IdentityForwarder, serve_forwarded,
+    ForwardError, ForwardedAnswer, ForwardedCall, IdentityForwarder, serve_forwarded,
 };
-use wrendns_api::problem::Problem;
 use wrendns_cluster::gate::Feature;
-use wrendns_cluster::net::Cluster;
+use wrendns_cluster::net::{CallError, Cluster, IDENTITY_DEADLINE, is_rpc_busy};
+use zeroize::Zeroizing;
 
 use crate::http::Sources;
 
-/// The RPC for a forwarded identity change; its body is a JSON [`ForwardedCall`].
-pub(crate) const KIND: &str = "api.identity";
-/// The primary verifies a password or a code and writes its user database before answering.
-const DEADLINE: Duration = Duration::from_secs(15);
+/// The RPC for a forwarded identity change; its body is a [`ForwardedCall`] in its wire form.
+pub(crate) const KIND: &str = wrendns_cluster::wire::IDENTITY_KIND;
+/// How the primary's refusals begin that come before the request is run: only these (and a request
+/// that was never sent) mean for certain that nothing was changed.
+const NOT_RUN: &str = "not run: ";
 
 /// Sends a replica's identity changes to the cluster's primary.
 pub(crate) struct ClusterForwarder {
     pub(crate) cluster: Arc<Cluster>,
+    /// How long to wait for the primary's answer ([`IDENTITY_DEADLINE`]).
+    pub(crate) deadline: Duration,
+}
+
+impl ClusterForwarder {
+    pub(crate) fn new(cluster: Arc<Cluster>) -> Self {
+        Self {
+            cluster,
+            deadline: IDENTITY_DEADLINE,
+        }
+    }
 }
 
 impl IdentityForwarder for ClusterForwarder {
     fn enabled(&self) -> bool {
-        // REQ: CLU-010 — while any member lacks the feature, the replica keeps today's 409.
+        // REQ: CLU-010 — while any member lacks the feature, the replica keeps the 409 that names
+        // the primary.
         crate::upgrade_gate::enforce(Some(&self.cluster), Feature::IdentityForward).is_ok()
     }
 
     fn forward(
         &self,
         call: ForwardedCall,
-    ) -> Pin<Box<dyn Future<Output = Result<ForwardedAnswer, Problem>> + Send + 'static>> {
-        let cluster = Arc::clone(&self.cluster);
-        Box::pin(async move {
-            let primary = cluster.reachable_primary();
-            send(&cluster, primary, call).await
-        })
+    ) -> Pin<Box<dyn Future<Output = Result<ForwardedAnswer, ForwardError>> + Send + 'static>> {
+        let (cluster, deadline) = (Arc::clone(&self.cluster), self.deadline);
+        Box::pin(async move { send(&cluster, call, deadline).await })
     }
 }
 
-fn unreachable(why: Option<&str>) -> Problem {
-    let detail = match why {
-        Some(e) => format!(
-            "the primary didn't take this change to users, passwords, two-factor settings, or tokens: {e}; nothing was changed"
-        ),
-        None => "this node can't reach the cluster's primary, which keeps users, passwords, two-factor settings, and tokens; nothing was changed".to_owned(),
-    };
-    Problem::unavailable(detail)
-        .hint("Retry when the primary is back; DNS keeps working meanwhile. The Cluster page shows the primary.")
+/// What a failed call says about the change. Anything but a certain "it did not run" is unknown:
+/// the primary's handler can be cut off, or its answer lost, after the change was made.
+fn outcome(e: CallError) -> ForwardError {
+    match e {
+        CallError::NotSent(e) => ForwardError::NotApplied(e),
+        CallError::Refused(e) if is_rpc_busy(&e) => ForwardError::NotApplied(e),
+        CallError::Refused(e) => match e.strip_prefix(NOT_RUN) {
+            Some(why) => ForwardError::NotApplied(why.to_owned()),
+            None => ForwardError::Unknown(e),
+        },
+        CallError::NoAnswer(e) => ForwardError::Unknown(e),
+    }
 }
 
-/// Sends `call` to `primary` and returns its answer. Logs only the method, path and user.
+/// Sends `call` to the primary and returns its answer. Logs only the method, path and user. The
+/// call, the bytes sent and the answer are wiped when dropped.
 pub(crate) async fn send(
     cluster: &Cluster,
-    primary: Option<String>,
     call: ForwardedCall,
-) -> Result<ForwardedAnswer, Problem> {
-    let Some(primary) = primary else {
-        return Err(unreachable(None));
+    deadline: Duration,
+) -> Result<ForwardedAnswer, ForwardError> {
+    let Some(primary) = cluster.reachable_primary() else {
+        return Err(ForwardError::NotApplied(
+            "this node can't reach it".to_owned(),
+        ));
     };
     tracing::debug!(%primary, ?call, "forwarding an identity change to the primary");
-    let mut body = zeroize::Zeroizing::new(
-        serde_json::to_vec(&call).map_err(|e| Problem::internal(e.to_string()))?,
-    );
+    let body = call.to_wire().map_err(ForwardError::NotApplied)?;
     drop(call);
     let reply = cluster
-        .call(&primary, KIND, std::mem::take(&mut *body), DEADLINE)
+        .call_secret(&primary, &body, deadline)
         .await
-        .map_err(|e| unreachable(Some(&e)))?;
-    let reply = zeroize::Zeroizing::new(reply);
-    serde_json::from_slice(&reply)
-        .map_err(|e| Problem::internal(format!("unreadable answer from the primary: {e}")))
+        .map_err(outcome)?;
+    ForwardedAnswer::from_wire(&reply).map_err(ForwardError::Unknown)
 }
 
 /// REQ: CLU-003, CLU-002 — a forwarded identity change, run here (the primary) for `peer`. Only
@@ -89,22 +101,25 @@ pub(crate) async fn handle(
     peer: String,
     body: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
+    let body = Zeroizing::new(body);
     let full = cluster
         .identity
         .registry()
         .iter()
         .any(|n| n.node_id == peer && !n.ephemeral && !n.witness);
     if !full {
-        return Err("only a full member can forward identity changes".into());
+        return Err(format!(
+            "{NOT_RUN}only a full member can forward identity changes"
+        ));
     }
     let Some(auth) = src.auth.get().cloned() else {
-        return Err("the API isn't running on this node".into());
+        return Err(format!("{NOT_RUN}the API isn't running on the primary"));
     };
-    let call: ForwardedCall = serde_json::from_slice(&zeroize::Zeroizing::new(body))
-        .map_err(|_| "bad identity change".to_owned())?;
+    let call = ForwardedCall::from_wire(&body).map_err(|e| format!("{NOT_RUN}{e}"))?;
+    drop(body);
     tracing::debug!(%peer, ?call, "a forwarded identity change");
     if !cluster.is_primary() {
-        return Err("this node isn't the primary any more".into());
+        return Err(format!("{NOT_RUN}that node isn't the primary any more"));
     }
     let via = cluster
         .members()
@@ -113,32 +128,26 @@ pub(crate) async fn handle(
         .map(|m| m.site)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| peer.clone());
-    Ok(run(local, &auth, call, &via).await)
-}
-
-/// The primary's side, without the cluster handshake (the tests call it too).
-pub(crate) async fn run(
-    local: wrendns_api::Shared,
-    auth: &Arc<wrendns_api::auth::Auth>,
-    call: ForwardedCall,
-    via: &str,
-) -> Vec<u8> {
-    let router = wrendns_api::router(local, Arc::clone(auth));
-    let answer = serve_forwarded(router, auth, call, via).await;
-    serde_json::to_vec(&answer).unwrap_or_default()
+    let router = wrendns_api::router(local, Arc::clone(&auth));
+    let answer = serve_forwarded(router, &auth, call, &via).await;
+    // The answer frame wipes these bytes once they are sent (`wire::RpcResponse::secret`).
+    answer.to_wire().map(|mut w| std::mem::take(&mut *w))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// REQ: CLU-003 — an unreachable primary is 503 with the reason, never the old 409.
+    /// REQ: CLU-003 — "nothing was changed" only for a request that did not run for certain.
     #[test]
-    fn clu_003_an_unreachable_primary_is_503_and_says_nothing_changed() {
-        for p in [unreachable(None), unreachable(Some("connection refused"))] {
-            assert_eq!(p.code, wrendns_api::problem::Code::Unavailable);
-            assert!(p.detail.contains("nothing was changed"), "{}", p.detail);
-            assert!(p.hint.is_some());
-        }
+    fn clu_003_only_a_request_that_did_not_run_is_not_applied() {
+        let not = |e| matches!(outcome(e), ForwardError::NotApplied(_));
+        assert!(not(CallError::NotSent("no stream".into())));
+        assert!(not(CallError::Refused(
+            wrendns_cluster::net::RPC_BUSY.into()
+        )));
+        assert!(not(CallError::Refused(format!("{NOT_RUN}x"))));
+        assert!(!not(CallError::Refused("the handler took longer".into())));
+        assert!(!not(CallError::NoAnswer("a timeout".into())));
     }
 }

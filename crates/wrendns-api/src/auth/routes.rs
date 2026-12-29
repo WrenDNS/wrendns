@@ -908,7 +908,7 @@ pub async fn authenticate(
     let auth2 = Arc::clone(&auth);
     let result = blocking(move || {
         if let Some(s) = fwd_session {
-            return auth2.forwarded_principal(&s).map(Some);
+            return auth2.forwarded_principal(&s, now()).map(Some);
         }
         if let Some(verified) = oauth {
             let (o, claims) = verified?;
@@ -2843,6 +2843,10 @@ pub(crate) async fn change_password(
         auth.state().delete_user_sessions(u.id, keep).map_err(db)?;
         auth.record_ended_sessions(&ended, now(), "password_changed");
         auth.forget_basic(u.id);
+        // REQ: CLU-003 — made on another node: that node keeps the caller signed in there.
+        if let Some(standin) = keep {
+            auth.note_forwarded_password(standin, u.id, &hash);
+        }
         auth.record(
             &auth.actor(&p, ip, why),
             "user.password",

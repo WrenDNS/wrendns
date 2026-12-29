@@ -592,13 +592,12 @@ pub struct Auth {
     agents: agent::Policy,
     /// REQ: AGT-007 — agents' change plans on this node.
     plans: crate::plans::Plans,
-    /// REQ: CLU-003 (T9.1, ADR-045) — set on a replica: users and tokens come from this
-    /// primary (its UI address), so changing them here is refused.
     /// REQ: CLU-003 (ADR-045 amended 2026-12-19) — sends a replica's identity changes to the primary.
     identity_forwarder: Mutex<Option<Arc<dyn identity_forward::IdentityForwarder>>>,
-    /// REQ: CLU-003 — forwarded session stand-ins on the primary while their request runs: the
-    /// original sign-in time, for the recent sign-in check.
-    forwarded_sessions: Mutex<HashMap<Vec<u8>, u64>>,
+    /// REQ: CLU-003 — forwarded session stand-ins on the primary while their request runs.
+    forwarded_sessions: Mutex<HashMap<Vec<u8>, identity_forward::StandIn>>,
+    /// REQ: CLU-003 (T9.1, ADR-045) — set on a replica: users and tokens come from this
+    /// primary (its UI address), so they are changed there and not here.
     identity_primary: Mutex<Option<String>>,
     /// REQ: API-006 (review 06 q2) — audit writes that failed since the last good one: how
     /// many, and the latest error ([`Auth::audit_ready`]).
@@ -761,9 +760,9 @@ impl Auth {
             .clone()
     }
 
-    /// REQ: CLU-003 (T9.1, ADR-045) — refuses identity changes on a replica that were not forwarded
-    /// to the primary (`identity_forward`: an older member, HTTP Basic, a remote session): they would be undone
-    /// by the next sync from the primary.
+    /// REQ: CLU-003 (T9.1, ADR-045) — refuses the identity changes on a replica that are not
+    /// forwarded to the primary (`identity_forward`: an older member, HTTP Basic, a hosted or remote
+    /// session): the next sync from the primary would undo them.
     pub fn identity_writable(&self) -> Result<(), Problem> {
         match self.identity_primary() {
             None => Ok(()),

@@ -727,9 +727,6 @@ pub(crate) fn rpc_handler(
             }
             if kind == crate::identity_forward::KIND {
                 // REQ: CLU-003 (ADR-045 amended 2026-12-19) — a replica's identity change.
-                if ephemeral {
-                    return Err("an ephemeral member can't forward identity changes".into());
-                }
                 return crate::identity_forward::handle(src, local, cluster, peer, body).await;
             }
             if kind == crate::guarded::prod::KIND_FORWARD

@@ -84,6 +84,7 @@ pub mod ui;
 pub mod updates_api;
 pub mod vqlog;
 
+use auth::identity_forward::ForwardedAnswers;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -3319,7 +3320,7 @@ async fn fallback(
         companions_api::CompanionBlockEntry, companions_api::CompanionBlocksList,
         companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry
     )),
-    modifiers(&Security, &AssistantProposable),
+    modifiers(&Security, &AssistantProposable, &ForwardedAnswers),
     security(("session" = []), ("bearer" = []), ("basic" = [])),
     tags(
         (name = "system", description = "Node information."),

@@ -2,20 +2,22 @@
 //! REQ: CLU-003 (ADR-045 amended 2026-12-19) — identity changes made on a replica go to the
 //! primary, which checks the caller again and applies them; the replica returns the answer.
 //!
-//! The replica's forwarder hands the call (through its JSON wire form) straight to the primary's
-//! [`serve_forwarded`]: the mutual-TLS hop between them is the node's own channel.
+//! The replica's forwarder hands the call (through its wire form) straight to the primary's
+//! [`serve_forwarded`]. The node's own tests (`identity_forward_tests`) run every route through a real
+//! two-node cluster.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::*;
 use crate::auth::identity_forward::{
-    ForwardedAnswer, ForwardedCall, IdentityForwarder, identity_route, serve_forwarded,
+    CallMeta, Caller, CallerKind, ForwardError, ForwardedAnswer, ForwardedCall, IdentityForwarder,
+    IdentityRoute, identity_route, serve_forwarded,
 };
 
 struct Loop {
     primary: Router,
     auth: Arc<auth::Auth>,
-    up: AtomicBool,
+    fail: std::sync::Mutex<Option<ForwardError>>,
     gate: AtomicBool,
     calls: AtomicUsize,
 }
@@ -27,21 +29,17 @@ impl IdentityForwarder for Loop {
     fn forward(
         &self,
         call: ForwardedCall,
-    ) -> futures_util::future::BoxFuture<'static, Result<ForwardedAnswer, Problem>> {
+    ) -> futures_util::future::BoxFuture<'static, Result<ForwardedAnswer, ForwardError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let up = self.up.load(Ordering::SeqCst);
+        let fail = self.fail.lock().unwrap().clone();
         let (router, auth) = (self.primary.clone(), Arc::clone(&self.auth));
         Box::pin(async move {
-            if !up {
-                return Err(Problem::unavailable(
-                    "this node can't reach the cluster's primary; nothing was changed",
-                ));
+            if let Some(e) = fail {
+                return Err(e);
             }
-            let wire = serde_json::to_vec(&call).unwrap();
-            let call: ForwardedCall = serde_json::from_slice(&wire).unwrap();
+            let call = ForwardedCall::from_wire(&call.to_wire().unwrap()).unwrap();
             let a = serve_forwarded(router, &auth, call, "pi-1").await;
-            let wire = serde_json::to_vec(&a).unwrap();
-            Ok(serde_json::from_slice(&wire).unwrap())
+            Ok(ForwardedAnswer::from_wire(&a.to_wire().unwrap()).unwrap())
         })
     }
 }
@@ -49,11 +47,13 @@ impl IdentityForwarder for Loop {
 /// A primary and a replica that both hold the user `root` (as after an identity sync).
 fn pair() -> (TestApp, TestApp, Arc<Loop>) {
     let (primary, _) = app();
-    let (replica, _) = app();
+    let (mut replica, _) = app();
+    sync(&primary, &replica);
+    sign_in(&mut replica);
     let fwd = Arc::new(Loop {
         primary: primary.router.clone(),
         auth: Arc::clone(&primary.auth),
-        up: AtomicBool::new(true),
+        fail: std::sync::Mutex::new(None),
         gate: AtomicBool::new(true),
         calls: AtomicUsize::new(0),
     });
@@ -62,6 +62,17 @@ fn pair() -> (TestApp, TestApp, Arc<Loop>) {
         .auth
         .set_identity_forwarder(Some(Arc::clone(&fwd) as Arc<dyn IdentityForwarder>));
     (primary, replica, fwd)
+}
+
+/// What the identity sync does.
+fn sync(primary: &TestApp, replica: &TestApp) {
+    let ids = primary.auth.state().export_identities().unwrap();
+    replica.auth.state().import_identities(&ids).unwrap();
+}
+
+fn sign_in(app: &mut TestApp) {
+    let root = user_named(app, "root").unwrap();
+    (app.cookie, app.csrf) = app.session_for(&root);
 }
 
 fn user_named(app: &TestApp, name: &str) -> Option<wrendns_store::state::User> {
@@ -158,8 +169,7 @@ async fn clu_003_a_user_path_names_the_primarys_user() {
 
 #[tokio::test]
 async fn clu_003_a_password_change_is_verified_on_the_primary() {
-    let (primary, replica, _) = pair();
-    // The primary's password is the one that counts.
+    let (primary, mut replica, _) = pair();
     let root = user_named(&primary, "root").unwrap();
     primary
         .auth
@@ -179,10 +189,13 @@ async fn clu_003_a_password_change_is_verified_on_the_primary() {
         ),
     )
     .await;
-    assert!(
-        s.is_client_error(),
-        "the replica's copy of the password is not checked: {s}"
+    assert_eq!(
+        s,
+        StatusCode::UNAUTHORIZED,
+        "a sign-in from before the primary's password change"
     );
+    sync(&primary, &replica);
+    sign_in(&mut replica);
     let (s, _, v) = send(
         &replica,
         replica.signed_in(
@@ -256,7 +269,7 @@ async fn clu_003_two_factor_enrolment_runs_on_the_primary() {
     );
     // The recovery codes come back once, and the replica's audit doesn't hold them.
     let a = audit_text(&replica).await;
-    for c in v["recoveryCodes"].as_array().into_iter().flatten() {
+    for c in v["codes"].as_array().unwrap() {
         assert!(!a.contains(c.as_str().unwrap()), "{a}");
     }
 }
@@ -344,21 +357,42 @@ async fn clu_003_agent_tokens_are_refused_and_not_forwarded() {
     assert_eq!(fwd.calls.load(Ordering::SeqCst), 0);
 }
 
+/// REQ: CLU-003, CLU-002 — 503 says that nothing was changed, 504 that it may have been; the entry
+/// node records both.
 #[tokio::test]
-async fn clu_003_primary_down_is_503_and_nothing_is_applied() {
-    let (primary, replica, fwd) = pair();
-    fwd.up.store(false, Ordering::SeqCst);
-    let (s, _, v) = send(
-        &replica,
-        replica.signed_in(
-            "POST",
-            "/api/v1/users",
-            serde_json::json!({"username": "ana", "password": "another long password", "role": "viewer"}),
+async fn clu_003_a_forward_without_an_answer_says_what_is_known_and_is_recorded() {
+    let (_primary, replica, fwd) = pair();
+    for (fail, status, code, outcome) in [
+        (
+            ForwardError::NotApplied("no stream".into()),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "not_applied",
         ),
-    )
-    .await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
-    assert!(user_named(&primary, "ana").is_none() && user_named(&replica, "ana").is_none());
+        (
+            ForwardError::Unknown("a timeout".into()),
+            StatusCode::GATEWAY_TIMEOUT,
+            "outcome_unknown",
+            "\"unknown\"",
+        ),
+    ] {
+        *fwd.fail.lock().unwrap() = Some(fail);
+        let (s, _, v) = send(
+            &replica,
+            replica.signed_in(
+                "POST",
+                "/api/v1/users",
+                serde_json::json!({"username": "ana", "password": "another long password", "role": "viewer"}),
+            ),
+        )
+        .await;
+        assert_eq!(s, status, "{v}");
+        assert_eq!(v["code"], code, "{v}");
+        let a = audit_text(&replica).await;
+        assert!(a.contains("identity.forward") && a.contains(outcome), "{a}");
+        assert!(!a.contains("another long password"), "{a}");
+    }
+    assert!(user_named(&replica, "ana").is_none());
 }
 
 #[tokio::test]
@@ -383,66 +417,133 @@ async fn clu_003_an_older_member_keeps_the_409() {
 #[tokio::test]
 async fn clu_003_the_primary_replays_only_identity_routes() {
     let (primary, replica, _) = pair();
-    let call = ForwardedCall {
-        method: "PUT".into(),
-        path: "/api/v1/config/records/x".into(),
-        content_type: None,
-        reason: None,
-        client: None,
-        host: None,
-        bearer: Some(replica.bearer.clone()),
-        body: String::new(),
-        caller: auth::identity_forward::Caller {
-            kind: auth::identity_forward::CallerKind::Token,
-            username: "root".into(),
-            auth_time: 0,
-            origin: "lan".into(),
-            auth_kind: String::new(),
-            host_class: String::new(),
-            made_on_lan: true,
-            https: false,
-            client_ip: None,
-            target_user: None,
+    let call = |method: &str, path: &str, ip: Option<IpAddr>| ForwardedCall {
+        meta: CallMeta {
+            method: method.into(),
+            path: path.into(),
+            content_type: None,
+            reason: None,
+            client: None,
+            host: None,
+            caller: Caller {
+                kind: CallerKind::Token,
+                username: "root".into(),
+                auth_time: 0,
+                session_stamp: String::new(),
+                origin: "lan".into(),
+                auth_kind: String::new(),
+                host_class: String::new(),
+                made_on_lan: true,
+                https: false,
+                client_ip: ip,
+                target_user: None,
+            },
         },
+        bearer: Some(zeroize::Zeroizing::new(replica.bearer.clone())),
+        body: zeroize::Zeroizing::default(),
     };
+    let ip = Some(IpAddr::from([192, 0, 2, 1]));
+    let no_ip = call("POST", "/api/v1/tokens", None);
+    let a = serve_forwarded(primary.router.clone(), &primary.auth, no_ip, "pi-1").await;
+    assert_eq!(a.status, 400, "no client address");
+    let call = call("PUT", "/api/v1/config/records/x", ip);
     let a = serve_forwarded(primary.router.clone(), &primary.auth, call, "pi-1").await;
     assert_eq!(a.status, 403);
 }
 
-/// Every handler that calls `identity_writable` is an identity route the replica forwards.
+/// REQ: CLU-003 — every handler that calls `identity_writable` is forwarded, or refused here on
+/// purpose: a new one fails this test until somebody decides.
 #[test]
-fn clu_003_every_identity_handler_is_forwarded() {
-    for (m, p) in [
-        ("POST", "/api/v1/displays"),
-        ("DELETE", "/api/v1/displays/abc"),
-        ("POST", "/api/v1/auth/password"),
-        ("POST", "/api/v1/auth/totp/setup"),
-        ("POST", "/api/v1/auth/totp/enable"),
-        ("POST", "/api/v1/auth/totp/disable"),
-        ("POST", "/api/v1/tokens"),
-        ("DELETE", "/api/v1/tokens/abc"),
-        ("DELETE", "/api/v1/users/3/tokens/abc"),
-        ("POST", "/api/v1/users"),
-        ("PATCH", "/api/v1/users/3"),
-        ("DELETE", "/api/v1/users/3"),
-        ("POST", "/api/v1/roles"),
-        ("PATCH", "/api/v1/roles/auditor"),
-        ("DELETE", "/api/v1/roles/auditor"),
-    ] {
-        assert!(identity_route(&m.parse().unwrap(), p).is_some(), "{m} {p}");
-    }
-    for (m, p) in [
+fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
+    use IdentityRoute::{HostedAdmin, NamesUser, Plain};
+    let forwarded = [
+        ("POST", "/api/v1/displays", Plain),
+        ("DELETE", "/api/v1/displays/abc", Plain),
+        ("POST", "/api/v1/auth/password", Plain),
+        ("POST", "/api/v1/auth/totp/setup", Plain),
+        ("POST", "/api/v1/auth/totp/enable", Plain),
+        ("POST", "/api/v1/auth/totp/disable", Plain),
+        ("POST", "/api/v1/tokens", Plain),
+        ("DELETE", "/api/v1/tokens/abc", Plain),
+        ("DELETE", "/api/v1/users/3/tokens/abc", NamesUser),
+        ("POST", "/api/v1/users", Plain),
+        ("PATCH", "/api/v1/users/3", NamesUser),
+        ("DELETE", "/api/v1/users/3", NamesUser),
+        ("POST", "/api/v1/roles", Plain),
+        ("PATCH", "/api/v1/roles/auditor", Plain),
+        ("DELETE", "/api/v1/roles/auditor", Plain),
+    ];
+    let hosted = [
+        ("PUT", "/api/v1/cloud/hosted/subjects/s", HostedAdmin),
+        ("DELETE", "/api/v1/cloud/hosted/subjects/s", HostedAdmin),
+        (
+            "POST",
+            "/api/v1/cloud/hosted/subjects/s/totp/setup",
+            HostedAdmin,
+        ),
+        (
+            "POST",
+            "/api/v1/cloud/hosted/subjects/s/totp/enable",
+            HostedAdmin,
+        ),
+        (
+            "DELETE",
+            "/api/v1/cloud/hosted/subjects/s/totp",
+            HostedAdmin,
+        ),
+        (
+            "POST",
+            "/api/v1/cloud/hosted/subjects/s/passkeys/begin",
+            HostedAdmin,
+        ),
+        (
+            "POST",
+            "/api/v1/cloud/hosted/subjects/s/passkeys/finish",
+            HostedAdmin,
+        ),
+        (
+            "DELETE",
+            "/api/v1/cloud/hosted/subjects/s/passkeys/k",
+            HostedAdmin,
+        ),
+    ];
+    // The caller's own factors need a hosted sign-in, which is checked with this node's records and
+    // role limit; a pending request is kept only by the node that the sign-in came through.
+    let refused = [
+        ("POST", "/api/v1/auth/hosted/totp/setup"),
+        ("POST", "/api/v1/auth/hosted/totp/enable"),
+        ("POST", "/api/v1/auth/hosted/passkeys/begin"),
+        ("POST", "/api/v1/auth/hosted/passkeys/finish"),
+        ("POST", "/api/v1/cloud/hosted/pending/s/approve"),
+    ];
+    let others = [
         ("GET", "/api/v1/users"),
         ("POST", "/api/v1/auth/login"),
+        ("POST", "/api/v1/auth/hosted/verify"),
         ("PUT", "/api/v1/config/records/x"),
+        ("PUT", "/api/v1/cloud/hosted/settings"),
+        ("DELETE", "/api/v1/cloud/hosted/pending/s"),
         ("DELETE", "/api/v1/users//"),
-    ] {
+    ];
+    for (m, p, kind) in forwarded.iter().chain(&hosted) {
+        assert_eq!(
+            identity_route(&m.parse().unwrap(), p),
+            Some(*kind),
+            "{m} {p}"
+        );
+    }
+    for (m, p) in refused.iter().chain(&others) {
         assert!(identity_route(&m.parse().unwrap(), p).is_none(), "{m} {p}");
     }
-    let src = include_str!("../auth/routes.rs").to_owned() + include_str!("../auth/roles_api.rs");
-    let gated = src.matches("auth.identity_writable()?").count();
+    let gated = |src: &str| src.matches("auth.identity_writable()?").count();
     assert_eq!(
-        gated, 15,
-        "a new identity handler: add it to identity_route and above"
+        gated(include_str!("../auth/routes.rs")) + gated(include_str!("../auth/roles_api.rs")),
+        forwarded.len(),
+        "a new identity handler: decide, then list it here"
+    );
+    assert_eq!(
+        gated(include_str!("../hosted_api.rs")),
+        hosted.len() + refused.len(),
+        "a new hosted identity handler: decide, then list it here"
     );
 }
