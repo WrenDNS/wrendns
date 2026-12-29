@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# REQ: CLU-003 — forwarded identity changes (passwords, tokens) are wiped after use; in the tree.
+zeroize = "1.9.0"
 # REQ: CLU-001 — cluster PKI (rcgen issues node certificates; x509-parser reads them back).
 rcgen = { version = "0.14.10", features = ["x509-parser"] }
 x509-parser = "0.18.1"

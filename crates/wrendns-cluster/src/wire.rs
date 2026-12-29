@@ -3,6 +3,7 @@
 //! renumbered), so version N and N-1 interoperate: unknown fields are ignored.
 
 use prost::Message;
+use zeroize::Zeroize as _;
 
 /// The protocol version this build speaks (CLU-010). Raised when a message changes meaning,
 /// not when fields are added.
@@ -98,6 +99,18 @@ pub struct RpcRequest {
     pub body: Vec<u8>,
 }
 
+/// REQ: CLU-003 (ADR-045 amended 2026-12-19) — the RPC of a forwarded identity change. Its request
+/// and its answer carry passwords, codes and tokens, so both are wiped from memory when dropped.
+pub const IDENTITY_KIND: &str = "api.identity";
+
+impl Drop for RpcRequest {
+    fn drop(&mut self) {
+        if self.kind == IDENTITY_KIND {
+            self.body.zeroize();
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Message)]
 pub struct RpcResponse {
     #[prost(uint64, tag = "1")]
@@ -107,6 +120,18 @@ pub struct RpcResponse {
     pub error: String,
     #[prost(bytes = "vec", tag = "3")]
     pub body: Vec<u8>,
+    /// REQ: CLU-003 — the body holds a secret (the answer to an [`IDENTITY_KIND`] request): it is
+    /// wiped when dropped, on both nodes. An older peer skips the field.
+    #[prost(bool, tag = "4")]
+    pub secret: bool,
+}
+
+impl Drop for RpcResponse {
+    fn drop(&mut self) {
+        if self.secret {
+            self.body.zeroize();
+        }
+    }
 }
 
 /// The cluster CA key, from the primary to an eligible node (ADR-051).
