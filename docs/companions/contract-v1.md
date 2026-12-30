@@ -922,7 +922,7 @@ The conformance stub (`tools/companion-conformance/stub.mjs`) is reusable as a l
 
 *(REQ: API-917, ADR-1237. Added to major version 1. A companion that doesn't know this section changes nothing. A node that doesn't know it answers `404`, and the companion goes on without names. Nothing in the manifest is needed, and a companion needs no pairing for it.)*
 
-A companion with an address of its own can set its own DNS names in the home's domain, and only these three:
+A companion with an address of its own, or one that is reached at another address than it calls from ([17.7](#177-reached-at-another-address-than-it-calls-from)), can set its own DNS names in the home's domain, and only these three:
 
 | Name | Records |
 |---|---|
@@ -933,7 +933,7 @@ An `id` that is in IANA's service name registry, or longer than 15 characters, h
 
 ### 17.1 Rules for Every Call
 
-1. **HTTPS, straight to a node's own listener.** The node refuses plain HTTP (`403 insecure_transport`), a call through a proxy and a call whose source isn't the stated address (`422 address_refused`).
+1. **HTTPS, straight to a node's own listener.** The node refuses plain HTTP (`403 insecure_transport`), a call through a proxy and a call whose source isn't the stated address (`422 address_refused`; the exception is [17.7](#177-reached-at-another-address-than-it-calls-from)).
 2. **Which nodes.** Before the approval the administrator gives the companion one node's address, and the companion notes the SHA-256 of the SPKI of the certificate that it sees. Afterwards it calls only a member of its trusted list (rule 3) whose certificate has a key in that member's `pins`, or, where the pins have `webpki`, one that is valid for its name.
 3. **The trusted list (MUST).** It starts as the `members` of the approval's result (for a [paired companion](#176-a-paired-companion), of the answer to its key). `members` in a later answer is only what that one member says, with the keys that each member has and will use next. One member can lie, so:
    - The companion adds a member, drops one, or changes one's `api` or `pins` only when a **strict majority of the members that it trusts now** (`> floor(trusted.length / 2)`) says the same, each in an answer of its own: over a certificate with that member's pin, at an origin that no other trusted member lists. A member that isn't trusted yet has no say, also not about itself.
@@ -978,7 +978,7 @@ Each answers `{"state", "names", "records", "unconfirmed"?, "newKeyWanted"?, "me
 ### 17.4 Duties
 
 1. Send the full set at each start, when an address of the interface changes (look at least every 30 seconds), and every 10 minutes. After 7 days of silence the records stop, and after 90 days the grant ends.
-2. `addresses` MUST have the address of the call. An address of the other family counts once a call has come from it, so send the same set over each family. `unconfirmed` lists those that are missing.
+2. `addresses` MUST have the stated address (the address of the call, except as in [17.7](#177-reached-at-another-address-than-it-calls-from)). An address of the other family counts once a call has come from it, so send the same set over each family. `unconfirmed` lists those that are missing.
 3. `state: "waiting_for_admin"`: the new address waits for an administrator, and the old records are still answered. Go on as usual.
 4. `newKeyWanted`: make a new key and send it.
 5. **`401 name_grant_removed` is judged by all members (MUST).** One member can make it up. On the first one the companion keeps its key, shows "not approved", and asks every member of its trusted list ([17.1](#171-rules-for-every-call) rule 3) with a signed call, each at an origin that no other of them lists, as [Section 6.2](#62-companion-token-reactions) counts: a member that gives no answer or a `5xx` says nothing.
@@ -1007,3 +1007,18 @@ A companion MAY ask for two narrow reads in its request: `"reads": ["devices", "
 ### 17.6 A Paired Companion
 
 A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones. It gets no read with it: an administrator gives one in WrenDNS. When it sends another public key later, the reads of the old key end, and the change is told to the administrators.
+
+### 17.7 Reached at Another Address than It Calls From
+
+*(REQ: API-917, ADR-1243.)* A companion behind a container bridge or NAT calls from one address (its host's) and is reached at another (one that its ports are published on). It can't tell the first from inside, so it says only the second. A node that doesn't know this section answers `422 address_refused`.
+
+1. **The request** has `"separateAddress": true` and, as `address`, the address where the companion is reached. `mac` is left out. A request without the field, whose `address` isn't the address of the call, gets `422 address_refused` with the reason `not_the_source`. With the field, and `address` equal to the address of the call, it is a request like any other.
+2. **The code** of [17.2](#172-the-approval) covers that `address`, and the certificate's key, so somebody between the companion and the node is found. The address that the call comes from is **not part of the code**: the companion's guide MUST say that the administrator compares it on the page.
+3. **Every signed call** states that address too: `address=` in the header is the second address, not the one that the connection comes from. The records have it in `addresses`; no other address of the set is answered.
+4. **The administrator sees both** and ticks a box for the second one. The grant keeps the pair. A call has to come from the first and state the second.
+5. **If either changes**, a `PUT …/records` with the new pair answers `state: "waiting_for_admin"` and the old records stay until an administrator accepts it, also when *Ask me first* is off. Sign off, give up, a new key and the reads answer `422 address_refused` with the reason `not_the_pair` meanwhile. A pair whose two addresses are the same, once accepted, makes it a companion like any other.
+6. **The second address** passes every check of the first (private, in a home network, no node, shared address, router or WrenDNS service) and MUST NOT be one that another companion's grant has (`another_grant`).
+7. **Silence** and the reads go by the calls from the first address.
+8. **What a copied key can do.** Every program on the host calls from the same address, so a copied key works from any program there, but not from another machine, and it can't move the name.
+9. **Older members** don't take such a request: it answers `409 upgrade_required` while a member doesn't know this section.
+
