@@ -1,6 +1,6 @@
 # WrenDNS updates the gateway for DNS and companions — design
 
-- **Status:** Proposed (2026-12-30). Nothing is built. The decisions in section 10 are open. Proposed record: ADR-1240.
+- **Status:** Accepted (owner decisions, 2026-12-30). Nothing is built. All eight decisions in section 10 were made as recommended. Record: ADR-1240. Each class still gets a supervised first try on a real gateway before it is released.
 - **Issues:** #584 (reachability, and the direction for all gateway writes), #576 (addresses), #556 (companions).
 - **Base:** ADR-998 and ADR-999 (group sync and its one write), ADR-1126 (client names), ADR-1132 (own DHCP), ADR-1161 (checks of the network's DNS servers), ADR-1237 (a companion's own names, branch `feat/name-grants`), and the unmerged design *One-click companions* (M60, branch `design/companion-onboarding`).
 
@@ -200,7 +200,7 @@ A companion comes in by **deploy** (WrenDNS installs it, M60) or by **adoption**
 
 Each part has its page, help and browser test. Before its first release each class is tried once on a real gateway, with the owner present, on a network or device that may fail, and undone again.
 
-## 10. Decisions for the owner
+## 10. Decisions for the owner (all made on 2026-12-30, option (a) of each)
 
 1. **May WrenDNS change the gateway for these things?** (a) Yes: four kinds of change, each with its own switch, all off at first. (b) No, it only checks and shows what to enter by hand. **Recommendation: (a).** The check comes first in any case.
 2. **How do home names get to the other networks?** (a) The gateway passes questions about your home domain to WrenDNS and answers the rest itself. (b) WrenDNS becomes the DNS server of those networks. (c) Each name is entered in the gateway. **Recommendation: (a).** Your filter stays, and if WrenDNS is off the internet still works.

@@ -9157,11 +9157,11 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Tests.** `api_906_*` in `companion_link_tests.rs` (configuration, icons) and `companion_links_tests.rs` (state, discovery, token, two nodes, older member, start-up hold), `companion_in_step_tests.rs` (points 9 and 10), the spec `11-companion-links.spec.ts`, and the manifest cases of the conformance suite.
 
-## ADR-1240 — WrenDNS writes four more things to a gateway: a forwarded domain, a network's name servers, a companion's reserved address and an allow rule for a companion (Proposed 2026-12-30; owner direction of 2026-12-30; issues #584, #576 and #556; design `docs/design/gateway-writes.md`; on acceptance amends ADR-999 points 1, 2 and 4 and ADR-1126 points 1, 2, 3 and 13; follows ADR-998, ADR-1132, ADR-1161 and ADR-1237)
+## ADR-1240 — WrenDNS writes four more things to a gateway: a forwarded domain, a network's name servers, a companion's reserved address and an allow rule for a companion (Accepted 2026-12-30, owner decisions; issues #584, #576 and #556; design `docs/design/gateway-writes.md`; amends ADR-999 points 1, 2 and 4 and ADR-1126 points 1, 2, 3 and 13; follows ADR-998, ADR-1132, ADR-1161 and ADR-1237)
 
 **Context.** The owner (2026-12-30): "We need wrendns to update the gateway to work properly with DNS and companions." On a network where the gateway answers every DNS query itself, the home's names don't exist, so a TV there can't find a companion. ADR-999 allows one write, the members of a linked group, and forbids reservations, firewall policies, networks and new objects. ADR-1126 (Proposed) adds a client's name. No write is built. UniFi's official API can forward a domain, set name servers and make firewall policies since the description of version 10.1.84. It has no reservation up to 11.1.65.
 
-**Decision (Proposed).**
+**Decision.**
 1. **The check comes first** and stands alone: for each network, which DNS server it is told, whether queries are intercepted, whether the home's names and a companion's discovery records resolve, and whether a rule is in the way as far as it can be read. It reads only, says "can't tell" where it can't, and names one fix.
 2. **Four write classes, each with its own switch per gateway, off by default:** (a) one forwarded domain, the home's own, to a member's or the shared address; (b) the name servers of one network, members' addresses only; (c) the reserved address of one client that the gateway knows by its MAC; (d) an allow rule from named networks or devices to one companion's address and ports. Nothing else.
 3. **The forwarded domain is the default way** to make home names work. It leaves the gateway's filter on, and when WrenDNS is down only home names fail. Single records at the gateway aren't written.
@@ -9173,7 +9173,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 9. **Unknown shapes are refused.** An object with a field that WrenDNS doesn't know isn't written when the API replaces the whole object. A side effect stops the class on that gateway.
 10. **UniFi only.** Another kind of gateway needs its own record.
 
-**What changes in accepted and proposed records, on acceptance only.**
+**What changes in other records.**
 - *ADR-999 point 1:* "one write class" becomes a closed list, each class named by a record: group members (ADR-999), a client's name (ADR-1126) and the four of point 2. Its list of forbidden writes stays for everything else: content-filter profiles, WLANs, devices, settings, zones, the order of rules, blocks, and every object that WrenDNS didn't make. "No object creation or deletion" gets the exception of (a) and (d).
 - *ADR-999 point 2:* the same write credential serves the new functions. It may never read. The read-back uses the read credential.
 - *ADR-999 point 4:* its two switches stay for the group sync. Each new class has its own.
@@ -9185,4 +9185,6 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Rejected.** WrenDNS as the name server everywhere: it doesn't work where the gateway intercepts, and a failure of WrenDNS would leave the network without DNS. Turning the gateway's filter off: it protects the network, and the official API has no way to do it. A rule that follows the companion: a copied key could aim it. Undoing a whole deploy when one line fails: it would take away a companion that works. A general UniFi client that can write: a mistake in it could change the firewall.
 
-**Open.** The eight decisions in section 10 of the design, and the tries in section 11. Nothing is built before the owner has accepted this record.
+**Owner decisions (2026-12-30).** All eight questions in section 10 of the design were answered as recommended. The owner accepted that the account for the writes can probably change the whole gateway; it is an account made only for WrenDNS.
+
+**Open.** The tries in section 11 of the design. The forwarded domain is tried by hand on a real gateway before it is built.
