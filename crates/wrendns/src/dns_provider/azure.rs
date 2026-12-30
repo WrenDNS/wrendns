@@ -601,11 +601,25 @@ fn zone_wide_write(v: &Value) -> bool {
 
 /// REQ: API-918 - whether they allow writing `TXT` record sets across the zone and no other type.
 fn txt_only_write(v: &Value) -> bool {
-    writes_any(v, &["TXT"])
-        && !writes_any(v, &["A", "AAAA", "CAA", "CNAME", "MX", "NS", "PTR", "SRV"])
+    // Every other record type of Azure DNS, and the zone itself (the empty name).
+    const OTHERS: [&str; 13] = [
+        "A/", "AAAA/", "CAA/", "CNAME/", "DS/", "MX/", "NAPTR/", "NS/", "PTR/", "SOA/", "SRV/",
+        "TLSA/", "",
+    ];
+    let wider: Vec<String> = OTHERS
+        .iter()
+        .flat_map(|t| [format!("{t}write"), format!("{t}delete")])
+        .collect();
+    writes_any(v, &["TXT"]) && !allows_any(v, &wider)
 }
 
 fn writes_any(v: &Value, types: &[&str]) -> bool {
+    let writes: Vec<String> = types.iter().map(|t| format!("{t}/write")).collect();
+    allows_any(v, &writes)
+}
+
+/// Whether the permissions allow one of `actions`, each the part after the zones' resource type.
+fn allows_any(v: &Value, actions: &[String]) -> bool {
     let list = |p: &Value, k: &str| -> Vec<String> {
         p.get(k)
             .and_then(Value::as_array)
@@ -614,9 +628,9 @@ fn writes_any(v: &Value, types: &[&str]) -> bool {
             .filter_map(|a| a.as_str().map(str::to_owned))
             .collect()
     };
-    let targets: Vec<String> = types
+    let targets: Vec<String> = actions
         .iter()
-        .map(|t| format!("Microsoft.Network/dnszones/{t}/write"))
+        .map(|a| format!("Microsoft.Network/dnszones/{a}"))
         .collect();
     v.get("value")
         .and_then(Value::as_array)

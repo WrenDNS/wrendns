@@ -660,6 +660,22 @@ async fn api_918_azure_scope_tells_a_txt_only_right_from_a_wider_one() {
         "Microsoft.Network/dnszones/TXT/write", "Microsoft.Network/dnszones/MX/write"
     ]}]});
     assert!(!txt_only_write(&mx));
+    // So is every other type, and a right on the zone itself.
+    for other in [
+        "SOA/write",
+        "DS/write",
+        "TLSA/write",
+        "NAPTR/write",
+        "MX/delete",
+        "write",
+        "delete",
+    ] {
+        let v = json!({"value": [{"actions": [
+            "Microsoft.Network/dnsZones/TXT/write",
+            format!("Microsoft.Network/dnsZones/{other}")
+        ]}]});
+        assert!(!txt_only_write(&v), "{other}");
+    }
 }
 
 /// A refused trial write at Azure: the text has the record, the application and both commands, and
@@ -728,5 +744,22 @@ fn api_918_azure_commands_quote_what_a_shell_reads() {
     assert!(
         s.commands[1].ends_with("_acme-challenge.films.home'"),
         "{s:?}"
+    );
+}
+
+/// The zone of the home's own domain (the setup the guide leads with): the commands name it, and
+/// the record inside it.
+#[test]
+fn api_918_azure_commands_for_the_homes_own_zone() {
+    let mut c = cfg();
+    c.zone = serde_json::from_value(json!("home.example.net")).unwrap();
+    let p = AzureDns::with_bases(&c, None, "http://127.0.0.1:1", "http://127.0.0.1:1");
+    let s = p.steps("_acme-challenge.films.home.example.net");
+    assert_eq!(
+        s.commands,
+        [
+            "az network dns record-set txt create --subscription 00000000-0000-0000-0000-000000000001 --resource-group rg-dns --zone-name home.example.net --name _acme-challenge.films --ttl 60",
+            "az role assignment create --assignee app-1 --role \"DNS Zone Contributor\" --scope /subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-dns/providers/Microsoft.Network/dnszones/home.example.net/TXT/_acme-challenge.films",
+        ]
     );
 }
