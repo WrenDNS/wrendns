@@ -652,6 +652,11 @@ mod tests {
         addr
     }
 
+    /// `cfg` for a round against a server that answers: a busy machine may take its time (#544).
+    const ANSWERS_MS: u32 = 5_000;
+    /// `cfg` for a round against a server that never answers: it only has to run out.
+    const SILENT_MS: u32 = 150;
+
     fn rule(when: wrendns_config::AlertWhen, threshold: Option<f64>) -> AlertRule {
         AlertRule {
             name: wrendns_config::SafeString::from("r"),
@@ -670,10 +675,13 @@ mod tests {
     async fn obs_020_t47_1_fake_server_stops_answering_raises_dns_down_within_two_rounds() {
         let mode = Arc::new(AtomicU8::new(0));
         let addr = spawn_fake_dns(Arc::clone(&mode), Ipv4Addr::new(192, 168, 1, 50)).await;
-        let c = cfg(&format!(
-            "[probe.network_dns]\nenabled = true\ntimeout_ms = 150\ntargets = [\"{addr}\"]\n\
-             [[record]]\nname = \"nas.home.arpa\"\ntype = \"A\"\nvalue = \"192.168.1.50\"\n"
-        ));
+        let within = |ms: u32| {
+            cfg(&format!(
+                "[probe.network_dns]\nenabled = true\ntimeout_ms = {ms}\ntargets = [\"{addr}\"]\n\
+                 [[record]]\nname = \"nas.home.arpa\"\ntype = \"A\"\nvalue = \"192.168.1.50\"\n"
+            ))
+        };
+        let (c, silent) = (within(ANSWERS_MS), within(SILENT_MS));
         let checker = NetworkDns::default();
         let down_rule = [rule(wrendns_config::AlertWhen::DnsDown, None)];
         let local_rule = [rule(wrendns_config::AlertWhen::DnsLocal, None)];
@@ -694,7 +702,7 @@ mod tests {
 
         // Stop answering: round 2 (1 failure) does not fire yet.
         mode.store(1, Ordering::Relaxed);
-        checker.round(&c, &[]).await;
+        checker.round(&silent, &[]).await;
         let obs = crate::alerts::observe_network_dns(
             &checker.results(),
             &down_rule[0],
@@ -710,7 +718,7 @@ mod tests {
         assert_eq!(lobs, [] as [(String, String); 0]);
 
         // Round 3 (2nd consecutive failure): fires dns_down!
-        checker.round(&c, &[]).await;
+        checker.round(&silent, &[]).await;
         let obs = crate::alerts::observe_network_dns(
             &checker.results(),
             &down_rule[0],
@@ -742,12 +750,18 @@ mod tests {
     async fn obs_020_t47_1_slow_server_twice_raises_dns_slow() {
         let mode = Arc::new(AtomicU8::new(2));
         let addr = spawn_fake_dns(Arc::clone(&mode), Ipv4Addr::new(192, 168, 1, 50)).await;
-        let c = cfg(&format!(
-            "[probe.network_dns]\nenabled = true\ntimeout_ms = 500\nslow_ms = 100\ntargets = [\"{addr}\"]\n"
-        ));
+        let within = |ms: u32| {
+            cfg(&format!(
+                "[probe.network_dns]\nenabled = true\ntimeout_ms = {ms}\nslow_ms = 100\ntargets = [\"{addr}\"]\n"
+            ))
+        };
+        let (c, silent) = (within(ANSWERS_MS), within(SILENT_MS));
         let checker = NetworkDns::default();
         let slow_default = rule(wrendns_config::AlertWhen::DnsSlow, None);
-        let slow_high = rule(wrendns_config::AlertWhen::DnsSlow, Some(500.0));
+        let slow_high = rule(
+            wrendns_config::AlertWhen::DnsSlow,
+            Some(f64::from(ANSWERS_MS)),
+        );
 
         checker.round(&c, &[]).await;
         assert_eq!(checker.results()[0].consecutive_slow, 1);
@@ -771,7 +785,7 @@ mod tests {
             .len(),
             1
         );
-        // Custom higher threshold (500 ms) does not fire for ~160 ms responses.
+        // Custom higher threshold does not fire: an answer takes ~160 ms, more on a busy machine.
         assert_eq!(
             crate::alerts::observe_network_dns(
                 &checker.results(),
@@ -783,7 +797,7 @@ mod tests {
 
         // Failure resets consecutive_slow.
         mode.store(1, Ordering::Relaxed);
-        checker.round(&c, &[]).await;
+        checker.round(&silent, &[]).await;
         assert_eq!(checker.results()[0].consecutive_slow, 0);
         assert_eq!(
             crate::alerts::observe_network_dns(
@@ -802,7 +816,7 @@ mod tests {
         let mode = Arc::new(AtomicU8::new(3));
         let addr = spawn_fake_dns(Arc::clone(&mode), Ipv4Addr::new(192, 168, 1, 50)).await;
         let c = cfg(&format!(
-            "[probe.network_dns]\nenabled = true\ntimeout_ms = 500\ntargets = [\"{addr}\"]\n\
+            "[probe.network_dns]\nenabled = true\ntimeout_ms = {ANSWERS_MS}\ntargets = [\"{addr}\"]\n\
              [[record]]\nname = \"nas.home.arpa\"\ntype = \"A\"\nvalue = \"192.168.1.50\"\n"
         ));
         let checker = NetworkDns::default();
