@@ -4,9 +4,13 @@
 //! every full member with the other secrets, and on a node whose listener uses one, a file of its
 //! own that the listener serves from.
 //!
-//! A chain is judged before it is stored and again before it is served: it is for exactly the key and
-//! the names that were asked for, it is valid now, and (but for the staging service) it leads to a
-//! public root. What fails a check replaces nothing. The key leaves the store only into that file.
+//! A chain is judged before it is stored ([`judge`]): it is for exactly the key and the names that were
+//! asked for, it is valid now, and (but for the staging service) it leads to a public root. Each
+//! member looks again before it serves a pair ([`install`]), at what the pair itself shows: the key
+//! fits, the names can be the entry's, and it is valid now. It does not look for the path to a root
+//! again. What fails a check replaces nothing. The file of the last run is served from the start
+//! whatever its dates say ([`load_at_start`]): the clock may not be right yet. The key leaves the
+//! store only into that file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -41,8 +45,14 @@ fn chain_name(name: &str) -> String {
     format!("cert.{name}.chain")
 }
 
-/// A certificate ready to serve, and the digest of the pair in it.
-type Ready = (Arc<HostedCert>, Option<[u8; 32]>);
+/// A certificate ready to serve.
+#[derive(Default)]
+struct Ready {
+    cert: Arc<HostedCert>,
+    /// The digest of the pair in it, and of the last stored pair that was refused.
+    of: Option<[u8; 32]>,
+    refused: Option<[u8; 32]>,
+}
 
 /// The certificates that this process can serve, by entry.
 static READY: LazyLock<Mutex<HashMap<String, Ready>>> = LazyLock::new(Mutex::default);
@@ -53,7 +63,7 @@ fn ready() -> MutexGuard<'static, HashMap<String, Ready>> {
 
 /// The certificate that the listeners naming the entry `name` share; empty until there is one.
 pub(crate) fn serving(name: &str) -> Arc<HostedCert> {
-    Arc::clone(&ready().entry(name.to_owned()).or_default().0)
+    Arc::clone(&ready().entry(name.to_owned()).or_default().cert)
 }
 
 fn digest(pair: &[u8]) -> Option<[u8; 32]> {
@@ -89,13 +99,8 @@ fn ders(chain: &str) -> Option<Vec<CertificateDer<'static>>> {
     (!all.is_empty() && all.len() <= MAX_CHAIN).then_some(all)
 }
 
-/// Reads a chain (PEM, the certificate first). `now` is when its path to a root is judged.
-pub(super) fn facts(chain: &str, roots: &Arc<RootCertStore>, now: i64) -> Option<Facts> {
-    let all = ders(chain)?;
-    let (rest, cert) = X509Certificate::from_der(&all[0]).ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
+/// The names of a certificate, lowercase and sorted; none when it has any other kind of name.
+fn names_of(cert: &X509Certificate<'_>) -> Option<Vec<String>> {
     let mut names = Vec::new();
     for n in &cert.subject_alternative_name().ok()??.value.general_names {
         let GeneralName::DNSName(n) = n else {
@@ -105,6 +110,17 @@ pub(super) fn facts(chain: &str, roots: &Arc<RootCertStore>, now: i64) -> Option
     }
     names.sort();
     names.dedup();
+    Some(names)
+}
+
+/// Reads a chain (PEM, the certificate first). `now` is when its path to a root is judged.
+pub(super) fn facts(chain: &str, roots: &Arc<RootCertStore>, now: i64) -> Option<Facts> {
+    let all = ders(chain)?;
+    let (rest, cert) = X509Certificate::from_der(&all[0]).ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let names = names_of(&cert)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = WebPkiServerVerifier::builder_with_provider(Arc::clone(roots), provider)
         .build()
@@ -155,6 +171,21 @@ pub(super) fn judge(
 fn fits(leaf: &[u8], key: &KeyPair) -> bool {
     X509Certificate::from_der(leaf)
         .is_ok_and(|(_, c)| c.public_key().raw == key.subject_public_key_info())
+}
+
+/// Why the certificate `leaf` can't be served for the entry `name`, if it can't.
+fn unfit(name: &str, leaf: &[u8], now: i64) -> Option<&'static str> {
+    let Ok((_, cert)) = X509Certificate::from_der(leaf) else {
+        return Some("it can't be read");
+    };
+    if !names_of(&cert).is_some_and(|n| wrendns_config::certificate::names_fit(name, &n)) {
+        return Some("its names are not the entry's");
+    }
+    let v = cert.validity();
+    if now < v.not_before.timestamp() {
+        return Some("it is not valid yet: check this node's clock");
+    }
+    (now >= v.not_after.timestamp()).then_some("it has ended")
 }
 
 fn pem_of(src: &Sources, name: &str) -> Option<Zeroizing<String>> {
@@ -319,7 +350,10 @@ pub(crate) fn load_at_start(cfg: &wrendns_config::Config) {
 /// Takes over what is stored: every stored pair that fits is made ready to serve, so that a listener
 /// which starts to name one has it at once, and one that a listener of this node names goes into its
 /// file too, for the next start. Removes the files (keys) that no listener needs any more. Blocking.
-pub(super) fn install(src: &Sources) {
+///
+/// The names are not compared with the ones that the entry has now: after an admin changed them the
+/// certificate for the old ones is served until the new one comes.
+pub(super) fn install(src: &Sources, now: i64) {
     let cfg = src.config.load();
     let dir = PathBuf::from(cfg.node.data_dir.as_str());
     let used = used(&cfg);
@@ -332,18 +366,28 @@ pub(super) fn install(src: &Sources) {
         let whole = Zeroizing::new(format!("{}\n{}\n", chain.trim_end(), key.trim_end()));
         let of = digest(whole.as_bytes());
         let live = serving(&name);
-        if ready().get(&name).is_none_or(|r| r.1 != of) {
+        if ready().get(&name).is_none_or(|r| r.of != of) {
             // Half a renewal has arrived: the other half follows.
-            let good = ders(&chain)
-                .is_some_and(|d| KeyPair::from_pem(&key).is_ok_and(|k| fits(&d[0], &k)));
-            if !good {
+            let Some(leaf) = ders(&chain)
+                .map(|d| d[0].to_vec())
+                .filter(|l| KeyPair::from_pem(&key).is_ok_and(|k| fits(l, &k)))
+            else {
+                continue;
+            };
+            let bad = unfit(&name, &leaf, now)
+                .map(str::to_owned)
+                .or_else(|| live.load_pem(whole.as_bytes()).err().map(|e| e.to_string()));
+            let mut g = ready();
+            let r = g.entry(name.clone()).or_default();
+            if let Some(why) = bad {
+                // Looked at again each time, because the clock may be set; said once.
+                if r.refused != of {
+                    r.refused = of;
+                    tracing::warn!("the stored certificate `{name}` is not taken over: {why}");
+                }
                 continue;
             }
-            if let Err(e) = live.load_pem(whole.as_bytes()) {
-                tracing::warn!("the certificate `{name}` can't be used: {e}");
-                continue;
-            }
-            ready().insert(name.clone(), (live, of));
+            (r.of, r.refused) = (of, None);
             tracing::info!(certificate = %name, "a new certificate is ready to serve");
         }
         let path = file(&dir, &name);

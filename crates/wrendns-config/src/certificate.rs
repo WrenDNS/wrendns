@@ -121,6 +121,17 @@ impl CertificateConfig {
     }
 }
 
+/// Whether a certificate for `names` (sorted) can be the one of the entry `entry`, whatever domain its
+/// location has or had: two names below one domain for a location, 1 to 10 for the cluster.
+#[must_use]
+pub fn names_fit(entry: &str, names: &[String]) -> bool {
+    if entry == CLUSTER {
+        (1..=MAX_NAMES).contains(&names.len())
+    } else {
+        location_form(entry, names)
+    }
+}
+
 /// Whether `names` (sorted) have the form of the location `slug`'s: its wildcard and its base.
 fn location_form(slug: &str, names: &[String]) -> bool {
     matches!(names, [wild, base] if wild.strip_prefix("*.") == Some(base)

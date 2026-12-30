@@ -912,12 +912,52 @@ async fn cld_920_a_member_keeps_the_key_only_while_a_listener_uses_it() {
     )
     .await
     .unwrap();
-    store::install(&r.h.src);
+    store::install(&r.h.src, r.t0);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
     assert!(store::serving("member").is_loaded());
     r.change(|c| c.listen.clear());
-    store::install(&r.h.src);
+    store::install(&r.h.src, r.t0);
     assert!(!file.exists());
+}
+
+/// A member looks at a stored pair itself before it serves it: one with another entry's names, one that
+/// has ended or one that does not count yet replaces nothing, though its key fits.
+#[tokio::test]
+async fn cld_920_a_member_judges_a_stored_pair_before_it_serves_it() {
+    let r = rig("judged", LIVE).await;
+    r.at(0).await;
+    let file = store::file(r.h.dir_path(), "judged");
+    let have = std::fs::read_to_string(&file).unwrap();
+    let time = |s: i64| time::OffsetDateTime::from_unix_timestamp(r.t0 + s).unwrap();
+    let own = ["*.judged.example.net", "judged.example.net"];
+    let elsewhere = ["*.judged.example.org", "judged.example.org"];
+    let cases: [(&[&str], i64, i64, bool); 6] = [
+        (&["nas.judged.example.net"], -HOUR, DAY, false),
+        (
+            &["*.other.example.net", "other.example.net"],
+            -HOUR,
+            DAY,
+            false,
+        ),
+        (&own, -2 * DAY, -DAY, false),
+        (&own, DAY, 2 * DAY, false),
+        (&own, -HOUR, DAY, true),
+        // The location had another domain when it was ordered.
+        (&elsewhere, -HOUR, DAY, true),
+    ];
+    let mut last = have;
+    for (names, from, to, taken) in cases {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let mut p = rcgen::CertificateParams::new(names).unwrap();
+        (p.not_before, p.not_after) = (time(from), time(to));
+        let chain = p.self_signed(&key).unwrap().pem();
+        store::keep(&r.h.src, "judged", &chain, &key).await.unwrap();
+        store::install(&r.h.src, r.t0);
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(now != last, taken, "{:?} {from} {to}", p.subject_alt_names);
+        last = now;
+    }
 }
 
 /// A listener can be added in the UI once the node has the certificate it names, and not before: it is

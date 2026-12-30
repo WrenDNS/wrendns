@@ -355,7 +355,7 @@ impl Worker {
             );
         }
         self.keep(src, name, t);
-        store_install(src).await;
+        store_install(src, now).await;
     }
 
     #[allow(clippy::too_many_arguments)] // one order's facts, each used once
@@ -477,9 +477,9 @@ fn meta(name: &str) -> String {
     format!("acme:{name}")
 }
 
-async fn store_install(src: &Arc<Sources>) {
+async fn store_install(src: &Arc<Sources>, now: i64) {
     let s = Arc::clone(src);
-    let _ = tokio::task::spawn_blocking(move || store::install(&s)).await;
+    let _ = tokio::task::spawn_blocking(move || store::install(&s, now)).await;
 }
 
 /// The account at `ca`, with the stored key; the first time a key is made and stored.
@@ -525,7 +525,7 @@ fn start(
             let w = worker();
             rt.block_on(async {
                 while any(&src) {
-                    store_install(&src).await;
+                    store_install(&src, unix_now()).await;
                     tokio::select! {
                         () = w.tick(&src, unix_now()) => {}
                         _ = stop.wait_for(|s| *s) => break,
