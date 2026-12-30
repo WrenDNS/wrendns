@@ -96,6 +96,26 @@ fn dsc_918_a_word_outlives_one_missed_round() {
     assert_eq!(v.judge(1300), Judgement::Fine, "the refusing one is too");
 }
 
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - a refusal over a shared address blocks the member that
+/// was called only until it has been silent for two rounds. It takes away no refusal of the member's own.
+#[test]
+fn dsc_918_a_refusal_by_nobody_known_lapses() {
+    let mut v = Verdicts::default();
+    v.note("a", Said::RefusedBySome);
+    v.note("b", Said::Refuses);
+    v.note("b", Said::RefusedBySome);
+    v.note("c", Said::Accepts);
+    assert_eq!(v.refusing().len(), 2);
+    for (now, blocked) in [(1000, 2), (1060, 1)] {
+        v.begin_round();
+        v.note("c", Said::Accepts);
+        v.end_round(now);
+        assert_eq!(v.refusing().len(), blocked, "{now}");
+    }
+    assert!(v.refusing().contains("b"));
+    assert_eq!(v.judge(1060), Judgement::Fine);
+}
+
 /// REQ: DSC-918, API-906 (contract v1 section 6.2) - a member that refused the token and went silent counts
 /// as neither, and gets no sign-in until it accepts the token, is gone, or another token is in use.
 #[test]

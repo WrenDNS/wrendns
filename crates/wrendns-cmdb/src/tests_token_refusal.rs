@@ -31,8 +31,12 @@ struct Node {
     members: Vec<Member>,
     ended: Vec<Value>,
     calls: usize,
-    /// It answers later than anybody waits.
-    slow: bool,
+    /// How long its key answer takes, in milliseconds.
+    delay: u64,
+    /// The feed answers `token_rotated`, after so many milliseconds.
+    feed_rotated: Option<u64>,
+    /// So many more calls draw `token_invalid`.
+    refusals: usize,
     /// Somebody else has pulled the rotated token.
     pulled: bool,
     /// Calls of the pull.
@@ -44,6 +48,11 @@ type Shared = Arc<Mutex<Node>>;
 fn refusal(s: &Shared, h: &HeaderMap) -> Option<Response> {
     let mut n = s.lock().unwrap();
     n.calls += 1;
+    if n.refusals > 0 {
+        n.refusals -= 1;
+        let body = axum::Json(json!({"code": "token_invalid"}));
+        return Some((StatusCode::UNAUTHORIZED, body).into_response());
+    }
     let bearer = h["authorization"].to_str().unwrap();
     let code = match n.refuses? {
         "down" => return Some(StatusCode::SERVICE_UNAVAILABLE.into_response()),
@@ -57,12 +66,10 @@ fn refusal(s: &Shared, h: &HeaderMap) -> Option<Response> {
 
 async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
     async fn keys(State(s): State<Shared>, h: HeaderMap) -> Response {
+        let delay = s.lock().unwrap().delay;
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         if let Some(r) = refusal(&s, &h) {
             return r;
-        }
-        let slow = s.lock().unwrap().slow;
-        if slow {
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
         let n = s.lock().unwrap();
         axum::Json(
@@ -80,6 +87,12 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
             .into_response()
     }
     async fn feed(State(s): State<Shared>, h: HeaderMap) -> Response {
+        let rotated = s.lock().unwrap().feed_rotated;
+        if let Some(delay) = rotated {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            let body = axum::Json(json!({"code": "token_rotated"}));
+            return (StatusCode::UNAUTHORIZED, body).into_response();
+        }
         refusal(&s, &h).unwrap_or_else(|| s.lock().unwrap().name.clone().into_response())
     }
     async fn pull(State(s): State<Shared>) -> Response {
@@ -97,7 +110,9 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
         members: Vec::new(),
         ended: Vec::new(),
         calls: 0,
-        slow: false,
+        delay: 0,
+        feed_rotated: None,
+        refusals: 0,
         pulled: false,
         pulls: 0,
     }));
@@ -304,7 +319,7 @@ async fn dsc_918_a_slow_round_changes_nothing() {
     r.signin.poll_once(now + 60).await;
     r.signin.refresh_keys(now + 61).await;
     assert_eq!(r.sign_in(0, now).await, Err("poll_failing"));
-    r.nodes[2].lock().unwrap().slow = true;
+    r.nodes[2].lock().unwrap().delay = 5000;
     let meanwhile = async {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         assert_eq!(r.sign_in(0, now).await, Err("poll_failing"));
@@ -474,5 +489,87 @@ async fn dsc_918_a_token_rotated_meanwhile_is_pulled() {
         } else {
             r.sign_in(0, now).await.unwrap();
         }
+    }
+}
+
+/// REQ: DSC-918, API-906 (contract v1 sections 6.1 and 6.2) - a companion that reaches three nodes only over
+/// their shared name, which leads to one of them: a refusal while the token is on its way there blocks
+/// nobody for good, though the two others never give an answer of their own.
+#[tokio::test]
+async fn dsc_918_a_refusal_over_the_only_shared_name_lapses() {
+    let keys = ["node-a", "node-b", "node-c"].map(node_key);
+    let (addr, answers) = node("node-b", &keys[1]).await;
+    let members: Vec<Member> = keys
+        .iter()
+        .map(|k| member_at(&k.jwk.node, &[addr]))
+        .collect();
+    answers.lock().unwrap().members.clone_from(&members);
+    let dir = tempfile::tempdir().unwrap();
+    let jwks = keys.iter().map(|k| k.jwk.clone()).collect();
+    let r = Rig {
+        signin: signin_with(dir.path(), members, jwks),
+        dir,
+        nodes: vec![answers],
+        keys: keys.into(),
+    };
+    let now = now_secs();
+    r.nodes[0].lock().unwrap().refusals = 1;
+    let (s, _) = r.signin.node_get(None, "/feed").await.unwrap();
+    assert_eq!(s, StatusCode::OK, "the call for the second member");
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    assert_eq!(r.sign_in(0, now).await, Err("poll_failing"));
+    for minute in 1..=2 {
+        r.signin.poll_once(now + minute * 60).await;
+    }
+    assert!(!r.signin.token_refused(), "health is ok again");
+    assert_eq!(r.signin.status(now)["refusing"], json!([]));
+    for i in 0..3 {
+        r.sign_in(i, now).await.unwrap();
+    }
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - a call that was on its way when the pairing became needed
+/// finds during a later try that somebody else pulled the token: the state is final, whatever that try
+/// found. The rest of the call's loop asks nobody.
+#[tokio::test]
+async fn dsc_918_a_state_made_final_during_a_later_try_stays_final() {
+    // What the later try gets: refusals, enough acceptance, and a rotated token.
+    for (answer, name) in [
+        (INVALID, "refused"),
+        (None, "accepted"),
+        (Some("token_rotated"), "rotated"),
+    ] {
+        let r = rig(3, false).await;
+        let now = now_secs();
+        for i in 0..3 {
+            r.say(i, INVALID);
+            r.nodes[i].lock().unwrap().pulled = true;
+        }
+        r.nodes[0].lock().unwrap().feed_rotated = Some(1000);
+        let on_its_way = async {
+            r.signin.node_get(None, "/feed").await.unwrap_err();
+        };
+        let later_try = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            r.signin.refresh_keys(now).await;
+            assert!(r.signin.pairing_needed());
+            for i in 0..3 {
+                r.say(i, answer);
+                r.nodes[i].lock().unwrap().delay = 1400;
+            }
+            r.signin.recheck(now + 15 * 60).await;
+        };
+        tokio::join!(on_its_way, later_try);
+        assert!(r.signin.pairing_needed(), "{name}");
+        let calls = || -> usize { r.nodes.iter().map(|n| n.lock().unwrap().calls).sum() };
+        assert_eq!(
+            calls(),
+            6,
+            "{name}: a round for each, and no feed from the others"
+        );
+        let pulls: usize = r.nodes.iter().map(|n| n.lock().unwrap().pulls).sum();
+        assert_eq!(pulls, 1, "{name}");
+        r.signin.recheck(now + 86_400).await;
+        assert_eq!(calls(), 6, "{name}: never again");
     }
 }

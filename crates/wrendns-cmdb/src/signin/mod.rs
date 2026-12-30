@@ -220,7 +220,7 @@ struct Inner {
 impl Inner {
     /// The ticket checks refuse the members that refuse the token.
     fn follow_refusing(&mut self) {
-        self.state.refusing.clone_from(self.verdicts.refusing());
+        self.state.refusing = self.verdicts.refusing();
     }
 }
 
@@ -669,13 +669,15 @@ impl Signin {
     /// Judges the refusals that stand, by the words of all members: asks them first, unless that was
     /// done within the last minute.
     async fn judge_token(&self, now: i64) {
-        {
-            let g = self.inner();
-            if g.pairing_needed || !(g.verdicts.open || g.verdicts.unsettled()) {
-                return;
-            }
+        let settled = |g: &Inner| g.pairing_needed || !(g.verdicts.open || g.verdicts.unsettled());
+        if settled(&self.inner()) {
+            return;
         }
         let mut last = self.round.lock().await;
+        // Somebody else's round may have settled it while this one waited.
+        if settled(&self.inner()) {
+            return;
+        }
         if now - *last >= ROUND_SECS {
             let members = self.members();
             let calls = members.iter().map(|m| {
@@ -691,7 +693,7 @@ impl Signin {
         g.verdicts.open = false;
         let judged = g.verdicts.judge(now);
         let first = !std::mem::replace(&mut g.verdicts.told, true);
-        let refusing = g.verdicts.refusing().clone();
+        let refusing = g.verdicts.refusing();
         drop(g);
         match judged {
             Judgement::Refused if first => {
@@ -735,12 +737,24 @@ impl Signin {
         }
         let count = |want| said.iter().filter(|(_, s)| *s == want).count();
         let most = members.len() / 2 + 1;
-        if rotated.len() >= most {
-            self.inner().recheck_at = Some(next_recheck(now));
+        let pull = {
+            let mut g = self.inner();
+            // A call that was on its way when the pairing became needed can have made the state final
+            // during this round: then nothing that the round found counts.
+            if g.recheck_at.is_none() {
+                return;
+            }
+            g.recheck_at = Some(next_recheck(now));
+            rotated.len() >= most
+        };
+        if pull {
             self.pull_again(&rotated, &used).await;
             return;
         }
         let mut g = self.inner();
+        if g.recheck_at.is_none() {
+            return;
+        }
         if count(Said::Accepts) >= most && self.token().as_str() == used.as_str() {
             g.pairing_needed = false;
             g.recheck_at = None;
@@ -753,8 +767,6 @@ impl Signin {
             tracing::info!("the nodes accept the companion token again: no new pairing is needed");
         } else if count(Said::Removed) >= most {
             g.recheck_at = None;
-        } else {
-            g.recheck_at = Some(next_recheck(now));
         }
     }
 
@@ -1015,6 +1027,13 @@ impl Signin {
         body: Option<Vec<u8>>,
         timeout: Duration,
     ) -> Result<Answer, CallError> {
+        // Asked at each call, so that a loop over the members stops too. (The later try and its pull
+        // don't come this way.)
+        if self.pairing_needed() {
+            return Err(CallError::Transport(
+                "the companion needs a new pairing bundle (wrendns-cmdb pair)".into(),
+            ));
+        }
         let mut used = self.token();
         let mut r = self
             .client
