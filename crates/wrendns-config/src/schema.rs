@@ -202,6 +202,10 @@ pub struct Config {
     /// (a file, an API answer, a support package) carries one.
     #[serde(skip)]
     pub device_key: Vec<crate::device_key::DeviceKey>,
+    /// REQ: API-917 (ADR-1237) - the name grants in force and what they answer, filled in as the device
+    /// keys are. Not part of the TOML, and of no version of the configuration.
+    #[serde(skip)]
+    pub name_grant: Vec<crate::name_grant::NameGrant>,
 }
 
 impl Default for Config {
@@ -261,6 +265,7 @@ impl Default for Config {
             client_stored: Vec::new(),
             client_id_from_map: Vec::new(),
             device_key: Vec::new(),
+            name_grant: Vec::new(),
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),

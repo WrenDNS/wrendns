@@ -106,8 +106,13 @@ async fn api_906_managed_companion_dns_reserves_device_name_and_blocks_record_ed
         dhcp: [&empty, &empty],
         mdns: [&empty, &empty],
     };
-    let composed =
-        device_dns::compose_with_reserved(&inputs, "home.arpa", None, &settings.reserved);
+    let composed = device_dns::compose_with_reserved(
+        &inputs,
+        "home.arpa",
+        None,
+        &settings.reserved,
+        &settings.granted,
+    );
     assert!(
         composed.named.is_empty(),
         "device must not claim companion managed hostname: {:?}",

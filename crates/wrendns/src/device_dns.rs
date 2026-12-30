@@ -57,6 +57,9 @@ pub(crate) struct Settings {
     /// REQ: API-906 (T31.20, §7.3) — lowercase DNS hostnames owned by managed `[[companion]]`
     /// entries so device names never shadow or steal a companion's name.
     pub(crate) reserved: Vec<String>,
+    /// REQ: API-917 (ADR-1237) - the addresses that a name grant answers for now. The device has the
+    /// grant's name: a name from a router or from mDNS makes no second one.
+    pub(crate) granted: Vec<IpAddr>,
 }
 
 impl Settings {
@@ -79,13 +82,24 @@ impl Settings {
                 })
                 .filter_map(wrendns_config::CompanionConfig::upstream_host)
                 .collect();
+            // REQ: API-917 - a grant's names are reserved whether or not they answer now.
+            if !domain.is_empty() {
+                reserved.extend(cfg.name_grant.iter().flat_map(|g| g.names(&domain)));
+            }
             reserved.sort();
             reserved.dedup();
+            let mut granted: Vec<IpAddr> = cfg
+                .name_grant
+                .iter()
+                .flat_map(wrendns_config::name_grant::NameGrant::addresses)
+                .collect();
+            granted.sort_unstable();
             Self {
                 domain,
                 ttl: cfg.local.device_ttl.max(1),
                 mdns: cfg.local.device_mdns && cfg.clients.mdns,
                 reserved,
+                granted,
             }
         })
     }
@@ -396,17 +410,19 @@ pub(crate) struct Composed {
 #[cfg(test)]
 #[allow(clippy::too_many_lines)] // one pass: candidates, ranking, claims
 pub(crate) fn compose(inputs: &Inputs<'_>, domain: &str, located: Option<Located<'_>>) -> Composed {
-    compose_with_reserved(inputs, domain, located, &[])
+    compose_with_reserved(inputs, domain, located, &[], &[])
 }
 
 /// REQ: API-906 (T31.20, §7.3) — [`compose`] with extra reserved DNS names (such as managed
-/// `[[companion]]` hostnames) that devices may not claim.
+/// `[[companion]]` hostnames) that devices may not claim. REQ: API-917 - an address of `granted` has its
+/// name grant's name, so only a name that an admin gave the device makes another.
 #[allow(clippy::too_many_lines)] // one pass: candidates, ranking, claims
 pub(crate) fn compose_with_reserved(
     inputs: &Inputs<'_>,
     domain: &str,
     located: Option<Located<'_>>,
     reserved: &[String],
+    granted: &[IpAddr],
 ) -> Composed {
     /// The best name per address: its rank, name, `[[client]] location` pin, and whether it came
     /// from an own DHCPv4 lease.
@@ -469,6 +485,7 @@ pub(crate) fn compose_with_reserved(
     // Best address per label: rank, then the lowest address.
     let mut ranked: Vec<(u8, Ipv4Addr, String, Option<String>, bool)> = by_ip
         .into_iter()
+        .filter(|(ip, (rank, ..))| *rank == NAMED || !granted.contains(&IpAddr::V4(*ip)))
         .filter_map(|(ip, (rank, name, pin, from_dhcp))| {
             Some((rank, ip, device_label(&name)?, pin, from_dhcp))
         })
@@ -811,6 +828,7 @@ pub(crate) async fn run(
                 resolved: &resolved,
             }),
             &settings.reserved,
+            &settings.granted,
         );
         let now = Built {
             settings,
@@ -1054,6 +1072,7 @@ mod tests {
                 ttl: 60,
                 mdns: false,
                 reserved: Vec::new(),
+                granted: Vec::new(),
             })
         );
         assert_eq!(
