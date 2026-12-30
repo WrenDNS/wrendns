@@ -914,8 +914,12 @@ pub async fn authenticate(
         .into_response();
     }
     let presented_token = bearer.is_some();
+    let companion_token = bearer
+        .as_deref()
+        .filter(|t| t.trim().starts_with("wdt_"))
+        .map(|t| zeroize::Zeroizing::new(t.to_owned()));
     let auth2 = Arc::clone(&auth);
-    let result = blocking(move || {
+    let mut result = blocking(move || {
         if let Some(s) = fwd_session {
             return auth2.forwarded_principal(&s, now()).map(Some);
         }
@@ -934,6 +938,10 @@ pub async fn authenticate(
         auth2.authenticate(&p, now())
     })
     .await;
+    // REQ: API-906, CLU-003 (ADR-1234) — a replica asks the primary about a token it doesn't know.
+    if let Some(t) = &companion_token {
+        result = auth.settle_companion_token(t, result, now()).await;
+    }
     let path = req.uri().path().to_owned();
     let mut principal = match result {
         Ok(Some(p)) => p,
@@ -1060,9 +1068,13 @@ pub async fn authenticate(
     }
     // REQ: CLU-003 (ADR-045 amended 2026-12-19) — agents, companions and wall displays never
     // change identities through another node; on a replica, a person's identity change goes to
-    // the primary.
+    // the primary. The one call of a companion that does is the pull of its own rotated token.
     if let Some(f) = &forwarded {
-        if principal.agent.is_some() || principal.companion.is_some() || principal.display.is_some()
+        let pull = super::identity_forward::identity_route(&method, &path)
+            == Some(super::identity_forward::IdentityRoute::CompanionPull);
+        if principal.agent.is_some()
+            || (principal.companion.is_some() && !pull)
+            || principal.display.is_some()
         {
             return Problem::new(
                 Code::Forbidden,

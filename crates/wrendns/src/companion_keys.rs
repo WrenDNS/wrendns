@@ -68,6 +68,9 @@ pub(crate) const MAX_TICKET_BYTES: usize = 4096;
 const MAX_MEMBERS: usize = 32;
 const MAX_KEYS_PER_MEMBER: usize = 3;
 const MAX_API_PER_MEMBER: usize = 4;
+/// The origins a member offers for its `api` list, before those it shares are put last and the list is
+/// cut to [`MAX_API_PER_MEMBER`] ([`own_origins_first`]).
+const MAX_API_OFFERED: usize = 12;
 const MAX_PINS_PER_MEMBER: usize = 2;
 const MAX_FRAME_ORIGINS: usize = 64;
 const MAX_LAUNCH_ORIGINS: usize = 128;
@@ -124,6 +127,16 @@ pub(crate) struct NodeKeySnapshot {
     pub(crate) api: Vec<String>,
     pub(crate) tls_pins: Vec<String>,
     pub(crate) launch_origins: Vec<String>,
+    /// REQ: API-906 (issue #559) — the node's own name (`[node] name`, or the host name), as one
+    /// label. Absent from a member of an older build, and when the name is no valid label.
+    #[serde(default)]
+    pub(crate) label: Option<String>,
+    /// REQ: API-906 (issue #558) — the ID of each companion's current token on this node. Absent from
+    /// a member of an older build.
+    #[serde(default)]
+    pub(crate) tokens: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub(crate) primary: bool,
 }
 
 /// Serializes access to this node's sealed Ed25519 companion signing key ring.
@@ -1093,20 +1106,24 @@ fn cert_sans_and_spki_pin(cert_path: &std::path::Path) -> CertFacts {
     }
 }
 
-/// REQ: API-906 (issue 310; owner decision 2026-12-08) - the order of a member's `api` list, at most
-/// [`MAX_API_PER_MEMBER`], none twice:
+/// REQ: API-906 (issues 310 and 559; owner decisions 2026-12-08 and 2026-12-30) - the order of a
+/// member's `api` list, none twice:
 /// 1. `companion_origins` (`[api]`), in file order;
-/// 2. the `https` `public_url`;
-/// 3. the names derived per node: wildcard expansions, then `<node>.<device_domain>` (`derived`);
-/// 4. the rest of `launch`: names first (sorted), then IP origins (sorted), then `local_name` (the
-///    `<node>.local` origin) last.
+/// 2. the names derived per node: wildcard expansions, then `<node>.<device_domain>` (`derived`);
+/// 3. the rest of `launch`: names first (sorted), then IP origins (sorted), then `local_name` (the
+///    `<node>.local` origin);
+/// 4. the `https` `public_url`, which the nodes of a cluster usually share.
+///
+/// Of a node on its own (`alone`) the `public_url` is its own name and stays second. What members do
+/// share, and the cut to [`MAX_API_PER_MEMBER`], is for [`own_origins_first`], which sees them all.
 ///
 /// `id_named` is a launch origin built from the cluster node ID, which has no record when the node's
 /// own name is known: it is left out of the list.
 ///
-/// `launch` is the web UI's launch set and is not changed here: tiers 1 and 3's new names are API-call
+/// `launch` is the web UI's launch set and is not changed here: tiers 1 and 2's new names are API-call
 /// origins only.
 fn ordered_api_origins(
+    alone: bool,
     companion: &[String],
     public: Option<&str>,
     derived: &[String],
@@ -1115,40 +1132,96 @@ fn ordered_api_origins(
     id_named: Option<&str>,
 ) -> Vec<String> {
     fn push(out: &mut Vec<String>, o: &str) {
-        if out.len() < MAX_API_PER_MEMBER && !out.iter().any(|x| x == o) {
+        if out.len() < MAX_API_OFFERED && !out.iter().any(|x| x == o) {
             out.push(o.to_owned());
         }
     }
     let mut out: Vec<String> = Vec::new();
-    for o in companion.iter().map(String::as_str).chain(public) {
+    for o in companion {
         push(&mut out, o);
     }
-    for o in derived {
+    let last =
+        public.filter(|p| !alone && !out.iter().any(|o| o == p) && !derived.iter().any(|o| o == p));
+    for o in public
+        .filter(|_| alone)
+        .into_iter()
+        .chain(derived.iter().map(String::as_str))
+    {
         push(&mut out, o);
     }
     let is_ip = |o: &&String| origin_host(o).parse::<std::net::IpAddr>().is_ok();
     let (ips, names): (Vec<&String>, Vec<&String>) = launch.iter().partition(is_ip);
     for o in names
         .into_iter()
-        .filter(|o| Some(o.as_str()) != local_name && Some(o.as_str()) != id_named)
+        .filter(|o| ![local_name, id_named, last].contains(&Some(o.as_str())))
     {
         push(&mut out, o);
     }
-    for o in ips {
+    for o in ips.into_iter().filter(|o| last != Some(o.as_str())) {
         push(&mut out, o);
     }
     if let Some(o) = local_name {
         push(&mut out, o);
     }
+    if let Some(o) = last {
+        out.truncate(MAX_API_OFFERED - 1);
+        push(&mut out, o);
+    }
     out
 }
 
+/// Whether the first label of `origin`'s host is `label`: the member's own name, whoever else lists it
+/// (a certificate with the names of all nodes is on each of them).
+fn names_itself(origin: &str, label: Option<&str>) -> bool {
+    let first = origin_host(origin).split('.').next();
+    label.is_some() && first == label
+}
+
+/// REQ: API-906 (issue 559; owner decision 2026-12-30) - each member's final `api` list: the origins
+/// that only this member lists, or that carry its own name, in its order; then those that another
+/// member lists too, because a call to one can reach that other member. At most
+/// [`MAX_API_PER_MEMBER`]: over it `*.local` goes first (few resolvers outside a desktop know it),
+/// then the last ones, so a shared name never takes the place of an own one.
+pub(crate) fn own_origins_first(snapshots: &[NodeKeySnapshot]) -> Vec<Vec<String>> {
+    let mut listed: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in snapshots {
+        for o in s.api.iter().map(String::as_str).collect::<BTreeSet<_>>() {
+            *listed.entry(o).or_default() += 1;
+        }
+    }
+    snapshots
+        .iter()
+        .map(|s| {
+            // Two nodes with one name (a host name left at its default) are not told apart by it.
+            let alike = snapshots.iter().filter(|x| x.label == s.label).count();
+            let label = s.label.as_deref().filter(|_| alike == 1);
+            let own = |o: &String| {
+                listed.get(o.as_str()).is_none_or(|n| *n < 2) || names_itself(o, label)
+            };
+            let (mut out, shared): (Vec<String>, Vec<String>) =
+                s.api.iter().cloned().partition(own);
+            out.extend(shared);
+            while out.len() > MAX_API_PER_MEMBER
+                && let Some(i) = out
+                    .iter()
+                    .rposition(|o| origin_host(o).rsplit('.').next() == Some("local"))
+            {
+                out.remove(i);
+            }
+            out.truncate(MAX_API_PER_MEMBER);
+            out
+        })
+        .collect()
+}
+
 /// Computes this node's local HTTPS launch origins, API list, and TLS pins without accessing
-/// `SecretStore` (wildcard SANs remain excluded by design, #310 / #395).
+/// `SecretStore` (wildcard SANs remain excluded by design, #310 / #395). `alone`: see
+/// [`ordered_api_origins`]; the API list holds up to [`MAX_API_OFFERED`].
 #[allow(clippy::too_many_lines)]
 pub(crate) fn local_launch_origins(
     cfg: &Config,
     node: &str,
+    alone: bool,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut launch_set: BTreeSet<String> = BTreeSet::new();
     let mut tls_pins: Vec<String> = Vec::new();
@@ -1246,6 +1319,7 @@ pub(crate) fn local_launch_origins(
         tls_pins.push("webpki".to_owned());
     }
     let mut api_list = ordered_api_origins(
+        alone,
         &companion_origins,
         public_origin.as_deref(),
         &derived,
@@ -1271,6 +1345,37 @@ pub(crate) fn local_launch_origins(
     (api_list, tls_pins, launch_origins)
 }
 
+/// REQ: API-906 (issue 559) - whether no other full member is registered with this node's cluster.
+fn is_alone(src: &Sources) -> bool {
+    src.cluster.as_deref().is_none_or(|c| {
+        let own = c.identity.meta.node_id.as_str();
+        !c.identity
+            .registry()
+            .iter()
+            .any(|n| n.node_id != own && !n.witness && !n.ephemeral)
+    })
+}
+
+/// Builds this node's own [`NodeKeySnapshot`] without its keys, which need the secrets store.
+fn local_snapshot_without_keys(src: &Sources) -> NodeKeySnapshot {
+    let node = node_name_of(src);
+    let cfg = src.config.load();
+    let (api, tls_pins, launch_origins) = local_launch_origins(&cfg, &node, is_alone(src));
+    NodeKeySnapshot {
+        node,
+        keys: Vec::new(),
+        api,
+        tls_pins,
+        launch_origins,
+        label: effective_node_label(&cfg),
+        tokens: src.auth.get().and_then(|a| a.companion_token_ids().ok()),
+        primary: src
+            .cluster
+            .as_deref()
+            .is_none_or(wrendns_cluster::net::Cluster::is_primary),
+    }
+}
+
 /// Builds this node's own [`NodeKeySnapshot`] (public JWKs, API endpoints, TLS pins, and HTTPS
 /// shell origins).
 pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnapshot, Problem> {
@@ -1279,20 +1384,43 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
         .get()
         .map(|a| a.state().clone())
         .ok_or_else(|| Problem::unavailable("state store is not ready"))?;
-    let node = node_name_of(src);
-    let keys = src
+    let mut snap = local_snapshot_without_keys(src);
+    snap.keys = src
         .companions
         .keys
-        .public_jwks(&state, &src.secrets, &node, now)?;
-    let cfg = src.config.load();
-    let (api_list, tls_pins, launch_origins) = local_launch_origins(&cfg, &node);
-    Ok(NodeKeySnapshot {
-        node,
-        keys,
-        api: api_list,
-        tls_pins,
-        launch_origins,
-    })
+        .public_jwks(&state, &src.secrets, &snap.node, now)?;
+    Ok(snap)
+}
+
+/// REQ: API-906 (issue #558) - for each companion with a token, the members that don't hold the
+/// current one: the primary's, or while the primary has none the one that some member has. A member
+/// that doesn't say (an older build) isn't listed.
+fn token_missing(snapshots: &[NodeKeySnapshot]) -> BTreeMap<String, Vec<String>> {
+    let mut current: BTreeMap<&str, &str> = BTreeMap::new();
+    let (primary, others): (Vec<_>, Vec<_>) = snapshots.iter().partition(|s| s.primary);
+    for (id, token) in primary
+        .into_iter()
+        .chain(others)
+        .filter_map(|s| s.tokens.as_ref())
+        .flatten()
+    {
+        current.entry(id).or_insert(token);
+    }
+    let mut out = BTreeMap::new();
+    for (id, token) in current {
+        let without: Vec<String> = snapshots
+            .iter()
+            .filter(|s| {
+                let held = s.tokens.as_ref().map(|t| t.get(id).map(String::as_str));
+                held.is_some_and(|h| h != Some(token))
+            })
+            .map(|s| s.label.clone().unwrap_or_else(|| s.node.clone()))
+            .collect();
+        if !without.is_empty() {
+            out.insert(id.to_owned(), without);
+        }
+    }
+    out
 }
 
 /// REQ: API-906 (#395) — returns diagnostic info for Settings → Companions: whether `public_url`
@@ -1302,15 +1430,7 @@ pub(crate) async fn companion_origins_status(
     src: &Sources,
 ) -> Result<CompanionOriginsStatus, Problem> {
     let cfg = src.config.load_full();
-    let node = node_name_of(src);
-    let (api_list, tls_pins, local_launch) = local_launch_origins(&cfg, &node);
-    let mut snapshots = vec![NodeKeySnapshot {
-        node,
-        keys: Vec::new(),
-        api: api_list,
-        tls_pins,
-        launch_origins: local_launch,
-    }];
+    let mut snapshots = vec![local_snapshot_without_keys(src)];
     if let Ok(cluster_snaps) = cluster_key_snapshots(src).await {
         for snap in cluster_snaps {
             if !snapshots.iter().any(|s| s.node == snap.node) {
@@ -1369,6 +1489,10 @@ pub(crate) async fn companion_origins_status(
         public_url_set,
         console_origins,
         frame_origins,
+        token_missing: token_missing(&snapshots)
+            .into_iter()
+            .filter(|(id, _)| cfg.companion.iter().any(|c| c.id.as_str() == id))
+            .collect(),
     })
 }
 
@@ -1465,11 +1589,11 @@ fn assemble_origins_for_upstream(
 fn build_keys_response(node: String, snapshots: &[NodeKeySnapshot], now: u64) -> CompanionKeys {
     let mut keys = Vec::new();
     let mut members = Vec::with_capacity(snapshots.len());
-    for snap in snapshots {
+    for (snap, api) in snapshots.iter().zip(own_origins_first(snapshots)) {
         keys.extend(snap.keys.iter().take(MAX_KEYS_PER_MEMBER).cloned());
         members.push(CompanionMemberInfo {
             node: snap.node.clone(),
-            api: snap.api.iter().take(MAX_API_PER_MEMBER).cloned().collect(),
+            api,
             tls_pins: snap
                 .tls_pins
                 .iter()
@@ -1781,8 +1905,31 @@ pub(crate) async fn rotate_keys(src: &Sources) -> Result<CompanionKeys, Problem>
     Ok(build_keys_response(node, &snapshots, now))
 }
 
+/// REQ: API-906, CLU-003 (issue #558) — `Ok` when a companion token stored on this node is one that
+/// the whole cluster gets: a node on its own, or the primary while it publishes. An emergency primary
+/// passes on the identities it inherited, never its own.
+fn tokens_kept_here(src: &Sources) -> Result<(), Problem> {
+    use wrendns_cluster::node::Role;
+    let Some(c) = src.cluster.as_deref() else {
+        return Ok(());
+    };
+    match c.role().0 {
+        Role::Primary if c.may_publish() => Ok(()),
+        Role::Primary => Err(crate::federated::no_lease()),
+        Role::Emergency => Err(Problem::unavailable(
+            "this node is an emergency primary, which can't give the cluster a new companion token; nothing was changed",
+        )
+        .hint("Make the pairing bundle when the cluster has its primary again.")),
+        Role::Replica => Err(Problem::unavailable(
+            "only the cluster's primary makes companion tokens, and this node isn't the primary; nothing was changed",
+        )
+        .hint("Make the pairing bundle on the primary. The Cluster page shows which node that is.")),
+    }
+}
+
 /// REQ: API-906 (T31.21, §7.14.5) — issues/rotates a companion token (`wdt_…`) and builds its
-/// version 1 pairing bundle (shown once).
+/// version 1 pairing bundle (shown once). Only where [`tokens_kept_here`]; a replica's API passes the
+/// request to the primary (`wrendns_api::auth::identity_forward`).
 pub(crate) async fn issue_pairing_bundle(
     src: &Sources,
     companion_id: &str,
@@ -1803,9 +1950,12 @@ pub(crate) async fn issue_pairing_bundle(
         .auth
         .get()
         .ok_or_else(|| Problem::unavailable("authentication service is not ready"))?;
+    tokens_kept_here(src)?;
     let now = now_secs();
     let registry_id = ensure_registry_id(src)?;
     let snapshots = cluster_key_snapshots(src).await?;
+    // Asked again: the members' answers took a while.
+    tokens_kept_here(src)?;
     let scopes: Vec<String> = entry.scopes.iter().map(|s| s.as_str().to_owned()).collect();
     let token =
         auth.issue_companion_token_with_enabled(companion_id, &scopes, entry.enabled, now)?;
@@ -1835,7 +1985,13 @@ pub(crate) async fn issue_pairing_bundle(
 /// REQ: API-906 (T31.21, §8.5) — called after a cluster member is removed: rotates every
 /// registered companion's token (keeping the old token for a single 24h pull) and queues an empty
 /// `POST /.well-known/wrendns-companion/v1/revoke` hint to every enabled companion.
+///
+/// Only on the primary (or a node on its own): a replica that made tokens too would hand out some that
+/// the next sync takes away.
 pub(crate) fn on_member_removed(src: &Sources) {
+    if src.cluster.as_deref().is_some_and(|c| !c.is_primary()) {
+        return;
+    }
     let cfg: Config = (*src.config.load_full()).clone();
     if cfg.companion.is_empty() {
         return;

@@ -9,6 +9,7 @@
 pub(crate) mod admin_power;
 pub mod agent;
 pub mod companion;
+pub mod companion_ask;
 pub mod crypto;
 pub mod hosted;
 pub mod identity_forward;
@@ -18,7 +19,7 @@ pub mod roles_api;
 pub mod routes;
 
 pub use companion::{
-    CompanionEndedEntry, CompanionGrant, CompanionTokenPolicy, CompanionTokenState,
+    CompanionEndedEntry, CompanionGrant, CompanionTokenPolicy, CompanionTokenState, PresentedToken,
     companion_allows, companion_sid, normalize_pass_ip, valid_nonce,
 };
 pub use hosted::{
@@ -769,7 +770,7 @@ impl Auth {
             None => Ok(()),
             Some(primary) => Err(Problem::new(
                 crate::problem::Code::Conflict,
-                "users, passwords, two-factor settings, and tokens are managed on the cluster's primary",
+                "users, passwords, two-factor settings, and tokens (companions' too) are managed on the cluster's primary",
             )
             .hint(if primary.is_empty() {
                 "Make this change on the primary node; it reaches this node within seconds.".to_owned()
@@ -1897,7 +1898,16 @@ impl Auth {
         &self,
         policies: std::collections::BTreeMap<String, CompanionTokenPolicy>,
     ) -> Result<(), Problem> {
-        self.companions.sync_companions(&self.state, policies)
+        let replica = self.identity_primary().is_some();
+        self.companions
+            .sync_companions(&self.state, policies, replica)
+    }
+
+    /// REQ: API-906 — the ID (not the secret) of each companion's current token on this node.
+    pub fn companion_token_ids(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, Problem> {
+        self.companions.token_ids(&self.state)
     }
 
     /// REQ: API-906 (#397) — pairing state of every stored companion token.
@@ -1906,16 +1916,6 @@ impl Auth {
         &self,
     ) -> std::collections::BTreeMap<String, CompanionTokenState> {
         self.companions.token_states(&self.state)
-    }
-
-    /// REQ: API-906 (T31.21) — updates a companion's granted scopes without rotating its token.
-    pub fn update_companion_token_scopes(
-        &self,
-        companion_id: &str,
-        scopes: &[String],
-    ) -> Result<(), Problem> {
-        self.companions
-            .update_scopes(&self.state, companion_id, scopes)
     }
 
     /// REQ: API-906 (T31.21, §8.5) — rotates a companion token after a cluster member removal,
@@ -2412,7 +2412,7 @@ impl Auth {
             if t.trim().starts_with("wdt_") {
                 return self
                     .companions
-                    .authenticate_token(&self.state, t, now)
+                    .authenticate_token(&self.state, t, now, self.identity_primary().is_some())
                     .map(Some);
             }
             return self.by_token(t, now).map(Some);

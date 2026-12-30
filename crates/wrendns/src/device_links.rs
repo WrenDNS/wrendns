@@ -892,9 +892,12 @@ pub(crate) fn own_addresses(src: &Sources) -> Addresses {
     let (api, _, _) = crate::companion_keys::local_launch_origins(
         &cfg,
         &crate::companion_keys::node_name_of(src),
+        true,
     );
+    // The first four, as a member's list had before it could hold more (issue 559).
     let api = api
         .into_iter()
+        .take(4)
         .filter(|a| a.starts_with("https://") && a.len() <= 128)
         .collect();
     // REQ: API-908 (T42.5) - the key in use and those announced.

@@ -1360,6 +1360,14 @@ fn register_auth_hooks(
     sources: &Arc<http::Sources>,
     auth: &Arc<wrendns_api::auth::Auth>,
 ) {
+    // REQ: CLU-003 — a restarted replica is one before the primary's next version arrives: until then
+    // nothing may be changed here that the sync would undo.
+    if let Some(c) = sources.cluster.as_deref()
+        && !c.is_primary()
+        && !c.is_ephemeral()
+    {
+        auth.set_identity_primary(crate::replication::last_identity_primary(cfg));
+    }
     let _ = auth.sync_companion_tokens(
         cfg.companion
             .iter()
@@ -1381,6 +1389,9 @@ fn register_auth_hooks(
         auth.set_identity_forwarder(Some(Arc::new(
             crate::identity_forward::ClusterForwarder::new(Arc::clone(c)),
         )));
+        auth.set_companion_asker(Some(Arc::new(crate::companion_tokens::ClusterAsker(
+            Arc::clone(c),
+        ))));
     }
     let _ = sources.auth.set(Arc::clone(auth));
     // REQ: OBS-906 (T55.1, ADR-1139 point 10) — bounded, non-blocking audit feed to event sinks.

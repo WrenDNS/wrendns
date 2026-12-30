@@ -1045,6 +1045,14 @@ async fn import_acks(sources: &Sources, store: &BlobStore, b: &BlobRef) -> Resul
     Ok(())
 }
 
+/// REQ: CLU-003 — the primary whose identities this node last took in as a replica, by the name that
+/// the refusals give it; `None` when it never did.
+pub(crate) fn last_identity_primary(cfg: &Config) -> Option<String> {
+    let m = last_applied(cfg)?;
+    m.identities.as_ref()?;
+    Some(primary_label(&m))
+}
+
 /// How the refusal on a replica names the primary: its site, else its node ID.
 fn primary_label(m: &ClusterManifest) -> String {
     m.nodes

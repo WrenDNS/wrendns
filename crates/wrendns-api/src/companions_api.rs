@@ -153,6 +153,10 @@ pub struct CompanionOriginsStatus {
     pub public_url_set: bool,
     pub console_origins: Vec<CompanionOriginCheck>,
     pub frame_origins: BTreeMap<String, Vec<String>>,
+    /// REQ: API-906 (issue #558) — for a companion with a token, the members that don't hold its
+    /// current one (by name). Members that can't be asked aren't listed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub token_missing: BTreeMap<String, Vec<String>>,
 }
 
 /// Request body of `POST /api/v1/companions/discover`.
@@ -1085,13 +1089,15 @@ pub(crate) async fn companion_origins_status(
 /// that companion, and returns the version 1 pairing bundle once (including the cluster's current
 /// member list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).
 /// Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+/// In a cluster the primary makes the token and the bundle; another node passes the request on and
+/// gives a bundle back only when the primary has stored the token.
 #[utoipa::path(post, path = "/api/v1/companions/{id}/token", tag = "config",
     params(("id" = String, Path, description = "Companion identifier.")),
     responses(
         (status = 200, body = CompanionPairingBundle, description = "Fresh version 1 pairing bundle (shown once)."),
         (status = 403, body = Problem, description = "Admin session required; refused to agents and over the relay."),
         (status = 404, body = Problem, description = "No companion with that ID."),
-        (status = 503, body = Problem, description = "Node secrets store is locked.")
+        (status = 503, body = Problem, description = "The node's secrets store is locked, or the primary can't be reached or didn't take the request. No token was made.")
     ))]
 pub(crate) async fn issue_companion_token(
     State(st): State<CompanionsState>,
@@ -1100,6 +1106,8 @@ pub(crate) async fn issue_companion_token(
     ext: axum::http::Extensions,
 ) -> Result<Json<CompanionPairingBundle>, Problem> {
     let p = require_admin_session(&ext)?;
+    // REQ: API-906, CLU-003 (issue #558) — not here on a replica: the next sync would undo it.
+    st.auth.identity_writable()?;
     let bundle = st
         .backend
         .companion_issue_token(id.clone(), p.username.clone())
@@ -1728,7 +1736,8 @@ pub(crate) async fn companion_self_introspect(
     responses(
         (status = 200, body = CompanionRotatedToken, description = "New companion token (returned once)."),
         (status = 401, body = Problem, description = "Invalid, expired, or removed companion token."),
-        (status = 409, body = Problem, description = "Rotated token was already pulled; both tokens revoked.")
+        (status = 409, body = Problem, description = "Rotated token was already pulled; both tokens revoked."),
+        (status = 503, body = Problem, description = "The primary, which alone hands the token out, can't be reached. Nothing was changed: try again.")
     ))]
 pub(crate) async fn companion_self_rotated_token(
     State(st): State<CompanionsState>,
@@ -1740,6 +1749,13 @@ pub(crate) async fn companion_self_rotated_token(
             Code::TokenInvalid,
             "no rotated token is waiting to be pulled for this token",
         ));
+    }
+    // REQ: API-906, CLU-003 (issue #558) — one pull in the whole cluster: only the primary counts it.
+    if st.auth.identity_primary().is_some() {
+        return Err(Problem::unavailable(
+            "only the cluster's primary hands out a rotated companion token, and a member runs a version that can't pass this call on; nothing was changed",
+        )
+        .hint("Ask another member, or try again later. The old token stays good for this call for 24 hours."));
     }
     let auth = Arc::clone(&st.auth);
     let comp_id = grant.companion_id;

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use wrendns_api::auth::identity_forward::{
-    ForwardError, ForwardedAnswer, ForwardedCall, IdentityForwarder, serve_forwarded,
+    ForwardError, ForwardedAnswer, ForwardedCall, IdentityForwarder, IdentityRoute, serve_forwarded,
 };
 use wrendns_cluster::gate::Feature;
 use wrendns_cluster::net::{CallError, Cluster, IDENTITY_DEADLINE, is_rpc_busy};
@@ -94,10 +94,15 @@ impl ClusterForwarder {
 }
 
 impl IdentityForwarder for ClusterForwarder {
-    fn enabled(&self) -> bool {
+    fn enabled(&self, route: IdentityRoute) -> bool {
         // REQ: CLU-010 — while any member lacks the feature, the replica keeps the 409 that names
         // the primary.
-        crate::upgrade_gate::enforce(Some(&self.cluster), Feature::IdentityForward).is_ok()
+        let has = |f| crate::upgrade_gate::enforce(Some(&self.cluster), f).is_ok();
+        let companion = matches!(
+            route,
+            IdentityRoute::CompanionToken | IdentityRoute::CompanionPull
+        );
+        has(Feature::IdentityForward) && (!companion || has(Feature::CompanionTokens))
     }
 
     fn forward(
