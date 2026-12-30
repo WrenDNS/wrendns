@@ -70,6 +70,28 @@ const REFUSED_LABELS: &[&str] = &[
     "backup",
 ];
 
+/// REQ: API-917 (ADR-1237 point 24) - service names that programs look for and that IANA's registry doesn't have:
+/// Windows activation and domains, mail and conference clients, Cisco's phones. Reviewed by hand.
+const REFUSED_SERVICES: &[&str] = &[
+    "vlmcs",
+    "gc",
+    "kerberos-master",
+    "autodiscover",
+    "sipfederationtls",
+    "wpad",
+    "collab-edge",
+    "cisco-uds",
+    "homeassistant",
+];
+
+/// Whether `label` has a meaning in a network, as a host or as a service.
+fn has_a_meaning(label: &str) -> bool {
+    label
+        .strip_prefix("ns")
+        .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        || REFUSED_LABELS.contains(&label)
+}
+
 fn lines(text: &'static str) -> impl Iterator<Item = &'static str> {
     text.lines()
         .map(str::trim)
@@ -201,6 +223,9 @@ pub fn service_id(id: &str) -> Result<(), &'static str> {
     if REGISTERED.contains(id) {
         return Err("IANA's registry has this service name for something else");
     }
+    if REFUSED_SERVICES.contains(&id) || has_a_meaning(id) {
+        return Err("programs look for this service name to find something else");
+    }
     Ok(())
 }
 
@@ -214,10 +239,7 @@ pub fn check_label(label: &str) -> Result<(), &'static str> {
             "a label has lowercase letters, digits and hyphens, at most 63, and no hyphen at an end",
         );
     }
-    let numbered_ns = label
-        .strip_prefix("ns")
-        .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
-    if numbered_ns || REFUSED_LABELS.contains(&label) {
+    if has_a_meaning(label) {
         return Err("this label has a meaning of its own in a network");
     }
     Ok(())
@@ -313,6 +335,14 @@ mod tests {
             "films-",
             "two--hyphens",
         ] {
+            assert!(service_id(bad).is_err(), "{bad}");
+        }
+        // Not in IANA's registry, and looked for all the same; and what is refused as a host.
+        for bad in REFUSED_SERVICES
+            .iter()
+            .chain(REFUSED_LABELS)
+            .chain(&["ns2"])
+        {
             assert!(service_id(bad).is_err(), "{bad}");
         }
         assert!(service_id("wrencinema").is_ok());
