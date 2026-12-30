@@ -52,6 +52,9 @@ pub(crate) const KINDS: &[&str] = &[
     crate::device_keys::KIND,
     // REQ: API-917 (ADR-1237) - the name grants of companions, with what they answer. A public key each.
     crate::name_grants::store::KIND,
+    // REQ: API-918, CLU-015 (design `companion-certificates`) - what was issued for each companion's name, and
+    // when: certificates and hashes, never a key. An older build skips the kind.
+    crate::name_grants::issued::KIND,
     // REQ: DSC-925 (T44.9) - when each configured device's name changed and what changed it.
     crate::client_names::KIND,
     // REQ: AGT-904, CLU-015 (T59.2(b)) - the primary's persistent assistant cost ledger.
@@ -395,14 +398,16 @@ pub(crate) fn with_kind_of(blob: &[u8], from: &[u8], kind: &str) -> Vec<u8> {
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
-/// REQ: API-917 (ADR-1237 point 7) - the entries of `kind` in `blob`, and the others, each as a text to
+/// REQ: API-917 (ADR-1237 point 7) - the entries of `kinds` in `blob`, and the others, each as a text to
 /// compare. An unreadable blob is all "others".
-pub(crate) fn parted(blob: &[u8], kind: &str) -> (String, String) {
+pub(crate) fn parted(blob: &[u8], kinds: &[&str]) -> (String, String) {
     let Ok(doc) = serde_json::from_slice::<Doc>(blob) else {
         return (String::new(), String::from_utf8_lossy(blob).into_owned());
     };
-    let (of_kind, others): (Vec<Entry>, Vec<Entry>) =
-        doc.entries.into_iter().partition(|e| e.kind == kind);
+    let (of_kind, others): (Vec<Entry>, Vec<Entry>) = doc
+        .entries
+        .into_iter()
+        .partition(|e| kinds.contains(&e.kind.as_str()));
     let text = |e: &[Entry]| serde_json::to_string(e).unwrap_or_default();
     (text(&of_kind), text(&others))
 }
@@ -415,6 +420,14 @@ const OF_NOW: &[&str] = &[
     crate::device_keys::KIND,
     OIDC_PROVIDER,
     crate::name_grants::store::KIND,
+    // REQ: API-918 - a pin neither forgets a revoked key nor a certificate that is to be revoked.
+    crate::name_grants::issued::KIND,
+];
+/// REQ: API-917, API-918 - the kinds that companions and their certificates change by themselves: they go to
+/// every node at once, whatever version bakes. The first is the names, the others the certificates'.
+pub(crate) const COMPANIONS_OWN: &[&str] = &[
+    crate::name_grants::store::KIND,
+    crate::name_grants::issued::KIND,
 ];
 
 /// The blob `pinned` of an older version with the rows of `now` for the kinds [`OF_NOW`], and with

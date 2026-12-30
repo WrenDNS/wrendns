@@ -43,7 +43,7 @@ use wrendns_proto::rtype;
 use super::csr::Csr;
 use crate::authoritative::{ServerReport, is_public};
 use crate::dns_provider::engine::{EngineError, Outcome, Who, engine};
-use crate::dns_provider::{RecordSet, RecordType};
+use crate::dns_provider::{ProviderErrorKind, RecordSet, RecordType};
 use crate::http::Sources;
 
 /// The longest one call to the authority may take, and the most of its answer that is read.
@@ -383,7 +383,7 @@ impl Order<'_> {
         let r = self.prove_and_sign(&mut order, &proofs, &mut written).await;
         let end = tokio::time::Instant::now() + PACE;
         for ch in &written {
-            self.remove(ch, end).await;
+            remove(self.src, &self.who, ch, end).await;
         }
         r
     }
@@ -511,35 +511,6 @@ impl Order<'_> {
         "Let's Encrypt did not accept the proof".to_owned()
     }
 
-    /// `call`, made again when the engine says to come back later, as long as that is before `end`.
-    async fn paced<F>(
-        &self,
-        end: tokio::time::Instant,
-        mut call: impl FnMut() -> F + Send,
-    ) -> Result<Outcome, EngineError>
-    where
-        F: Future<Output = Result<Outcome, EngineError>> + Send,
-    {
-        loop {
-            let r = call().await;
-            let Err(EngineError::Limited { retry_after, .. } | EngineError::Backoff(retry_after)) =
-                &r
-            else {
-                return r;
-            };
-            // A little more: the engine counts by its own clock.
-            let wait = *retry_after + Duration::from_millis(500);
-            if tokio::time::Instant::now() + wait > end {
-                return r;
-            }
-            tracing::debug!(
-                seconds = wait.as_secs(),
-                "a certificate's proof waits for the DNS provider's limit"
-            );
-            rest(wait).await;
-        }
-    }
-
     async fn write(
         &self,
         place: &Challenge,
@@ -554,14 +525,24 @@ impl Order<'_> {
             ttl: TTL,
             values,
         };
-        let (cfg, h, auth) = self.provider(place)?;
-        let r = self
-            .paced(end, || async {
-                // Looked at again after each wait: only the node that orders writes.
-                super::issuer(self.src).map_err(EngineError::Refused)?;
-                engine().ensure(&auth, &cfg, &h, &self.who, &want).await
-            })
-            .await;
+        let (cfg, h, auth) = provider(self.src, place)?;
+        let ensure = || async {
+            // Looked at again after each wait: only the node that orders writes.
+            super::issuer(self.src).map_err(EngineError::Refused)?;
+            engine().ensure(&auth, &cfg, &h, &self.who, &want).await
+        };
+        let mut r = paced(end, ensure).await;
+        // REQ: API-918 - the write may have been made though its answer was lost, and the ledger then still
+        // has the trial's value: the same value again brings it up to date, so that the proof can be
+        // taken away. Only a companion's order has a trial before it.
+        if !matches!(self.finish, Finish::NewKey)
+            && matches!(&r, Err(EngineError::Provider(e)) if matches!(
+                e.kind,
+                ProviderErrorKind::Unavailable | ProviderErrorKind::Timeout
+            ))
+        {
+            r = paced(end, ensure).await;
+        }
         match r {
             Ok(Outcome::DryRun(_)) => Err(format!(
                 "the DNS provider `{}` is in dry run, so the proof was not written: test it first (Settings, DNS providers)",
@@ -570,58 +551,6 @@ impl Order<'_> {
             Ok(_) => Ok(()),
             Err(e) => Err(told(&e)),
         }
-    }
-
-    /// Takes a proof away. A failure is in the provider's own health and audit entry; the next order
-    /// for the name replaces what stayed. A node that no longer orders leaves it: the authority gives
-    /// one account the same order again, so the new issuer's proof can be this very value, and its
-    /// clean-up takes it away.
-    async fn remove(&self, place: &Challenge, end: tokio::time::Instant) {
-        let Ok((cfg, h, auth)) = self.provider(place) else {
-            return;
-        };
-        for wait in [0, 5, 60] {
-            tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { wait })).await;
-            let r = self
-                .paced(end, || async {
-                    super::issuer(self.src).map_err(EngineError::Refused)?;
-                    engine()
-                        .delete(&auth, &cfg, &h, &self.who, &place.record, RecordType::Txt)
-                        .await
-                })
-                .await;
-            match r {
-                Ok(_) => return,
-                Err(e) => {
-                    tracing::warn!(record = %place.record, "a certificate's proof could not be taken away: {e}");
-                    // The limit frees no place in time, or this node orders no more: asking again
-                    // would not help.
-                    if matches!(e, EngineError::Limited { .. } | EngineError::Backoff(_))
-                        || super::issuer(self.src).is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::type_complexity)] // the three things every call of the engine needs
-    fn provider(
-        &self,
-        place: &Challenge,
-    ) -> Result<
-        (
-            wrendns_config::DnsProviderConfig,
-            crate::dns_provider::registry::Handle,
-            Arc<wrendns_api::auth::Auth>,
-        ),
-        Fault,
-    > {
-        let cfg = crate::dns_provider_ops::find(self.src, &place.provider).map_err(|p| p.detail)?;
-        let h = crate::dns_provider_ops::handle(self.src, &cfg).map_err(|p| p.detail)?;
-        let auth = self.src.auth.get().cloned().ok_or("the node is starting")?;
-        Ok((cfg, h, auth))
     }
 
     /// Waits until every name server of the zone shows `values`.
@@ -660,6 +589,96 @@ impl Order<'_> {
         .map_err(|e| e.to_string())?;
         judge(&reports, &place.record, values)
     }
+}
+
+/// `call`, made again when the engine says to come back later, as long as that is before `end`.
+async fn paced<F>(
+    end: tokio::time::Instant,
+    mut call: impl FnMut() -> F + Send,
+) -> Result<Outcome, EngineError>
+where
+    F: Future<Output = Result<Outcome, EngineError>> + Send,
+{
+    loop {
+        let r = call().await;
+        let Err(EngineError::Limited { retry_after, .. } | EngineError::Backoff(retry_after)) = &r
+        else {
+            return r;
+        };
+        // A little more: the engine counts by its own clock.
+        let wait = *retry_after + Duration::from_millis(500);
+        if tokio::time::Instant::now() + wait > end {
+            return r;
+        }
+        tracing::debug!(
+            seconds = wait.as_secs(),
+            "a certificate's proof waits for the DNS provider's limit"
+        );
+        rest(wait).await;
+    }
+}
+
+/// Takes a proof away. A failure is in the provider's own health and audit entry; the next order
+/// for the name replaces what stayed. A node that no longer orders leaves it: the authority gives
+/// one account the same order again, so the new issuer's proof can be this very value, and its
+/// clean-up takes it away.
+async fn remove(
+    src: &Arc<Sources>,
+    who: &Who,
+    place: &Challenge,
+    end: tokio::time::Instant,
+) -> bool {
+    let Ok((cfg, h, auth)) = provider(src, place) else {
+        return false;
+    };
+    for wait in [0, 5, 60] {
+        tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { wait })).await;
+        let r = paced(end, || async {
+            super::issuer(src).map_err(EngineError::Refused)?;
+            engine()
+                .delete(&auth, &cfg, &h, who, &place.record, RecordType::Txt)
+                .await
+        })
+        .await;
+        match r {
+            Ok(_) => return true,
+            Err(e) => {
+                tracing::warn!(record = %place.record, "a certificate's proof could not be taken away: {e}");
+                // The limit frees no place in time, or this node orders no more: asking again
+                // would not help.
+                if matches!(e, EngineError::Limited { .. } | EngineError::Backoff(_))
+                    || super::issuer(src).is_err()
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// REQ: API-918 - takes a trial's value away when no proof took its place; a record that is gone costs no
+/// write. `true` when nothing of ours is there any more.
+pub(super) async fn take_away(src: &Arc<Sources>, who: &Who, place: &Challenge) -> bool {
+    remove(src, who, place, tokio::time::Instant::now() + PACE).await
+}
+
+#[allow(clippy::type_complexity)] // the three things every call of the engine needs
+fn provider(
+    src: &Sources,
+    place: &Challenge,
+) -> Result<
+    (
+        wrendns_config::DnsProviderConfig,
+        crate::dns_provider::registry::Handle,
+        Arc<wrendns_api::auth::Auth>,
+    ),
+    Fault,
+> {
+    let cfg = crate::dns_provider_ops::find(src, &place.provider).map_err(|p| p.detail)?;
+    let h = crate::dns_provider_ops::handle(src, &cfg).map_err(|p| p.detail)?;
+    let auth = src.auth.get().cloned().ok_or("the node is starting")?;
+    Ok((cfg, h, auth))
 }
 
 /// Waits for the DNS provider's limit. In a test the engine's clock moves instead.

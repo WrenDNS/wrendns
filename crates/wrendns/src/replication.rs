@@ -1552,7 +1552,7 @@ fn parted_grants(g: &Gathered) -> (String, String) {
     g.node_managed
         .as_deref()
         .map_or_else(Default::default, |b| {
-            crate::node_managed::parted(b, crate::name_grants::store::KIND)
+            crate::node_managed::parted(b, crate::node_managed::COMPANIONS_OWN)
         })
 }
 
@@ -2497,6 +2497,7 @@ impl Primary {
     /// REQ: API-917, CLU-013 (ADR-1237 point 7; design section 4: "a rollout doesn't hold a new one") - while a
     /// version bakes, new name grants go out with both versions: the stable one for the nodes that
     /// wait, and the one that the canaries try. Nothing else of either changes, and the bake goes on.
+    #[allow(clippy::too_many_lines)] // two versions, signed and recorded together
     fn publish_grants_beside(&mut self, epoch: u64, g: &Gathered) {
         let parts = parted_grants(g);
         if self
@@ -2524,8 +2525,9 @@ impl Primary {
                 Some(b) => store.read(b).ok()?,
                 None => crate::node_managed::encode(&[]),
             };
-            let bytes =
-                crate::node_managed::with_kind_of(&old, now, crate::name_grants::store::KIND);
+            let bytes = (crate::node_managed::COMPANIONS_OWN.iter()).fold(old, |b, kind| {
+                crate::node_managed::with_kind_of(&b, now, kind)
+            });
             let r = blob_ref(crate::node_managed::BLOB, &bytes);
             let _ = store.put(&r, &bytes);
             blobs.insert(r.hash.clone(), BlobSource::Bytes(Bytes::from(bytes)));
@@ -3882,6 +3884,17 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
         let seq = p.last.seq;
         assert!(p.pass(epoch).await);
         assert_eq!(p.last.seq, seq, "once");
+        // REQ: API-918 - nor does what was issued for a companion's name: a new primary has to know it.
+        crate::name_grants::issued::edit(&state, "films.home.arpa", 1, |k| k.remember("k"))
+            .unwrap();
+        assert!(p.pass(epoch).await);
+        let head = new.primary.canary().unwrap().signed;
+        for signed in [&new.primary.published().unwrap(), &head] {
+            let bytes = store.read(read(signed).0.node_managed.as_ref().unwrap());
+            let entries = crate::node_managed::parse(&bytes.unwrap()).unwrap();
+            let rows = crate::name_grants::issued::of_entries(&entries);
+            assert!(rows[0].1.revoked("k"), "{rows:?}");
+        }
         // Taking the last grant away doesn't wait for the bake either (ADR-1237 point 7).
         let id = [(crate::name_grants::store::KIND, "films-app")];
         state

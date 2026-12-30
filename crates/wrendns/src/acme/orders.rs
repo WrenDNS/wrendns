@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 use wrendns_config::CertificateConfig;
+use wrendns_config::certificate::COMPANIONS;
+use wrendns_store::state::State;
 
 use super::{DAY, HOUR};
 use crate::http::Sources;
@@ -18,6 +20,9 @@ pub(crate) const KIND: &str = "acme_orders";
 /// that. The staging service allows far more.
 pub(super) const WEEKLY: usize = 5;
 const WEEKLY_STAGING: usize = 30;
+/// REQ: API-918 - the most orders for all companions together. The rest of what Let's Encrypt gives for a
+/// domain is for the cluster and for other programs.
+pub(crate) const COMPANIONS_WEEKLY: usize = 20;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Row {
@@ -26,24 +31,60 @@ struct Row {
 }
 
 /// Whether an order still counts. One that is a little ahead does: the clock was set back since.
-fn counts(at: i64, now: i64) -> bool {
+pub(crate) fn counts(at: i64, now: i64) -> bool {
     at > now - 7 * DAY && at <= now + DAY
 }
 
 /// Whether one more order is allowed after `orders`.
 pub(super) fn allowed(orders: &[i64], now: i64, staging: bool) -> Result<(), String> {
+    let most = if staging { WEEKLY_STAGING } else { WEEKLY };
+    within(
+        orders,
+        now,
+        most,
+        "the most Let's Encrypt gives for one set of names",
+    )
+}
+
+/// Whether fewer than `most` of `orders` count now; `what` says what `most` is.
+pub(crate) fn within(orders: &[i64], now: i64, most: usize, what: &str) -> Result<(), String> {
     let left: Vec<i64> = (orders.iter().copied())
         .filter(|t| counts(*t, now))
         .collect();
-    let most = if staging { WEEKLY_STAGING } else { WEEKLY };
     match left.first() {
         Some(first) if left.len() >= most => Err(format!(
-            "{} orders were made in the last 7 days, the most Let's Encrypt gives for one set of names: the next is possible in {} hours",
+            "{} orders were made in the last 7 days, {what}: the next is possible in {} hours",
             left.len(),
             (first + 7 * DAY - now) / HOUR + 1
         )),
         _ => Ok(()),
     }
+}
+
+/// REQ: API-918 (design `companion-certificates`, section 3) - the orders for all companions that count now.
+pub(crate) fn for_companions(state: &State, now: i64) -> Result<Vec<i64>, String> {
+    let all = state.managed(KIND).map_err(|e| e.to_string())?;
+    let mut orders =
+        (all.iter().find(|m| m.name == COMPANIONS)).map_or(Ok(Vec::new()), |m| read(&m.body))?;
+    orders.retain(|t| counts(*t, now));
+    Ok(orders)
+}
+
+pub(crate) fn may_for_companions(state: &State, now: i64) -> Result<(), String> {
+    within(
+        &for_companions(state, now)?,
+        now,
+        COMPANIONS_WEEKLY,
+        "the most WrenDNS orders for all companions",
+    )
+}
+
+/// The row for the companions with one order more, or why there may be none.
+pub(crate) fn one_more_for_companions(state: &State, now: i64) -> Result<String, String> {
+    may_for_companions(state, now)?;
+    let mut orders = for_companions(state, now)?;
+    orders.push(now);
+    serde_json::to_string(&Row { orders }).map_err(|e| e.to_string())
 }
 
 fn read(body: &str) -> Result<Vec<i64>, String> {

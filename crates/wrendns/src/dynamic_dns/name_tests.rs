@@ -729,6 +729,8 @@ fn dsc_917_every_writer_of_stored_entries_is_known() {
         ("guarded/store.rs", 1),
         // `name_grant` rows only; the `record` rows that a companion takes over are removed, and put back
         // as they were when the change can't be applied.
+        // `companion_cert` and `acme_orders` rows only (API-918): what was issued, and when.
+        ("name_grants/issued.rs", 2),
         ("name_grants/mod.rs", 2),
         ("name_grants/store.rs", 1),
     ]
