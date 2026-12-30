@@ -1740,6 +1740,18 @@ pub struct CertificateState {
     /// After a failure: when the node tries again by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_try: Option<i64>,
+    /// The count of this week's orders can't be read, so nothing is ordered until an admin clears it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub count_unreadable: bool,
+}
+
+/// REQ: CLD-903 (T36.10d) - the answer of "clear the count".
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateCountCleared {
+    pub dry_run: bool,
+    /// The count was removed (never with `dryRun`).
+    pub cleared: bool,
 }
 
 /// REQ: CLD-903 (T36.10d) - the answer of "renew now".
@@ -4785,7 +4797,7 @@ pub struct HealthReason {
     /// `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
     /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
     /// `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
-    /// `certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`,
+    /// `certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`, `certificate_refused`,
     /// `cloud_certificate_unknown`, `upgrade_gate_holding`,
     /// `locations_held`.
     #[schema(example = "upstream_down")]

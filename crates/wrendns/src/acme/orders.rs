@@ -59,6 +59,26 @@ pub(super) fn made(src: &Sources, name: &str) -> Result<Vec<i64>, String> {
     (all.iter().find(|m| m.name == name)).map_or(Ok(Vec::new()), |m| read(&m.body))
 }
 
+/// Whether a count is stored for the entry `name` and can't be read, which stops its orders.
+pub(super) fn unreadable(src: &Sources, name: &str) -> bool {
+    src.auth.get().is_some_and(|a| {
+        (a.state().managed(KIND))
+            .is_ok_and(|all| all.iter().any(|m| m.name == name && read(&m.body).is_err()))
+    })
+}
+
+/// REQ: CLD-903 (ADR-1232 point 6) - removes a count that can't be read, on an admin's word. One that can
+/// be read stays: nothing gets round the weekly limit.
+pub(super) fn clear_unreadable(src: &Sources, name: &str) -> Result<(), String> {
+    let auth = src.auth.get().ok_or("the node is starting")?;
+    if !unreadable(src, name) {
+        return Err("the count of the orders can be read, and the weekly limit stands".to_owned());
+    }
+    (auth.state().delete_managed(KIND, name, None))
+        .map(|_| ())
+        .map_err(|e| format!("the count can't be removed: {e}"))
+}
+
 /// Whether one more order for `e` is allowed now.
 pub(super) fn may(src: &Sources, e: &CertificateConfig, now: i64) -> Result<(), String> {
     allowed(&made(src, e.name.as_str())?, now, e.staging)
