@@ -505,6 +505,50 @@ async fn cld_919_a_foreign_record_at_the_proofs_name_stays() {
     assert!(r.stored().is_none());
 }
 
+/// Ten names are ten records, and a provider's entry takes five writes a minute by default: the order
+/// waits for the limit, and so does the clean-up. A limit that frees no place in time ends the order,
+/// and it says why.
+#[tokio::test]
+async fn cld_903_the_writes_are_paced_by_the_providers_limit() {
+    let r = rig("paced", LIVE).await;
+    let names: Vec<String> = (0..10).map(|n| format!("n{n}.example.net")).collect();
+    r.change(|c| {
+        c.dns_provider[0].max_writes_per_minute = 5;
+        c.dns_provider[0].max_writes_per_hour = 30;
+        c.certificate[0].name = wrendns_config::SafeString::new("cluster").unwrap();
+        c.certificate[0].names = (names.iter())
+            .map(|n| wrendns_config::SafeString::new(n).unwrap())
+            .collect();
+    });
+    let first = || r.op(CertificateAction::Status, 0).unwrap()["items"][0]["state"].clone();
+    r.at(0).await;
+    assert_eq!(first()["state"], "valid", "{}", first());
+    assert_eq!(r.fake.writes(), 20, "ten written and ten taken away");
+    for n in &names {
+        let there = r.fake.get(&format!("_acme-challenge.{n}"), RecordType::Txt);
+        assert_eq!(there, None, "{n}");
+    }
+    // 20 of the 30 writes of an hour are used. A second order writes its proofs with the rest and can't
+    // take them away; a third can't write at all. An hour is too long to wait.
+    for t in [1, 2] {
+        r.op(
+            CertificateAction::Renew {
+                name: "cluster".to_owned(),
+                dry_run: false,
+            },
+            t,
+        )
+        .unwrap();
+        r.at(t).await;
+    }
+    let s = first();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert!(
+        s["reason"].as_str().unwrap().contains("writes an hour"),
+        "{s}"
+    );
+}
+
 /// Only what was ordered is proved: an authority that asks about another name gets nothing written.
 #[tokio::test]
 async fn cld_903_a_proof_for_another_name_is_refused() {

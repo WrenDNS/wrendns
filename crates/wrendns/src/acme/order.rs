@@ -6,7 +6,8 @@
 //!   limit for each answer, no redirect.
 //! - **The proof** is written and removed through the DNS-provider engine only (ownership, limits,
 //!   audit). The name servers of the zone are asked for it, never this node's own data, before the
-//!   authority is told to look. It is removed whatever the outcome.
+//!   authority is told to look. It is removed whatever the outcome. When the provider's entry allows
+//!   no more writes for now, the order waits ([`PACE`]) and goes on.
 //! - **Nothing here stores or installs anything:** the caller judges the chain first.
 
 use std::collections::BTreeMap;
@@ -40,6 +41,9 @@ const JUDGE: Duration = Duration::from_mins(5);
 /// How long the zone's name servers have to show the proof, and how often they are asked.
 const SPREAD: Duration = Duration::from_mins(10);
 const ASK_EVERY: Duration = Duration::from_secs(10);
+/// How long an order lets the DNS provider's own limits hold it up while it writes its proofs, and
+/// again while it takes them away: ten names at one write a minute fit.
+const PACE: Duration = Duration::from_mins(15);
 /// The TTL of a proof.
 const TTL: u32 = 60;
 /// The most of the authority's words that are shown.
@@ -164,8 +168,9 @@ impl Order<'_> {
         let proofs = self.proofs(&mut order).await?;
         let mut written = Vec::new();
         let r = self.prove_and_sign(&mut order, &proofs, &mut written).await;
+        let end = tokio::time::Instant::now() + PACE;
         for ch in &written {
-            self.remove(ch).await;
+            self.remove(ch, end).await;
         }
         r
     }
@@ -208,10 +213,11 @@ impl Order<'_> {
         proofs: &Proofs,
         written: &mut Vec<Challenge>,
     ) -> Result<Got, Fault> {
+        let end = tokio::time::Instant::now() + PACE;
         for (place, values) in proofs.values() {
             // Noted first: a write whose answer is lost is taken away too.
             written.push(place.clone());
-            self.write(place, values).await?;
+            self.write(place, values, end).await?;
         }
         for (place, values) in proofs.values() {
             self.wait_for(place, values).await?;
@@ -265,7 +271,41 @@ impl Order<'_> {
         "Let's Encrypt did not accept the proof".to_owned()
     }
 
-    async fn write(&self, place: &Challenge, values: &[String]) -> Result<(), Fault> {
+    /// `call`, made again when the engine says to come back later, as long as that is before `end`.
+    async fn paced<F>(
+        &self,
+        end: tokio::time::Instant,
+        mut call: impl FnMut() -> F + Send,
+    ) -> Result<Outcome, EngineError>
+    where
+        F: Future<Output = Result<Outcome, EngineError>> + Send,
+    {
+        loop {
+            let r = call().await;
+            let (Err(EngineError::Limited { retry_after, .. })
+            | Err(EngineError::Backoff(retry_after))) = &r
+            else {
+                return r;
+            };
+            // A little more: the engine counts by its own clock.
+            let wait = *retry_after + Duration::from_millis(500);
+            if tokio::time::Instant::now() + wait > end {
+                return r;
+            }
+            tracing::debug!(
+                seconds = wait.as_secs(),
+                "a certificate's proof waits for the DNS provider's limit"
+            );
+            rest(wait).await;
+        }
+    }
+
+    async fn write(
+        &self,
+        place: &Challenge,
+        values: &[String],
+        end: tokio::time::Instant,
+    ) -> Result<(), Fault> {
         let mut values = values.to_vec();
         values.sort();
         let want = RecordSet {
@@ -275,7 +315,10 @@ impl Order<'_> {
             values,
         };
         let (cfg, h, auth) = self.provider(place)?;
-        match engine().ensure(&auth, &cfg, &h, &self.who, &want).await {
+        let r = self
+            .paced(end, || engine().ensure(&auth, &cfg, &h, &self.who, &want))
+            .await;
+        match r {
             Ok(Outcome::DryRun(_)) => Err(format!(
                 "the DNS provider `{}` is in dry run, so the proof was not written: test it first (Settings, DNS providers)",
                 cfg.name
@@ -287,19 +330,25 @@ impl Order<'_> {
 
     /// Takes a proof away. A failure is in the provider's own health and audit entry; the next order
     /// for the name replaces what stayed.
-    async fn remove(&self, place: &Challenge) {
+    async fn remove(&self, place: &Challenge, end: tokio::time::Instant) {
         let Ok((cfg, h, auth)) = self.provider(place) else {
             return;
         };
         for wait in [0, 5, 60] {
             tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { wait })).await;
-            let r = engine()
-                .delete(&auth, &cfg, &h, &self.who, &place.record, RecordType::Txt)
+            let r = self
+                .paced(end, || {
+                    engine().delete(&auth, &cfg, &h, &self.who, &place.record, RecordType::Txt)
+                })
                 .await;
             match r {
                 Ok(_) => return,
                 Err(e) => {
                     tracing::warn!(record = %place.record, "a certificate's proof could not be taken away: {e}");
+                    // The limit frees no place in time: asking again would not help.
+                    if matches!(e, EngineError::Limited { .. } | EngineError::Backoff(_)) {
+                        return;
+                    }
                 }
             }
         }
@@ -359,6 +408,17 @@ impl Order<'_> {
         .map_err(|e| e.to_string())?;
         judge(&reports, &place.record, values)
     }
+}
+
+/// Waits for the DNS provider's limit. In a test the engine's clock moves instead.
+async fn rest(wait: Duration) {
+    #[cfg(test)]
+    {
+        engine().advance(wait);
+        tokio::task::yield_now().await;
+    }
+    #[cfg(not(test))]
+    tokio::time::sleep(wait).await;
 }
 
 /// Whether the authority refused the certificate that an order says it replaces (RFC 9773 section 5):
