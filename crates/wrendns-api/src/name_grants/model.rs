@@ -896,7 +896,7 @@ pub struct NameGrantCertificateInfo {
     /// A certificate for the name is marked and the authority hasn't accepted yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub being_revoked: bool,
-    /// While the right isn't given: what the box needs.
+    /// While the right isn't given, and with `reason` `not_set_up`: what the box and the set-up need.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<NameGrantCertificateOffer>,
 }
