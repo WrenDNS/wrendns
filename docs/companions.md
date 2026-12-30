@@ -41,7 +41,7 @@ You can make the pairing bundle on any node. The primary makes the token and the
 - **"Not on every node"** on the companion's row names the nodes that don't have its current token. After a new bundle this goes away within seconds. If it stays, make a new bundle and import it on the companion. A bundle that an earlier version made on a replica left such a state.
 - **"Needs pairing"** goes away on every node after the companion's first call to any one of them.
 
-A node that doesn't know a companion's token asks the primary before it refuses the token. When a cluster member is removed, only the primary makes the new tokens, and each companion can fetch its own once, through any node. If an emergency primary removed the member, the new tokens are made when the cluster has its primary again.
+A node that doesn't know a companion's token asks the primary before it refuses the token. If the primary gives no answer, the node says that it can't check the token now (`503`), and the companion keeps its pairing. When a cluster member is removed, only the primary makes the new tokens, and each companion can fetch its own once, through any node. If an emergency primary removed the member, the new tokens are made when the cluster has its primary again.
 
 When the nodes refuse a companion's token, the CMDB companion shows that it needs a new pairing. It also tries the same token again every 5 to 15 minutes, and goes on by itself when more than half of the nodes accept it.
 
