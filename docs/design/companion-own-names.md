@@ -1,7 +1,7 @@
 # A companion sets its own DNS names — design
 
-- **Status:** Proposed (2026-12-30, second version after a review). Design only, no code. Issue #556, part A. The decisions for the owner are in section 9.
-- **Requirements:** API-906, API-902, DNS-010, DSC-008, CLU-003, CLU-010.
+- **Status:** Accepted (2026-12-30): the owner took the recommendation of each of the seven decisions in section 9. Recorded as ADR-1237, which also lists where the build differs. Issue #556, part A. The server part is T31.33; the page *Approve a companion* is T31.34.
+- **Requirements:** API-917, API-906, API-902, DNS-010, DSC-008, CLU-003, CLU-010.
 - **Base:** ADR-1121 (companion pages), ADR-1236 (links), ADR-1234 and ADR-1235 (changes from any node), and the unmerged design *One-click companions* (branch `design/companion-onboarding`), called "the onboarding design" here.
 
 ## 1. The need, and what exists
@@ -191,7 +191,9 @@ A Docker host can't reach its own macvlan containers by default. When a node run
 | 8 | **A name with a meaning** (`wpad`, `_ldap._tcp`) | The IANA registry and the list of labels in section 3. |
 | 9 | **An old backup** brings a removed grant back | It changes nothing until an admin has confirmed it. |
 
-## 9. Decisions for the owner
+## 9. Decisions of the owner
+
+All seven were accepted on 2026-12-30 as recommended.
 
 1. **When are requests taken?** (a) Only for 10 minutes after an admin opens *Approve a companion*. (b) Always, with the limits. **Recommendation: (a).** The admin goes to that page anyway, and nothing without a sign-in is open the rest of the time.
 2. **The password on a node that isn't the primary?** (a) Yes, checked by the primary, as for sign-in providers. (b) No, as for a pairing bundle (ADR-1234 point 2). **Recommendation: (a).** A pairing bundle is for an entry that an admin registered before. Here the request comes from outside, and a hostile node could approve its own.

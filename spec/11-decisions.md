@@ -9154,3 +9154,40 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **Rejected.** A separate `[[link]]` table: a second copy of the name, address, pin and role rules. Guessing a link from missing scopes: an older member would refuse the entry with a misleading reason, and a typing error would become a link. `GET /`: it makes the app build a page every 30 seconds. A TCP connect: it says nothing about an app behind a proxy.
 
 **Tests.** `api_906_*` in `companion_link_tests.rs` (configuration, icons) and `companion_links_tests.rs` (state, discovery, token, two nodes, older member, start-up hold), `companion_in_step_tests.rs` (points 9 and 10), the spec `11-companion-links.spec.ts`, and the manifest cases of the conformance suite.
+
+## ADR-1237 — A companion sets its own DNS names: approved once by a code, proved by its own key, and limited to three names and its own address (Accepted 2026-12-30, owner decision; the points marked Proposed are the builder's; API-917, API-906, DNS-010, DSC-008, CLU-003, CLU-010, CLU-013; T31.33; issue #556 part A; design `docs/design/companion-own-names.md`; amends ADR-1121 points 2 and 4)
+
+**Context.** An app of the home with an address of its own has to set its DNS records, and set them again when the address changes. Until now it needed an API token that an administrator made and pasted, and the scope `config:write:records` covers every local name. A stolen token could point any name anywhere.
+
+**Decision (owner, 2026-12-30: the seven decisions in section 9 of the design, each as recommended).**
+1. **Requests are taken only for 10 minutes** after an administrator opened *Approve a companion*. Outside that time the routes answer 404.
+2. **On a node that isn't the primary, the approval needs the administrator's password,** which the primary checks, as for a sign-in provider (ADR-1235).
+3. **A companion registers only the address that its call comes from,** and it has to state the same one.
+4. **A silent companion's records stop after 7 days,** and at once when it is silent and the router or the DHCP server gives its address to another device. The names stay reserved, and end after 90 days.
+5. **The approval offers a menu entry, not ticked.** The entry then takes the normal preview and confirmation of a link (ADR-1236).
+6. **The names are directly in the home's domain** (`[local] device_domain`): `<label>.<zone>`, `_<id>._tcp.<zone>` and `_<id>._udp.<zone>`.
+7. **The companion proves itself with an Ed25519 key of its own,** which signs each call with a counter. No token is made, sent or stored.
+
+**How (Proposed).**
+1. **Storage.** A grant is a row of the node-managed kind `name_grant`, by the companion's ID, with a public key and what it answers. The rows travel in the manifest's blob as the device keys do (ADR-1179), and are among the kinds that a pinned version never decides. When a companion was heard last, and its last counter, are notes of the primary (`meta`), so a call that changes nothing costs the cluster nothing. A new primary goes on from the counter of the last change: a later call that was already used can only have asked for what the row holds.
+2. **The desk.** The window, the open requests, the wrong codes and the copies are in the primary's memory only. A restart or a new primary closes the window. A new window needs the password on another node too: a node that was taken over could otherwise let companions ask at any time.
+3. **A companion's call goes to the primary as `names.call`** over the members' mutual-TLS channel, unread, with the source address, the SHA-256 of the key of the certificate that the companion was shown, and the addresses on that node's interfaces. The primary asks the member for its pins and refuses a key that isn't among them. It doesn't use `api.identity`: that channel carries an attested user, and here nobody is signed in.
+4. **An administrator's change goes as an identity change** (`api.identity`). *Match*, *approve*, *confirm*, *accept an address*, *change* and *open the window* ask for the password on another node, and for a sign-in of the last 10 minutes everywhere. *Close*, *clear*, *refuse* and *remove* take away and ask for neither. All need a session of an administrator at home: no token, agent, MCP tool, wall display or remote connection, also for reading the list.
+5. **What the signature covers** is what the design says, and also the ID and the MAC, so that a node on the way can't change the claim either. A wrong signature is 401 `unauthorized`. Only a key that ended here, or an ID without a grant, gives `name_grant_removed`, on which the companion deletes its key: otherwise a member could make it do so by spoiling one call.
+6. **Two families.** A set lists every address. One that no call has come from yet is left out, and named in the answer (`unconfirmed`). A companion sends the same set over each family.
+7. **Publication.** The names are never a new version for the history: a version that differs in nothing but the grants takes the place of the one before. While a version bakes (ADR-116), new grants go out with both the stable and the canary version, and the bake goes on.
+8. **A device's name** blocks an approval and the first set. After that the names are reserved and no device blocks a change: any device could otherwise stop the companion's next address by calling itself the same.
+9. **A restore** puts every grant on hold in the restored database before the node starts. If that fails, the restore fails, and no file is moved.
+10. **After a change of the domain** each node leaves a grant unanswered when one of its names has a record there, and the primary stops it on all nodes within 10 seconds, with a finding.
+11. **An address with another MAC** is refused only when the companion states a MAC. A container behind a bridge states none: the address is its host's, and so is the MAC that the router knows.
+12. **IANA's service names** are `presets/iana-service-names.txt`, renewed by `scripts/iana-service-names.py`; exceptions are in `presets/iana-service-exceptions.txt`, empty for now. An ID that is a registered name, or longer than 15 characters, gets no service names, only its host name.
+13. **The scope `names:own`** gives a paired companion its grant without a code (`POST /api/v1/companions/self/name-key`). The token goes along to the primary, as with the pull of a rotated one (ADR-1234).
+14. **Gate.** `companion_names` holds back the window, the scope and an alert rule `companion_names` until every member announces it. Removing a grant on the primary never waits.
+15. **What an administrator is told.** The Health page has a reason for a grant on hold, an address that waits, a finding (a new address with a new MAC, a changed key, two copies, a lost address or name) and an end that is near. An alert rule `companion_names` sends these, and also a silence of more than an hour. A finding stays until somebody has marked it as seen.
+16. **The inventory** gets the source `companion`, a claim like an mDNS name. It is a sight of the device only when it is new, so a companion that has been silent for days doesn't look alive.
+
+**Consequences.** A stolen key can point three names at the thief's own address and do nothing else. A member that was taken over can drop calls, but not change or repeat them, and can't approve. The IANA list adds about 31 KB to the compressed image. The page in Settings is T31.34; until then the routes are there and no page opens the window.
+
+**Rejected.** A narrower API token: whatever node it is sent to learns it. A grant in the configuration's versions: a pin would bring an old address back. The companion's address from the gateway: it learns a container's address late or never.
+
+**Tests.** `api_917_*` in `crates/wrendns/src/name_grants/`, `crates/wrendns-api/src/name_grants/`, `crates/wrendns-config/src/name_grant.rs`, `crates/wrendns-policy/src/local.rs`, `replication.rs` (a bake, a pin and the history) and `inventory_tests.rs`; `clu_010_the_gate_lists_a_member_without_companion_names`; the vectors in `docs/companions/vectors/name-grant-vectors.json`.
