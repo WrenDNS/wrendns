@@ -194,11 +194,12 @@ fn due(
     let Some(f) = have else {
         return Some("there is none yet");
     };
+    if keeps_trusted(e, have).is_some() {
+        return None;
+    }
     if f.names != names {
         return Some("the names changed");
     }
-    // The other way round nothing is due: a try at the staging service must not take a trusted
-    // certificate away before its time.
     if !e.staging && !f.trusted {
         return Some("the one in use is a test certificate");
     }
@@ -216,6 +217,14 @@ fn asks(e: &CertificateConfig, cfg: &Config) -> Option<String> {
         format!(
             "its location's names are {now} now, and it stays for {have} until the new ones are confirmed"
         )
+    })
+}
+
+/// Why a try at the staging service orders nothing: a trusted certificate that is still valid may be in
+/// use on any member, and a test certificate would take it away, at its renewal too.
+fn keeps_trusted(e: &CertificateConfig, have: Option<&Facts>) -> Option<String> {
+    (e.staging && have.is_some_and(|f| f.trusted)).then(|| {
+        "the certificate in use is a trusted one, and a test certificate never replaces it: turn Test certificates off, or it is not renewed".to_owned()
     })
 }
 
@@ -297,8 +306,12 @@ impl Worker {
             && t.of != f.not_after
         {
             (t.of, t.renew_at, t.asked) = (f.not_after, two_thirds(f), 0);
+            lock(&self.tracks).insert(name.to_owned(), t.clone());
         }
         let asked = lock(&self.asked).remove(name);
+        if keeps_trusted(e, have.as_ref()).is_some() {
+            return;
+        }
         let why = due(e, &names, have.as_ref(), &t, now);
         if !asked && why.is_none() {
             if let Some(f) = &have
@@ -404,6 +417,13 @@ impl Worker {
         if issuer(src).is_err() || !live.certificate.contains(e) {
             return Err("the settings or the primary changed while it was ordered".into());
         }
+        let there =
+            store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca.roots, clock.now()));
+        if !f.trusted
+            && let Some(why) = keeps_trusted(e, there.as_ref())
+        {
+            return Err(why);
+        }
         store::keep(src, name, &got.chain, &got.key).await?;
         Ok(f)
     }
@@ -438,6 +458,10 @@ impl Worker {
                 .unwrap_or_default();
             let have =
                 store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca.roots, now));
+            let why = match keeps_trusted(e, have.as_ref()) {
+                Some(keeps) => format!(": {keeps}"),
+                None => why,
+            };
             let left = have.as_ref().map(|f| f.not_after - now);
             if orders && let Some(what) = asks(e, &cfg) {
                 out.push((

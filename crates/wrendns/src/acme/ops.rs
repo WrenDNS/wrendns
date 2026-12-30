@@ -57,7 +57,9 @@ fn state(w: &Worker, src: &Sources, name: &str, now: i64) -> Option<CertificateS
     Some(CertificateState {
         state: word.to_owned(),
         reason: t.error.clone(),
-        waits: super::restored::asks(src).filter(|_| e.enabled && super::issuer(src).is_ok()),
+        waits: super::restored::asks(src)
+            .or_else(|| super::keeps_trusted(e, have.as_ref()))
+            .filter(|_| e.enabled && super::issuer(src).is_ok()),
         not_before: have.as_ref().map(|f| f.not_before),
         not_after: have.as_ref().map(|f| f.not_after),
         renew_at: have.as_ref().filter(|_| t.of > 0).map(|_| t.renew_at),
@@ -108,6 +110,9 @@ fn renew(
     }
 
     let have = store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca(e).roots, now));
+    if let Some(why) = super::keeps_trusted(e, have.as_ref()) {
+        return Err(conflict(why));
+    }
     let running = lock(&w.running).as_deref() == Some(name);
     if let Some(a) = src.auth.get() {
         let actor = wrendns_api::auth::Actor {

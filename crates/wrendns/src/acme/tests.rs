@@ -521,8 +521,27 @@ async fn cld_903_a_test_certificate_never_replaces_a_trusted_one() {
     r.change(|c| c.certificate[0].staging = true);
     r.at(20).await;
     r.at(30 * DAY).await;
+    // Not at its renewal, not for other names, and not when an admin asks.
+    r.at(61 * DAY).await;
+    let s = r.state(61 * DAY);
+    assert!(s["waits"].as_str().unwrap().contains("trusted"), "{s}");
+    let e = r.renew(false, 61 * DAY).unwrap_err();
+    assert!(e.detail.contains("trusted"), "{}", e.detail);
+    let h = r.health(62 * DAY);
+    assert_eq!(h[0].1, "certificate_overdue", "{h:?}");
+    assert!(h[0].2.contains("Test certificates off"), "{h:?}");
+    let names = ["*.steps.lab.example.net", "steps.lab.example.net"];
+    r.change(|c| {
+        c.certificate[0].names = names
+            .map(|n| wrendns_config::SafeString::new(n).unwrap())
+            .to_vec()
+    });
+    r.at(63 * DAY).await;
     assert_eq!(r.stored(), have);
     assert_eq!(r.ca.orders().len(), 2);
+    // It has ended: there is nothing left to take away.
+    r.at(91 * DAY).await;
+    assert_eq!(r.state(91 * DAY)["state"], "test");
     assert_eq!(r.ca.faults(), Vec::<String>::new());
 }
 
