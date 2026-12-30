@@ -55,6 +55,13 @@ pub(crate) fn last_applied(cfg: &Config) -> Option<ClusterManifest> {
     serde_json::from_slice(&std::fs::read(dir.join(APPLIED)).ok()?).ok()
 }
 
+/// REQ: CLU-015, CLD-903 - whether this node's own node-managed rows hold what it inherited: true on a node
+/// that never was a replica, and on a promoted one from the moment its rows are seeded.
+pub(crate) fn rows_taken_over(file: &Config) -> bool {
+    (last_applied(file).and_then(|m| m.node_managed))
+        .is_none_or(|b| crate::node_managed::seeded(&node::dir_of(data_dir(file)), &b.hash))
+}
+
 /// REQ: CLU-001 (ADR-1143) - the recovery of `wrendns cluster rotate-ca --reset-trust-mark` on a
 /// replica: the version of the last applied manifest (`applied.json`) goes back to 0, so the next
 /// manifest from the primary counts as newer and is applied (a forged high version had raised it).

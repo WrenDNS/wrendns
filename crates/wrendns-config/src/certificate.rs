@@ -35,8 +35,9 @@ pub struct CertificateConfig {
     pub name: SafeString,
     /// The names the certificate is ordered for. For `cluster`: 1 to 10, each inside the provider's
     /// zone; `*.` is allowed in front. For a location: exactly `*.<slug>.<domain>` and
-    /// `<slug>.<domain>`, as an admin's confirmation of them. The API fills them in when they are
-    /// left out; in a file nothing is ordered until they are there. When the location's domain
+    /// `<slug>.<domain>`, as an admin's confirmation of them. The API fills them in for a new entry
+    /// that leaves them out, and a change that leaves them out keeps them; in a file nothing is
+    /// ordered until they are there. When the location's domain
     /// changes later, the certificate stays for these until an admin confirms the new ones. Every
     /// name is public for ever, in the certificate transparency logs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

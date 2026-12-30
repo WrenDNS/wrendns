@@ -8702,6 +8702,13 @@ Known from excerpts of the operator's own API page (2026-12-25): `match_wildcard
 
 **Consequences.** Every full member holds the wildcard key of every entry, as ADR-1082 point 3 says. A wildcard on a DNS listener makes the first label of a name a possible device key (DNS-901), as any wildcard certificate does. Rejected: ordering for each device (public logs), an ACME sidecar (ADR-1085), and counting only orders that succeeded (a zone that fails each time would use up the authority's limit).
 
+**Added 2026-12-30 (follow-ups of the review, #583).**
+- A promoted primary is not the issuer until it has seeded its node-managed rows from the version it inherited (point 6): an order counted before that would take the place of the inherited count.
+- A change of an entry without `names` keeps the confirmed ones (point 2); only a new entry is filled in.
+- Health also warns (`certificate_expiring`) about the end of a file that a listener serves while nothing is stored for it, and says `certificate_refused` when this node does not take over a stored pair that one of its listeners names (point 8).
+- The note of a restore (point 13) stays while the stored entries can't be read: only a node that reads them knows that it has none.
+- An admin can drop a count of orders that can't be read (`POST /api/v1/certificates/{name}/clear-count`, "Clear the count" on the card; never an agent, no MCP write). A count that can be read is never removed. Rejected: putting a full count in its place, which would not clear anything.
+
 **Requirements:** CLD-903, CLD-920; CLD-919 for the proofs.
 
 ## ADR-1181 — T31.14 CMDB definitive sources, precedence, silence, conflicts, and RBAC test seam (Proposed 2026-12-25; DSC-904; M31, T31.14; ADR-1004 §§5–6, ADR-1118)

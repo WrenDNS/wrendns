@@ -1780,6 +1780,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/certificates/{name}/clear-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear a count of orders that can't be read.
+         * @description CLD-903. The cluster counts the orders of the last 7 days for each certificate, so that Let's Encrypt's
+         *     limit is not reached. A count that can't be read stops the orders of its entry; this removes it.
+         *     A count that can be read is never removed (409). Let's Encrypt's own limit still applies. With
+         *     `dryRun` nothing is removed. Admin only, never for agents.
+         */
+        post: operations["clear_certificate_count"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/certificates/{name}/renew": {
         parameters: {
             query?: never;
@@ -10573,6 +10596,12 @@ export interface components {
             /** @description A warning the confirmation repeats (a category that blocks whole top-level domains). */
             warn?: string | null;
         };
+        /** @description REQ: CLD-903 (T36.10d) - the answer of "clear the count". */
+        CertificateCountCleared: {
+            /** @description The count was removed (never with `dryRun`). */
+            cleared: boolean;
+            dryRun: boolean;
+        };
         /** @description REQ: CLD-903 (T36.10d) - one certificate of the cluster. */
         CertificateEntry: {
             /** @description The settings in effect: the `[[certificate]]` fields as JSON. */
@@ -10613,6 +10642,8 @@ export interface components {
         };
         /** @description REQ: CLD-903 (T36.10d) - where a certificate stands. */
         CertificateState: {
+            /** @description The count of this week's orders can't be read, so nothing is ordered until an admin clears it. */
+            countUnreadable?: boolean;
             /**
              * Format: int64
              * @description After a failure: when the node tries again by itself.
@@ -16531,7 +16562,7 @@ export interface components {
              *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
              *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
              *     `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
-             *     `certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`,
+             *     `certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`, `certificate_refused`,
              *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
@@ -27632,6 +27663,59 @@ export interface operations {
             };
             /** @description The configuration changed since the If-Match version: re-read it and retry. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    clear_certificate_count: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description A location's slug, or `cluster`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed (or, with dryRun, possible). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateCountCleared"];
+                };
+            };
+            /** @description Only an admin can clear the count (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description There is no such certificate. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The count can be read, or this cluster has no node that may order. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

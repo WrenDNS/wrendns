@@ -1720,7 +1720,7 @@
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "names": {
-          "description": "The names the certificate is ordered for. For `cluster`: 1 to 10, each inside the provider's\nzone; `*.` is allowed in front. For a location: exactly `*.<slug>.<domain>` and\n`<slug>.<domain>`, as an admin's confirmation of them. The API fills them in when they are\nleft out; in a file nothing is ordered until they are there. When the location's domain\nchanges later, the certificate stays for these until an admin confirms the new ones. Every\nname is public for ever, in the certificate transparency logs.",
+          "description": "The names the certificate is ordered for. For `cluster`: 1 to 10, each inside the provider's\nzone; `*.` is allowed in front. For a location: exactly `*.<slug>.<domain>` and\n`<slug>.<domain>`, as an admin's confirmation of them. The API fills them in for a new entry\nthat leaves them out, and a change that leaves them out keeps them; in a file nothing is\nordered until they are there. When the location's domain\nchanges later, the certificate stays for these until an admin confirms the new ones. Every\nname is public for ever, in the certificate transparency logs.",
           "type": "array",
           "items": {
             "type": "string",

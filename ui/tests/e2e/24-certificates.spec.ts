@@ -104,6 +104,26 @@ test.describe('cld_903 certificates in the UI', () => {
     state = { state: 'waiting', waits: 'this node was restored from a backup' };
     await page.reload();
     await expect(page.getByTestId('cert-waits')).toContainText('restored from a backup');
+    state = { state: 'failed', countUnreadable: true };
+    await page.reload();
+    await expect(page.getByTestId('cert-count')).toContainText("can't be read");
+    await expect(page.getByTestId('cert-count-clear')).toHaveCount(0);
+    await page.close();
+  });
+
+  test('cld_903 an admin clears a count that cannot be read', async ({ browser }) => {
+    const page = await open(browser, ADMIN);
+    await page.route('**/api/v1/certificates', (r) => r.fulfill({ json: entry({ state: 'failed', countUnreadable: true }) }));
+    let cleared = 0;
+    await page.route('**/api/v1/certificates/cluster/clear-count', (r) => {
+      cleared += 1;
+      return r.fulfill({ json: { dryRun: false, cleared: true } });
+    });
+    await page.reload();
+    await page.getByTestId('cert-count-clear').click();
+    expect(cleared, 'the admin is asked first').toBe(0);
+    await page.getByTestId('cert-count-yes').click();
+    await expect.poll(() => cleared).toBe(1);
     await page.close();
   });
 

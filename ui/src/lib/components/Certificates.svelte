@@ -19,6 +19,7 @@
   let checked = $state<{ of: string; change: S['ConfigChange'] } | null>(null);
   let done = $state<{ name: string; result: S['CertificateRenewal'] } | null>(null);
   let asking = $state<string | null>(null);
+  let clearing = $state<string | null>(null);
   let busy = $state(false);
   let providers = $state<string[]>([]);
   let slugs = $state<string[]>([]);
@@ -70,6 +71,11 @@
     run(async () => {
       asking = null;
       done = { name, result: await api.renewCertificate(name, dryRun) };
+    });
+  const clearCount = (name: string) =>
+    run(async () => {
+      clearing = done = null;
+      await api.clearCertificateCount(name);
     });
   const confirm = (d: Def, names: string[]) => run(() => api.putCertificate(d.name, { ...d, names }));
   const remove = (name: string) =>
@@ -137,6 +143,18 @@
         {#if s?.notAfter}<p class="small">Until {day(s.notAfter)}{#if s.renewAt}, renewed from {day(s.renewAt)}{/if}.</p>{/if}
         {#if s?.waits}<p class="notice warn small" data-testid="cert-waits">Nothing is ordered: {s.waits}.</p>{/if}
         {#if s?.reason}<p class="notice warn small" data-testid="cert-reason">{s.reason}{#if s.nextTry} Tried again on {day(s.nextTry)}.{/if}{#if s.notAfter} The certificate in use stays in use.{/if}</p>{/if}
+        {#if s?.countUnreadable}
+          <div class="notice warn small" data-testid="cert-count">
+            <p>The count of this week's orders can't be read, so nothing is ordered.</p>
+            {#if admin && clearing === e.name}
+              <p>Clear it? WrenDNS then counts from zero. Let's Encrypt's own limit, 5 for the same names in 7 days, still applies.</p>
+              <div class="row">
+                <button type="button" class="danger" disabled={busy} onclick={() => clearCount(e.name)} data-testid="cert-count-yes">Clear</button>
+                <button type="button" onclick={() => (clearing = null)}>Keep</button>
+              </div>
+            {:else if admin}<button type="button" disabled={busy} onclick={() => (clearing = e.name)} data-testid="cert-count-clear">Clear the count</button>{/if}
+          </div>
+        {/if}
         <p class="muted small">{e.listeners?.length ? `Used on this node by ${e.listeners.join(', ')}` : 'No listener of this node uses it.'}</p>
         {#if done?.name === e.name}
           <p class="notice small" role="status" data-testid="cert-done">

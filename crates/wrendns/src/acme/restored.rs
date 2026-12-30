@@ -41,10 +41,17 @@ pub(super) fn confirm(src: &Sources) -> std::io::Result<()> {
 
 /// Removes a note that asks about nothing.
 pub(super) fn settle(src: &Sources) {
-    // A start-up hold hides the entries.
+    // A start-up hold hides the entries, and so does a fault in what is stored: only a node that
+    // can read its stored entries knows that it has none.
+    let none = || {
+        src.config.load().certificate.is_empty()
+            && src.unheld.load().is_none()
+            && src.auth.get().is_some_and(|a| {
+                (a.state().managed(crate::managed::CERTIFICATE)).is_ok_and(|r| r.is_empty())
+            })
+    };
     if note(src).exists()
-        && ((src.config.load().certificate.is_empty() && src.unheld.load().is_none())
-            || src.secrets.exists(store::ACCOUNT))
+        && (none() || src.secrets.exists(store::ACCOUNT))
         && let Err(e) = confirm(src)
     {
         tracing::warn!("the note of the restore can't be removed: {e}");

@@ -4853,6 +4853,78 @@
         }
       }
     },
+    "/api/v1/certificates/{name}/clear-count": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Clear a count of orders that can't be read.",
+        "description": "CLD-903. The cluster counts the orders of the last 7 days for each certificate, so that Let's Encrypt's\nlimit is not reached. A count that can't be read stops the orders of its entry; this removes it.\nA count that can be read is never removed (409). Let's Encrypt's own limit still applies. With\n`dryRun` nothing is removed. Admin only, never for agents.",
+        "operationId": "clear_certificate_count",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "A location's slug, or `cluster`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed (or, with dryRun, possible).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateCountCleared"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can clear the count (agents never).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such certificate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The count can be read, or this cluster has no node that may order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/certificates/{name}/renew": {
       "post": {
         "tags": [
@@ -33799,6 +33871,23 @@
           }
         }
       },
+      "CertificateCountCleared": {
+        "type": "object",
+        "description": "REQ: CLD-903 (T36.10d) - the answer of \"clear the count\".",
+        "required": [
+          "dryRun",
+          "cleared"
+        ],
+        "properties": {
+          "cleared": {
+            "type": "boolean",
+            "description": "The count was removed (never with `dryRun`)."
+          },
+          "dryRun": {
+            "type": "boolean"
+          }
+        }
+      },
       "CertificateEntry": {
         "type": "object",
         "description": "REQ: CLD-903 (T36.10d) - one certificate of the cluster.",
@@ -33919,6 +34008,10 @@
           "state"
         ],
         "properties": {
+          "countUnreadable": {
+            "type": "boolean",
+            "description": "The count of this week's orders can't be read, so nothing is ordered until an admin clears it."
+          },
           "nextTry": {
             "type": [
               "integer",
@@ -47888,7 +47981,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,\n`hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,\n`certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
+            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,\n`hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,\n`certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`, `certificate_refused`,\n`cloud_certificate_unknown`, `upgrade_gate_holding`,\n`locations_held`.",
             "example": "upstream_down"
           },
           "level": {

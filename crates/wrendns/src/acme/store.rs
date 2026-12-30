@@ -49,9 +49,9 @@ fn chain_name(name: &str) -> String {
 #[derive(Default)]
 struct Ready {
     cert: Arc<HostedCert>,
-    /// The digest of the pair in it, and of the last stored pair that was refused.
+    /// The digest of the pair in it, and of the last stored pair that was refused, with why.
     of: Option<[u8; 32]>,
-    refused: Option<[u8; 32]>,
+    refused: Option<([u8; 32], String)>,
 }
 
 /// The certificates that this process can serve, by entry.
@@ -321,6 +321,12 @@ pub(super) fn file(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join("acme").join(format!("{name}.pem"))
 }
 
+/// What the file that the listeners serve the entry `name` from says of itself.
+pub(super) fn file_facts(data_dir: &Path, name: &str, now: i64) -> Option<Facts> {
+    let pem = Zeroizing::new(std::fs::read_to_string(file(data_dir, name)).ok()?);
+    facts(&pem, &public_roots(), now)
+}
+
 /// The entries this node's listeners name.
 pub(super) fn used(cfg: &wrendns_config::Config) -> Vec<String> {
     let mut out: Vec<String> = cfg
@@ -345,6 +351,21 @@ pub(crate) fn load_at_start(cfg: &wrendns_config::Config) {
             tracing::warn!("the certificate `{name}` can't be used: {e}");
         }
     }
+}
+
+/// The stored certificates that a listener of this node names and that [`install`] did not take
+/// over, with why.
+pub(super) fn refused(src: &Sources, cfg: &wrendns_config::Config) -> Vec<(String, String)> {
+    let used = used(cfg);
+    let stored = stored(src);
+    let g = ready();
+    (used.into_iter())
+        .filter(|n| stored.contains(n))
+        .filter_map(|n| {
+            let why = g.get(&n)?.refused.as_ref()?.1.clone();
+            Some((n, why))
+        })
+        .collect()
 }
 
 /// Takes over what is stored: every stored pair that fits is made ready to serve, so that a listener
@@ -381,14 +402,17 @@ pub(super) fn install(src: &Sources, now: i64) {
             let r = g.entry(name.clone()).or_default();
             if let Some(why) = bad {
                 // Looked at again each time, because the clock may be set; said once.
-                if r.refused != of {
-                    r.refused = of;
+                if r.refused.as_ref().map(|(d, _)| *d) != of {
                     tracing::warn!("the stored certificate `{name}` is not taken over: {why}");
                 }
+                r.refused = of.map(|d| (d, why));
                 continue;
             }
             (r.of, r.refused) = (of, None);
             tracing::info!(certificate = %name, "a new certificate is ready to serve");
+        } else if let Some(r) = ready().get_mut(&name) {
+            // The stored pair is the one in use again.
+            r.refused = None;
         }
         let path = file(&dir, &name);
         if used.contains(&name)

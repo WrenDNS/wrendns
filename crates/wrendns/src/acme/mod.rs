@@ -165,6 +165,14 @@ pub(crate) fn issuer(src: &Sources) -> Result<(), String> {
         ] {
             crate::upgrade_gate::judge(Some(c), f).map_err(|r| r.to_string())?;
         }
+        // REQ: CLU-015 (ADR-1232 point 6) - the count of the orders comes with the rows of the former
+        // primary: an order counted before that would take the place of its count.
+        if !crate::replication::rows_taken_over(&src.config.load()) {
+            return Err(
+                "this node has not taken over the former primary's entries yet, the count of the orders among them"
+                    .to_owned(),
+            );
+        }
     }
     Ok(())
 }
@@ -492,6 +500,38 @@ impl Worker {
                 )),
                 _ => {}
             }
+        }
+        // A file can outlive its stored pair, as after a restore in place: it ends all the same.
+        let dir = std::path::Path::new(cfg.node.data_dir.as_str());
+        for name in store::used(&cfg) {
+            if store::stored_chain(src, &name).is_some() {
+                continue;
+            }
+            let Some(l) = store::file_facts(dir, &name, now).map(|f| f.not_after - now) else {
+                continue;
+            };
+            if l < SHORT {
+                let ends = if l <= 0 {
+                    "has ended".to_owned()
+                } else {
+                    format!("ends in {} days", l / DAY)
+                };
+                out.push((
+                    crate::health::SEVERE,
+                    "certificate_expiring",
+                    format!(
+                        "the certificate file `{name}` that a listener of this node serves {ends}, and no stored certificate replaces it"
+                    ),
+                ));
+            }
+        }
+        // REQ: CLD-920 - a member that does not take a stored pair over says why.
+        for (name, why) in store::refused(src, &cfg) {
+            out.push((
+                crate::health::DEGRADED,
+                "certificate_refused",
+                format!("this node does not take over the new certificate `{name}`: {why}"),
+            ));
         }
         out
     }
