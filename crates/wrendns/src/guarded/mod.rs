@@ -83,8 +83,17 @@ pub(crate) fn set_ignored(on: bool) {
     IGNORED.store(on, Ordering::Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The name the test on this thread gave its node: tests run side by side in one process, and
+    /// each has its own (#544). A thread without one reads the process-wide name.
+    static TEST_NODE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The name this node's entries carry (`<node>/<id>`).
 pub(crate) fn set_this_node(name: &str) {
+    #[cfg(test)]
+    TEST_NODE.with(|n| *n.borrow_mut() = Some(name.to_owned()));
     if let Ok(mut n) = THIS_NODE.lock() {
         *n = Some(name.to_owned());
     }
@@ -92,6 +101,10 @@ pub(crate) fn set_this_node(name: &str) {
 
 /// This node's name, once start-up has set it.
 pub(crate) fn this_node() -> Option<String> {
+    #[cfg(test)]
+    if let Some(name) = TEST_NODE.with(|n| n.borrow().clone()) {
+        return Some(name);
+    }
     THIS_NODE.lock().ok().and_then(|n| n.clone())
 }
 

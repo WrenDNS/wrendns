@@ -2103,9 +2103,7 @@ async fn api_902_failed_start_leaves_no_udp_workers_behind() {
     use wrendns_config::{ListenProto, Listener};
     let dir = tempfile::tempdir().unwrap();
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let udp_addr = probe.local_addr().unwrap();
-    drop(probe);
+    let udp_addr = crate::test_ports::udp(std::net::Ipv4Addr::LOCALHOST.into());
     let mut cfg = Config::default();
     cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
     cfg.node.name = wrendns_config::SafeString::new("pi-a").unwrap();
@@ -5035,4 +5033,14 @@ async fn api_902_node_api_target_needs_the_primarys_assertion() {
         refused(b.engine.handle_forwarded("pi-a", ok).await),
         "a replay"
     );
+}
+
+/// REQ: API-902 (#544) - a test's node keeps its name while another test names its own.
+#[test]
+fn api_902_a_test_node_keeps_its_name() {
+    super::set_this_node("steady-one");
+    std::thread::spawn(|| super::set_this_node("steady-two"))
+        .join()
+        .unwrap();
+    assert_eq!(super::this_node().as_deref(), Some("steady-one"));
 }
