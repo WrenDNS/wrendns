@@ -9281,6 +9281,16 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Tests.** `api_917_*` in `crates/wrendns/src/name_grants/`, `crates/wrendns-api/src/name_grants/`, `crates/wrendns-api/src/tests/api_917_name_grants.rs`, `crates/wrendns-config/src/name_grant.rs`, `crates/wrendns-policy/src/local.rs`, `replication.rs` (a bake, a pin and the history) and `inventory_tests.rs`; `clu_010_the_gate_lists_a_member_without_companion_names`; the vectors in `docs/companions/vectors/name-grant-vectors.json`.
 
+## ADR-1238 — The web UI's size budget is 620 KiB gzipped (Accepted 2026-12-30, owner decision; API-005; amends ADR-1200)
+
+**Context.** ADR-1200 set the budget at 600 KiB gzipped on 2026-12-25 and says that a further raise needs its own ADR. The page that approves companions (ADR-1237) and the follow-ups of the certificate client (#583) together build at 600.2 KiB. Shorter texts saved about 0.2 KiB and made the page worse. The next features (the mDNS box of #586, certificates for companions, the gateway pages of ADR-1240) need controls as well (API-901).
+
+**Decision (owner, 2026-12-30).** The budget is **620 KiB gzipped** in total, counted as before by `ui/scripts/postbuild.mjs` over every file in `ui/dist`. Everything else of ADR-1200 is unchanged, also that a further raise needs its own ADR.
+
+**Alternative rejected.** Keeping 600 KiB and cutting the existing UI first, for the reasons that ADR-1200 gives.
+
+**Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 620. The raise adds no code. The image gate (27 MiB per architecture, ADR-1233) is unaffected: all 20 KiB are under 0.1 % of it.
+
 ## ADR-1240 — WrenDNS writes four more things to a gateway: a forwarded domain, a network's name servers, a companion's reserved address and an allow rule for a companion (Accepted 2026-12-30, owner decisions; issues #584, #576 and #556; design `docs/design/gateway-writes.md`; amends ADR-999 points 1, 2 and 4 and ADR-1126 points 1, 2, 3 and 13; follows ADR-998, ADR-1132, ADR-1161 and ADR-1237)
 
 **Context.** The owner (2026-12-30): "We need wrendns to update the gateway to work properly with DNS and companions." On a network where the gateway answers every DNS query itself, the home's names don't exist, so a TV there can't find a companion. ADR-999 allows one write, the members of a linked group, and forbids reservations, firewall policies, networks and new objects. ADR-1126 (Proposed) adds a client's name. No write is built. UniFi's official API can forward a domain, set name servers and make firewall policies since the description of version 10.1.84. It has no reservation up to 11.1.65.
