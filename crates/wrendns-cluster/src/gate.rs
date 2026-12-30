@@ -255,6 +255,11 @@ features! {
     /// unknown field, and with it the shared configuration. The first link waits until every member
     /// announces this, so no member ever takes a link for a full companion.
     CompanionLinks: "companion_links", "companions that are only a link";
+    /// REQ: API-917, CLU-010 (ADR-1237) - name grants: the node-managed kind `name_grant`, the call by which
+    /// a node passes a companion's request on, and the `names:own` scope. An older member would not
+    /// answer the names and would give them to devices, so approvals wait until every member announces
+    /// this. Taking a grant away never waits on the primary.
+    CompanionNames: "companion_names", "names that a companion sets itself";
     /// REQ: CLD-903, CLU-010 (T36.10d, ADR-1232) - the `[[certificate]]` table and its forwarded actions: an
     /// older member refuses the unknown table and does not know the actions.
     Certificates: "certificates", "certificates";
@@ -447,6 +452,7 @@ mod tests {
                 "companion_tokens".to_owned(),
                 "provider_changes".to_owned(),
                 "companion_links".to_owned(),
+                "companion_names".to_owned(),
                 "certificates".to_owned(),
             ]
         );
@@ -870,5 +876,23 @@ mod tests {
             r.to_string(),
             "node pi-b runs version 1.7.0, which does not know the DoH keys and DoT labels of roaming devices; upgrade it first"
         );
+    }
+
+    // REQ: CLU-010, API-917 - a member without name grants holds back the approvals.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_companion_names() {
+        let old = feats(&[Feature::CompanionLinks]);
+        let all = own_features();
+        let r = check(
+            [
+                ("pi-a", "1.2.0", all.as_slice()),
+                ("pi-b", "1.1.0", old.as_slice()),
+            ],
+            Feature::CompanionNames,
+        )
+        .unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert!(check([("pi-a", "1.2.0", all.as_slice())], Feature::CompanionNames).is_ok());
     }
 }

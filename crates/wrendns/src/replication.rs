@@ -254,6 +254,10 @@ pub(crate) fn effective(file: &Config) -> Config {
                 if let Some(keys) = crate::device_keys::keys_at(file) {
                     c.device_key = keys;
                 }
+                // REQ: API-917 (ADR-1237) - nor are the names that companions set themselves.
+                if let Some(grants) = crate::name_grants::store::grants_at(file) {
+                    c.name_grant = grants;
+                }
                 // REQ: API-016 (ADR-1235) - nor are the sign-in providers: who can sign in, and
                 // with which role, is what it is now.
                 crate::node_managed::providers_of_now(&mut c, &crate::managed::state_path(file));
@@ -1532,6 +1536,15 @@ enum Gather {
     Stop,
 }
 
+/// REQ: API-917 - the name grants that `g` publishes, and the node-managed entries beside them.
+fn parted_grants(g: &Gathered) -> (String, String) {
+    g.node_managed
+        .as_deref()
+        .map_or_else(Default::default, |b| {
+            crate::node_managed::parted(b, crate::name_grants::store::KIND)
+        })
+}
+
 /// How a version goes out.
 enum Mode {
     /// To every node.
@@ -1571,6 +1584,9 @@ struct Primary {
     /// last read: `(config_version, client_names::version, assistant::store::version)`, the
     /// document, and its hash.
     nm_cache: NodeManagedCache,
+    /// REQ: API-917 (ADR-1237 point 7) — the name grants last published and the other node-managed entries
+    /// beside them; `None` before the first version since the start.
+    grants_out: Option<(String, String)>,
     /// The removed nodes and the companions as the companion tokens were last settled for them.
     settled: Option<(Vec<String>, Vec<String>)>,
     first: bool,
@@ -1656,6 +1672,7 @@ impl Primary {
             store,
             acks_cache: None,
             nm_cache: None,
+            grants_out: None,
             settled: None,
             first: true,
             force,
@@ -2215,15 +2232,32 @@ impl Primary {
             || g.identities_hash != self.last.identities
             || g.acks_hash != self.last.acks
             || g.node_managed_hash != self.last.node_managed;
-        if !(changed || self.first) {
-            return;
-        }
         // REQ: CLU-013 — while a version bakes, a change of users, tokens, or the member list
         // waits for the bake to end: a version for everyone now would carry the canary's
         // content.
         if self.ro.active.is_some() && !content_changed && !new_epoch {
+            // REQ: API-917 (ADR-1237 point 7) — but not a companion's new address: the names that
+            // companions set are no part of the version that bakes.
+            self.publish_grants_beside(epoch, g);
             return;
         }
+        if !(changed || self.first) {
+            return;
+        }
+        // REQ: API-917 — a version that differs in nothing but the name grants takes the place of the one
+        // before in the history, or addresses that change would push every configuration out of it.
+        let parts = parted_grants(g);
+        let grants_only = changed
+            && !content_changed
+            && !new_epoch
+            && !self.first
+            && g.meta_hash == self.last.meta
+            && g.identities_hash == self.last.identities
+            && g.acks_hash == self.last.acks
+            && self
+                .grants_out
+                .as_ref()
+                .is_some_and(|(grants, others)| *grants != parts.0 && *others == parts.1);
         let rcfg = self.sources.config.load().cluster.rollout.clone();
         let spec: Vec<String> = rcfg.canaries.iter().map(ToString::to_string).collect();
         let mut mode = Mode::Stable;
@@ -2286,6 +2320,7 @@ impl Primary {
                 return;
             }
         };
+        let to_canaries = matches!(mode, Mode::Canary(_));
         let to = match mode {
             Mode::Canary(peers) => {
                 let n = peers.len();
@@ -2356,6 +2391,9 @@ impl Primary {
                     self.versions
                         .set_outcome(old.version, rollout::outcome::SUPERSEDED, None);
                 }
+                if grants_only {
+                    self.versions.forget(self.stable);
+                }
                 self.stable = (epoch, seq);
                 self.stable_shared.clone_from(&g.shared);
                 self.canary = None;
@@ -2425,9 +2463,125 @@ impl Primary {
             acks: g.acks_hash.clone(),
             node_managed: g.node_managed_hash.clone(),
         };
+        // REQ: API-917 — a canary version leaves the other nodes with the names they had: were some new in
+        // it, the next pass takes them there.
+        self.grants_out = Some(if to_canaries {
+            let had = self.grants_out.take().map_or_else(String::new, |o| o.0);
+            (had, parts.1)
+        } else {
+            parts
+        });
         self.persist(g.filter.as_ref());
         self.first = false;
         self.force = false;
+    }
+
+    /// REQ: API-917, CLU-013 (ADR-1237 point 7; design section 4: "a rollout doesn't hold a new one") - while a
+    /// version bakes, new name grants go out with both versions: the stable one for the nodes that
+    /// wait, and the one that the canaries try. Nothing else of either changes, and the bake goes on.
+    fn publish_grants_beside(&mut self, epoch: u64, g: &Gathered) {
+        let parts = parted_grants(g);
+        if self
+            .grants_out
+            .as_ref()
+            .is_none_or(|(grants, _)| *grants == parts.0)
+        {
+            return;
+        }
+        let (Some(store), Some(now), Some(canary)) =
+            (&self.store, g.node_managed.as_deref(), &self.canary)
+        else {
+            return;
+        };
+        let Some(stable) = self
+            .cluster
+            .published()
+            .and_then(|s| serde_json::from_slice::<ClusterManifest>(&s.json).ok())
+        else {
+            return;
+        };
+        let mut blobs = HashMap::new();
+        let mut renewed = |mut m: ClusterManifest, seq: u64| {
+            let old = match &m.node_managed {
+                Some(b) => store.read(b).ok()?,
+                None => crate::node_managed::encode(&[]),
+            };
+            let bytes =
+                crate::node_managed::with_kind_of(&old, now, crate::name_grants::store::KIND);
+            let r = blob_ref(crate::node_managed::BLOB, &bytes);
+            let _ = store.put(&r, &bytes);
+            blobs.insert(r.hash.clone(), BlobSource::Bytes(Bytes::from(bytes)));
+            m.node_managed = Some(r);
+            m.seq = seq;
+            m.created_ms = now_ms();
+            Some(m)
+        };
+        let seq = self.last.seq;
+        let (Some(next), Some(mut tried)) = (
+            renewed(stable, seq + 1),
+            renewed(canary.manifest.clone(), seq + 2),
+        ) else {
+            warn!("cluster: the names that companions set wait for the rollout: a file is missing");
+            return;
+        };
+        if let Some(r) = &mut tried.rollout {
+            r.of = (epoch, seq + 1);
+        }
+        let signed =
+            Signed::sign(&next, &g.key).and_then(|a| Ok((a, Signed::sign(&tried, &g.key)?)));
+        let (a, b) = match signed {
+            Ok(both) => both,
+            Err(e) => {
+                error!("cluster: can't sign the configuration manifest: {e}");
+                return;
+            }
+        };
+        if !self
+            .cluster
+            .publish_beside_canary_as(epoch, a, b, blobs.clone())
+        {
+            return; // the next pass finds the new role
+        }
+        let (was_stable, was_tried) = (self.stable, self.last.seq);
+        self.versions.forget(was_stable);
+        self.versions.forget((epoch, was_tried));
+        self.versions
+            .record(Self::entry(&next, rollout::outcome::STABLE), usize::MAX);
+        self.versions
+            .record(Self::entry(&tried, rollout::outcome::CANARY), usize::MAX);
+        self.stable = (epoch, seq + 1);
+        if let Some(a) = &mut self.ro.active {
+            a.version = (epoch, seq + 2);
+            a.stable = self.stable;
+        }
+        if let Some(c) = &mut self.canary {
+            c.manifest = tried;
+            c.key.clone_from(&g.key);
+            c.blobs.extend(blobs);
+        }
+        // When something else waits for the bake too, `node_managed` stays that of the version before: it
+        // then still differs, and goes out afterwards, as it always did.
+        if self.grants_out.as_ref().is_some_and(|(_, o)| *o == parts.1) {
+            self.last.node_managed.clone_from(&g.node_managed_hash);
+        }
+        self.last.seq = seq + 2;
+        self.last.created_ms = now_ms();
+        self.grants_out = Some((parts.0, self.grants_out.take().map_or(parts.1, |o| o.1)));
+        self.cluster.set_local(|l| {
+            l.applied_seq = seq + 2;
+            l.canary_of = seq + 1;
+        });
+        self.cluster.set_sync_status(|s| {
+            s.seq = seq + 2;
+            s.created_ms = now_ms();
+            s.applied_ms = now_ms();
+        });
+        info!(
+            stable = seq + 1,
+            canary = seq + 2,
+            "cluster: the names that companions set changed during a rollout"
+        );
+        self.persist(None);
     }
 
     /// What the primary knows of every node now (the rollout's inputs).
@@ -3599,6 +3753,154 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
         p.pin(epoch, (epoch, seq), "admin", "test", out, None)
             .await
             .unwrap();
+    }
+
+    /// REQ: API-917, CLU-013 (ADR-1237 point 7) - a companion's new address goes to every node while a
+    /// version bakes, without that version; takes one place in the history however often it changes;
+    /// and a pin to an earlier version keeps the address of now.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one cluster through a bake and a pin
+    async fn api_917_names_wait_for_no_rollout_and_no_pin() {
+        let _turn = crate::secrets_api_tests::GATE.lock().await;
+        let new = crate::secrets_api_tests::pair("1.2.0", "1.2.0").await;
+        let h = crate::credential_tests::harness_in(
+            "[local]\ndevice_domain = \"home.arpa\"\n[cluster.rollout]\ncanaries = [\"site:pi\"]\n",
+            Some(Arc::clone(&new.primary)),
+        );
+        let state = Arc::clone(h.auth.state());
+        let grant = |last: u8, ts: u64| {
+            let body = serde_json::json!({
+                "key": "k", "issuer": "i", "label": "films", "name": "Films", "created": 1, "by": "t",
+                "set": { "addresses": [format!("10.20.0.{last}")], "ttl": 60 },
+            });
+            state
+                .put_managed(
+                    crate::name_grants::store::KIND,
+                    "films-app",
+                    &body.to_string(),
+                    None,
+                    None,
+                    ts,
+                    "t",
+                )
+                .unwrap();
+        };
+        let mut p = Primary::open(Arc::clone(&new.primary), Arc::clone(&h.src), false).unwrap();
+        let store = p.store.clone().unwrap();
+        let read = |s: &Signed| -> (ClusterManifest, String) {
+            let m: ClusterManifest = serde_json::from_slice(&s.json).unwrap();
+            let bytes = store.read(m.node_managed.as_ref().unwrap()).unwrap();
+            let entries = crate::node_managed::parse(&bytes).unwrap();
+            let grants = crate::name_grants::store::grants_of_entries(&entries);
+            let at = grants
+                .iter()
+                .flat_map(wrendns_config::name_grant::NameGrant::addresses)
+                .map(|a| a.to_string())
+                .collect();
+            (m, at)
+        };
+        let (_, epoch) = new.primary.role();
+        grant(1, 1);
+        // The first version waits until the canary can take part.
+        for _ in 0..200 {
+            assert!(p.pass(epoch).await);
+            if new.primary.published().is_some() || new.primary.canary().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if p.ro.active.is_some() {
+            p.promote(epoch, rollout::Readings::default(), "test")
+                .unwrap();
+        }
+        let v1 = p.last.seq;
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.1");
+
+        // Outside a rollout: a new version each time, and one place in the history.
+        let kept = p.versions.entries.len();
+        for last in 2..6 {
+            grant(last, u64::from(last));
+            assert!(p.pass(epoch).await);
+        }
+        assert_eq!(p.last.seq, v1 + 4);
+        assert_eq!(p.versions.entries.len(), kept);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.5");
+        let before = (epoch, p.last.seq);
+
+        // A configuration change bakes on the canary. A name that changed with it doesn't wait either.
+        let mut cfg = (*h.src.config.load_full()).clone();
+        cfg.local.device_ttl += 1;
+        h.src.config.store(Arc::new(cfg));
+        grant(8, 8);
+        assert!(p.pass(epoch).await);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.5");
+        assert!(p.pass(epoch).await);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.8");
+        let active = p.ro.active.clone().expect("a rollout");
+        let (stable, _) = read(&new.primary.published().unwrap());
+        assert_ne!(stable.config.hash, p.last.config);
+        // The names go out with both versions, and neither configuration goes further.
+        grant(9, 9);
+        assert!(p.pass(epoch).await);
+        let (now, at) = read(&new.primary.published().unwrap());
+        assert_eq!(
+            (now.config.hash.as_str(), at.as_str()),
+            (stable.config.hash.as_str(), "10.20.0.9")
+        );
+        assert!(now.seq > stable.seq && now.rollout.is_none());
+        let head = new.primary.canary().unwrap();
+        let (tried, at) = read(&head.signed);
+        assert_eq!(
+            (tried.config.hash.as_str(), at.as_str()),
+            (p.last.config.as_str(), "10.20.0.9")
+        );
+        assert_eq!(tried.rollout.as_ref().unwrap().of, (epoch, now.seq));
+        let still = p.ro.active.clone().expect("the bake goes on");
+        assert_eq!(still.started_ms, active.started_ms);
+        assert_eq!(
+            (still.version, still.stable),
+            ((epoch, tried.seq), (epoch, now.seq))
+        );
+        let seq = p.last.seq;
+        assert!(p.pass(epoch).await);
+        assert_eq!(p.last.seq, seq, "once");
+        // Taking the last grant away doesn't wait for the bake either (ADR-1237 point 7).
+        let id = [(crate::name_grants::store::KIND, "films-app")];
+        state
+            .put_and_remove_managed(&[], &id, None, 11, "t", None)
+            .unwrap();
+        assert!(p.pass(epoch).await);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "");
+        assert_eq!(read(&new.primary.canary().unwrap().signed).1, "");
+        assert!(p.ro.active.is_some(), "the bake goes on");
+        grant(9, 12);
+        assert!(p.pass(epoch).await);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.9");
+        p.promote(epoch, rollout::Readings::default(), "test")
+            .unwrap();
+        let (m, at) = read(&new.primary.published().unwrap());
+        assert_eq!(
+            (m.config.hash.as_str(), at.as_str()),
+            (p.last.config.as_str(), "10.20.0.9")
+        );
+        let seq = p.last.seq;
+        assert!(p.pass(epoch).await);
+        assert_eq!(p.last.seq, seq, "nothing is left to publish");
+
+        // A pin to an earlier version brings no old address back.
+        let target = p
+            .versions
+            .entries
+            .first()
+            .map(|e| (e.epoch, e.seq))
+            .unwrap();
+        assert!(target <= before || p.versions.find(before).is_none());
+        pin_to(&mut p, epoch, target.1).await;
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.9");
+        grant(10, 10);
+        assert!(p.pass(epoch).await);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.10");
+        let _ = new.stop.send(true);
     }
 
     /// REQ: CLU-013 (fork #200) — pinning copies the target version's `node_managed` rows (or

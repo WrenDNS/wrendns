@@ -115,7 +115,7 @@ pub(crate) fn valid_entry_id(entry: &str) -> bool {
         .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
 }
 
-fn is_disallowed_reason_char(c: char) -> bool {
+pub(crate) fn is_disallowed_reason_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -337,7 +337,7 @@ pub(crate) fn protected_names(
 }
 
 /// [`protected_names`] plus the cloud names and API certificate names (ADR-1160 point 5).
-fn all_protected_names(src: &Sources, cfg: &Config) -> Vec<String> {
+pub(crate) fn all_protected_names(src: &Sources, cfg: &Config) -> Vec<String> {
     let mut set: BTreeSet<String> = protected_names(cfg, src.cluster.as_deref())
         .into_iter()
         .collect();
@@ -840,7 +840,7 @@ fn build_companion_rule(
 
 /// Why this primary takes no configuration write now, as for a rule write: the cluster is pinned,
 /// the lease is lapsed, or the configuration comes from Git.
-fn write_refusal(src: &Sources) -> Option<Problem> {
+pub(crate) fn write_refusal(src: &Sources) -> Option<Problem> {
     if let Some(p) = crate::rollout::surface::pinned_problem(src) {
         return Some(p);
     }

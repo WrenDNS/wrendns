@@ -1,0 +1,3 @@
+# Registered service names that a companion may use all the same, one in each line, with the reason
+# above it (API-917). Only for the name of an ordinary product that no other program looks for: a name
+# with a meaning (ldap, kerberos, ntp, http) never belongs here. Reviewed in a pull request.

@@ -162,6 +162,11 @@ pub(crate) struct Sources {
     /// REQ: API-906 (T31.20; ADR-1121) - the companion pages runtime (`wrendns-companion` thread),
     /// started only while at least one companion is enabled, never on the DNS query path.
     pub(crate) companions: Arc<crate::companions::Runtime>,
+    /// REQ: API-917 (ADR-1237) - the approval window, the open requests and what was heard of the companions
+    /// that set their own names. In use on the node that takes the writes; off the DNS path.
+    pub(crate) name_grants: crate::name_grants::desk::Desk,
+    /// REQ: API-917 - the companions' calls that this node took in this minute.
+    pub(crate) name_door: crate::name_grants::cluster::Door,
     /// REQ: AGT-904 (T59.2(b)) - persistent assistant cost ledgers and node-local allowance,
     /// initialized lazily on first use.
     pub(crate) assistant_books:

@@ -551,7 +551,7 @@ fn parse_advertise_ip(s: &str) -> Option<IpAddr> {
     None
 }
 
-fn check_target_ip(ip: IpAddr, member_ips: &[IpAddr]) -> Result<(), Problem> {
+pub(crate) fn check_target_ip(ip: IpAddr, member_ips: &[IpAddr]) -> Result<(), Problem> {
     // `::ffff:192.0.2.1` is the same host as `192.0.2.1`.
     let ip = ip.to_canonical();
     if let Some(why) = refused_address_reason(ip) {
@@ -1886,6 +1886,18 @@ pub(crate) fn check_name_holder(
     None
 }
 
+/// REQ: API-917 (ADR-1237) - why `[[companion]]` entry `id` can't have a managed record for `host`: a companion
+/// sets that name itself. Its own entry then has `record = "own"`, so that only one of the two sets it.
+pub(crate) fn granted_name(cfg: &Config, id: &str, host: &str) -> Option<String> {
+    let g = wrendns_config::name_grant::holder(cfg, host)
+        .or_else(|| cfg.name_grant.iter().find(|g| g.id == id))?;
+    Some(if g.id == id {
+        "this companion sets its DNS names itself: use `record = \"own\"`".to_owned()
+    } else {
+        format!("the companion `{}` sets this name itself", g.id)
+    })
+}
+
 /// The device that is answered under `host` today, shown by discovery as information.
 fn device_holder(
     host: &str,
@@ -2038,7 +2050,7 @@ impl ZoneIndex {
             .unwrap_or_default()
     }
 
-    fn holder(&self, target: &str) -> Option<String> {
+    pub(crate) fn holder(&self, target: &str) -> Option<String> {
         self.0
             .iter()
             .find(|z| z.apex == target || z.records.iter().any(|(n, _)| n == target))
@@ -3170,7 +3182,14 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
 
     // Check managed name collisions against zones, records, and node hosts.
-    for (_, c) in &api_companions {
+    for (id, c) in &api_companions {
+        if c.record == CompanionRecord::Managed
+            && is_moved(&before_cfg, c)
+            && let Some(host) = c.upstream_host()
+            && let Some(why) = granted_name(&before_cfg, id, &host)
+        {
+            return Err(Problem::new(Code::NameTaken, format!("`{host}`: {why}")));
+        }
         if c.record == CompanionRecord::Managed
             && is_moved(&before_cfg, c)
             && let Some(host) = c.upstream_host()

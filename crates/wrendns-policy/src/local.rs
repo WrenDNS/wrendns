@@ -251,7 +251,98 @@ impl LocalData {
                 }
             }
         }
+        // REQ: API-917 - last, so that a configured record keeps its name and its address's PTR, and a
+        // grant's PTR has the grant's own TTL.
+        for (ip, host, ttl) in data.add_grants(cfg, &mut report) {
+            data.add_ptr_if_free(ip, &host, ttl);
+        }
         (data, report)
+    }
+
+    /// REQ: API-917, DNS-010 (ADR-1237) - the records of the name grants, and the addresses that want a PTR.
+    /// A name that already has a record here is left to it: the grant's are then not answered at all
+    /// (the domain changed under the grant, or a file of this node has the name). The primary finds
+    /// that too and stops the grant on every node.
+    fn add_grants(&mut self, cfg: &Config, report: &mut LoadReport) -> Vec<(IpAddr, NameBuf, u32)> {
+        let mut ptrs = Vec::new();
+        let Some(zone) = wrendns_config::name_grant::zone(cfg) else {
+            return ptrs;
+        };
+        for g in &cfg.name_grant {
+            let Some(set) = &g.records else { continue };
+            let names = g.names(&zone);
+            let taken = names
+                .iter()
+                .any(|n| parse_name(n).map_or(true, |n| self.exact.contains_key(n.as_wire())));
+            let Some(host) = names.first().filter(|_| !taken) else {
+                report.warnings.push(format!(
+                    "the names of the companion `{}` have other records here; the companion's are not answered",
+                    g.id
+                ));
+                continue;
+            };
+            for ip in &set.addresses {
+                let rt = if ip.is_ipv4() { "A" } else { "AAAA" };
+                if self.add(host, rt, &ip.to_string(), set.ttl).is_ok()
+                    && let Ok(n) = parse_name(host)
+                {
+                    ptrs.push((*ip, n, set.ttl));
+                }
+            }
+            // `names` has the services only for an ID that can be a service name.
+            for (name, service) in names.iter().skip(1).zip([&set.tcp, &set.udp]) {
+                for port in &service.ports {
+                    let _ = self.add(name, "SRV", &format!("0 0 {port} {host}"), set.ttl);
+                }
+                self.add_txt_strings(name, &service.txt, set.ttl);
+            }
+        }
+        ptrs
+    }
+
+    /// One TXT record with `strings`, each as a string of its own (RFC 6763 section 6).
+    fn add_txt_strings(&mut self, name: &str, strings: &[String], ttl: u32) {
+        let Ok(owner) = parse_name(name) else { return };
+        if strings.is_empty() {
+            return;
+        }
+        let mut rdata = Vec::with_capacity(strings.iter().map(|s| s.len() + 1).sum());
+        for s in strings {
+            let Ok(len) = u8::try_from(s.len()) else {
+                return;
+            };
+            rdata.push(len);
+            rdata.extend_from_slice(s.as_bytes());
+        }
+        let list = self.exact.entry(owner.as_wire().into()).or_default();
+        push_rr(
+            list,
+            Rr {
+                rtype: rtype::TXT,
+                ttl,
+                rdata: rdata.into(),
+                target: None,
+            },
+        );
+        self.count += 1;
+    }
+
+    /// A PTR from `ip` to `host`, unless the address has one.
+    fn add_ptr_if_free(&mut self, ip: IpAddr, host: &NameBuf, ttl: u32) {
+        let rev = reverse_name(ip);
+        let list = self.exact.entry(rev.as_wire().into()).or_default();
+        if list.iter().all(|r| r.rtype != rtype::PTR) {
+            push_rr(
+                list,
+                Rr {
+                    rtype: rtype::PTR,
+                    ttl,
+                    rdata: host.as_wire().into(),
+                    target: None,
+                },
+            );
+            self.count += 1;
+        }
     }
 
     /// Adds one record. Enforces CNAME exclusivity (RFC 1034 §3.6.2).
@@ -599,6 +690,91 @@ label = "Own"
         cfg.companion.remove(0);
         let (gone, _) = LocalData::from_config(&cfg);
         assert!(ask(&gone, "xdr.home.example.net", rtype::A).is_none());
+    }
+
+    fn granted(records: Option<wrendns_config::name_grant::RecordSet>) -> Config {
+        let mut cfg = Config::default();
+        cfg.local.device_domain =
+            Some(wrendns_config::SafeString::new("home.example.net").unwrap());
+        cfg.name_grant = vec![wrendns_config::name_grant::NameGrant {
+            id: "films-app".into(),
+            label: "films".into(),
+            records,
+            mac: None,
+        }];
+        cfg
+    }
+
+    /// REQ: API-917, DNS-010 (ADR-1237) - a grant answers its host with a PTR, and its services with the
+    /// host as the target; the TXT strings stay apart. Without records it answers nothing.
+    #[test]
+    fn api_917_a_grant_answers_its_names() {
+        use wrendns_config::name_grant::{RecordSet, Service};
+        let set = RecordSet {
+            addresses: vec![
+                "192.0.2.80".parse().unwrap(),
+                "2001:db8::80".parse().unwrap(),
+            ],
+            tcp: Service {
+                ports: vec![443],
+                txt: vec!["path=/".into(), "v=1".into()],
+            },
+            udp: Service::default(),
+            ttl: 60,
+        };
+        for auto_ptr in [true, false] {
+            let mut cfg = granted(Some(set.clone()));
+            cfg.local.auto_ptr = auto_ptr;
+            let (d, report) = LocalData::from_config(&cfg);
+            assert!(report.errors.is_empty() && report.warnings.is_empty());
+            let a = ask(&d, "films.home.example.net", rtype::A).unwrap();
+            assert_eq!(a.1, vec![(rtype::A, vec![192, 0, 2, 80])]);
+            assert_eq!(
+                ask(&d, "films.home.example.net", rtype::AAAA)
+                    .unwrap()
+                    .1
+                    .len(),
+                1
+            );
+            let ptr = ask(&d, "80.2.0.192.in-addr.arpa", rtype::PTR).unwrap();
+            let host = NameBuf::from_presentation("films.home.example.net").unwrap();
+            assert_eq!(ptr.1, vec![(rtype::PTR, host.as_wire().to_vec())]);
+            let srv = ask(&d, "_films-app._tcp.home.example.net", rtype::SRV).unwrap();
+            let mut rdata = vec![0, 0, 0, 0, 1, 187];
+            rdata.extend_from_slice(host.as_wire());
+            assert_eq!(srv.1, vec![(rtype::SRV, rdata)]);
+            let txt = ask(&d, "_films-app._tcp.home.example.net", rtype::TXT).unwrap();
+            assert_eq!(txt.1, vec![(rtype::TXT, b"\x06path=/\x03v=1".to_vec())]);
+            assert!(ask(&d, "_films-app._udp.home.example.net", rtype::SRV).is_none());
+        }
+        let (none, _) = LocalData::from_config(&granted(None));
+        assert!(none.is_empty());
+    }
+
+    /// REQ: API-917 - a name that the configuration has too is the configuration's, and then the grant
+    /// answers none of its names.
+    #[test]
+    fn api_917_a_configured_record_wins_over_a_grant() {
+        use wrendns_config::name_grant::RecordSet;
+        let mut cfg = granted(Some(RecordSet {
+            addresses: vec!["192.0.2.80".parse().unwrap()],
+            ttl: 60,
+            ..RecordSet::default()
+        }));
+        let own = wrendns_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                "[[record]]\nname = \"films.home.example.net\"\ntype = \"A\"\nvalue = \"192.0.2.7\"\n",
+            )
+            .load()
+            .unwrap()
+            .config;
+        cfg.record = own.record;
+        let (d, report) = LocalData::from_config(&cfg);
+        assert_eq!(report.warnings.len(), 1);
+        let a = ask(&d, "films.home.example.net", rtype::A).unwrap();
+        assert_eq!(a.1, vec![(rtype::A, vec![192, 0, 2, 7])]);
+        assert!(ask(&d, "80.2.0.192.in-addr.arpa", rtype::PTR).is_none());
     }
 
     /// REQ: API-906, DNS-010 — the one hosts-file rule: what the node answers is what the companion

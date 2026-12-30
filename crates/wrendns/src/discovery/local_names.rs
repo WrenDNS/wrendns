@@ -17,6 +17,8 @@ use wrendns_config::Config;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LocalNames {
     by_ip: HashMap<IpAddr, String>,
+    /// REQ: API-917 - the addresses that companions with names of their own have, and the MACs they state.
+    pub(crate) claims: Vec<super::inventory::CompanionClaim>,
 }
 
 /// The address a reverse name stands for: `10.1.168.192.in-addr.arpa` or the nibble form under
@@ -69,12 +71,37 @@ impl LocalNames {
                 hosts.push(text);
             }
         }
-        Self::from_parts(
+        // REQ: API-917 (ADR-1237) - a companion's own host name is the name of its device.
+        let granted: Vec<(String, &str, String)> = wrendns_config::name_grant::zone(cfg)
+            .iter()
+            .flat_map(|zone| {
+                cfg.name_grant.iter().flat_map(move |g| {
+                    g.addresses().map(move |ip| {
+                        let rtype = if ip.is_ipv4() { "A" } else { "AAAA" };
+                        (format!("{}.{zone}", g.label), rtype, ip.to_string())
+                    })
+                })
+            })
+            .collect();
+        let mut out = Self::from_parts(
             cfg.record
                 .iter()
-                .map(|r| (r.name.as_str(), r.rtype.as_str(), r.value.as_str())),
+                .map(|r| (r.name.as_str(), r.rtype.as_str(), r.value.as_str()))
+                .chain(granted.iter().map(|(n, t, v)| (n.as_str(), *t, v.as_str()))),
             hosts.iter().map(String::as_str),
-        )
+        );
+        out.claims = cfg
+            .name_grant
+            .iter()
+            .flat_map(|g| {
+                g.addresses().map(|ip| super::inventory::CompanionClaim {
+                    id: g.id.clone(),
+                    ip,
+                    mac: g.mac,
+                })
+            })
+            .collect();
+        out
     }
 
     /// Builds the map from records (`(owner, type, value)`) and hosts-file texts.
@@ -130,7 +157,10 @@ impl LocalNames {
                 by_ip.insert(ip, n);
             }
         }
-        Self { by_ip }
+        Self {
+            by_ip,
+            claims: Vec::new(),
+        }
     }
 
     /// The configured name of `ip`, if any.

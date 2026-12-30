@@ -38,5 +38,11 @@ export function identityChange(method: string, path: string, body: unknown, who?
     if (p.length === 4) return method === 'PUT' ? `Give the cloud sign-in${quoted(last)} the role ${b.role}` : null;
     return `Change the ${p[4] === 'totp' ? 'authenticator' : 'passkeys'} of the cloud sign-in${quoted(last)}`;
   }
+  // REQ: API-917 (ADR-1237 point 4) — what lets a companion ask, or gives it something.
+  if (p[0] === 'name-grants' && (method === 'POST' || method === 'PATCH')) {
+    if (/^(window|match|approve)$/.test(last) && p.length === 2) return 'Approve a companion that sets its own DNS names';
+    if (last === 'confirm') return 'Confirm the companions of the backup';
+    if (p[2] === 'address' || (method === 'PATCH' && p.length === 2)) return `Change what the companion${quoted(last)} may do`;
+  }
   return null;
 }

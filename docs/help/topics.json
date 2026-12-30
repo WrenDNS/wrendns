@@ -1906,6 +1906,14 @@
         {
           "name": "cmdb_companion",
           "line": "alerts raised by the CMDB companion (companion:cmdb with scope cmdb:alert) through POST /api/v1/alerts/companion, using this node's fixed wording and destinations (no threshold or quiet_after_hours; privacy rules apply)."
+        },
+        {
+          "name": "companion_names",
+          "line": "a companion that sets its own DNS names needs you: silent for more than an hour, a new address with a new MAC, two copies with one key, a lost address or name, an address that waits, a confirmation after a restore, or names that end soon."
+        },
+        {
+          "name": "companion_key_changed",
+          "line": "a companion that sets its own DNS names changed its key; sent to every destination without a rule, because somebody with a copy of the key would do the same."
         }
       ]
     },
@@ -3453,6 +3461,26 @@
       "when": "You want an app of your home, such as a media server, in the WrenDNS menu and it is no WrenDNS companion, or it should keep its own sign-in.",
       "example": "Add https://films.home.example.net as a link with the film icon in the section Companions: the menu entry opens it in a new tab, and shows a mark when the address stops answering.",
       "caution": "Adding a link is a guarded change, like every companion. Making a paired companion a link ends its pairing at once: its token stops working on every node and its DNS block entries are removed. Making it a full companion again needs a new pairing bundle. The first link waits until every node of the cluster knows links.",
+      "docs": "companions"
+    },
+    {
+      "id": "companion-names",
+      "title": "DNS names that companions set",
+      "term": "Name grant",
+      "summary": "An approved companion sets its own DNS name in your home's domain, and sets it again when its address changes. You approve it once with a code that the companion shows. It signs each call with its own key, so it needs no API token and you type no address.",
+      "when": "An app has an address of its own, such as a container on a macvlan network, and people should reach it by a name that follows the address.",
+      "example": "Click Approve a companion, read the code in the companion's log, type it, and compare the address and the MAC with the ones beside the code. films.home.example.net then answers on every node.",
+      "caution": "WrenDNS can't check who the companion is, so take the code from the companion's own log: somebody in your network could change its web page. A new address together with a new MAC, another MAC, or a changed key is told to you: a container that was made again looks like that, and so does a copied key. After a restore each companion waits for your confirmation.",
+      "docs": "companions"
+    },
+    {
+      "id": "companion-names-reads",
+      "title": "What a companion may read",
+      "term": "Reads of a name grant",
+      "summary": "A companion can ask for two narrow reads with its names: the devices behind addresses of its own clients (name, MAC and CMDB ID), and the name and address of your Home Assistant. Each has a box, ticked at first, and you can change both later.",
+      "when": "A media companion wants to show your names for the TVs and phones that use it, or to find your Home Assistant.",
+      "example": "Leave the devices box ticked and untick Home Assistant: the companion shows 'Living room TV' for a client, and gets a refusal when it asks for Home Assistant. Its DNS names work all the same.",
+      "caution": "It can ask about at most 64 different addresses an hour and never gets a list of your devices, but over many hours it could try all addresses of a small network. It gets no query log, no other integration and no password. A read counts only from the address that its names have.",
       "docs": "companions"
     },
     {

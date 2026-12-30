@@ -248,6 +248,9 @@ impl Applier for Companions {
             let Some(host) = c.upstream_host() else {
                 continue;
             };
+            if let Some(why) = crate::companions::granted_name(cx.cfg, c.id.as_str(), &host) {
+                return Err(Problem::new(Code::NameTaken, format!("`{host}`: {why}")));
+            }
             if let Some(holder) = crate::companions::check_name_holder(
                 &host,
                 &c.address,

@@ -1,4 +1,41 @@
 {
+  "companionNames": {
+    "intro": "An app with an address of its own can set its DNS name itself, and set it again when its address changes. You approve it once with a code. It needs no API token.",
+    "steps": [
+      "Start the companion, or wait a few seconds if it runs already. It asks WrenDNS by itself.",
+      "Read the code in the companion's own log, for example with docker logs. Its web page may show it too, but somebody in your network could change that page.",
+      "Type the code here."
+    ],
+    "registered": "Registered companions appear in the navigation and open under their own trusted HTTPS hostname. An app that is no companion can be added as a link. DNS never waits on either.",
+    "register": "Enter the companion's HTTPS address and IP address, run Discover to read its manifest and certificate, then review and confirm the cluster-wide guarded change.",
+    "cmdbPreset": "CMDB preset: id cmdb, section Devices, icon cmdb, and the four CMDB scopes (observe, write-back, export, alerts). No product ID: the CMDB needs no licence.",
+    "full": "Other devices wait for an approval, so yours may not get in. End their requests, or take only your companion's address.",
+    "records": "You have local records with these names. The companion takes them over when it sets the same content, and is refused otherwise.",
+    "replace": "A companion with this ID sets its names already. Its key ends with this approval.",
+    "managed": "WrenDNS manages that companion's DNS record now. From the approval on the companion sets it itself.",
+    "link": "You see the entry and confirm it as a change of its own after the approval.",
+    "held": "WrenDNS was restored. One that you removed after the backup was made can be among them. Their names are answered, and they can change and read nothing until you confirm them. Remove those that you don't want.",
+    "unreadable": "What is stored of it can't be read. Its last names are still answered, and it can't change them. Remove it and approve it again.",
+    "conflict": "The names stay with the first. Give each copy its own data volume. If you don't know the second one, remove the companion and approve it again.",
+    "waiting": "The old one is answered until you accept it.",
+    "sso": "Do you sign in with single sign-on? Sign out, sign in again, and try once more.",
+    "noPrimary": "The primary doesn't answer, so when each companion was heard last isn't known here.",
+    "fromApproval": "Check the address first: WrenDNS doesn't know the app's port. Then review and confirm the entry, or close the form if you don't want it.",
+    "reads": {
+      "devices": "It sends the address of a TV or phone and gets that device's name, MAC and CMDB ID. It never gets a list of your devices.",
+      "home_assistant": "It gets the name and address of your Home Assistant. It gets no other integration and no password."
+    },
+    "states": {
+      "on_hold": "It came back with a backup. Its names are answered, and it can't change them until you confirm it.",
+      "unused": "It hasn't set its names yet. It does so with its next call.",
+      "signed_off": "It took its names back itself. They stay reserved for it.",
+      "silent": "It has been silent for 7 days, so its names aren't answered. They stay reserved for it.",
+      "address_lost": "It is silent, and another device has its address now.",
+      "name_taken": "Something else in your network has one of its names now.",
+      "quiet": "Its names are answered, but it hasn't called for more than an hour.",
+      "active": "Its names are answered on every node."
+    }
+  },
   "geoipErrorWords": {
     "not_found": "the source doesn't have the file (404)",
     "http_error": "the source answered with an error",

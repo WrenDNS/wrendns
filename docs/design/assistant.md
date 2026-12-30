@@ -39,7 +39,7 @@ What keeps the node's cost small:
 | Image (25 MiB per architecture, ADR-916) | +150 to 300 KiB compressed |
 | Memory when off (32/128 MiB, ADR-1031) | 0 |
 | Memory per running conversation | at most 4 MiB (a 1 MiB transcript cap, stream and TLS buffers); at most 2 at once per node, so at most 8 MiB |
-| UI bundle (ADR-1147, ADR-1151) | +16 to 22 KiB gzipped; the budget was raised to 560 KiB for it (ADR-1151, T59.1, Q8), and is 600 KiB since ADR-1200 |
+| UI bundle (ADR-1147, ADR-1151) | +16 to 22 KiB gzipped; the budget was raised to 560 KiB for it (ADR-1151, T59.1, Q8), 600 KiB with ADR-1200, and is 620 KiB since ADR-1238 |
 
 ## 4. The model API, as used (decision 2)
 

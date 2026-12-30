@@ -1102,6 +1102,16 @@
           "description": "REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB\ncompanion (`companion:cmdb`) through `POST /api/v1/alerts/companion`. At privacy level 1,\n`unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;\nrefused with 409 `privacy_level` at level 2 and above.",
           "type": "string",
           "const": "cmdb_companion"
+        },
+        {
+          "description": "REQ: API-917 (ADR-1237) — a companion that sets its own DNS names needs you: silent for more than\nan hour, a new address together with a new MAC, two copies with one key, an address or name that\nwent to somebody else, a new address that waits for you, a confirmation after a restore, or names\nthat end soon. Clears when it is settled or marked as seen.",
+          "type": "string",
+          "const": "companion_names"
+        },
+        {
+          "description": "REQ: API-917 (ADR-1237 point 18) — a companion that sets its own DNS names changed its key (once each,\nfrom the primary's audit log): somebody with a copy of the key would do the same. The primary\nsends it through every alert destination whatever the rules: a rule for it can only add\ndestinations, never take one away.",
+          "type": "string",
+          "const": "companion_key_changed"
         }
       ]
     },

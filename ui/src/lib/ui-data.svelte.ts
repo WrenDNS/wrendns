@@ -4,7 +4,13 @@
 // `/icons/brands.json`, `/icons/brand-map.json`, and `/world/data.json`.
 import type { Field } from './components/ConfigEditor.svelte';
 
+/** REQ: API-917 (T31.34) — the explanations of the page for the names that companions set. The page works without them. */
+export type CompanionNameWords = Partial<
+  Record<'intro' | 'registered' | 'register' | 'cmdbPreset' | 'full' | 'records' | 'replace' | 'managed' | 'link' | 'held' | 'unreadable' | 'conflict' | 'waiting' | 'sso' | 'noPrimary' | 'fromApproval', string>
+> & { steps?: string[]; reads?: Record<string, string>; states?: Record<string, string> };
+
 export interface UiDataPayload {
+  companionNames: CompanionNameWords;
   geoipErrorWords: Record<string, string>;
   tuning: Record<string, { fields: Field[]; note?: string }>;
   settingsFields: {
@@ -29,6 +35,7 @@ export interface UiDataPayload {
 
 export const uiData = $state<{
   ready: boolean;
+  companionNames: CompanionNameWords;
   geoipErrorWords: Record<string, string>;
   tuning: Record<string, { fields: Field[]; note?: string }>;
   settingsFields: UiDataPayload['settingsFields'];
@@ -36,6 +43,7 @@ export const uiData = $state<{
   pageFields: UiDataPayload['pageFields'];
 }>({
   ready: false,
+  companionNames: {},
   geoipErrorWords: {},
   tuning: {},
   settingsFields: { rateLimit: [], exclusion: [], simulate: [], special: [], rollout: [] },
@@ -68,6 +76,7 @@ export function ensureUiData(): Promise<void> {
     })
     .then((d) => {
       uiData.geoipErrorWords = d.geoipErrorWords;
+      uiData.companionNames = d.companionNames;
       uiData.tuning = d.tuning;
       uiData.settingsFields = d.settingsFields;
       uiData.agentScopes = d.agentScopes;

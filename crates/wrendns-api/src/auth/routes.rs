@@ -1068,10 +1068,15 @@ pub async fn authenticate(
     }
     // REQ: CLU-003 (ADR-045 amended 2026-12-19) — agents, companions and wall displays never
     // change identities through another node; on a replica, a person's identity change goes to
-    // the primary. The one call of a companion that does is the pull of its own rotated token.
+    // the primary. A companion's own calls that do are the pull of its rotated token and its name key.
     if let Some(f) = &forwarded {
-        let pull = super::identity_forward::identity_route(&method, &path)
-            == Some(super::identity_forward::IdentityRoute::CompanionPull);
+        let pull = matches!(
+            super::identity_forward::identity_route(&method, &path),
+            Some(
+                super::identity_forward::IdentityRoute::CompanionPull
+                    | super::identity_forward::IdentityRoute::CompanionNameKey
+            )
+        );
         if principal.agent.is_some()
             || (principal.companion.is_some() && !pull)
             || principal.display.is_some()

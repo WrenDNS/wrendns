@@ -206,6 +206,10 @@ pub struct Config {
     /// (a file, an API answer, a support package) carries one.
     #[serde(skip)]
     pub device_key: Vec<crate::device_key::DeviceKey>,
+    /// REQ: API-917 (ADR-1237) - the name grants in force and what they answer, filled in as the device
+    /// keys are. Not part of the TOML, and of no version of the configuration.
+    #[serde(skip)]
+    pub name_grant: Vec<crate::name_grant::NameGrant>,
 }
 
 impl Default for Config {
@@ -266,6 +270,7 @@ impl Default for Config {
             client_stored: Vec::new(),
             client_id_from_map: Vec::new(),
             device_key: Vec::new(),
+            name_grant: Vec::new(),
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),
@@ -1947,6 +1952,16 @@ pub enum AlertWhen {
     /// `unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;
     /// refused with 409 `privacy_level` at level 2 and above.
     CmdbCompanion,
+    /// REQ: API-917 (ADR-1237) — a companion that sets its own DNS names needs you: silent for more than
+    /// an hour, a new address together with a new MAC, two copies with one key, an address or name that
+    /// went to somebody else, a new address that waits for you, a confirmation after a restore, or names
+    /// that end soon. Clears when it is settled or marked as seen.
+    CompanionNames,
+    /// REQ: API-917 (ADR-1237 point 18) — a companion that sets its own DNS names changed its key (once each,
+    /// from the primary's audit log): somebody with a copy of the key would do the same. The primary
+    /// sends it through every alert destination whatever the rules: a rule for it can only add
+    /// destinations, never take one away.
+    CompanionKeyChanged,
 }
 
 impl AlertWhen {

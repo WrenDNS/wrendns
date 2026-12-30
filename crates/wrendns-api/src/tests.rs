@@ -12,6 +12,7 @@ mod api_001_routes;
 mod api_004_custom_roles;
 mod api_906_companions;
 mod api_910_updates;
+mod api_917_name_grants;
 mod cld_901_relay;
 mod cld_902_cloud_api;
 mod clu_003_identity_forward;

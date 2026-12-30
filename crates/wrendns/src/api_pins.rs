@@ -181,7 +181,7 @@ fn own_certificate(cfg: &Config) -> Option<PathBuf> {
 }
 
 /// The pin of the certificate this node serves its API with.
-fn served_pin(cfg: &Config) -> Option<String> {
+pub(crate) fn served_pin(cfg: &Config) -> Option<String> {
     cfg.api.tls.as_ref()?;
     let path = own_certificate(cfg)
         .unwrap_or_else(|| self_signed_paths(Path::new(cfg.node.data_dir.as_str())).0);

@@ -32,6 +32,7 @@ pub mod gate;
 pub mod guarded;
 pub mod location;
 pub mod mute;
+pub mod name_grant;
 pub mod name_match;
 pub mod public_name;
 pub mod publishable;

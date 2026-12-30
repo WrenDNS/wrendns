@@ -1140,6 +1140,14 @@ fn restore_staged(
     let restored_db = stage.join("data/state.db");
     if restored_db.is_file() {
         crate::guarded::store::mark_restored(&restored_db);
+        // REQ: API-917 (ADR-1237 point 9) - the name grants of the archive change nothing until an admin
+        // has confirmed them: one that was removed since is among them.
+        let now = wrendns_verdict::unix_now();
+        crate::name_grants::store::mark_restored(&restored_db, now).map_err(|e| {
+            format!(
+                "the names that companions set can't be put on hold ({e}); nothing was restored"
+            )
+        })?;
     }
     // REQ: CLD-903 (ADR-1232 point 13) - the restored node orders no certificate until an admin says so. The
     // note comes first: without it a restore that stops here could order at the next start.

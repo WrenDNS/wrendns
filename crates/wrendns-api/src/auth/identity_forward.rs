@@ -478,7 +478,7 @@ impl Step {
         if u.oidc_provider.is_some() || !u.password_hash.starts_with('$') {
             return Err(Problem::new(
                 Code::Conflict,
-                "this change gives admin rights or decides who can sign in, so from another node it needs your password, and your account has none (you sign in through a provider); nothing was changed",
+                "this change gives rights (to an administrator or a companion) or decides who can sign in, so from another node it needs your password, and your account has none (you sign in through a provider); nothing was changed",
             )
             .hint(if self.primary.is_empty() {
                 "Make this change on the primary node.".to_owned()
@@ -489,7 +489,7 @@ impl Step {
         let Some(password) = &self.password else {
             return Err(Problem::new(
                 Code::PasswordRequired,
-                "this change gives admin rights or decides who can sign in, and it was made on a node that isn't the primary: confirm it with your password; nothing was changed",
+                "this change gives rights (to an administrator or a companion) or decides who can sign in, and it was made on a node that isn't the primary: confirm it with your password; nothing was changed",
             )
             .reason("missing")
             .hint("Send it again with your password (base64) in X-Wrendns-Password, or make the change on the primary."));
@@ -611,6 +611,18 @@ pub enum IdentityRoute {
     /// and goes this way because it decides who can sign in: the primary checks the caller itself
     /// and asks for their password.
     SignInProvider,
+    /// REQ: API-917 (ADR-1237 point 4) — an administrator's change to the names that companions set.
+    NameGrant,
+    /// REQ: API-917 — a paired companion's public key for its own names, with its token, which goes along
+    /// like an API token.
+    CompanionNameKey,
+}
+
+impl IdentityRoute {
+    /// A companion's own call: it is no user, so it has no role floor, no account and no password.
+    const fn is_companions(self) -> bool {
+        matches!(self, Self::CompanionPull | Self::CompanionNameKey)
+    }
 }
 
 /// REQ: CLU-003 — the identity routes a replica forwards. Every handler that calls
@@ -657,6 +669,17 @@ pub fn identity_route(method: &Method, path: &str) -> Option<IdentityRoute> {
         ("PUT", ["oidc-providers", _]) => Some(IdentityRoute::SignInProvider),
         ("POST", ["companions", _, "token"]) => Some(IdentityRoute::CompanionToken),
         ("POST", ["companions", "self", "token", "rotated"]) => Some(IdentityRoute::CompanionPull),
+        ("POST", ["companions", "self", "name-key"]) => Some(IdentityRoute::CompanionNameKey),
+        (
+            "POST",
+            [
+                "name-grants",
+                "window" | "match" | "approve" | "refuse" | "confirm",
+            ]
+            | ["name-grants", "window", "clear"]
+            | ["name-grants", _, "address"],
+        )
+        | ("PATCH" | "DELETE", ["name-grants", _]) => Some(IdentityRoute::NameGrant),
         _ => None,
     };
     hit.filter(|_| p.iter().all(|s| !s.is_empty()))
@@ -687,7 +710,7 @@ fn password_parameter(op: &mut utoipa::openapi::path::Operation, method: &Method
         .parameter_in(ParameterIn::Header)
         .required(Required::False)
         .description(Some(
-            "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
         ))
         .schema(Some(ObjectBuilder::new().schema_type(Type::String).build()))
         .build();
@@ -727,7 +750,7 @@ impl utoipa::Modify for ForwardedAnswers {
                     ),
                 ] {
                     // Nobody asks a companion for a password.
-                    if status == "403" && route == IdentityRoute::CompanionPull {
+                    if status == "403" && route.is_companions() {
                         continue;
                     }
                     op.responses
@@ -866,11 +889,7 @@ impl Auth {
 
 /// How the only token that may come with `route` begins.
 fn token_prefix(route: IdentityRoute) -> &'static str {
-    if route == IdentityRoute::CompanionPull {
-        "wdt_"
-    } else {
-        "tt_"
-    }
+    if route.is_companions() { "wdt_" } else { "tt_" }
 }
 
 /// The kind of caller, its token, and its session's hash.
@@ -972,6 +991,10 @@ fn sends_on(
         let c = principal.companion.as_ref()?;
         return c.rotated_pull_only.then_some(Ok((route, fwd)));
     }
+    if route == IdentityRoute::CompanionNameKey {
+        principal.companion.as_ref()?;
+        return Some(Ok((route, fwd)));
+    }
     if route == IdentityRoute::SignInProvider && crate::config_api::is_dry_run(req.uri()) {
         return None; // it changes nothing: a plain forwarded write answers it
     }
@@ -1042,7 +1065,7 @@ pub(crate) async fn maybe_forward(
         return Err(Box::new(req));
     };
     // A companion is no user: it has no role floor, no account here and no password.
-    let companion = route == IdentityRoute::CompanionPull;
+    let companion = route.is_companions();
     let allowed = if companion {
         Ok(None)
     } else {

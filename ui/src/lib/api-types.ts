@@ -3871,6 +3871,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions/self/name-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917, API-906 (section 2) - a paired companion with the scope `names:own` gets the grant for its own
+         *     ID and host name, without a code: an administrator gave the scope.
+         * @description Authenticated by the companion's token, which the primary checks itself.
+         */
+        post: operations["companion_self_name_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/companions/self/token/rotated": {
         parameters: {
             query?: never;
@@ -6226,6 +6247,359 @@ export interface paths {
          * @description Removes what the API stored, so the file's settings apply again on every node (ADR-1007).
          */
         delete: operations["delete_metrics_settings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-917 - the companions that set their own names, and whether requests are taken now.
+         * @description On another node than the primary the primary is asked; without it the grants are those that this
+         *     node answers from.
+         */
+        get: operations["list_name_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - give the companion that shows this code the right to set its own names, and the reads in
+         *     `reads`, of those that it asked for. Without `reads` it reads nothing.
+         * @description The names are reserved from here on; the companion sets the records itself with its first call. On
+         *     another node than the primary the administrator's password is needed.
+         */
+        post: operations["approve_name_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917, API-007 - confirm the grants that came back with a backup. One that isn't wanted any more
+         *     is removed instead.
+         * @description Until then their records are answered and the companions can't change them, because one that was
+         *     removed after the backup is among them.
+         */
+        post: operations["confirm_restored_grants"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - the request that shows this code, and what approving it would do. Changes nothing.
+         * @description Codes of open requests are never told. Five wrong ones lock an administrator's approvals for 10
+         *     minutes, and 20 close the window.
+         */
+        post: operations["match_name_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/refuse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - refuse the request that a code showed. The companion is told.
+         * @description Nothing is given or taken. The companion may ask again while the window is open.
+         */
+        post: operations["refuse_name_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - ask for names. No sign-in: taken only while an administrator has opened *Approve a companion*.
+         * @description Over HTTPS only, straight from the companion. 404 while no administrator takes requests: show that,
+         *     and try again after 5 seconds. Then compute the code from both nonces, show it with the address and
+         *     the MAC in the companion's own log, and send the nonce (`…/reveal`).
+         */
+        post: operations["ask_for_names"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/requests/{requestId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-917 - the result of a request, asked with a signed call until the request ends.
+         * @description Ask every 5 seconds. With `approved` come the names and the members of the cluster, with the hashes of
+         *     their certificates' keys. Nothing in the answer is secret.
+         */
+        get: operations["request_result"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/requests/{requestId}/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - send the nonce whose hash the request had. From then on the code can be typed in WrenDNS.
+         * @description Only from the address that asked, and while requests are taken. A wrong nonce ends the request.
+         */
+        post: operations["reveal_nonce"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/window": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - *Approve a companion*: for 10 minutes every node takes requests. Again: 10 minutes more,
+         *     or from one device only.
+         * @description Nothing is approved by it. On another node than the primary the administrator's password is needed, so
+         *     that a node that was taken over can't let companions ask.
+         */
+        post: operations["open_name_window"];
+        /**
+         * REQ: API-917 - take no more requests. The open ones end.
+         * @description Nothing that was approved changes. On another node than the primary no password is asked.
+         */
+        delete: operations["close_name_window"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/window/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - *Clear*: end the open requests and go on taking new ones.
+         * @description For when every place is taken by a request with a code. The window stays open as long as it was.
+         */
+        post: operations["clear_name_requests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * REQ: API-917 - end a grant: its records and the reservation of its names go in the same step.
+         * @description An administrator does this on any node. A companion gives its own grant up with the same call and
+         *     its signature (`X-Wrendns-Name-Grant`), and gets its last answer (200).
+         */
+        delete: operations["remove_name_grant"];
+        options?: never;
+        head?: never;
+        /**
+         * REQ: API-917 - *Ask me first*, *New key*, what the companion may read, and that the findings have been seen.
+         * @description Only what is in the body changes. `reads` is the whole list: a read that isn't in it ends at once, and
+         *     the companion's names go on. The companion learns of both from its next answer.
+         */
+        patch: operations["patch_name_grant"];
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/address": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - take or refuse the new address of a grant with *Ask me first*.
+         * @description Until then the old records are answered. Name the addresses that were shown, so that a newer one is
+         *     never taken by mistake.
+         */
+        post: operations["decide_name_address"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917, ADR-102 (ADR-1237 point 17) - the devices with these addresses: name, MAC and CMDB ID.
+         * @description For a companion with the read `devices`, and only from the address that its records have: set the
+         *     records first. Ask for the companion's own clients only, by single private addresses. One that is
+         *     unknown, or of which nothing may be told, is left out of the answer. At most 32 addresses in a call,
+         *     and 64 different ones in an hour; the same address again costs nothing.
+         */
+        post: operations["read_devices"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/home-assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-917 (ADR-1237 point 17) - the configured Home Assistant entries: name and address, nothing else.
+         * @description For a companion with the read `home_assistant`, and only from the address that its records have. No
+         *     other integration is told, and no credential, nor the name of one.
+         */
+        get: operations["read_home_assistant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917 - send a new key, signed by the old one and by the new one. The old key ends with the first
+         *     call that uses the new one, and a new key that isn't used within an hour lapses.
+         * @description An administrator can ask for it (`newKeyWanted` in an answer). Every change is shown to administrators.
+         */
+        post: operations["new_name_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * REQ: API-917, DNS-010 - replace everything that is answered under the companion's own names, in one step.
+         * @description Send the full set at each start, when an address changes, and every 10 minutes; the same set again
+         *     is a sign of life and changes nothing. Only the address that the call comes from is taken, so a
+         *     companion with both families sends the set over each.
+         */
+        put: operations["put_own_records"];
+        post?: never;
+        /**
+         * REQ: API-917 - sign off: the records go, the names stay reserved for this companion.
+         * @description For a companion that is stopped for good, not for a restart. Its next set brings the records back.
+         */
+        delete: operations["sign_off"];
         options?: never;
         head?: never;
         patch?: never;
@@ -12386,7 +12760,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
         /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
         CompanionAlertReply: {
             accepted: boolean;
@@ -19047,6 +19421,474 @@ export interface components {
             /** Format: int64 */
             count: number;
             name: string;
+        };
+        /** @description `POST /api/v1/name-grants/{id}/address`: the address that waits. */
+        NameGrantAddress: {
+            accept: boolean;
+            /** @description The addresses that the administrator saw waiting. When others wait by now, nothing is changed. */
+            addresses: string[];
+        };
+        /** @description The answer to every call of a grant's holder. */
+        NameGrantAnswer: {
+            /** @description The members of the cluster now. */
+            members: components["schemas"]["NameGrantMember"][];
+            names: string[];
+            /** @description An administrator asks for a new key (`POST …/key`). */
+            newKeyWanted?: boolean;
+            /** @description What the companion may read now. An administrator can take a read away, or give one, at any time. */
+            reads?: string[];
+            records?: components["schemas"]["NameGrantRecords"] | null;
+            /**
+             * @description `active`; `waiting_for_admin` (the new address waits for an administrator, the old records stay);
+             *     `signed_off`; or `ended`.
+             */
+            state: string;
+            /** @description Addresses of the set that no call has come from yet, so they are not answered. */
+            unconfirmed?: string[];
+        };
+        /** @description `POST /api/v1/name-grants/approve`. */
+        NameGrantApprove: {
+            /** @example K7QD-9MXA */
+            code: string;
+            /**
+             * @description The host label that the administrator confirmed.
+             * @example films
+             */
+            label: string;
+            /** @description The reads that the administrator gives, of those in the preview. Left out: none. */
+            reads?: string[];
+            /** @description The grant that has this ID now ends (`replaces` in the preview). */
+            replace?: boolean;
+            /** @description The registered companion with this ID is the same app (`companion` in the preview). */
+            sameApp?: boolean;
+        };
+        /** @description `POST /api/v1/name-grants/requests`: a companion asks for its names. */
+        NameGrantAsk: {
+            /**
+             * @description Its own address, which must be the one that the call comes from.
+             * @example 192.0.2.80
+             */
+            address: string;
+            /** @description SHA-256 of `wrendns-names-commit/1` and the companion's nonce, base64url. */
+            commit: string;
+            /** @description Its name for people, at most 64 characters. */
+            displayName: string;
+            /**
+             * @description The companion's ID (`^[a-z][a-z0-9-]{1,31}$`); its service names are `_<id>._tcp` and `_<id>._udp`.
+             * @example films-app
+             */
+            id: string;
+            /**
+             * @description The host label that it would like.
+             * @example films
+             */
+            label: string;
+            /**
+             * @description The MAC of the interface with that address, lowercase; left out when it can't be read, and by a
+             *     container behind a bridge, whose address is its host's.
+             * @example 02:00:5e:10:00:01
+             */
+            mac?: string | null;
+            /** @description The companion's Ed25519 public key: 32 octets, base64url without padding. */
+            publicKey: string;
+            /**
+             * @description What it would like to read: `devices`, `home_assistant`. The administrator decides about each. A
+             *     value that the node doesn't know is ignored.
+             * @example [
+             *       "devices",
+             *       "home_assistant"
+             *     ]
+             */
+            reads?: string[];
+        };
+        /** @description The node's half of the code. */
+        NameGrantAsked: {
+            /** @description When the request ends (RFC 3339). */
+            expires: string;
+            /**
+             * @description The cluster's name in the code and in every signature.
+             * @example wrendns:reg:AAAAAAAAAAAAAAAAAAAAAA
+             */
+            issuer: string;
+            /** @description The node's nonce: 32 random octets, base64url. */
+            nonceN: string;
+            requestId: string;
+        };
+        /** @description `POST /api/v1/name-grants/confirm`: grants that came back with a backup. */
+        NameGrantConfirm: {
+            /** @description The IDs that the administrator confirms. */
+            ids: string[];
+        };
+        /** @description Two running copies of a companion with one key. */
+        NameGrantConflict: {
+            /** @description The address of the one that was there first. Its records are kept. */
+            first: string;
+            /** @description The address of the other, which gets `name_grant_in_use`. */
+            other: string;
+            since: string;
+        };
+        /** @description One device, as far as the node knows it. */
+        NameGrantDevice: {
+            /**
+             * @description The address that was asked for, in its shortest form.
+             * @example 192.0.2.31
+             */
+            address: string;
+            /**
+             * @description The device's ID in the CMDB; left out when the CMDB is off or runs somewhere else than on the
+             *     node that answers.
+             */
+            cmdbId?: string | null;
+            /**
+             * @description Lowercase.
+             * @example 02:00:5e:10:00:31
+             */
+            mac?: string | null;
+            /**
+             * @description Its name; at query-log privacy level 1 a keyed hash, as everywhere.
+             * @example Living room TV
+             */
+            name?: string | null;
+        };
+        /** @description The answer to `POST /api/v1/name-grants/{id}/devices`. */
+        NameGrantDevices: {
+            /**
+             * @description The devices that are known. An address that isn't here is unknown, or nothing may be told of it: the
+             *     two are not told apart.
+             */
+            devices: components["schemas"]["NameGrantDevice"][];
+        };
+        /** @description `POST /api/v1/name-grants/{id}/devices`: which devices have these addresses. */
+        NameGrantDevicesAsk: {
+            /**
+             * @description 1 to 32 addresses of the companion's own clients. No network, range or wildcard.
+             * @example [
+             *       "192.0.2.31"
+             *     ]
+             */
+            addresses: string[];
+        };
+        /** @description Something that an administrator should look at. */
+        NameGrantFinding: {
+            /** @description RFC 3339. */
+            at: string;
+            /**
+             * @description `new_machine` (a new address together with a new MAC), `key_changed`, `address_lost`, `name_taken`
+             *     or `in_use`.
+             */
+            kind: string;
+            text: string;
+        };
+        /** @description One Home Assistant. */
+        NameGrantHomeAssistant: {
+            /**
+             * @description The entry's name in WrenDNS.
+             * @example home
+             */
+            name: string;
+            /**
+             * @description Its scheme, host and port, and nothing else.
+             * @example http://homeassistant.home.example.net:8123
+             */
+            url: string;
+        };
+        /** @description The answer to `GET /api/v1/name-grants/{id}/home-assistant`. */
+        NameGrantHomeAssistants: {
+            homeAssistant: components["schemas"]["NameGrantHomeAssistant"][];
+        };
+        /** @description One grant. */
+        NameGrantInfo: {
+            /** @description RFC 3339. */
+            approved: string;
+            approvedBy: string;
+            askFirst: boolean;
+            /** @description When the records changed last (RFC 3339). */
+            changed?: string | null;
+            /** @description A `[[companion]]` entry has the same ID. */
+            companion: boolean;
+            conflict?: components["schemas"]["NameGrantConflict"] | null;
+            displayName: string;
+            /** @description The grant and its names end then, if it stays silent (RFC 3339); from 14 days before. */
+            ends?: string | null;
+            findings?: components["schemas"]["NameGrantFinding"][];
+            id: string;
+            /** @description SHA-256 of the public key, its first 16 hexadecimal digits. */
+            key: string;
+            label: string;
+            /** @description When the companion called last (RFC 3339), as the primary knows it. */
+            lastHeard?: string | null;
+            mac?: string | null;
+            /** @description The names, reserved whether or not they are answered; empty without a domain. */
+            names: string[];
+            newKeyWanted: boolean;
+            /**
+             * @description It came back with a backup: its records are answered, and nothing is changed until an
+             *     administrator confirms it.
+             */
+            onHold: boolean;
+            /** @description It has not called for more than an hour. */
+            quiet: boolean;
+            /** @description What it may read. */
+            reads?: string[];
+            records?: components["schemas"]["NameGrantRecords"] | null;
+            /**
+             * @description `active`; `unused` (approved, and nothing set yet); `signed_off`; `silent` (7 days without a call,
+             *     not answered); `address_lost` or `name_taken` (not answered).
+             */
+            state: string;
+            waiting?: components["schemas"]["NameGrantWaiting"] | null;
+        };
+        /** @description `GET /api/v1/name-grants`. */
+        NameGrantList: {
+            /**
+             * @description Why no companion can be approved now, as a stable word: `no_zone` (no `[local] device_domain`),
+             *     `no_primary`, `upgrade_required` or `full` (16 grants).
+             */
+            blocked?: string | null;
+            /** @description The same in a sentence. */
+            blockedDetail?: string | null;
+            grants: components["schemas"]["NameGrantInfo"][];
+            /**
+             * Format: int32
+             * @description The most grants of a cluster.
+             */
+            max: number;
+            /** @description This node isn't the primary: approving asks for the administrator's password here. */
+            passwordNeeded: boolean;
+            /**
+             * @description The IDs of grants whose stored rows can't be read. Their last names are still reserved and answered,
+             *     and no call changes them: remove each, and approve the companion again.
+             */
+            unreadable?: string[];
+            window?: components["schemas"]["NameGrantWindow"] | null;
+            /** @description The domain that the names are in. */
+            zone?: string | null;
+        };
+        /** @description `POST /api/v1/name-grants/match`: the code that the companion shows. */
+        NameGrantMatch: {
+            /** @example K7QD-9MXA */
+            code: string;
+            /** @description Another host label than the one that the companion asked for. */
+            label?: string | null;
+        };
+        /** @description One member of the cluster, for the companion's own list. */
+        NameGrantMember: {
+            /** @description Where its API is, best first. */
+            api: string[];
+            node: string;
+            /**
+             * @description SHA-256 of the SPKI of its certificate, and of one that is announced (`spki_sha256:<base64url>`);
+             *     `webpki` when a public authority signed it.
+             */
+            pins: string[];
+        };
+        /** @description `POST /api/v1/name-grants/{id}/key`, signed with the old key. */
+        NameGrantNewKey: {
+            /**
+             * @description The new key's signature over `wrendns-names-key/1`, the issuer, the ID, the new key and the
+             *     counter of this call.
+             */
+            proof: string;
+            /** @description The new public key: 32 octets, base64url. */
+            publicKey: string;
+        };
+        /** @description Why an approval can't be given, or what stands in its way. */
+        NameGrantObstacle: {
+            /** @description `label` (choose another one), `name_taken`, `address` or `full`. */
+            kind: string;
+            /** @description The name or the address it is about. */
+            subject?: string | null;
+            text: string;
+        };
+        /** @description `POST /api/v1/name-grants/window`. */
+        NameGrantOpen: {
+            /**
+             * @description Take requests from this address only (*Take only this device*). The requests of others end.
+             * @default null
+             * @example 192.0.2.80
+             */
+            only: string | null;
+        };
+        /** @description The grant that a paired companion got. */
+        NameGrantPaired: {
+            issuer: string;
+            members: components["schemas"]["NameGrantMember"][];
+            names: string[];
+        };
+        /** @description `POST /api/v1/companions/self/name-key`: a paired companion with the scope `names:own`. */
+        NameGrantPairedKey: {
+            /** @description The companion's Ed25519 public key: 32 octets, base64url. */
+            publicKey: string;
+        };
+        /** @description `PATCH /api/v1/name-grants/{id}`. */
+        NameGrantPatch: {
+            /**
+             * @description *Ask me first*: a new address waits for an administrator.
+             * @default null
+             */
+            askFirst: boolean | null;
+            /**
+             * @description *New key*: the companion is asked for a new key with the answer to its next call.
+             * @default null
+             */
+            newKey: boolean | null;
+            /**
+             * @description Everything that the companion may read from now on: `devices`, `home_assistant`, or none.
+             * @default null
+             */
+            reads: string[] | null;
+            /**
+             * @description The findings have been seen.
+             * @default null
+             */
+            seen: boolean | null;
+        };
+        /** @description The request that a typed code belongs to, and what approving it would do. Nothing is changed. */
+        NameGrantPreview: {
+            /** @description The address that the request came from: compare it with the one beside the code. */
+            address: string;
+            /** @description A registered companion has this ID: confirm that it is the same app. */
+            companion: boolean;
+            /** @description What the node's own data calls the device with that address. */
+            deviceName?: string | null;
+            /** @description What the companion calls itself. WrenDNS cannot check who this is. */
+            displayName: string;
+            /**
+             * @description Records made in WrenDNS that hold one of the names. The companion takes them over when it sets
+             *     just the same content, and is refused otherwise.
+             */
+            existingRecords?: string[];
+            /** @description When the request ends (RFC 3339). */
+            expires: string;
+            id: string;
+            label: string;
+            /** @description What the companion says its MAC is. */
+            mac?: string | null;
+            /**
+             * @description The router or the DHCP server gives the address to this MAC now. Otherwise the MAC is only what
+             *     the companion states, and nothing is told by it.
+             */
+            macConfirmed: boolean;
+            /**
+             * @description Its entry has a DNS record that WrenDNS manages. The entry changes to `record = "own"` with the
+             *     approval, so that only one of the two sets the address.
+             */
+            managedRecordEnds: boolean;
+            /** @description The exact names, the host first. */
+            names: string[];
+            /** @description Why the ID has no service names. */
+            noServices?: string | null;
+            /** @description The node that took the request. */
+            node: string;
+            /** @description While there is one, the approval is refused. */
+            obstacles?: components["schemas"]["NameGrantObstacle"][];
+            /** @description What the companion would like to read. Nothing of it is given unless the approval names it. */
+            reads?: string[];
+            /** @description A grant has this ID now, and would end. */
+            replaces: boolean;
+            requestId: string;
+            /** @description The maker of the network interface, by a confirmed MAC. */
+            vendor?: string | null;
+        };
+        /** @description `PUT /api/v1/name-grants/{id}/records`: everything that is to be answered. What isn't in it goes away. */
+        NameGrantRecords: {
+            /**
+             * @description At most 2 of each family. The address of the call must be among them. Another one counts only
+             *     once a call has come from it, so a companion with both families sends the same set over each.
+             * @example [
+             *       "192.0.2.80"
+             *     ]
+             */
+            addresses: string[];
+            /** @description `_<id>._tcp`. */
+            tcp?: components["schemas"]["NameGrantService"];
+            /**
+             * Format: int32
+             * @description 30 to 300 seconds; 60 when left out.
+             */
+            ttl?: number | null;
+            /** @description `_<id>._udp`. */
+            udp?: components["schemas"]["NameGrantService"];
+        };
+        /** @description `POST /api/v1/name-grants/refuse`: the request that a preview showed. */
+        NameGrantRefuse: {
+            requestId: string;
+        };
+        /** @description `GET /api/v1/name-grants/requests/{requestId}`. */
+        NameGrantResult: {
+            /** @description With `approved`. */
+            members?: components["schemas"]["NameGrantMember"][];
+            /** @description With `approved`: the names that are the companion's now, the host first. */
+            names?: string[];
+            /** @description With `approved`: the reads that the administrator gave. */
+            reads?: string[];
+            /** @description `waiting`, `approved` or `refused`. */
+            state: string;
+        };
+        /** @description `POST /api/v1/name-grants/requests/{requestId}/reveal`. */
+        NameGrantReveal: {
+            /** @description The companion's nonce, whose hash it sent before: 32 octets, base64url. */
+            nonceC: string;
+        };
+        /** @description The code can be typed from now on. */
+        NameGrantRevealed: {
+            /** @description When the request ends (RFC 3339). */
+            expires: string;
+        };
+        /** @description A service of the companion. */
+        NameGrantService: {
+            /**
+             * @description An SRV record for each, at most 2. The target is always the companion's own host name.
+             * @default []
+             * @example [
+             *       443
+             *     ]
+             */
+            ports: number[];
+            /**
+             * @description The strings of the one TXT record: `key=value`, at most 10 and 512 octets in all, printable ASCII.
+             * @default []
+             */
+            txt: string[];
+        };
+        /** @description An address that waits for an administrator. */
+        NameGrantWaiting: {
+            addresses: string[];
+            at: string;
+            mac?: string | null;
+        };
+        /** @description The time in which companions may ask. */
+        NameGrantWindow: {
+            /** @description Every place is taken by a request with a code: *Clear*, or take only one device. */
+            full: boolean;
+            /** Format: int32 */
+            maxRequests: number;
+            /** @description Only this device may ask. */
+            only?: string | null;
+            open: boolean;
+            openedBy?: string | null;
+            /**
+             * Format: int32
+             * @description How many of them have a code that can be typed.
+             */
+            ready: number;
+            /**
+             * Format: int32
+             * @description How many requests are open; which ones is never told. The most is `maxRequests`.
+             */
+            requests: number;
+            /**
+             * Format: int32
+             * @description The same as seconds from now, for a page whose clock is another one.
+             */
+            secondsLeft: number;
+            /** @description When it closes (RFC 3339). */
+            until?: string | null;
+            /**
+             * Format: int32
+             * @description Wrong codes since the window was opened; 20 close it.
+             */
+            wrongCodes: number;
         };
         /**
          * @description How `name` in [`QueryParams`] is matched.
@@ -28805,7 +29647,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -29014,7 +29856,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -29089,7 +29931,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -29160,7 +30002,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -29229,7 +30071,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -29311,7 +30153,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -31715,6 +32557,75 @@ export interface operations {
             };
             /** @description Node secrets store is locked. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_name_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantPairedKey"];
+            };
+        };
+        responses: {
+            /** @description The names that the key may set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantPaired"];
+                };
+            };
+            /** @description The key or the host name can't be used. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The companion doesn't have the scope `names:own`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_taken`; or a member runs a version without name grants. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -37828,6 +38739,1353 @@ export interface operations {
             };
         };
     };
+    list_name_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The approved companions, and the window. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantList"];
+                };
+            };
+            /** @description Administrators at home only; no token. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    approve_name_grant: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantApprove"];
+            };
+        };
+        responses: {
+            /** @description The companion as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantInfo"];
+                };
+            };
+            /** @description The label can't be used, or a read that the companion didn't ask for. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No open request has this code. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_taken`; or `conflict`: the ID is in use, and `replace` or `sameApp` isn't set. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many wrong codes. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This cluster has no regular primary now. Nothing was made. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirm_restored_grants: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantConfirm"];
+            };
+        };
+        responses: {
+            /** @description The grants that were confirmed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantInfo"][];
+                };
+            };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such grant; none was confirmed. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    match_name_code: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantMatch"];
+            };
+        };
+        responses: {
+            /** @description What this companion would get. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantPreview"];
+                };
+            };
+            /** @description Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No open request has this code. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many wrong codes. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This cluster has no regular primary now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    refuse_name_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantRefuse"];
+            };
+        };
+        responses: {
+            /** @description The window as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantWindow"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request has ended. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ask_for_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantAsk"];
+            };
+        };
+        responses: {
+            /** @description The request is taken; it ends after 10 minutes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantAsked"];
+                };
+            };
+            /** @description Something in the request can't be used. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not over the node's own HTTPS, or over the remote connection. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No administrator takes requests now, or not from this address. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`: the stated address isn't the one of the call, it came through a proxy, or no companion may have it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this address (5 in 10 minutes), or every place is taken. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached. Nothing was made. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    request_result: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description From the answer to the request. */
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Waiting, approved or refused. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantResult"];
+                };
+            };
+            /** @description The signature isn't the one of the key in the request. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request has ended. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_counter_old`: the counter isn't higher than the last one. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reveal_nonce: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description From the answer to the request. */
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantReveal"];
+            };
+        };
+        responses: {
+            /** @description Show the code now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantRevealed"];
+                };
+            };
+            /** @description The nonce isn't the one of the hash; the request has ended. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such request of this address. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    open_name_window: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantOpen"];
+            };
+        };
+        responses: {
+            /** @description The window as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantWindow"];
+                };
+            };
+            /** @description Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No domain for the names (`conflict`), or a member runs a version without name grants (`upgrade_required`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This cluster has no regular primary now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    close_name_window: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The window as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantWindow"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    clear_name_requests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The window as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantWindow"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_name_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The companion gave it up. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantAnswer"];
+                };
+            };
+            /** @description Removed by an administrator. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The signature is wrong, or nobody is signed in. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such grant. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_name_grant: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantPatch"];
+            };
+        };
+        responses: {
+            /** @description The companion as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantInfo"];
+                };
+            };
+            /** @description An unknown read. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such grant. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    decide_name_address: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantAddress"];
+            };
+        };
+        responses: {
+            /** @description The companion as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantInfo"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such grant. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another address waits by now, or none. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_devices: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantDevicesAsk"];
+            };
+        };
+        responses: {
+            /** @description The devices that are known. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantDevices"];
+                };
+            };
+            /** @description No address, more than 32, or something that is no single address. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_read_not_granted`: the companion doesn't have this read. Its names go on. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`; with the reason `not_registered` the companion's records don't have this address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 64 different addresses in an hour. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_home_assistant: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An empty list when none is configured. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantHomeAssistants"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_read_not_granted`: the companion doesn't have this read. Its names go on. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`; with the reason `not_registered` the companion's records don't have this address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    new_name_key: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The signature with the old key. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantNewKey"];
+            };
+        };
+        responses: {
+            /** @description Use the new key from now on. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantAnswer"];
+                };
+            };
+            /** @description The new key's own signature is wrong. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not from the registered address, and not by the copy that set the records. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_own_records: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantRecords"];
+            };
+        };
+        responses: {
+            /** @description What is answered now, on every connected node within seconds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantAnswer"];
+                };
+            };
+            /** @description The set breaks a limit. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_grant_removed`: the grant ended, for good. `unauthorized`: the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not over the node's own HTTPS, or over the remote connection. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_counter_old` (with the last counter as the reason), `name_grant_in_use` (another copy with this key was there first), `name_grant_on_hold` (after a restore, until an administrator confirms), or `name_taken`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description 6 changes a minute, 60 an hour, and the same set once a minute. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary: the last records stay. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sign_off: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Nothing is answered any more. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantAnswer"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary: the last records stay. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     networks: {
         parameters: {
             query?: never;
@@ -38422,7 +40680,7 @@ export interface operations {
                 simulateUntil?: string;
             };
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -40140,7 +42398,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path?: never;
@@ -40310,7 +42568,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -42934,7 +45192,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path?: never;
@@ -44091,7 +46349,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path?: never;
@@ -44220,7 +46478,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {

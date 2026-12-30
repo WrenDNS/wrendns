@@ -320,6 +320,10 @@ pub(crate) fn tick(inv: &mut Inventory, providers: &Providers, now: u64) {
         .as_ref()
         .map_or(ROUTER_MAX_AGE_SECS, |s| s.ctx.arp_max_age_secs());
     inv.expire_source(Source::SnmpArp, now, arp_max_age);
+    // REQ: API-917 (ADR-1237) - the companions that set their own names, with the MACs they state.
+    if let Some(view) = &providers.local_names {
+        inv.set_companion_claims(&view.load().claims, now);
+    }
     // REQ: DSC-925 (T44.0) - the node's own DNS name for each device's current address, after the
     // sources above have settled which address is current.
     if let Some(view) = &providers.local_names {

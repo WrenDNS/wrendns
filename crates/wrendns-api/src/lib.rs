@@ -61,6 +61,7 @@ pub mod map_api;
 pub mod match_preview;
 pub mod mcp;
 pub mod model;
+pub mod name_grants;
 pub mod node_settings_api;
 pub mod observations_api;
 pub mod oidc_providers_api;
@@ -1962,6 +1963,41 @@ pub trait Backend: Send + Sync + 'static {
             "companion blocks aren't available on this node",
         ))))
     }
+    /// REQ: API-917 (ADR-1237) — a companion's call about its own names, which the primary answers.
+    fn name_grant_call(
+        &self,
+        call: name_grants::model::CompanionCall,
+    ) -> BoxFuture<Result<name_grants::model::CompanionReply, Problem>> {
+        let _ = call;
+        no_name_grants()
+    }
+    /// REQ: API-917 — the name grants, for an administrator.
+    fn name_grants(&self) -> BoxFuture<Result<name_grants::model::NameGrantList, Problem>> {
+        no_name_grants()
+    }
+    /// REQ: API-917 — what an alert says of them now: a subject and a sentence each. On the primary.
+    fn name_grant_notices(&self, now: u64) -> Vec<(String, String)> {
+        let _ = now;
+        Vec::new()
+    }
+    /// REQ: API-917 — an administrator's change, on the primary.
+    fn name_grant_admin(
+        &self,
+        op: name_grants::model::AdminOp,
+        by: name_grants::model::AdminCaller,
+    ) -> BoxFuture<Result<name_grants::model::AdminReply, Problem>> {
+        let _ = (op, by);
+        no_name_grants()
+    }
+    /// REQ: API-917 — the grant of a paired companion with the scope `names:own`, on the primary.
+    fn name_grant_pair(
+        &self,
+        companion: String,
+        public_key: String,
+    ) -> BoxFuture<Result<name_grants::model::NameGrantPaired, Problem>> {
+        let _ = (companion, public_key);
+        no_name_grants()
+    }
     /// REQ: API-906 (T31.27, §8.10) — returns this node's shell origins for narrowing the UI's
     /// `script-src` and `style-src` to `<origin>/assets/` when companions are enabled and the
     /// request's `(scheme, Host)` matches a verified shell origin with no untrusted proxy headers.
@@ -2634,6 +2670,13 @@ pub fn router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         ))
 }
 
+/// The answer of a backend without name grants.
+fn no_name_grants<T: Send + 'static>() -> BoxFuture<Result<T, Problem>> {
+    Box::pin(std::future::ready(Err(Problem::unavailable(
+        "names that companions set aren't available on this node",
+    ))))
+}
+
 /// RFC 9728 metadata for `/mcp`: the resource, its authorization server (the configured OIDC
 /// provider), and the scopes agents may ask for. 404 when OAuth for MCP isn't configured.
 async fn resource_metadata(State(auth): State<Arc<auth::Auth>>) -> Response {
@@ -3189,6 +3232,19 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                     ),
                 ),
             )
+            // REQ: API-917 (ADR-1237) — the names that companions set: an administrator's session at
+            // home only; and the key of a paired companion, by its own token.
+            .merge(
+                name_grants::routes::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            .merge(name_grants::routes::paired_route(
+                Arc::clone(&backend),
+                Arc::clone(&auth),
+            ))
             .layer(from_fn_with_state(
                 Arc::clone(&auth),
                 auth::routes::authenticate,
@@ -3220,6 +3276,16 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(hosted_api::public_routes(Arc::clone(&auth)))
         // REQ: API-907, API-909 (T42.4) - a linked computer's own routes, behind their own gate.
         .merge(device_link::api::own_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
+        // REQ: API-917 (ADR-1237) - a companion's own calls, each checked by its signature on the primary; and
+        // the removal of a grant, which is the companion's or an administrator's.
+        .merge(name_grants::routes::companion_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
+        .merge(name_grants::routes::removal_route(
             Arc::clone(&backend),
             Arc::clone(&auth),
         ))
@@ -3313,6 +3379,16 @@ async fn fallback(
         companions_api::admin_list_companion_blocks,
         companions_api::admin_delete_companion_block,
         companions_api::admin_delete_all_companion_blocks,
+        name_grants::routes::ask_for_names, name_grants::routes::reveal_nonce,
+        name_grants::routes::request_result, name_grants::routes::put_own_records,
+        name_grants::routes::sign_off, name_grants::routes::new_name_key,
+        name_grants::routes::read_devices, name_grants::routes::read_home_assistant,
+        name_grants::routes::list_name_grants, name_grants::routes::open_name_window,
+        name_grants::routes::close_name_window, name_grants::routes::clear_name_requests,
+        name_grants::routes::match_name_code, name_grants::routes::approve_name_grant,
+        name_grants::routes::refuse_name_request, name_grants::routes::patch_name_grant,
+        name_grants::routes::decide_name_address, name_grants::routes::confirm_restored_grants,
+        name_grants::routes::remove_name_grant, name_grants::routes::companion_self_name_key,
         auth::roles_api::list_roles, auth::roles_api::get_role,
         auth::roles_api::create_role, auth::roles_api::update_role,
         auth::roles_api::delete_role
@@ -3373,7 +3449,9 @@ async fn fallback(
         companions_api::CompanionPassAnswer, companions_api::CompanionPassStepUpRequest,
         companions_api::CompanionPassStepUpAnswer, companions_api::CompanionBlockInput,
         companions_api::CompanionBlockEntry, companions_api::CompanionBlocksList,
-        companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry
+        companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry,
+        name_grants::model::NameGrantAsk, name_grants::model::NameGrantAsked, name_grants::model::NameGrantReveal, name_grants::model::NameGrantRevealed, name_grants::model::NameGrantMember, name_grants::model::NameGrantResult, name_grants::model::NameGrantService, name_grants::model::NameGrantRecords, name_grants::model::NameGrantAnswer, name_grants::model::NameGrantNewKey, name_grants::model::NameGrantPairedKey, name_grants::model::NameGrantPaired, name_grants::model::NameGrantList, name_grants::model::NameGrantWindow, name_grants::model::NameGrantOpen, name_grants::model::NameGrantMatch, name_grants::model::NameGrantApprove, name_grants::model::NameGrantObstacle, name_grants::model::NameGrantPreview, name_grants::model::NameGrantRefuse, name_grants::model::NameGrantPatch, name_grants::model::NameGrantAddress, name_grants::model::NameGrantConfirm, name_grants::model::NameGrantFinding, name_grants::model::NameGrantWaiting, name_grants::model::NameGrantConflict, name_grants::model::NameGrantInfo,
+        name_grants::model::NameGrantDevicesAsk, name_grants::model::NameGrantDevice, name_grants::model::NameGrantDevices, name_grants::model::NameGrantHomeAssistant, name_grants::model::NameGrantHomeAssistants
     )),
     modifiers(&Security, &AssistantProposable, &ForwardedAnswers),
     security(("session" = []), ("bearer" = []), ("basic" = [])),

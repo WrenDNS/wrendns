@@ -155,7 +155,17 @@ type CallOptions = {
   onHeaders?: (h: Headers) => void;
   /** The name of the user that a user ID in the path stands for. */
   who?: string;
+  /** Where a page keeps the password while it is open, so that several changes ask once. Never stored. */
+  keep?: PasswordKept;
 };
+export type PasswordKept = { password?: string };
+
+const withPassword = (opts: CallOptions, password: string): CallOptions => ({
+  ...opts,
+  headers: { ...opts.headers, 'x-wrendns-password': btoa(String.fromCharCode(...new TextEncoder().encode(password))) },
+});
+/** The primary refused the password itself: a wrong one, or too many of them. */
+const passwordRefused = (e: ApiError) => e.code === 'password_required' || (e.status === 429 && /failed sign-ins/.test(e.detail));
 
 const NOT_CONFIRMED = {
   cancelled: 'Not confirmed with your password. Nothing was changed.',
@@ -169,21 +179,30 @@ const NOT_CONFIRMED = {
  * Only for the changes `identityChange` knows: no other request is ever sent with a password.
  */
 async function call<T>(method: string, path: string, opts: CallOptions = {}): Promise<T> {
+  const what = identityChange(method, path, opts.body, opts.who);
+  const kept = what === null ? undefined : opts.keep?.password;
   try {
-    return await send<T>(method, path, opts);
+    return await send<T>(method, path, kept === undefined ? opts : withPassword(opts, kept));
   } catch (first) {
     if (!(first instanceof ApiError) || first.code !== 'password_required' || !askPassword) throw first;
-    const what = identityChange(method, path, opts.body, opts.who);
     if (what === null) throw first;
+    if (opts.keep) opts.keep.password = undefined;
     let why = first;
     for (;;) {
       const answer = await askPassword(why, what);
       if (typeof answer === 'string') throw new ApiError({ status: why.status, code: 'password_required', detail: NOT_CONFIRMED[answer] });
       try {
-        const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(answer.password)));
-        return await send<T>(method, path, { ...opts, headers: { ...opts.headers, 'x-wrendns-password': encoded } });
+        const done = await send<T>(method, path, withPassword(opts, answer.password));
+        if (opts.keep) opts.keep.password = answer.password;
+        return done;
       } catch (e) {
-        if (!(e instanceof ApiError) || (e.code !== 'password_required' && e.status !== 429)) throw e;
+        // A page that keeps the password has limits of its own (wrong codes): only the sign-in's ask again.
+        const again = e instanceof ApiError && (opts.keep ? passwordRefused(e) : e.code === 'password_required' || e.status === 429);
+        if (!again) {
+          // Another refusal of the primary comes after its check of the password.
+          if (opts.keep && e instanceof ApiError && e.status >= 400 && e.status < 500) opts.keep.password = answer.password;
+          throw e;
+        }
         why = e;
       }
     }
@@ -973,6 +992,19 @@ export const api = {
   hostedAckCtAlert: (note?: string) => post<S['HostedAuthState']>('/cloud/hosted/ct-alert/ack', note ? { note } : {}),
   // REQ: API-906 (T31.20, T31.21, ADR-1121) — companion pages registry, pairing bundles, key rotation, and tickets.
   companions: () => get<S['CompanionsList']>('/companions'),
+  // REQ: API-917 (ADR-1237) — the DNS names that companions set. `keep`: the page's password on a replica.
+  nameGrants: () => get<S['NameGrantList']>('/name-grants'),
+  nameWindow: (body: Partial<S['NameGrantOpen']>, keep: PasswordKept) => call<S['NameGrantWindow']>('POST', '/name-grants/window', { body, keep }),
+  closeNameWindow: () => del<S['NameGrantWindow']>('/name-grants/window'),
+  clearNameRequests: () => post<S['NameGrantWindow']>('/name-grants/window/clear'),
+  matchNameCode: (body: S['NameGrantMatch'], keep: PasswordKept) => call<S['NameGrantPreview']>('POST', '/name-grants/match', { body, keep }),
+  approveNames: (body: S['NameGrantApprove'], keep: PasswordKept) => call<S['NameGrantInfo']>('POST', '/name-grants/approve', { body, keep }),
+  refuseNames: (requestId: string) => post<S['NameGrantWindow']>('/name-grants/refuse', { requestId }),
+  patchNames: (id: string, body: Partial<S['NameGrantPatch']>, keep: PasswordKept) => call<S['NameGrantInfo']>('PATCH', `/name-grants/${enc(id)}`, { body, keep }),
+  decideNameAddress: (id: string, body: S['NameGrantAddress'], keep: PasswordKept) =>
+    call<S['NameGrantInfo']>('POST', `/name-grants/${enc(id)}/address`, { body, keep }),
+  confirmNames: (ids: string[], keep: PasswordKept) => call<S['NameGrantInfo'][]>('POST', '/name-grants/confirm', { body: { ids }, keep }),
+  removeNames: (id: string) => del<void>(`/name-grants/${enc(id)}`),
   companionOrigins: () => get<S['CompanionOriginsStatus']>('/companions/origins'),
   discoverCompanion: (body: S['CompanionDiscoverRequest']) => post<S['CompanionDiscovery']>('/companions/discover', body),
   patchCompanion: (id: string, body: S['CompanionPatch']) => call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body }),

@@ -62,6 +62,11 @@
   import CloudSync from '../lib/components/CloudSync.svelte';
   // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
   import CompanionsCard from '../lib/components/CompanionsCard.svelte';
+  // REQ: API-917 (ADR-1237, T31.34) — the companions that set their own DNS names, and their approval.
+  import CompanionNames from '../lib/components/CompanionNames.svelte';
+  import type { LinkDraft } from '../lib/companion-names';
+  /** The menu entry that an approval leads to: the form for a new companion starts with it. */
+  let linkDraft = $state<LinkDraft | null>(null);
   import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
   $effect(() => { ensureUiData(); });
 
@@ -961,7 +966,10 @@
     <CloudCard />
     <CloudSync />
   {:else if tab === 'companions' && can('operator')}
-    {#if can('admin')}<CompanionsCard />{/if}
+    {#if can('admin')}
+      <CompanionNames onLink={(d) => (linkDraft = d)} />
+      <CompanionsCard draftLink={linkDraft} onDraftTaken={() => (linkDraft = null)} />
+    {/if}
     <CmdbFeedCard />
   {:else if tab === 'system'}
     <NodeSwitches />

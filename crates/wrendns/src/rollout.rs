@@ -140,6 +140,11 @@ impl Versions {
         self.entries.drain(..extra);
     }
 
+    /// REQ: API-917 (ADR-1237 point 7) - drops the entry of `version`, whose place another one takes.
+    pub(crate) fn forget(&mut self, version: (u64, u64)) {
+        self.entries.retain(|x| (x.epoch, x.seq) != version);
+    }
+
     pub(crate) fn set_outcome(
         &mut self,
         version: (u64, u64),

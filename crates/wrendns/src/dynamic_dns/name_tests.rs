@@ -727,6 +727,10 @@ fn dsc_917_every_writer_of_stored_entries_is_known() {
         ("device_keys.rs", 4),
         ("dns_provider/ledger.rs", 1),
         ("guarded/store.rs", 1),
+        // `name_grant` rows only; the `record` rows that a companion takes over are removed, and put back
+        // as they were when the change can't be applied.
+        ("name_grants/mod.rs", 2),
+        ("name_grants/store.rs", 1),
     ]
     .map(|(f, n)| (f.to_owned(), n))
     .into();

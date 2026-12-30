@@ -212,3 +212,19 @@ fn api_016_a_sign_in_provider_always_asks() {
         check(&a, "PUT", "oidc-providers/home", body, true);
     }
 }
+
+/// REQ: API-917 (ADR-1237 point 4) — what lets a companion ask, or gives it something, needs the password on
+/// another node; what takes away doesn't.
+#[test]
+fn api_917_an_approval_needs_the_password_and_a_removal_does_not() {
+    let a = auth();
+    for path in ["window", "match", "approve", "confirm", "films/address"] {
+        check(&a, "POST", &format!("name-grants/{path}"), "{}", true);
+    }
+    check(&a, "PATCH", "name-grants/films", "{}", true);
+    for path in ["refuse", "window/clear"] {
+        check(&a, "POST", &format!("name-grants/{path}"), "{}", false);
+    }
+    check(&a, "DELETE", "name-grants/window", "", false);
+    check(&a, "DELETE", "name-grants/films", "", false);
+}

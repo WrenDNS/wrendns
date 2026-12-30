@@ -671,7 +671,7 @@ to = ["unused"]
         .filter(|r| r.enabled)
         .cloned()
         .collect();
-    let rules = crate::alerts::with_update_rules(rules, &cfg);
+    let rules = crate::alerts::with_own_rules(rules, &cfg);
     let to = |when: wrendns_config::AlertWhen| {
         let mut v: Vec<String> = rules
             .iter()
@@ -685,8 +685,11 @@ to = ["unused"]
         to(wrendns_config::AlertWhen::UpdateAction),
         vec!["admins", "unused"]
     );
-    assert_eq!(
-        to(wrendns_config::AlertWhen::UpdateFailed),
-        vec!["admins", "unused"]
-    );
+    // REQ: API-917 (ADR-1237 point 18) — and so does a companion's changed key.
+    for w in [
+        wrendns_config::AlertWhen::UpdateFailed,
+        wrendns_config::AlertWhen::CompanionKeyChanged,
+    ] {
+        assert_eq!(to(w), vec!["admins", "unused"]);
+    }
 }

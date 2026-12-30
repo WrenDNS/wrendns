@@ -357,6 +357,8 @@ pub(crate) struct Entries {
     pub(crate) client_ids: Vec<(String, String)>,
     /// REQ: CLD-923 (T36.8a) - the keys of roaming devices this node keeps.
     pub(crate) device_keys: Vec<wrendns_config::device_key::DeviceKey>,
+    /// REQ: API-917 (ADR-1237) - the name grants this node keeps.
+    pub(crate) name_grants: Vec<wrendns_config::name_grant::NameGrant>,
 }
 
 impl Entries {
@@ -629,6 +631,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         guarded: crate::guarded::store::all(state),
         client_ids: crate::client_ids::map_of(state),
         device_keys: crate::device_keys::keys_of(state),
+        name_grants: crate::name_grants::store::grants_of(state),
     }
 }
 
@@ -875,6 +878,7 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
     crate::client_ids::overlay(&mut cfg, &e.client_ids);
     // REQ: CLD-923 (T36.8a) - the device keys go by those IDs.
     cfg.device_key.clone_from(&e.device_keys);
+    cfg.name_grant.clone_from(&e.name_grants);
     // A rule ID the files use wins (ADR-067).
     for r in &e.rules {
         if !cfg.rule.iter().any(|f| f.id == r.id) {

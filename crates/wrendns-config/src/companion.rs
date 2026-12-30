@@ -126,8 +126,14 @@ const RESERVED_PAGE_LABELS: &[&str] = &[
 pub const ALLOWED_CLAIMS: &[&str] = &["name", "email", "address"];
 
 /// Scopes any companion entry may hold (ADR-1121 point 2, ADR-1139 point 5, §8.2).
-/// `block:write` is never in a default grant.
-const GENERAL_SCOPES: &[&str] = &["companion:self", "dns:queries:read", "block:write"];
+/// `block:write` is never in a default grant, nor is `names:own` (API-917, ADR-1237): the companion's own
+/// DNS names, without a code at an approval.
+const GENERAL_SCOPES: &[&str] = &[
+    "companion:self",
+    "dns:queries:read",
+    "block:write",
+    "names:own",
+];
 
 /// Additional scopes reserved strictly for `id == "cmdb"` (ADR-1121 point 2 & 2026-11-30 note).
 const CMDB_SCOPES: &[&str] = &[

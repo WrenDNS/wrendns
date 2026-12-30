@@ -5,10 +5,18 @@
   // manifests; registers new companions via the cluster-wide `companions` guarded row; disables
   // via non-weakening PATCH; removes via DELETE with P3 `keepRecord` choice. Zero `<style>` to
   // stay inside the ADR-1020 bundle budget.
+  import { tick } from 'svelte';
   import { api, type S } from '../api';
+  import type { LinkDraft } from '../companion-names';
+  import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
+
+  // REQ: API-917 (ADR-1237 point 5) — a menu entry for a companion that was just approved: the form of a new link,
+  // filled in. The entry still takes the preview and the confirmation of every companion.
+  let { draftLink = null, onDraftTaken = undefined }: { draftLink?: LinkDraft | null; onDraftTaken?: () => void } = $props();
+  let addForm = $state<HTMLElement>();
 
   let list = $state<S['CompanionsList'] | null>(null);
   let origins = $state<S['CompanionOriginsStatus'] | null>(null);
@@ -37,6 +45,7 @@
   let allowBlockWrite = $state(false);
   // REQ: API-906 (issue #555, ADR-1236) — only a link: no pairing, scopes, claims, pages or relay go with it.
   let asLink = $state(false);
+  let fromApproval = $state(false);
   const LINK_OFFER: Record<string, string> = {
     no_manifest: 'This app has no companion manifest.',
     no_sign_in: 'This app has a companion manifest, and not the pages for the sign-in through WrenDNS.',
@@ -464,10 +473,31 @@
     cmdbPreset = false;
     allowBlockWrite = false;
     asLink = false;
+    fromApproval = false;
+    recordMode = 'managed';
     adoptExisting = false;
     icon = 'inventory';
     pages = [{ id: 'home', label: 'Overview', path: '/' }];
   }
+
+  $effect(() => {
+    const d = draftLink;
+    if (!d) return;
+    resetAdd();
+    adding = asLink = true;
+    id = d.id;
+    label = d.label.slice(0, 32);
+    upstream = d.upstream;
+    addressText = d.address;
+    // The companion sets its DNS name itself.
+    recordMode = 'own';
+    fromApproval = true;
+    onDraftTaken?.();
+    void tick().then(() => {
+      addForm?.scrollIntoView({ block: 'start' });
+      addForm?.focus();
+    });
+  });
 
   function requestPairing(c: S['CompanionEntry']) {
     if (c.paired && (c.state === 'available' || c.state === 'degraded') && c.reason !== 'pairing_needed') {
@@ -532,10 +562,7 @@
       {adding ? 'Close form' : 'Add companion'}
     </button>
   </div>
-  <p class="muted small">
-    Registered companions appear in the navigation and open under their own trusted HTTPS hostname. An app that is no companion can be
-    added as a link. DNS never waits on either.
-  </p>
+  <p class="muted small">{uiData.companionNames.registered}</p>
   <ErrorNote {error} />
   {#if origins && window.location.protocol === 'https:' && (!origins.consoleOrigins.some((o) => o.origin === window.location.origin) || !origins.consoleOrigins.some((o) => o.resolves))}
     <div class="notice warn small" role="region" data-testid="companion-origins-warn">
@@ -717,11 +744,13 @@
   {/if}
 
   {#if adding}
-    <div class="notice" data-testid="companion-add-form">
-      <p class="small">
-        Enter the companion's HTTPS address and IP address, run <strong>Discover</strong> to read its manifest and certificate,
-        then review and confirm the cluster-wide guarded change.
-      </p>
+    <div class="notice" tabindex="-1" bind:this={addForm} data-testid="companion-add-form">
+      {#if fromApproval}
+        <p class="small" data-testid="companion-from-approval">
+          <strong>The companion is approved. This is its menu entry.</strong> {uiData.companionNames.fromApproval}
+        </p>
+      {/if}
+      <p class="small">{uiData.companionNames.register}</p>
       <div class="row">
         <label class="small">
           Upstream URL
@@ -823,7 +852,7 @@
           <!-- Shown only while the id is `cmdb`: once the id changes, the save sends the default scopes, not the CMDB ones. -->
           {#if cmdbPreset && id.trim() === 'cmdb'}
             <span class="small muted" data-testid="companion-preset-note">
-              CMDB preset: id <code>cmdb</code>, section Devices, icon cmdb, and the four CMDB scopes (observe, write-back, export, alerts). No product ID: the CMDB needs no licence.
+              {uiData.companionNames.cmdbPreset}
             </span>
           {/if}
         </div>

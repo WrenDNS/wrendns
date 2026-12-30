@@ -1878,6 +1878,70 @@ await test('AC 2a & AC 3: startEmbed top-level, startCallback tab flow, rate_lim
 });
 
 // ============================================================================================
+// Names of its own (contract section 17, REQ: API-917): the code and the signatures, computed here
+// from the contract's text alone
+// ============================================================================================
+
+await test('Section 17: the commit, the code, the signed calls and the new key match the vectors', () => {
+  const v = JSON.parse(readFileSync(join(ROOT, 'docs', 'companions', 'vectors', 'name-grant-vectors.json'), 'utf8'));
+  const raw = (s) => Buffer.from(s, 'base64url');
+  const sha = (b) => createHash('sha256').update(b).digest();
+  const text = (purpose, parts) => Buffer.concat([
+    Buffer.from(purpose),
+    ...parts.flatMap((p) => {
+      const b = Buffer.isBuffer(p) ? p : Buffer.from(String(p));
+      const n = Buffer.alloc(4);
+      n.writeUInt32BE(b.length);
+      return [n, b];
+    }),
+  ]);
+  const privateKey = (seed) => createPrivateKey({
+    key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), raw(seed)]),
+    format: 'der',
+    type: 'pkcs8',
+  });
+
+  const commit = sha(Buffer.concat([Buffer.from('wrendns-names-commit/1'), raw(v.commit.nonceC)]));
+  assert.equal(commit.toString('base64url'), v.commit.commit);
+
+  const c = v.code;
+  const hash = sha(text('wrendns-names-code/1', [
+    v.issuer, raw(c.nodeSpkiSha256), raw(v.publicKey), c.id, c.label, c.address, raw(c.nonceC), raw(c.nonceN),
+  ]));
+  let bits = BigInt('0x' + hash.subarray(0, 5).toString('hex'));
+  let code = '';
+  for (let i = 0; i < 8; i += 1) {
+    code = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'[Number(bits & 31n)] + code;
+    bits >>= 5n;
+  }
+  assert.equal(code, c.code);
+
+  for (const call of v.calls) {
+    const h = Object.fromEntries(call.header.split(';').map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
+    const message = text('wrendns-names-call/1', [
+      call.method, call.path, sha(Buffer.from(call.body)), v.issuer, h.id, h.address, h.mac ?? '', h.counter, h.instance,
+    ]);
+    assert.equal(message.toString('hex'), call.messageHex);
+    assert.equal(sign(null, message, privateKey(v.seed)).toString('base64url'), h.sig);
+  }
+
+  // The request names the reads that it wants; the answers have these fields and no others.
+  assert.equal(v.request.commit, v.commit.commit);
+  assert.deepEqual(v.request.reads, ['devices', 'home_assistant']);
+  assert.ok(v.calls.some((x) => x.method === 'POST' && x.path.endsWith('/devices') && JSON.parse(x.body).addresses.length === 2));
+  assert.ok(v.calls.some((x) => x.method === 'GET' && x.path.endsWith('/home-assistant') && x.body === ''));
+  // The second address of the call isn't in the answer: unknown, or nothing may be told of it.
+  assert.equal(v.answers.devices.devices.length, 1);
+  assert.deepEqual(Object.keys(v.answers.devices.devices[0]).sort(), ['address', 'cmdbId', 'mac', 'name']);
+  assert.deepEqual(Object.keys(v.answers.homeAssistant.homeAssistant[0]).sort(), ['name', 'url']);
+
+  const k = v.newKey;
+  const message = text('wrendns-names-key/1', [v.issuer, 'films-app', k.publicKey, k.counter]);
+  assert.equal(message.toString('hex'), k.messageHex);
+  assert.equal(sign(null, message, privateKey(k.seed)).toString('base64url'), k.proof);
+});
+
+// ============================================================================================
 // Summary
 // ============================================================================================
 

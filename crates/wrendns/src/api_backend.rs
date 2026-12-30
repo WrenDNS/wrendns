@@ -472,6 +472,11 @@ impl ApiBackend {
             ),
         ));
         // REQ: DSC-917, CLU-004 (T36.10f) - and a published name.
+        // REQ: API-917 (ADR-1237) - companions that set their own names and need an administrator.
+        out.extend(crate::name_grants::upkeep::health_reasons(
+            &self.src,
+            wrendns_verdict::unix_now(),
+        ));
         out.extend(crate::health::public_name_reasons(
             &crate::dynamic_dns::worker().failures(&cfg, crate::dynamic_dns::Kind::Name),
         ));
@@ -6347,6 +6352,45 @@ impl Backend for ApiBackend {
         )
     }
 
+    // REQ: API-917 (ADR-1237) - the names that companions set themselves.
+    fn name_grant_notices(&self, now: u64) -> Vec<(String, String)> {
+        crate::name_grants::upkeep::notices(&self.src, now)
+            .into_iter()
+            // A changed key has a condition of its own, which goes out without a rule.
+            .filter(|(code, ..)| *code != crate::name_grants::upkeep::KEY_CHANGED)
+            .map(|(_, subject, text)| (subject, text))
+            .collect()
+    }
+    fn name_grant_call(
+        &self,
+        call: wrendns_api::name_grants::model::CompanionCall,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::CompanionReply, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::name_grants::cluster::call(&src, call).await })
+    }
+    fn name_grants(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::NameGrantList, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::name_grants::cluster::view(&src).await })
+    }
+    fn name_grant_admin(
+        &self,
+        op: wrendns_api::name_grants::model::AdminOp,
+        by: wrendns_api::name_grants::model::AdminCaller,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::AdminReply, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::name_grants::admin::run(&src, op, by).await })
+    }
+    fn name_grant_pair(
+        &self,
+        companion: String,
+        public_key: String,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::NameGrantPaired, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::name_grants::admin::pair(&src, companion, public_key).await })
+    }
+
     fn companion_shell_origins_for_csp(
         &self,
         host: &str,
@@ -8821,6 +8865,20 @@ fn plan_managed(
             )
             .hint("Edit or remove this companion in Settings → Companions."));
         }
+        // REQ: API-917 (ADR-1237) - a name that a companion sets itself is reserved, answered or not. Taking a
+        // record away that was there under a changed domain is no claim to the name.
+        if w.body.is_some()
+            && let Some(g) = wrendns_config::name_grant::holder(&running, &name)
+        {
+            return Err(Problem::new(
+                Code::ManagedByCompanion,
+                format!(
+                    "`{name}` is a name that the companion `{}` sets itself",
+                    g.id
+                ),
+            )
+            .hint("Remove the companion's names in Settings → Companions first."));
+        }
     }
     let in_files = match w.kind {
         ManagedKind::Record => file
@@ -10317,11 +10375,19 @@ pub(crate) fn plan_override(
         // REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — cmdb_companion rules wait until
         // every cluster member announces `cmdb_companion`.
         crate::upgrade_gate::enforce_cmdb_companion(src.cluster.as_deref(), &before_cfg, &merged)
+            // REQ: API-917, CLU-010 (ADR-1237) — and companion_names rules for `companion_names`.
+            .and_then(|()| {
+                crate::upgrade_gate::enforce_companion_names_rule(
+                    src.cluster.as_deref(),
+                    &before_cfg,
+                    &merged,
+                )
+            })
             .map_err(|why| {
-            Problem::new(Code::UpgradeRequired, why).hint(
-                "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
-            )
-        })?;
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+                )
+            })?;
     }
     let after = match w.kind {
         ManagedKind::Upstream => named_json(&merged.upstream, &name),
