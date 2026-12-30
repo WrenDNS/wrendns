@@ -365,7 +365,7 @@
   async function patchUser(u: S['UserInfo'], b: S['UpdateUser']) {
     userError = null;
     try {
-      await api.updateUser(u.id, b);
+      await api.updateUser(u.id, b, u.username);
       await afterChange(loadUsers);
       rolesRev++;
     } catch (err) {

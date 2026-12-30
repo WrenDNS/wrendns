@@ -1,19 +1,23 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // REQ: CLU-003, API-015 (ADR-045, owner decision 2026-12-29) — a change that gives admin rights, made on a
   // node that isn't the primary, needs the user's password. The API client asks through this dialog and
   // sends the change again; the form behind it keeps its input.
-  import { whenPasswordNeeded, type ApiError } from '../api';
+  import { whenPasswordNeeded, type ApiError, type PasswordAsk } from '../api';
   import { session } from '../session.svelte';
 
   let dialog = $state<HTMLDialogElement>();
   let password = $state('');
   let why = $state<ApiError | null>(null);
-  let answer: ((p: string | null) => void) | undefined;
+  let what = $state('');
+  type Answer = Awaited<ReturnType<PasswordAsk>>;
+  let answer: ((a: Answer) => void) | undefined;
 
   $effect(() => {
-    whenPasswordNeeded((e) => {
-      answer?.(null); // one question at a time: an older one counts as cancelled
+    whenPasswordNeeded((e, change) => {
+      answer?.('replaced'); // one question at a time: the older change ends and says so
       why = e;
+      what = change;
       password = '';
       if (!dialog?.open) dialog?.showModal();
       return new Promise((resolve) => (answer = resolve));
@@ -21,24 +25,25 @@
     return () => whenPasswordNeeded(undefined);
   });
 
-  function done(p: string | null) {
+  function done(a: Answer) {
     const f = answer;
     answer = undefined;
     password = '';
     dialog?.close();
-    f?.(p);
+    f?.(a);
   }
   function confirm(e: SubmitEvent) {
     e.preventDefault();
-    if (password) done(password);
+    if (password) done({ password });
   }
   const problem = $derived(why && (why.reason === 'wrong' || why.status === 429) ? why : null);
 </script>
 
 <!-- Escape closes the dialog: that is a cancel. -->
-<dialog bind:this={dialog} class="card password-prompt" aria-labelledby="password-prompt-title" data-testid="password-prompt" onclose={() => answer && done(null)}>
+<dialog bind:this={dialog} class="card password-prompt" aria-labelledby="password-prompt-title" data-testid="password-prompt" onclose={() => answer && done('cancelled')}>
   <form onsubmit={confirm}>
     <h2 id="password-prompt-title">Confirm with your password</h2>
+    <p data-testid="password-prompt-what"><strong>{what}</strong></p>
     <p class="muted small">
       This change gives admin rights or changes an admin's sign-in, and you are on a node that isn't the primary.
       The primary checks your password before it makes the change.
@@ -54,7 +59,7 @@
     </label>
     <div class="row mt2">
       <button class="primary" disabled={!password} data-testid="password-prompt-ok">Confirm</button>
-      <button type="button" onclick={() => done(null)} data-testid="password-prompt-cancel">Cancel</button>
+      <button type="button" onclick={() => done('cancelled')} data-testid="password-prompt-cancel">Cancel</button>
     </div>
   </form>
 </dialog>

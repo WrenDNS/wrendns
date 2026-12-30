@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // REQ: CLU-003 (ADR-045 amended 2026-12-19) — a change to users, tokens, wall displays or roles made on a
 // replica is applied on the primary and reaches this node a moment later. So the list is read at once,
 // and again until the change is here. On the primary the extra reads show the same list.

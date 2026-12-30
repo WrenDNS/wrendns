@@ -92,6 +92,7 @@ test('clu_003_token_password_prompt: cancel keeps the form, a wrong password and
   await create.click();
   await expect(prompt).toBeVisible();
   await expect(input).toBeFocused();
+  await expect(page.getByTestId('password-prompt-what')).toHaveText(`Create the API token “${TOKEN}” with admin rights`);
   await expect(error).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(prompt).toBeHidden();
@@ -148,6 +149,47 @@ test('clu_003_role_password_prompt: a role asks, and cancel keeps the editor ope
   await page.getByTestId('password-prompt-ok').click();
   await expect(editor.getByTestId(`role-row-${ROLE}`)).toBeVisible();
   expect(seen.map((s) => s.password)).toEqual([undefined, undefined, ADMIN.pass]);
+});
+
+test('clu_003_second_change_replaces_the_first: the first ends with a message, and the dialog names the second', async () => {
+  const users = await asReplica('users');
+  const roles = await asReplica('roles');
+  await page.goto('/#/settings?tab=users');
+  const editor = page.getByTestId('roles-editor');
+  await editor.getByTestId('role-add-btn').click();
+  await editor.getByTestId('role-name-input').fill('prompt-two');
+  await editor.getByTestId('perm-records-read').check();
+  const form = page.locator('form.add-user');
+  await form.getByLabel('Username', { exact: true }).fill('prompt-two');
+  await form.getByLabel('Password', { exact: true }).fill('another long password');
+  await form.getByLabel('Role', { exact: true }).selectOption('admin');
+  await form.getByRole('button', { name: 'Add', exact: true }).click();
+  const what = page.getByTestId('password-prompt-what');
+  await expect(what).toHaveText('Add the user “prompt-two” with the role admin');
+  // The dialog covers the page, so the second change comes from the form itself.
+  await editor.getByTestId('role-form').evaluate((f: HTMLFormElement) => f.requestSubmit());
+  await expect(what).toHaveText('Add the role “prompt-two”');
+  await expect(page.getByText('another change asked for your password before this one was confirmed')).toBeAttached();
+  await page.getByTestId('password-prompt-cancel').click();
+  await expect(form.getByLabel('Username', { exact: true })).toHaveValue('prompt-two');
+  expect([...users, ...roles].map((s) => s.password), 'nothing was confirmed').toEqual([undefined, undefined]);
+});
+
+test('clu_003_prompt_only_for_the_known_changes: another request that gets the answer shows it, with no dialog', async () => {
+  const sent: (string | undefined)[] = [];
+  await page.route('**/api/v1/displays', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent.push(route.request().headers()['x-wrendns-password']);
+    const body = { type: 'about:blank', title: 't', status: 403, code: 'password_required', detail: 'not for this change', reason: 'missing' };
+    return route.fulfill({ status: 403, contentType: 'application/problem+json', body: JSON.stringify(body) });
+  });
+  await page.goto('/#/settings?tab=users');
+  const displays = page.getByTestId('wall-displays');
+  await displays.getByTestId('display-name').fill('hall');
+  await displays.getByTestId('display-name').press('Enter');
+  await expect(displays.getByText('not for this change')).toBeVisible();
+  await expect(page.getByTestId('password-prompt')).toBeHidden();
+  expect(sent).toEqual([undefined]);
 });
 
 test('clu_003_no_prompt_without_the_answer: on the primary nothing is asked', async () => {
