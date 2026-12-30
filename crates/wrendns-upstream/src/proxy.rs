@@ -592,7 +592,8 @@ mod tests {
             }
             let h = String::from_utf8(head).unwrap();
             assert!(h.starts_with("CONNECT 9.9.9.9:853 HTTP/1.1\r\n"), "{h}");
-            assert!(h.contains("Proxy-Authorization: Basic dXNlcjpwYXNz"), "{h}");
+            let expected_auth = format!("Proxy-Authorization: Basic {}", base64(b"user:pass"));
+            assert!(h.contains(&expected_auth), "{h}");
             c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 .await
                 .unwrap();

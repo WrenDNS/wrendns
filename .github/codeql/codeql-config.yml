@@ -2,12 +2,13 @@
 #
 # Test code isn't shipped, and its fixed passwords, tokens, and timestamps are exactly what the
 # credential queries flag (62 of the first 82 alerts). It is ignored by path; production code is
-# scanned in full. Test modules that sit inside a source file are moved to `*_tests.rs` files, as
-# `net_tests.rs` already is, so this list covers them.
+# scanned in full. Test modules that sit inside a source file are moved to `*_tests.rs` or
+# `tests_*.rs` files, so this list covers them.
 name: wrendns CodeQL
 paths-ignore:
   - "**/tests/**"
   - "**/*_tests.rs"
+  - "**/tests_*.rs"
   - "**/tests.rs"
   - "**/testdata/**"
   - "ui/tests/**"

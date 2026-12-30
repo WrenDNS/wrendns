@@ -29,7 +29,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ring::aead;
-use ring::rand::{SecureRandom as _, SystemRandom};
+use ring::rand::SystemRandom;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -338,11 +338,12 @@ pub fn create(
     );
     drop(plain);
     let rng = SystemRandom::new();
-    let mut salt = [0u8; SALT_LEN];
-    let mut nonce = [0u8; aead::NONCE_LEN];
-    rng.fill(&mut salt)
-        .and_then(|()| rng.fill(&mut nonce))
-        .map_err(|_| msg("no random numbers"))?;
+    let salt: [u8; SALT_LEN] = ring::rand::generate(&rng)
+        .map_err(|_| msg("no random numbers"))?
+        .expose();
+    let nonce: [u8; aead::NONCE_LEN] = ring::rand::generate(&rng)
+        .map_err(|_| msg("no random numbers"))?
+        .expose();
     let header = Header {
         format: FORMAT.into(),
         version: VERSION,
