@@ -5043,4 +5043,6 @@ fn api_902_a_test_node_keeps_its_name() {
         .join()
         .unwrap();
     assert_eq!(super::this_node().as_deref(), Some("steady-one"));
+    let elsewhere = std::thread::spawn(super::this_node).join().unwrap();
+    assert_eq!(elsewhere.as_deref(), Some("pi-a"));
 }
