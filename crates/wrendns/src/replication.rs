@@ -714,12 +714,9 @@ async fn supervise(
     loop {
         let (role, epoch) = *roles.borrow_and_update();
         let (child_stop, child) = watch::channel(false);
+        identities_follow_role(&cluster, &sources, role, first);
         match role {
             Role::Primary | Role::Emergency => {
-                // REQ: CLU-003 (T9.1) — the primary is where users and tokens are managed.
-                if let Some(a) = sources.auth.get() {
-                    a.set_identity_primary(None);
-                }
                 info!(
                     epoch,
                     emergency = role == Role::Emergency,
@@ -733,18 +730,6 @@ async fn supervise(
                 ));
             }
             Role::Replica => {
-                // REQ: CLU-003 — from this moment identities are changed on the new primary: what this
-                // node still changed itself, its first version would undo.
-                if let Some(a) = sources.auth.get()
-                    && a.identity_primary().is_none()
-                    && !cluster.is_ephemeral()
-                {
-                    a.set_identity_primary(if first {
-                        identity_primary_at_start(&sources.config.load(), a)
-                    } else {
-                        Some(primary_now(&cluster))
-                    });
-                }
                 info!(epoch, "cluster role: replica");
                 start_follower(&cluster, files.clone(), &sources, reload.clone(), &child);
             }
@@ -769,6 +754,11 @@ async fn supervise(
                 crate::upgrade_gate::ensure_release_loop(&sources, &stop);
             }
         }
+        // REQ: API-906 (ADR-1236 point 9) — a missing companion entry is judged by the role. The reload
+        // does this too, but it can fail, and at the start there is none.
+        if let Some(a) = sources.auth.get() {
+            sync_companion_tokens(Some(&*cluster), a, &sources.config.load());
+        }
         first = false;
         tokio::select! {
             _ = stop.changed() => {
@@ -781,6 +771,39 @@ async fn supervise(
             }
         }
     }
+}
+
+/// REQ: CLU-003 (T9.1) — who manages users and tokens in `role`: a primary itself, and for a replica the
+/// primary. From the moment of a demotion they are changed there: what this node still changed itself, the
+/// new primary's first version would undo.
+pub(crate) fn identities_follow_role(
+    cluster: &Cluster,
+    sources: &Sources,
+    role: Role,
+    first: bool,
+) {
+    let Some(a) = sources.auth.get() else {
+        return;
+    };
+    if matches!(role, Role::Primary | Role::Emergency) {
+        a.set_identity_primary(None);
+        return;
+    }
+    if a.identity_primary().is_some() || cluster.is_ephemeral() {
+        return;
+    }
+    if first {
+        a.set_identity_primary(identity_primary_at_start(&sources.config.load(), a));
+        return;
+    }
+    a.set_identity_primary(Some(primary_now(cluster)));
+    // This node may have changed its identities since it took a document in, so the next version's is
+    // taken in again although it is the same document.
+    sources
+        .identities_applied
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
 /// Follows the primary (replica side, CLU-003).
@@ -1096,14 +1119,16 @@ pub(crate) fn identity_primary_at_start(
 }
 
 /// REQ: API-906, CLU-003 (ADR-1236 point 9) — gives the companions of `cfg`, which is now in force, to the
-/// token check. On a replica together with the identities that this configuration goes with.
+/// token check. On a replica together with the identities that this configuration goes with; so too on an
+/// emergency primary, which serves the last version it adopted and makes no tokens for the cluster.
 pub(crate) fn sync_companion_tokens(
     cluster: Option<&Cluster>,
     auth: &wrendns_api::auth::Auth,
     cfg: &Config,
 ) {
     let policies = crate::companion_keys::token_policies(cfg);
-    let done = if cluster.is_some_and(|c| !c.is_primary()) {
+    let done = if cluster.is_some_and(|c| c.role().0 != Role::Primary) {
+        note_unmarked_tokens(auth, cfg);
         auth.sync_companion_tokens_on_replica(policies, identities_of(cfg).as_deref())
     } else {
         auth.sync_companion_tokens(policies)
@@ -1113,6 +1138,25 @@ pub(crate) fn sync_companion_tokens(
             "the companion tokens can't be brought in line with the configuration: {}",
             p.detail
         );
+    }
+}
+
+/// REQ: API-906 (ADR-1236 point 9) — a store without the note of where its tokens come from: after an
+/// upgrade, or after a time as primary. An up-to-date replica gets no version until something
+/// changes, so the last one is looked at: with the very same tokens in it, they are from there.
+fn note_unmarked_tokens(auth: &wrendns_api::auth::Auth, cfg: &Config) {
+    if auth.has_primarys_companion_tokens() {
+        return;
+    }
+    let Some(b) = last_applied(cfg).and_then(|m| m.identities) else {
+        return;
+    };
+    let doc = BlobStore::open(data_dir(cfg))
+        .ok()
+        .and_then(|s| s.read(&b).ok())
+        .and_then(|bytes| serde_json::from_slice::<wrendns_store::state::Identities>(&bytes).ok());
+    if let Some(doc) = doc {
+        let _ = auth.note_companion_tokens_from(&b.hash, doc.companion_tokens.as_deref());
     }
 }
 
@@ -1195,7 +1239,7 @@ async fn drop_identities(sources: &Sources) -> Result<(), String> {
 }
 
 /// Takes in the primary's identities on a replica (T9.1), skipping an unchanged document.
-async fn import_identities(
+pub(crate) async fn import_identities(
     sources: &Sources,
     store: &BlobStore,
     b: &BlobRef,
@@ -1213,6 +1257,12 @@ async fn import_identities(
             .clone()
     };
     if applied() == b.hash {
+        // REQ: API-906 (ADR-1236 point 9) — the tokens here are from this document; the note can be
+        // missing. The reload that follows judges by it.
+        if !auth.companion_tokens_are_from(&b.hash) {
+            auth.companion_tokens_coming(&b.hash)
+                .map_err(|p| format!("identities: {}", p.detail))?;
+        }
         return Ok(());
     }
     let bytes = store.read(b)?;

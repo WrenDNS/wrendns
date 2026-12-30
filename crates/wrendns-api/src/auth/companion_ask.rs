@@ -135,6 +135,13 @@ impl AskStore {
             .map(|(grant, _)| grant.clone())
     }
 
+    /// Drops the primary's "known" for the companions that `gone` names.
+    pub(super) fn forget_companions(&self, gone: impl Fn(&str) -> bool) {
+        lock(&self.asked)
+            .known
+            .retain(|_, (grant, _)| !gone(&grant.companion_id));
+    }
+
     /// Whether a question about this unknown token may go out now; counts it.
     fn may_ask(&self, q: &PresentedToken, now: u64) -> bool {
         let mut a = lock(&self.asked);

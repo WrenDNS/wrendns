@@ -700,8 +700,13 @@ impl CompanionAuthStore {
         if !in_step {
             self.set_entries(Entries::Behind);
         }
-        self.live_policies
-            .store(std::sync::Arc::new(policies.clone()));
+        let before = self
+            .live_policies
+            .swap(std::sync::Arc::new(policies.clone()));
+        // REQ: API-906 (ADR-1236 point 9) — the primary's earlier word on a companion that has left the
+        // configuration doesn't count any longer.
+        self.ask
+            .forget_companions(|id| before.contains_key(id) && !policies.contains_key(id));
         if in_step {
             self.set_entries(Entries::InStep);
         }
@@ -930,6 +935,27 @@ impl CompanionAuthStore {
         state
             .meta_set(TOKENS_FROM_KEY, Some(from))
             .map_err(|e| Problem::internal(e.to_string()))
+    }
+
+    /// [`super::Auth::note_companion_tokens_from`]. Under the lock, so that it never comes after a newer
+    /// note of [`Self::tokens_coming`].
+    pub(crate) fn note_from(
+        &self,
+        state: &State,
+        from: &str,
+        tokens: Option<&str>,
+    ) -> Result<(), Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let stored = state.meta_get(TOKENS_META_KEY).map_err(db_err)?;
+        if tokens_from(state)?.is_none() && stored.as_deref() == tokens {
+            state
+                .meta_set(TOKENS_FROM_KEY, Some(from))
+                .map_err(db_err)?;
+        }
+        Ok(())
     }
 
     /// Why the configuration in force here refuses the companion's token: the entry is only a link, or

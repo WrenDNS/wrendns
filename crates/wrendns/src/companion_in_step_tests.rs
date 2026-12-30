@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use wrendns_api::auth::{Auth, Settings};
 use wrendns_api::problem::Code;
+use wrendns_cluster::node::Role;
 use wrendns_cluster::sync::{BlobStore, ClusterManifest, blob_ref};
 use wrendns_config::Config;
 
@@ -29,9 +30,11 @@ fn adopt(h: &Harness, companion: bool, ids: &[u8]) -> Config {
     let config = blob_ref("config.json", &shared);
     let store = BlobStore::open(&dir).unwrap();
     store.put(&config, &shared).unwrap();
+    let identities = blob_ref("identities.json", ids);
+    store.put(&identities, ids).unwrap();
     let m = ClusterManifest {
         config,
-        identities: Some(blob_ref("identities.json", ids)),
+        identities: Some(identities),
         ..Default::default()
     };
     let at = wrendns_cluster::node::dir_of(&dir);
@@ -157,6 +160,144 @@ async fn api_906_a_restart_and_a_failover_keep_the_age_of_the_tokens() {
     let auth = restarted();
     in_force(&t, &auth, &gone);
     assert_eq!(present(&auth, &token), Err(Code::TokenInvalid));
+    t.stop();
+}
+
+const NOTE: &str = "companion.tokens_from";
+
+fn note(auth: &Auth) -> Option<String> {
+    auth.state().meta_get(NOTE).unwrap()
+}
+
+/// The primary's identities as it publishes them.
+fn document(t: &Two) -> Vec<u8> {
+    serde_json::to_vec(&t.primary.auth.state().export_identities().unwrap()).unwrap()
+}
+
+async fn paired(t: &Two) -> String {
+    let bundle = t.ok("POST", ISSUE, Value::Null).await;
+    bundle["token"].as_str().unwrap().to_owned()
+}
+
+/// The replica takes a version's identities in, by the function that a version goes through.
+async fn import(t: &Two, doc: &[u8]) {
+    let cfg = t.replica.src.config.load_full();
+    let store = BlobStore::open(std::path::Path::new(cfg.node.data_dir.as_str())).unwrap();
+    let b = blob_ref("identities.json", doc);
+    store.put(&b, doc).unwrap();
+    crate::replication::import_identities(&t.replica.src, &store, &b, "attic")
+        .await
+        .unwrap();
+}
+
+/// An upgraded replica that is up to date gets no version, and its store has no note: the last version it
+/// applied tells, when it has the very same tokens. Another version's doesn't.
+#[tokio::test]
+async fn api_906_an_upgraded_replica_finds_where_its_tokens_are_from() {
+    let t = two().await;
+    let before = document(&t);
+    let token = paired(&t).await;
+    let doc = document(&t);
+    t.sync();
+    let auth = &t.replica.auth;
+    for (applied, from, want) in [
+        (&before, None, Code::TokenInvalid),
+        (&doc, Some(blob_ref("", &doc).hash), Code::CompanionDisabled),
+    ] {
+        let gone = adopt(&t.replica, false, applied);
+        in_force(&t, auth, &gone);
+        assert_eq!(note(auth), from);
+        assert_eq!(present(auth, &token), Err(want));
+    }
+    t.stop();
+}
+
+/// A replica that was a primary for a while: the same document is taken in again, since the node may
+/// have changed its tokens, and the note is back. A note that is missing for another reason is written
+/// without a new import.
+#[tokio::test]
+async fn api_906_a_demotion_with_unchanged_identities_is_in_step_again() {
+    let t = two().await;
+    let token = paired(&t).await;
+    let doc = document(&t);
+    let hash = Some(blob_ref("", &doc).hash);
+    let gone = adopt(&t.replica, false, &doc);
+    let (auth, src) = (&t.replica.auth, &t.replica.src);
+    import(&t, &doc).await;
+    in_force(&t, auth, &gone);
+    assert_eq!(present(auth, &token), Err(Code::CompanionDisabled));
+
+    let role = |r| crate::replication::identities_follow_role(&t.nodes.replica, src, r, false);
+    role(Role::Primary);
+    auth.sync_companion_tokens([].into()).unwrap();
+    assert_eq!(note(auth), None);
+    let now = crate::companion_keys::now_secs();
+    let own = auth.issue_companion_token("hub", &[], now).unwrap();
+    role(Role::Replica);
+    in_force(&t, auth, &gone);
+    assert_eq!(
+        present(auth, &own),
+        Err(Code::TokenInvalid),
+        "not from there"
+    );
+    import(&t, &doc).await;
+    in_force(&t, auth, &gone);
+    assert_eq!(note(auth), hash);
+    assert_eq!(present(auth, &token), Err(Code::CompanionDisabled));
+
+    auth.state().meta_set(NOTE, None).unwrap();
+    import(&t, &doc).await;
+    assert_eq!(note(auth), hash);
+    t.stop();
+}
+
+/// A replica that takes over while its tokens are newer than its configuration. As an emergency primary
+/// it still can't tell, and keeps the note. As the primary its own configuration decides.
+#[tokio::test]
+async fn api_906_a_missing_entry_is_judged_again_at_a_change_of_role() {
+    let t = two().await;
+    let token = paired(&t).await;
+    let old = adopt(&t.replica, false, b"ids 0");
+    tokens_arrive(&t, b"ids 1");
+    let (auth, cluster) = (&t.replica.auth, &t.nodes.replica);
+    for (role, want) in [
+        (Role::Emergency, Code::TokenInvalid),
+        (Role::Primary, Code::CompanionDisabled),
+    ] {
+        cluster.set_role(role, cluster.role().1).unwrap();
+        crate::replication::identities_follow_role(cluster, &t.replica.src, role, false);
+        in_force(&t, auth, &old);
+        assert_eq!(present(auth, &token), Err(want), "{role:?}");
+        assert_eq!(note(auth).is_some(), role == Role::Emergency);
+    }
+    // An emergency primary in step tells as a replica does.
+    tokens_arrive(&t, b"ids 1");
+    let gone = adopt(&t.replica, false, b"ids 1");
+    cluster.set_role(Role::Emergency, cluster.role().1).unwrap();
+    in_force(&t, auth, &gone);
+    assert_eq!(present(auth, &token), Err(Code::CompanionDisabled));
+    t.stop();
+}
+
+/// The primary's word is kept for a while. When the companion leaves the configuration it is asked
+/// again, and doesn't let the companion in for the rest of that time.
+#[tokio::test]
+async fn api_906_a_removal_ends_the_kept_answer() {
+    let t = two().await;
+    in_force(&t, &t.replica.auth, &t.replica.src.config.load());
+    let token = paired(&t).await;
+    assert_eq!(call(&t.replica, &token).await.0, 200, "asked, and kept");
+    let gone = adopt(&t.replica, false, b"ids 1");
+    let primary = Some(&*t.nodes.primary);
+    crate::replication::sync_companion_tokens(primary, &t.primary.auth, &gone);
+    assert_eq!(
+        call(&t.replica, &token).await.0,
+        200,
+        "still the kept answer"
+    );
+    in_force(&t, &t.replica.auth, &gone);
+    let off = refused("companion_disabled");
+    assert_eq!(call(&t.replica, &token).await, off);
     t.stop();
 }
 
