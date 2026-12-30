@@ -63,7 +63,8 @@ fn parse(name: &str, body: &serde_json::Value) -> Result<CertificateConfig, Prob
 
 /// REQ: CLD-903 (ADR-1232 point 2) - an admin's write confirms the names of a location's certificate. Left
 /// out of a change, they stay the ones confirmed before; a new entry gets the ones the location has
-/// now, which the answer (a dry run's too) shows. Given, they must be those, or the ones confirmed before: what the admin saw may have changed since.
+/// now, which the answer (a dry run's too) shows. Given, they must be those, or the ones confirmed
+/// before: what the admin saw may have changed since.
 fn confirm(
     d: &mut CertificateConfig,
     cfg: &Config,
