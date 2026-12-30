@@ -149,7 +149,8 @@ link = true
 - **Away from home:** over WrenDNS Cloud the entry says **Available at home**.
 - **From a full companion to a link:** its pairing ends at once. The token stops working on every node (`401 companion_removed`), and its DNS block entries are removed.
 - **From a link to a full companion:** it starts without a pairing. Make a pairing bundle and import it in the companion. A bundle from before stays refused.
-- **In the configuration files** the same happens when the files are read: the token ends, and the block entries go. If you only take an entry out of the files, its token is refused (`401 companion_disabled`) and stays stored. It works again if an entry with the same ID comes back. To end it for good, make the entry a link first, or remove a companion that was added in the web UI there.
+- **In the configuration files** the same happens when the files are read: the token ends, and the block entries go. If you only take an entry out of the files, its token is refused (`401 companion_disabled`) and stays stored. It works again if an entry with the same ID comes back in the files, so the app with that token then has the rights of the entry. If the new entry is for another app, make a new pairing bundle for it: that ends the old token. An entry that you add in the web UI always starts without a pairing, also when an earlier entry had the same ID.
+- **A link in the primary's files takes the place of a companion with the same ID** that was added in the web UI, and ends its pairing and its block entries.
 - **After restoring a backup** from before the change you have the full companion again, with its token and its block entries. Make it a link again.
 - **During an upgrade:** the first link waits until every node runs a version that knows links. An older node refuses the entry; it never takes it for a full companion.
 
