@@ -392,7 +392,11 @@ pub(crate) async fn command(
                 out.changes = diff_sentences(&out.diff);
             }
             if dry_run {
-                out.done = format!("would pin the cluster to version {}", version(to));
+                // REQ: API-016 (ADR-1235)
+                out.done = format!(
+                    "would pin the cluster to version {}; the sign-in providers stay as they are now",
+                    version(to)
+                );
                 return Ok(out);
             }
             Cmd::Pin { to, by, reason }

@@ -357,6 +357,49 @@ pub(crate) fn with_kind_of(blob: &[u8], from: &[u8], kind: &str) -> Vec<u8> {
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
+/// REQ: CLD-923, API-016, CLU-013 (ADR-1179 point 5, ADR-1235) — the kinds that a pinned version never
+/// decides, because they say who gets in: a pin changes the configuration, and must neither make a
+/// revoked key valid again nor bring back an earlier sign-in provider or its role rules.
+const OF_NOW: &[&str] = &[crate::device_keys::KIND, OIDC_PROVIDER];
+
+/// The blob `pinned` of an older version with the rows of `now` for the kinds [`OF_NOW`], and with
+/// nothing else changed. A kind with no row in either changes nothing; a version from before the blob
+/// gets one when there is a row for it.
+pub(crate) fn with_rows_of_now(pinned: Option<Vec<u8>>, now: &[u8]) -> Option<Vec<u8>> {
+    let has = |b: &[u8], kind: &str| parse(b).is_ok_and(|e| e.iter().any(|e| e.kind == kind));
+    let mut out = pinned;
+    for kind in OF_NOW {
+        if has(now, kind) || out.as_deref().is_some_and(|b| has(b, kind)) {
+            let base = out.unwrap_or_else(|| encode(&[]));
+            out = Some(with_kind_of(&base, now, kind));
+        }
+    }
+    out
+}
+
+/// REQ: API-016, CLU-013 (ADR-1235) — puts this node's own sign-in providers in place of those in `cfg`
+/// (a pinned version's). Without a database to read there are none: an earlier version's never
+/// stand in for them.
+pub(crate) fn providers_of_now(cfg: &mut Config, state_path: &Path) {
+    let entries = if state_path.is_file() {
+        match State::open(state_path) {
+            Ok(s) => parse(&export(&s)).unwrap_or_default(),
+            Err(e) => {
+                tracing::error!("this node's sign-in providers can't be read: {e}");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let (ok, bad) = providers(&entries);
+    for b in bad {
+        warn_once("an entry", &b);
+    }
+    cfg.auth.oidc.managed_provider.clear();
+    overlay_providers(cfg, ok);
+}
+
 /// The blob to publish from `state`'s rows.
 pub(crate) fn export(state: &State) -> Vec<u8> {
     encode(&rows_of(state))

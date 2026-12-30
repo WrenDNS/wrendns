@@ -243,7 +243,7 @@
                     {#if pinPreview}
                       <p class="small" data-testid="pin-preview">
                         {pinPreview.changes?.length ? `Every node changes: ${pinPreview.changes.join('; ')}.` : 'The configuration is the same; the filter snapshot may differ.'}
-                        Configuration changes wait until you unpin.
+                        The sign-in providers stay as they are now. Configuration changes wait until you unpin.
                       </p>
                       <div class="row">
                         <button class="primary" disabled={busy} onclick={pin} data-testid="pin-confirm">Pin</button>

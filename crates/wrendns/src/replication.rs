@@ -228,6 +228,9 @@ pub(crate) fn effective(file: &Config) -> Config {
                 if let Some(keys) = crate::device_keys::keys_at(file) {
                     c.device_key = keys;
                 }
+                // REQ: API-016 (ADR-1235) - nor are the sign-in providers: who can sign in, and
+                // with which role, is what it is now.
+                crate::node_managed::providers_of_now(&mut c, &crate::managed::state_path(file));
                 return c;
             }
             Err(e) => {
@@ -1397,7 +1400,8 @@ struct Gathered {
 
 enum Gather {
     Ready(Box<Gathered>),
-    /// Nothing to publish this pass (a pinned version's files are missing).
+    /// Nothing to publish this pass (a pinned version's files are missing, or this node's own rows
+    /// that go out with it can't be read).
     Skip,
     /// Never anything to publish (an emergency primary that never synced).
     Stop,
@@ -1565,18 +1569,17 @@ impl Primary {
         rollout::pinned_manifest(&self.cdir)
     }
 
-    /// REQ: CLD-923, CLU-013 (T36.8a, ADR-1179 point 5) - a pinned version's node-managed rows with the
-    /// device keys of now, so that a pin makes no revoked key valid again.
-    async fn with_keys_of_now(&mut self, pinned: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    /// REQ: CLD-923, API-016, CLU-013 (T36.8a, ADR-1179 point 5, ADR-1235) - a pinned version's
+    /// node-managed rows with the device keys and the sign-in providers of now. `None`: this node's
+    /// own rows can't be read, and nothing must go out in their place.
+    async fn with_rows_of_now(&mut self, pinned: Option<Vec<u8>>) -> Option<Option<Vec<u8>>> {
         if let Some(m) = &self.inherited {
-            // This node was promoted: its own rows start as those it inherited.
+            // A promoted primary: its own rows start as those it inherited.
             seed_node_managed(&self.sources.config.load_full(), m);
         }
-        export_node_managed(&self.sources, &mut self.nm_cache).await;
-        match self.nm_cache.as_ref() {
-            Some((_, now, _)) => crate::device_keys::with_keys_of(pinned, now),
-            None => pinned,
-        }
+        export_node_managed(&self.sources, &mut self.nm_cache).await?;
+        let (_, now, _) = self.nm_cache.as_ref()?;
+        Some(crate::node_managed::with_rows_of_now(pinned, now))
     }
 
     /// A filter whose blobs are all in the store, as paths in the store.
@@ -1762,7 +1765,10 @@ impl Primary {
             let b = if self.emergency {
                 b
             } else {
-                self.with_keys_of_now(b).await
+                match self.with_rows_of_now(b).await {
+                    Some(b) => b,
+                    None => return Gather::Skip, // the next pass tries again
+                }
             };
             let h = b.as_deref().map(hash).unwrap_or_default();
             (b, h)
@@ -2609,7 +2615,13 @@ impl Primary {
             })?),
             None => None,
         };
-        g.node_managed = self.with_keys_of_now(rows).await;
+        g.node_managed = self.with_rows_of_now(rows).await.ok_or_else(|| {
+            (
+                Code::Unavailable,
+                "this node's sign-in providers and device keys can't be read; nothing was pinned"
+                    .to_owned(),
+            )
+        })?;
         g.node_managed_hash = g.node_managed.as_deref().map(hash).unwrap_or_default();
         let pin = PinInfo {
             to,
@@ -3584,3 +3596,7 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
         let _ = new.stop.send(true);
     }
 }
+
+#[cfg(test)]
+#[path = "pin_providers_tests.rs"]
+mod pin_providers_tests;
