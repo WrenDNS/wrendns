@@ -221,6 +221,7 @@ async fn api_906_the_first_call_marks_the_companion_as_paired_everywhere() {
     let policy = wrendns_api::auth::CompanionTokenPolicy {
         enabled: false,
         scopes: vec!["companion:self".into()],
+        link: false,
     };
     t.replica
         .auth

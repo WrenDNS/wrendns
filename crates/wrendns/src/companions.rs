@@ -117,9 +117,9 @@ impl Runtime {
             .filter(|c| c.enabled)
             .cloned()
             .collect();
-        // End any Stage 2 passes for disabled or removed companions (§8.3).
+        // End any Stage 2 passes for disabled or removed companions, and for one that is a link now (§8.3).
         for c in &cfg.companion {
-            if !c.enabled {
+            if !c.enabled || c.link {
                 self.proxy.passes.revoke_for_companion(c.id.as_str());
             }
         }
@@ -181,7 +181,7 @@ impl Runtime {
             return;
         };
         for c in &cfg.companion {
-            if !c.enabled {
+            if !c.enabled || c.link {
                 continue;
             }
             let _ = tx.send(Command::RevokeHint {
@@ -201,7 +201,7 @@ impl Runtime {
         w.family(
             "wrendns_companion_up",
             "gauge",
-            "1 when the companion's health probe answered ok, 0 otherwise.",
+            "1 when the companion's health probe answered ok (for a link: when its address answered), 0 otherwise.",
         );
         for c in &cfg.companion {
             if !c.enabled {
@@ -282,6 +282,7 @@ impl Runtime {
             resolved: raw.resolved,
             proposed_name,
             name_holder,
+            link_hint: raw.link_hint.map(str::to_owned),
         })
     }
 }
@@ -464,6 +465,7 @@ struct RawDiscovery {
     manifest_errors: Vec<String>,
     tls: Option<CompanionDiscoverTls>,
     resolved: Vec<String>,
+    link_hint: Option<&'static str>,
 }
 
 /// Collects every IP address bound or advertised by this node and its cluster peers so companion
@@ -879,10 +881,52 @@ impl ServerCertVerifier for PinnedVerifier {
     }
 }
 
-struct HttpAnswer {
-    status: u16,
+pub(crate) struct HttpAnswer {
+    pub(crate) status: u16,
     location: Option<String>,
     body: Vec<u8>,
+}
+
+/// REQ: API-906 (issue #555, ADR-1236) — `HEAD /`, for a link: it changes nothing at the app, asks for no
+/// page, sends no sign-in, and is over with the response headers. A body that a server sends anyway
+/// isn't read.
+pub(crate) async fn http1_head<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    host_header: &str,
+) -> Result<HttpAnswer, String> {
+    let req = format!(
+        "HEAD / HTTP/1.1\r\nHost: {host_header}\r\nAccept: */*\r\nConnection: close\r\nUser-Agent: WrenDNS-Companion/1\r\n\r\n"
+    );
+    let failed = |e: std::io::Error| e.to_string();
+    stream.write_all(req.as_bytes()).await.map_err(failed)?;
+    stream.flush().await.map_err(failed)?;
+    let mut raw = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    while find_header_end(&raw).is_none() {
+        let n = stream.read(&mut chunk).await.map_err(failed)?;
+        if n == 0 {
+            return Err("connection closed before response headers".to_owned());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err("response headers exceeded 32 KiB".to_owned());
+        }
+    }
+    let line = raw.split(|b| *b == b'\r').next().unwrap_or_default();
+    let mut words = std::str::from_utf8(line)
+        .map_err(|_| "the status line is not UTF-8".to_owned())?
+        .split_whitespace();
+    let status = words
+        .next()
+        .filter(|v| v.starts_with("HTTP/1."))
+        .and_then(|_| words.next())
+        .and_then(|s| s.parse().ok())
+        .ok_or("malformed HTTP status line")?;
+    Ok(HttpAnswer {
+        status,
+        location: None,
+        body: Vec::new(),
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1157,19 +1201,14 @@ pub(crate) fn host_header_for(parsed: &ParsedUpstream) -> String {
     }
 }
 
-async fn perform_discovery(
-    req: CompanionDiscoverRequest,
-    member_ips: &[IpAddr],
-) -> Result<RawDiscovery, Problem> {
-    let parsed = parse_upstream(&req.upstream)
-        .map_err(|e| Problem::new(Code::BadUpstream, format!("`upstream`: {e}")))?;
-    let typed = parse_typed_addresses(&req.address, member_ips)?;
-    let target_ips = resolve_target_ips(&parsed, &typed, member_ips).await?;
-    let ip = target_ips[0];
-    let host_hdr = host_header_for(&parsed);
-    let path = "/.well-known/wrendns-companion/v1/manifest";
-
-    let (answer, tls) = if parsed.https {
+/// One `GET` of a discovery, over a connection whose certificate is read and not yet judged.
+async fn discovery_get(
+    parsed: &ParsedUpstream,
+    ip: IpAddr,
+    path: &str,
+) -> Result<(HttpAnswer, Option<CompanionDiscoverTls>), Problem> {
+    let host_hdr = host_header_for(parsed);
+    if parsed.https {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let cell = Arc::new(Mutex::new(None));
         let mut cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
@@ -1208,7 +1247,7 @@ async fn perform_discovery(
             .take()
             .unwrap_or_default();
         let tls = discover_tls_from_chain(&chain, &parsed.host, provider);
-        (ans, tls)
+        Ok((ans, tls))
     } else {
         let ans = tokio::time::timeout(HTTP_TIMEOUT, async {
             let mut tcp = TcpStream::connect((ip, parsed.port))
@@ -1224,8 +1263,21 @@ async fn perform_discovery(
             )
         })?
         .map_err(|e| Problem::new(Code::CompanionUnreachable, e))?;
-        (ans, None)
-    };
+        Ok((ans, None))
+    }
+}
+
+async fn perform_discovery(
+    req: CompanionDiscoverRequest,
+    member_ips: &[IpAddr],
+) -> Result<RawDiscovery, Problem> {
+    let parsed = parse_upstream(&req.upstream)
+        .map_err(|e| Problem::new(Code::BadUpstream, format!("`upstream`: {e}")))?;
+    let typed = parse_typed_addresses(&req.address, member_ips)?;
+    let target_ips = resolve_target_ips(&parsed, &typed, member_ips).await?;
+    let ip = target_ips[0];
+    let path = "/.well-known/wrendns-companion/v1/manifest";
+    let (answer, tls) = discovery_get(&parsed, ip, path).await?;
 
     let resolved: Vec<String> = target_ips.iter().map(ToString::to_string).collect();
     if (300..400).contains(&answer.status) {
@@ -1236,6 +1288,7 @@ async fn perform_discovery(
             manifest_errors: Vec::new(),
             tls,
             resolved,
+            link_hint: Some("no_manifest"),
         });
     }
 
@@ -1250,10 +1303,31 @@ async fn perform_discovery(
             )],
             tls,
             resolved,
+            link_hint: Some("no_manifest"),
         });
     }
 
+    if !is_companion_manifest(&answer.body) {
+        return Ok(RawDiscovery {
+            status: answer.status,
+            location: None,
+            manifest: None,
+            manifest_errors: vec![
+                "the address answers, but not with a WrenDNS companion manifest".to_owned(),
+            ],
+            tls,
+            resolved,
+            link_hint: Some("no_manifest"),
+        });
+    }
     let (manifest, manifest_errors) = parse_manifest(&answer.body)?;
+    let link_hint = if wants_link(&answer.body) {
+        Some("manifest")
+    } else if parsed.https && lacks_sign_in(&parsed, ip).await {
+        Some("no_sign_in")
+    } else {
+        None
+    };
     Ok(RawDiscovery {
         status: answer.status,
         location: None,
@@ -1261,7 +1335,54 @@ async fn perform_discovery(
         manifest_errors,
         tls,
         resolved,
+        link_hint,
     })
+}
+
+/// REQ: API-906 (issue #555, ADR-1236) — whether the body claims to be a companion manifest at all. A
+/// single-page app answers any path with its start page: that is an app without a manifest, which can
+/// be added as a link. A manifest with mistakes is still refused by [`parse_manifest`].
+pub(crate) fn is_companion_manifest(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            let schema = v.get("schema")?.as_str()?;
+            Some(schema.starts_with("wrendns.companion.manifest/"))
+        })
+        .unwrap_or(false)
+}
+
+/// REQ: API-906 (issue #555, ADR-1236) — `open_hint: "link"` in the manifest. It is only an offer on the
+/// form, and a link gets less than a full companion in every way, so it can't weaken anything. There
+/// is no hint for the other direction.
+pub(crate) fn wants_link(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|v| v.get("open_hint").and_then(serde_json::Value::as_str) == Some("link"))
+}
+
+/// REQ: API-906 (issue #555, ADR-1236) — whether the app has a manifest and not the contract's sign-in
+/// part. Asked is `frame-origins`, the smallest of those endpoints: it needs no pairing and answers in
+/// JSON. Only a clear answer counts; an app that doesn't answer now is offered as a full companion.
+async fn lacks_sign_in(parsed: &ParsedUpstream, ip: IpAddr) -> bool {
+    let path = "/.well-known/wrendns-companion/v1/frame-origins";
+    discovery_get(parsed, ip, path)
+        .await
+        .is_ok_and(|(answer, _)| no_sign_in(answer.status, &answer.body))
+}
+
+/// Whether this answer to `frame-origins` shows that the app doesn't have the endpoint.
+pub(crate) fn no_sign_in(status: u16, body: &[u8]) -> bool {
+    let serves = || {
+        serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| {
+            v.get("frame_origins")
+                .is_some_and(serde_json::Value::is_array)
+        })
+    };
+    match status {
+        200 => !serves(),
+        404 | 405 | 501 => true,
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1464,6 +1585,32 @@ fn valid_health_reason(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// The one question of a state check: a companion's `health`, or for a link `HEAD /` at its own
+/// address. The error is the reason that the menu shows.
+async fn ask_state<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    host_header: &str,
+    link: bool,
+) -> Result<HttpAnswer, &'static str> {
+    if link {
+        return http1_head(stream, host_header)
+            .await
+            .map_err(|_| "bad_answer");
+    }
+    let path = "/.well-known/wrendns-companion/v1/health";
+    http1_get(stream, host_header, path, MAX_HEALTH_BYTES)
+        .await
+        .map_err(|_| "bad_health_answer")
+}
+
+/// REQ: API-906 (issue #555, ADR-1236) — whether a link's address answers. Any final answer below 500
+/// counts: a page, a redirect (never followed), a sign-in demand or a 404 all come from a running app.
+/// So does 501, which a small server gives to a `HEAD` that it doesn't know. The other 5xx answers
+/// say that the app, or what stands behind its proxy, isn't working.
+pub(crate) const fn link_answers(status: u16) -> bool {
+    matches!(status, 200..=499 | 501)
+}
+
 #[allow(clippy::too_many_lines)]
 async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot {
     let checked_at = format_rfc3339_unix(unix_now_i64());
@@ -1485,7 +1632,6 @@ async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot 
     };
     let ip = ips[0];
     let host_hdr = host_header_for(&parsed);
-    let path = "/.well-known/wrendns-companion/v1/health";
 
     let (answer, cert) = if parsed.https {
         let Ok(verifier) = PinnedVerifier::new(&c.tls_pin) else {
@@ -1514,9 +1660,7 @@ async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot 
                 .connect(sn, tcp)
                 .await
                 .map_err(|_| "tls_error")?;
-            http1_get(&mut tls_stream, &host_hdr, path, MAX_HEALTH_BYTES)
-                .await
-                .map_err(|_| "bad_health_answer")
+            ask_state(&mut tls_stream, &host_hdr, c.link).await
         })
         .await;
         let chain = chain_cell
@@ -1535,9 +1679,7 @@ async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot 
             let mut tcp = TcpStream::connect((ip, parsed.port))
                 .await
                 .map_err(|_| "unreachable")?;
-            http1_get(&mut tcp, &host_hdr, path, MAX_HEALTH_BYTES)
-                .await
-                .map_err(|_| "bad_health_answer")
+            ask_state(&mut tcp, &host_hdr, c.link).await
         })
         .await;
         match res {
@@ -1547,6 +1689,18 @@ async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot 
         }
     };
 
+    if c.link {
+        if !link_answers(answer.status) {
+            return fail("http_error", cert);
+        }
+        return ProbeSnapshot {
+            state: "available".to_owned(),
+            reason: None,
+            checked_at,
+            cert,
+            skew_seconds: None,
+        };
+    }
     let Some(h) = classify_health(answer.status, &answer.body, unix_now_i64()) else {
         return fail("bad_health_answer", cert);
     };
@@ -2053,12 +2207,14 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
                     entry.reason = status.error_code().map(str::to_owned);
                 }
             }
-            apply_pairing_state(
-                &mut entry,
-                c.enabled,
-                token_states.get(c.id.as_str()).copied(),
-                is_admin,
-            );
+            if !c.link {
+                apply_pairing_state(
+                    &mut entry,
+                    c.enabled,
+                    token_states.get(c.id.as_str()).copied(),
+                    is_admin,
+                );
+            }
             // REQ: API-912 (T55.2) — active block count is admin-only.
             entry.active_blocks = is_admin.then(|| {
                 crate::companion_blocks::active_count_for(
@@ -2161,6 +2317,7 @@ pub(crate) fn entry_from_config(
         label: c.label.to_string(),
         icon: c.icon.to_string(),
         section: c.section.as_str().to_owned(),
+        link: c.link,
         pages: c
             .pages
             .iter()
@@ -2938,16 +3095,33 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
     let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
     entries.companions = api_companions.clone();
+    // REQ: API-906 (issue #555, ADR-1236) — an entry that becomes a link, or stops being one, starts over:
+    // its token ends as with a removal, and a pairing from before never comes back to life.
+    let changed_kind: Vec<String> = api_companions
+        .iter()
+        .filter(|(id, c)| {
+            before_cfg
+                .companion
+                .iter()
+                .any(|b| b.id.as_str() == id && b.link != c.link)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let ended: Vec<String> = to_delete_companions
+        .iter()
+        .chain(&changed_kind)
+        .cloned()
+        .collect();
 
-    // REQ: API-912 (T55.2, ADR-1139 point 4) — removing a companion removes every block entry it
-    // owns in the same transaction, with rollback on reload failure and one audit record per
+    // REQ: API-912 (T55.2, ADR-1139 point 4) — removing a companion (or making it a link) removes every
+    // block entry it owns in the same transaction, with rollback on reload failure and one audit record per
     // companion that held entries. Strip them before merge_on so merged reflects the deletion.
     let mut removed_block_counts: Vec<(String, u32)> = Vec::new();
     let mut rules_to_delete: Vec<String> = Vec::new();
     let mut prev_rules: Vec<(String, String, String)> = Vec::new();
-    if !to_delete_companions.is_empty() {
+    if !ended.is_empty() {
         let rule_rows = state.managed(crate::managed::RULE).ok().unwrap_or_default();
-        for comp_id in &to_delete_companions {
+        for comp_id in &ended {
             let mut count = 0u32;
             let owner = format!("companion:{comp_id}");
             for r in &entries.rules {
@@ -2965,7 +3139,7 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
             }
         }
         entries.rules.retain(|r| {
-            !to_delete_companions
+            !ended
                 .iter()
                 .any(|comp_id| crate::companion_blocks::owned_by_companion(r, comp_id))
         });
@@ -3154,34 +3328,26 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     }
     if let Some(auth) = src.auth.get() {
         for (id, count) in &removed_block_counts {
+            let (who, via) = if changed_kind.contains(id) {
+                ("companion made a link", "companion.link")
+            } else {
+                ("companion removed", "companion.removed")
+            };
             auth.record(
-                &wrendns_api::auth::Actor::system("companion removed"),
+                &wrendns_api::auth::Actor::system(who),
                 "companion.block.remove",
                 &format!("companion:{id}"),
                 &serde_json::json!({
                     "companion": id,
-                    "via": "companion.removed",
+                    "via": via,
                     "removed": count,
                 }),
             );
         }
-        for id in &to_delete_companions {
+        for id in &ended {
             let _ = auth.tombstone_companion_token(id, now);
         }
-        let policies = merged
-            .companion
-            .iter()
-            .map(|c| {
-                (
-                    c.id.to_string(),
-                    wrendns_api::auth::CompanionTokenPolicy {
-                        enabled: c.enabled,
-                        scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
-                    },
-                )
-            })
-            .collect();
-        let _ = auth.sync_companion_tokens(policies);
+        let _ = auth.sync_companion_tokens(crate::companion_keys::token_policies(&merged));
     }
 
     let member_ips = member_ips_of(src);
@@ -3228,9 +3394,12 @@ pub(crate) async fn patch_companion(
         .auth
         .get()
         .and_then(|a| a.companion_token_states().get(updated.id.as_str()).copied());
-    apply_pairing_state(&mut entry, updated.enabled, tok_state, true);
+    if !updated.link {
+        apply_pairing_state(&mut entry, updated.enabled, tok_state, true);
+    }
     if updated.id.as_str() == "cmdb" {
-        src.companion_alerts.on_companion_sync(updated.enabled);
+        src.companion_alerts
+            .on_companion_sync(updated.enabled && !updated.link);
     }
     Ok(entry)
 }

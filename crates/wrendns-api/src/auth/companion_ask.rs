@@ -175,10 +175,10 @@ impl AskStore {
 }
 
 impl CompanionAuthStore {
-    /// `grant` as a caller, unless this node's configuration has switched the companion off.
+    /// `grant` as a caller, unless this node's configuration has switched the companion off or made it a link.
     fn admit(&self, token_id: &str, grant: CompanionGrant) -> Result<Principal, Problem> {
-        if self.disabled_here(&grant.companion_id) {
-            return Err(companion_disabled());
+        if let Some(why) = self.refused_here(&grant.companion_id) {
+            return Err(why);
         }
         Ok(Self::companion_principal(token_id, grant))
     }

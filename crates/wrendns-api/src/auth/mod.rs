@@ -1917,8 +1917,11 @@ impl Auth {
         policies: std::collections::BTreeMap<String, CompanionTokenPolicy>,
     ) -> Result<(), Problem> {
         let replica = self.identity_primary().is_some();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         self.companions
-            .sync_companions(&self.state, policies, replica)
+            .sync_companions(&self.state, policies, replica, now)
     }
 
     /// REQ: API-906 — the ID (not the secret) of each companion's current token on this node.

@@ -649,7 +649,7 @@ pub(crate) fn companion_owns_cmdb(backend: &Shared) -> bool {
         .companions(true)
         .companions
         .iter()
-        .any(|c| c.id == "cmdb" && c.enabled.unwrap_or(true))
+        .any(|c| c.id == "cmdb" && !c.link && c.enabled.unwrap_or(true))
 }
 
 /// Runs one manual change: the body is parsed, the idempotent replay is checked, the node that

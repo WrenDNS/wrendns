@@ -91,6 +91,23 @@ pub(crate) fn audit_deltas(
     events
 }
 
+/// REQ: API-906 (issue #555, ADR-1236) — what an existing pairing comes to when an entry becomes a link,
+/// or a link becomes a full companion.
+fn link_change_warning(cfg: &Config, next: &CompanionConfig) -> Option<String> {
+    let prev = cfg.companion.iter().find(|p| p.id == next.id)?;
+    match (prev.link, next.link) {
+        (false, true) => Some(format!(
+            "{}: becomes only a link. Its pairing ends at once on every node: its token stops working for good, and its DNS block entries are removed.",
+            next.label
+        )),
+        (true, false) => Some(format!(
+            "{}: becomes a full companion. It has no pairing: make a pairing bundle and import it there. A bundle from before it was a link stays refused.",
+            next.label
+        )),
+        _ => None,
+    }
+}
+
 impl Applier for Companions {
     fn current(&self, cfg: &Config) -> Value {
         json!({ "companion": cfg.companion })
@@ -266,6 +283,9 @@ impl Applier for Companions {
         for c in &next {
             let parsed = parse_upstream(c.upstream.as_str()).ok();
             let is_http = parsed.as_ref().is_some_and(|p| !p.https);
+            if let Some(w) = link_change_warning(cx.cfg, c) {
+                warnings.push(w);
+            }
             if is_http {
                 warnings.push(format!(
                     "{}: Traffic between browsers/nodes and {} is not encrypted (plain http://). It will open in a new tab only, never in a frame.",
@@ -306,6 +326,17 @@ impl Applier for Companions {
             } else {
                 "own DNS".to_owned()
             };
+            if c.link {
+                summaries.push(format!(
+                    "{} ({}) at {} [{}], only a link that opens in a new tab: no token, no claims, no scopes; min role: {}",
+                    c.label,
+                    c.id,
+                    c.upstream,
+                    dns_text,
+                    c.min_role.as_str()
+                ));
+                continue;
+            }
             summaries.push(format!(
                 "{} ({}) at {} [{}]; claims: {}; scopes: {}; min role: {}",
                 c.label,

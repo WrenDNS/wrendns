@@ -141,6 +141,9 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_companions(&v) {
         out.push(Feature::Companions);
     }
+    if shared_uses_companion_links(&v) {
+        out.push(Feature::CompanionLinks);
+    }
     out
 }
 
@@ -149,6 +152,16 @@ fn shared_uses_companions(v: &serde_json::Value) -> bool {
     v.get("companion")
         .and_then(|a| a.as_array())
         .is_some_and(|a| !a.is_empty())
+}
+
+/// REQ: API-906 (issue #555, ADR-1236) — whether one of them is only a link.
+fn shared_uses_companion_links(v: &serde_json::Value) -> bool {
+    v.get("companion")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| {
+            a.iter()
+                .any(|c| c.get("link").and_then(serde_json::Value::as_bool) == Some(true))
+        })
 }
 
 /// Whether a shared configuration (as JSON) has a `[cloud]` section: it is left out at its defaults.

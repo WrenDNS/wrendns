@@ -11552,7 +11552,7 @@
             }
           },
           "409": {
-            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "description": "The companion is only a link (`companion_is_link`). Or, on a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
             "content": {
               "application/json": {
                 "schema": {
@@ -36305,6 +36305,7 @@
           "companion_not_licensed",
           "bad_nonce",
           "companion_needs_https",
+          "companion_is_link",
           "session_not_interactive",
           "below_min_role",
           "step_up_failed",
@@ -36755,6 +36756,13 @@
           "status"
         ],
         "properties": {
+          "linkHint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this app fits a link better than a full companion: `no_manifest`, `no_sign_in` (it has a\nmanifest and not the contract's sign-in part) or `manifest` (its manifest asks for it). An offer\nonly: the admin decides."
+          },
           "location": {
             "type": [
               "string",
@@ -37088,6 +37096,10 @@
           },
           "label": {
             "type": "string"
+          },
+          "link": {
+            "type": "boolean",
+            "description": "Only a link: it opens `origin` in a new tab and has no token, scopes, ticket or frame."
           },
           "managedName": {
             "type": [
@@ -37716,6 +37728,7 @@
               "null"
             ]
           },
+          "link": {},
           "minRole": {},
           "pages": {
             "type": [

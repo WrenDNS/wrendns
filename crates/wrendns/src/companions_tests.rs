@@ -21,7 +21,7 @@ use crate::devices::{Lease, Leases};
 use crate::guarded::Engine;
 use crate::guarded::prod::ProdHost;
 
-fn sample_companion_json(id: &str, host: &str, ip: &str) -> serde_json::Value {
+pub(crate) fn sample_companion_json(id: &str, host: &str, ip: &str) -> serde_json::Value {
     json!({
         "id": id,
         "upstream": format!("https://{host}"),
@@ -41,7 +41,7 @@ fn sample_companion_json(id: &str, host: &str, ip: &str) -> serde_json::Value {
     })
 }
 
-fn admin_caller() -> GuardedCaller {
+pub(crate) fn admin_caller() -> GuardedCaller {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -354,16 +354,16 @@ async fn api_906_guarded_companions_preview_apply_patch_delete_and_p3_adopt() {
 
 /// A node with a state database, a reload that re-merges it, and a guarded engine, for the
 /// registry tests that go through the guarded row.
-struct Fixture {
+pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
-    src: Arc<crate::http::Sources>,
+    pub(crate) src: Arc<crate::http::Sources>,
     state: Arc<wrendns_store::state::State>,
-    engine: Arc<Engine>,
-    reload: tokio::task::JoinHandle<()>,
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) reload: tokio::task::JoinHandle<()>,
 }
 
 impl Fixture {
-    fn new(prepare: impl FnOnce(&mut crate::http::Sources, &mut Config)) -> Self {
+    pub(crate) fn new(prepare: impl FnOnce(&mut crate::http::Sources, &mut Config)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (reload_tx, mut reload_rx) = tokio::sync::mpsc::channel(8);
         let mut src = crate::http::tests::sources_in(dir.path());
@@ -414,7 +414,7 @@ impl Fixture {
     }
 
     /// Previews `companions` with `list` and applies it when the preview is accepted.
-    async fn put(
+    pub(crate) async fn put(
         &self,
         caller: &GuardedCaller,
         list: Vec<Value>,

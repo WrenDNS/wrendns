@@ -1547,7 +1547,7 @@ pub(crate) async fn companion_origins_status(
     }
 
     let mut frame_origins = BTreeMap::new();
-    for c in &cfg.companion {
+    for c in cfg.companion.iter().filter(|c| !c.link) {
         let (frame, _, _) = assemble_origins_for_upstream(&snapshots, c.upstream.as_str());
         frame_origins.insert(c.id.to_string(), frame);
     }
@@ -1685,6 +1685,22 @@ pub(crate) fn ticket_precheck(src: &Sources, id: &str, role: Role) -> Result<(),
     ticket_precheck_at(src, id, role, now_secs())
 }
 
+/// REQ: API-906 (issue #555, ADR-1236) — a link takes no part in anything that needs a pairing: no
+/// bundle, no ticket, no pass.
+fn refuse_link(entry: &CompanionConfig) -> Result<(), Problem> {
+    if !entry.link {
+        return Ok(());
+    }
+    Err(Problem::new(
+        Code::CompanionIsLink,
+        format!(
+            "companion `{}` is only a link: it has no pairing and no sign-in through WrenDNS",
+            entry.id
+        ),
+    )
+    .hint("Make it a full companion first, in Settings → Companions."))
+}
+
 pub(crate) fn ticket_precheck_at(
     src: &Sources,
     id: &str,
@@ -1702,6 +1718,7 @@ pub(crate) fn ticket_precheck_at(
             format!("no enabled companion `{id}`"),
         ));
     };
+    refuse_link(entry)?;
     if let Some(product) = &entry.product {
         check_product_entitlement(src, id, product.as_str(), now)?;
     }
@@ -1735,7 +1752,11 @@ pub(crate) fn introspect_precheck_at(
     now: u64,
 ) -> Result<(), Problem> {
     let cfg = src.config.load();
-    let Some(entry) = cfg.companion.iter().find(|c| c.id.as_str() == companion_id) else {
+    let Some(entry) = cfg
+        .companion
+        .iter()
+        .find(|c| c.id.as_str() == companion_id && !c.link)
+    else {
         return Err(Problem::new(
             Code::CompanionRemoved,
             format!("companion `{companion_id}` is no longer registered"),
@@ -1829,7 +1850,7 @@ pub(crate) async fn build_self(
     let entry: CompanionConfig = cfg
         .companion
         .iter()
-        .find(|c| c.id.as_str() == companion_id)
+        .find(|c| c.id.as_str() == companion_id && !c.link)
         .ok_or_else(|| {
             Problem::new(
                 Code::CompanionRemoved,
@@ -1891,7 +1912,11 @@ pub(crate) fn build_self_entitlement_at(
     now: u64,
 ) -> Result<CompanionEntitlementAnswer, Problem> {
     let cfg = src.config.load();
-    let Some(entry) = cfg.companion.iter().find(|c| c.id.as_str() == companion_id) else {
+    let Some(entry) = cfg
+        .companion
+        .iter()
+        .find(|c| c.id.as_str() == companion_id && !c.link)
+    else {
         return Err(Problem::new(
             Code::CompanionRemoved,
             format!("companion `{companion_id}` is no longer registered"),
@@ -2014,6 +2039,7 @@ pub(crate) async fn issue_pairing_bundle(
             )
         })?
         .clone();
+    refuse_link(&entry)?;
     let auth = src
         .auth
         .get()
@@ -2024,6 +2050,15 @@ pub(crate) async fn issue_pairing_bundle(
     let snapshots = cluster_key_snapshots(src).await?;
     // Asked again: the members' answers took a while.
     tokens_kept_here(src)?;
+    if let Some(now) = src
+        .config
+        .load()
+        .companion
+        .iter()
+        .find(|c| c.id == entry.id)
+    {
+        refuse_link(now)?;
+    }
     let scopes: Vec<String> = entry.scopes.iter().map(|s| s.as_str().to_owned()).collect();
     let token =
         auth.issue_companion_token_with_enabled(companion_id, &scopes, entry.enabled, now)?;
@@ -2109,6 +2144,7 @@ pub(crate) fn token_policies(
             let policy = wrendns_api::auth::CompanionTokenPolicy {
                 enabled: c.enabled,
                 scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                link: c.link,
             };
             (c.id.to_string(), policy)
         })

@@ -2682,7 +2682,7 @@ async fn reload(
     sources.companion_alerts.on_companion_sync(
         new.companion
             .iter()
-            .any(|c| c.id.as_str() == "cmdb" && c.enabled),
+            .any(|c| c.id.as_str() == "cmdb" && c.enabled && !c.link),
     );
     // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
     // setting from the next row.

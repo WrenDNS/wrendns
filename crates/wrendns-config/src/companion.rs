@@ -6,12 +6,14 @@
 //! pages open inside the WrenDNS shell under its own trusted HTTPS name (option A, with a new-tab
 //! fallback C). Node-local overrides cannot add or change entries; the first entry in a cluster
 //! waits until every member announces the `companions` feature.
+//!
+//! An entry with `link = true` is no more than a menu entry that opens an address (ADR-1236).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::Config;
@@ -75,6 +77,7 @@ pub const ALLOWED_ICONS: &[&str] = &[
     "cmdb",
     "inventory",
     "wrench",
+    "film",
 ];
 
 /// Built-in node page labels (lowercased, spaces stripped) that a companion label may not shadow.
@@ -286,8 +289,10 @@ fn is_false(v: &bool) -> bool {
 }
 
 /// One registered companion entry (`[[companion]]`, ADR-1121 point 2).
+// `remote = "Self"` makes the derived code inherent functions, so that the two trait impls below can put
+// a link in order after it is read (`without_link_defaults`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, remote = "Self")]
 pub struct CompanionConfig {
     /// Unique identifier (`^[a-z][a-z0-9-]{1,31}$`).
     pub id: SafeString,
@@ -307,6 +312,11 @@ pub struct CompanionConfig {
     pub tls_pin: Vec<SafeString>,
     /// Display label in the shell navigation (1..=32 ASCII chars).
     pub label: SafeString,
+    /// Only a link (ADR-1236): the menu opens `upstream` in a new tab. The entry has no token, pairing
+    /// bundle, scopes, claims, ticket, frame or `/c/` proxy, and none of the settings for them may be
+    /// set. Its state is whether its own address answers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub link: bool,
     /// Node icon name from `Icon.svelte` (never supplied as an image by the companion).
     #[serde(default = "default_icon")]
     pub icon: SafeString,
@@ -350,6 +360,18 @@ pub struct CompanionConfig {
     /// Whether this companion is active (disabled keeps the entry and its managed DNS record).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+}
+
+impl Serialize for CompanionConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CompanionConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer).map(Self::without_link_defaults)
+    }
 }
 
 /// Parsed companion upstream origin (`scheme`, lowercase `host`, `port`).
@@ -422,6 +444,21 @@ pub fn parse_upstream(raw: &str) -> Result<ParsedUpstream, String> {
 }
 
 impl CompanionConfig {
+    /// REQ: API-906 (issue #555, ADR-1236) — a list that is left out reads as its default, which is one
+    /// scope and one claim. A link has neither, so exactly these defaults are taken away. Everything
+    /// else stays, for [`problems`] to refuse.
+    fn without_link_defaults(mut self) -> Self {
+        if self.link {
+            if self.scopes == default_scopes() {
+                self.scopes.clear();
+            }
+            if self.claims == default_claims() {
+                self.claims.clear();
+            }
+        }
+        self
+    }
+
     /// Parses `self.upstream` into `(https, lowercase_host, port)`.
     #[must_use]
     pub fn parsed_upstream(&self) -> Option<ParsedUpstream> {
@@ -608,6 +645,31 @@ pub fn refused_address_reason(ip: IpAddr) -> Option<&'static str> {
     }
 }
 
+/// REQ: API-906 (issue #555, ADR-1236) — what a link must not have: everything that needs a pairing, a
+/// frame or the pass-through proxy.
+fn link_problems(p: &str, c: &CompanionConfig, errs: &mut Vec<(String, String)>) {
+    let set = [
+        ("scopes", !c.scopes.is_empty()),
+        ("claims", !c.claims.is_empty()),
+        ("pages", !c.pages.is_empty()),
+        ("request_headers", !c.request_headers.is_empty()),
+        ("product", c.product.is_some()),
+        ("allow_relay", c.allow_relay),
+        ("blocked_paths", !c.blocked_paths.is_empty()),
+        (
+            "header_timeout_s",
+            c.header_timeout_s != DEFAULT_HEADER_TIMEOUT_S,
+        ),
+    ];
+    for (field, _) in set.into_iter().filter(|(_, set)| *set) {
+        errs.push((
+            format!("{p}.{field}"),
+            "a companion with `link = true` only opens its address, so this can't be set"
+                .to_owned(),
+        ));
+    }
+}
+
 /// Collects every static validation problem for `cfg.companion` (ADR-1121 points 2 to 4).
 #[allow(clippy::too_many_lines)]
 pub fn problems(cfg: &Config) -> Vec<(String, String)> {
@@ -781,7 +843,9 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
                 ));
             }
         }
-        if !seen_scopes.contains("companion:self") {
+        if c.link {
+            link_problems(&p, c, &mut errs);
+        } else if !seen_scopes.contains("companion:self") {
             errs.push((
                 format!("{p}.scopes"),
                 "must include `companion:self`".to_owned(),
@@ -869,6 +933,7 @@ fn canonical_set(items: &[SafeString]) -> BTreeSet<&str> {
 ///
 /// Weakening cases:
 /// - adding an entry;
+/// - making a link a full companion, or a full companion a link;
 /// - changing `upstream` or `address` or `record`;
 /// - any change to `tls_pin` or changing upstream scheme to `http`;
 /// - removing an item from `blocked_paths`;
@@ -891,6 +956,9 @@ pub fn companion_widened(old: &Value, new: &Value) -> bool {
             // Adding a new companion is always a weakening.
             return true;
         };
+        if cur.link != prev.link {
+            return true;
+        }
         if cur.upstream != prev.upstream || cur.address != prev.address || cur.record != prev.record
         {
             return true;
@@ -941,6 +1009,7 @@ mod tests {
 
     fn sample(id: &str, host: &str) -> CompanionConfig {
         CompanionConfig {
+            link: false,
             id: SafeString::new(id).unwrap(),
             upstream: SafeString::new(format!("https://{host}")).unwrap(),
             address: vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 30))],

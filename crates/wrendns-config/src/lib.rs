@@ -18,6 +18,8 @@ pub mod categories;
 pub mod cmdb;
 pub mod cmdb_feed;
 pub mod companion;
+#[cfg(test)]
+mod companion_link_tests;
 pub mod credentials;
 pub mod device_key;
 pub mod dhcp;

@@ -251,6 +251,10 @@ features! {
     /// without this would take it as a plain forwarded write, so a replica sends it nothing: it
     /// answers 409 and names the primary.
     ProviderChanges: "provider_changes", "sign-in provider changes from any node";
+    /// REQ: API-906, CLU-010 (issue #555, ADR-1236) — `link` on `[[companion]]`: an older member refuses the
+    /// unknown field, and with it the shared configuration. The first link waits until every member
+    /// announces this, so no member ever takes a link for a full companion.
+    CompanionLinks: "companion_links", "companions that are only a link";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -439,6 +443,7 @@ mod tests {
                 "identity_forward".to_owned(),
                 "companion_tokens".to_owned(),
                 "provider_changes".to_owned(),
+                "companion_links".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));
