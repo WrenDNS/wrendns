@@ -227,7 +227,10 @@ With these a companion needs no API token any more. Revoke the old one in **Sett
 **Reached at another address than it calls from.** A container behind Docker's bridge, or an app behind NAT, calls from one address (its host's main one) and can be reached at another (the one that its ports are published on). Set the address where people reach it in the companion, leave the MAC out, and turn on the companion's setting for a separate address. The approval then shows both, such as "It calls from `192.0.2.10` (Office PC) and asks to be reached at `192.0.2.41`", with a box that isn't ticked: **Yes, this app is reached at another address.** Without it nothing is approved.
 
 - The address beside the code is the one where it is reached. **The address that it calls from isn't part of the code**, so compare it on the page.
-- Every program on that computer calls from the same address. A copied approval key works from any program there, but not from another machine, and it can't move the name.
+- A copied approval key works for everything whose calls come from the first address: every program on that computer, or, when that address is a router's or a virtual machine host's (NAT), every device behind it. A call from another address waits for you, and the key can't move the name.
+- No call comes from the address where it is reached. When the router or the DHCP server gives that address to another device, the names stop at once, also while the companion is heard.
+- A new key by companion token is bound to the same two addresses.
+- If a node of an older build becomes the primary and writes the approval again, the two addresses are lost: the companion can't change its names, and you are told to approve it again.
 - The two addresses are fixed. When either changes, the new pair waits for you, also without **Ask me first**, and the old records stay.
 - The second address has to pass the same checks as any other, and can't be one that another companion has.
 - It works once every node of the cluster knows it.
