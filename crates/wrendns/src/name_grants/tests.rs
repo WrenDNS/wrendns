@@ -1346,8 +1346,7 @@ async fn api_917_the_devices_behind_named_addresses() {
 
     // With the CMDB on this node, its ID too.
     let dir = tempfile::tempdir().unwrap();
-    crate::cmdb::device_ids::seed(dir.path(), "dev_tv", Some("nic_tv"), TV_MAC);
-    let db = dir.path().join(wrendns_store::cmdb::FILE_NAME);
+    let db = crate::cmdb::device_ids::seed(dir.path(), "dev_tv", Some("nic_tv"), TV_MAC);
     h.src.cmdb.seed_test_ci(&db, "dev_x", "device", None, None);
     let tv = json!({ "addresses": [TV, "10.20.0.32"] });
     let (_, v) = app.call(&h, "POST", DEVICES, &tv).await;

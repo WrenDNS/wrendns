@@ -66,11 +66,13 @@ pub(crate) fn of_macs(rt: &super::runtime::Runtime, macs: &[String]) -> HashMap<
 }
 
 /// A `cmdb.db` in `dir` whose device CI `device` owns the interface CI `nic` that holds `mac`
-/// (a test's upgrade from a node that ran the CMDB).
+/// (a test's upgrade from a node that ran the CMDB). Returns the file, so a test elsewhere can point
+/// the runtime at it without naming the store.
 #[cfg(test)]
-pub(crate) fn seed(dir: &Path, device: &str, nic: Option<&str>, mac: &str) {
+pub(crate) fn seed(dir: &Path, device: &str, nic: Option<&str>, mac: &str) -> std::path::PathBuf {
     use wrendns_store::cmdb::{CiRow, CmdbDb};
-    let db = CmdbDb::open(&dir.join(FILE_NAME)).unwrap();
+    let file = dir.join(FILE_NAME);
+    let db = CmdbDb::open(&file).unwrap();
     db.write(|ops| {
         ops.ci_put(&CiRow {
             id: device.to_owned(),
@@ -96,4 +98,5 @@ pub(crate) fn seed(dir: &Path, device: &str, nic: Option<&str>, mac: &str) {
         ops.key_add("mac", mac, nic)
     })
     .unwrap();
+    file
 }
