@@ -4,11 +4,16 @@
   // Encrypt: one entry for a location (its wildcard and base) or for the cluster, with where each stands. An admin
   // adds one (checked first), starts a renewal, or stops it. A location that got other names orders nothing until an
   // admin confirms them here. No key is shown or offered here: the API never gives one.
-  import { api, type S } from '../api';
+  import { api, ApiError, type PasswordKept, type S } from '../api';
+  import { day as dayMonth } from '../companion-names';
   import { can } from '../session.svelte';
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  import SignInAgain from './SignInAgain.svelte';
+  import CertDetail from './CertDetail.svelte';
+  import { ensureUiData, uiData } from '../ui-data.svelte';
+  import { onDestroy } from 'svelte';
 
   type Def = { name: string; names?: string[]; provider: string; agree_terms: boolean; enabled: boolean; staging: boolean };
   type Form = Omit<Def, 'names'> & { names: string; confirmed?: string[]; isNew: boolean };
@@ -27,12 +32,39 @@
   const day = (t?: number | null) => (t ? new Date(t * 1000).toLocaleDateString() : '');
   const WORDS: Record<string, string> = { off: 'off', waiting: 'not ordered yet', ordering: 'being ordered', valid: 'valid', test: 'test certificate, trusted by nothing', failed: 'the last order failed', ended: 'ended' };
 
+  // REQ: API-918 (design companion-certificates, section 10) - the entry `_companions` and what was issued for it.
+  const COMPANIONS = '_companions';
+  const own = $derived(list?.items.filter((e) => e.name !== COMPANIONS) ?? []);
+  const theirs = $derived(list?.items.find((e) => e.name === COMPANIONS));
+  let revoking = $state<string | null>(null);
+  let revoked = $state('');
+  let again = $state<(() => Promise<void>) | null>(null);
+  const keep: PasswordKept = {};
+  onDestroy(() => (keep.password = undefined));
+  async function revoke(name: string) {
+    busy = true;
+    error = again = null;
+    try {
+      await api.revokeCompanionCertificate(name, keep);
+      revoking = null;
+      revoked = name;
+      await load();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'reauth_required') again = () => revoke(name);
+      else error = e;
+    } finally {
+      busy = false;
+    }
+  }
+  const nameState: Record<string, string> = { valid: 'valid', being_revoked: 'being revoked', revoked: 'revoked', waiting: 'waits', ordering: 'being ordered', failed: 'the last order failed' };
+
   const load = () =>
     api
       .certificates()
       .then((r) => (list = r))
       .catch((e) => (error = e));
   $effect(() => poll(load, 15_000));
+  $effect(() => void ensureUiData());
 
   async function run(f: () => Promise<unknown>) {
     busy = true;
@@ -53,6 +85,7 @@
       const taken = list?.items.map((x) => x.name) ?? [];
       slugs = [...l.items.map((x) => x.slug), 'cluster'].filter((x) => d?.name === x || !taken.includes(x));
       checked = done = asking = null;
+      if (d?.name === COMPANIONS) slugs = [COMPANIONS];
       form = d ? { ...d, names: (d.names ?? []).join('\n'), confirmed: d.names, isNew: false } : { isNew: true, name: slugs[0] ?? '', names: '', provider: providers[0] ?? '', agree_terms: false, enabled: true, staging: true };
     });
   const save = (dryRun: boolean) =>
@@ -93,17 +126,20 @@
     {@const f = form}
     <form class="stack" onsubmit={(e) => { e.preventDefault(); void save(false); }} data-testid="cert-form">
       <p class="notice warn small">The names in a certificate are public for ever, in the certificate logs.</p>
-      <label>
-        For
-        <select bind:value={f.name} disabled={!f.isNew} required>{#each slugs as s (s)}<option value={s}>{s === 'cluster' ? 'the cluster (names you write)' : `the location ${s}`}</option>{/each}</select>
-      </label>
+      {#if f.name === COMPANIONS}<p><strong>Companions' certificates</strong></p>
+      {:else}
+        <label>
+          For
+          <select bind:value={f.name} disabled={!f.isNew} required>{#each slugs as s (s)}<option value={s}>{s === 'cluster' ? 'the cluster (names you write)' : `the location ${s}`}</option>{/each}</select>
+        </label>
+      {/if}
       {#if f.name === 'cluster'}<label>Names, one on each line <textarea class="mono" rows="3" bind:value={f.names} required placeholder="dns.example.net"></textarea></label>{/if}
       <label>
         DNS provider that proves the domain is yours
         <select bind:value={f.provider} required>{#each providers as p (p)}<option>{p}</option>{/each}</select>
         {#if !providers.length}<span class="muted small">Add one first: <a href="#/settings?tab=dns-providers">Settings, DNS providers</a>.</span>{/if}
       </label>
-      <label class="check-line"><input type="checkbox" bind:checked={f.staging} /> Test certificates (nothing trusts them; for the first try)</label>
+      {#if f.name !== COMPANIONS}<label class="check-line"><input type="checkbox" bind:checked={f.staging} /> Test certificates (nothing trusts them; for the first try)</label>{/if}
       <label class="check-line"><input type="checkbox" bind:checked={f.enabled} /> On</label>
       <label class="check-line"><input type="checkbox" bind:checked={f.agree_terms} /> <span>I agree to the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">Let's Encrypt subscriber agreement</a></span></label>
       {#if checked}
@@ -120,7 +156,7 @@
     </form>
   {:else if list}
     {#if list.blocked}<p class="notice warn small" role="status" data-testid="cert-blocked">Nothing is ordered now: {list.blocked}</p>{/if}
-    {#each list.items as e (e.name)}
+    {#each own as e (e.name)}
       {@const d = defOf(e)}
       {@const s = e.state}
       <div class="stack" data-testid="cert-entry">
@@ -182,5 +218,59 @@
       <p class="empty small" data-testid="cert-none">None: no certificate is ordered.</p>
     {/each}
     {#if admin}<div class="row"><button type="button" disabled={busy} onclick={() => edit(null)} data-testid="cert-add">Add a certificate</button></div>{/if}
+    {#if theirs || list.companions}
+      {@const info = list.companions}
+      <div class="stack" data-testid="cert-companions">
+        <h3>Companions<HelpButton id="companion-certificates" /></h3>
+        {#if again}<SignInAgain testId="cert-reauth" passwordTestId="cert-reauth-password" codeTestId="cert-reauth-code" onDone={(p) => ((keep.password = p), again?.())} onCancel={() => (again = null)} />{/if}
+        {#if revoked}<p class="notice small" role="status">The certificate for <code>{revoked}</code> is being revoked.</p>{/if}
+        {#each info?.names ?? [] as n (n.name)}
+          <div class="stack" data-testid="cert-companion">
+            <p class="small">
+              <strong class="mono">{n.name}</strong>
+              <span class="badge" class:ok={n.state === 'valid'} class:warn={n.state !== 'valid'}>{nameState[n.state] ?? n.state}</span>
+              {#if n.notAfter}until {dayMonth(n.notAfter)}{/if} ·
+              {#if n.grant}<a href="#/settings?tab=companions">{n.grant}</a>{:else}removed{/if}
+              {#if admin && n.notAfter && n.state !== 'being_revoked' && n.state !== 'revoked' && revoking !== n.name}
+                <button type="button" class="link small" disabled={busy} onclick={() => ((revoking = n.name), (revoked = ''))} aria-label={`Revoke ${n.name}`} data-testid="cert-revoke">Revoke</button>
+              {/if}
+            </p>
+            {#if n.detail}<div class="notice warn small"><CertDetail detail={n.detail} /></div>{/if}
+            {#if revoking === n.name}
+              <div class="notice warn small" role="alert" data-testid="cert-revoke-ask">
+                <p>Revoke the certificate for <code>{n.name}</code>? {uiData.companionNames.cert?.revokeNow} {uiData.companionNames.cert?.revoke}{#if theirs?.state?.waits} {uiData.companionNames.cert?.restored}{/if}</p>
+                <div class="row">
+                  <button type="button" class="danger" disabled={busy} onclick={() => revoke(n.name)} data-testid="cert-revoke-yes">Revoke</button>
+                  <button type="button" onclick={() => (revoking = null)}>Keep</button>
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/each}
+        {#if theirs}
+          {@const d = defOf(theirs)}
+          <p class="small" data-testid="cert-companions-entry">
+            Through {d.provider}
+            <span class="badge" class:ok={theirs.state?.state === 'on'}>{theirs.state?.state ?? 'not known'}</span>
+            {#if info}<span data-testid="cert-companions-orders">{info.orders} of {info.maxOrders} orders in 7 days</span>{/if}
+          </p>
+          {#if theirs.state?.reason}<p class="notice warn small">{theirs.state.reason}</p>{/if}
+          {#if theirs.state?.waits}<p class="notice warn small">Nothing is ordered: {theirs.state.waits}.</p>{/if}
+          {#if info?.account}<p class="muted small">Account, for a CAA record: <code>{info.account}</code></p>{/if}
+          {#if admin && asking === theirs.name}
+            <p class="notice warn small" data-testid="cert-companions-ask">Stop ordering certificates for companions? Nothing is renewed; the certificates in use stay until they end.</p>
+            <div class="row">
+              <button type="button" class="danger" disabled={busy} onclick={() => remove(COMPANIONS)} data-testid="cert-companions-yes">Stop</button>
+              <button type="button" onclick={() => (asking = null)}>Keep</button>
+            </div>
+          {:else if admin && theirs.source !== 'file'}
+            <div class="row">
+              <button type="button" disabled={busy} onclick={() => edit(d)} data-testid="cert-companions-edit">Change</button>
+              <button type="button" disabled={busy} onclick={() => (asking = theirs.name)} data-testid="cert-companions-delete">Stop renewing</button>
+            </div>
+          {/if}
+        {/if}
+      </div>
+    {/if}
   {/if}
 </section>
