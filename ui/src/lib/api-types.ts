@@ -12205,7 +12205,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
         /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
         CompanionAlertReply: {
             accepted: boolean;
@@ -25633,6 +25633,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
             409: {
                 headers: {
@@ -25642,7 +25651,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -25753,6 +25762,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
             409: {
                 headers: {
@@ -25762,7 +25780,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -25813,6 +25831,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
             409: {
                 headers: {
@@ -25822,7 +25849,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -25860,6 +25887,15 @@ export interface operations {
                     "application/json": components["schemas"]["TotpSetup"];
                 };
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Conflicts with the current state: problem+json says what to change. */
             409: {
                 headers: {
@@ -25869,7 +25905,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28287,7 +28323,10 @@ export interface operations {
     upsert_subject: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description Portal-minted subject ID (`sub`) */
                 subject: string;
@@ -28336,7 +28375,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28402,7 +28441,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28470,7 +28509,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28493,7 +28532,10 @@ export interface operations {
     admin_subject_passkey_finish: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description Portal-minted subject ID (`sub`) */
                 subject: string;
@@ -28542,7 +28584,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28565,7 +28607,10 @@ export interface operations {
     admin_subject_passkey_delete: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description Portal-minted subject ID (`sub`) */
                 subject: string;
@@ -28610,7 +28655,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28633,7 +28678,10 @@ export interface operations {
     admin_subject_totp_disable: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description Portal-minted subject ID (`sub`) */
                 subject: string;
@@ -28676,7 +28724,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28699,7 +28747,10 @@ export interface operations {
     admin_subject_totp_enable: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description Portal-minted subject ID (`sub`) */
                 subject: string;
@@ -28755,7 +28806,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -28778,7 +28829,10 @@ export interface operations {
     admin_subject_totp_setup: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description Portal-minted subject ID (`sub`) */
                 subject: string;
@@ -28823,7 +28877,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -32728,7 +32782,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -32794,7 +32848,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -39547,7 +39601,10 @@ export interface operations {
     create_role: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -39593,7 +39650,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -39691,7 +39748,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -39714,7 +39771,10 @@ export interface operations {
     update_role: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description Custom role slug */
                 name: string;
@@ -39772,7 +39832,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -42335,7 +42395,10 @@ export interface operations {
     create_token: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -42372,7 +42435,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -42411,6 +42474,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not found. */
             404: {
                 headers: {
@@ -42429,7 +42501,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -43480,7 +43552,10 @@ export interface operations {
     create_user: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -43499,6 +43574,15 @@ export interface operations {
                     "application/json": components["schemas"]["UserInfo"];
                 };
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Conflicts with the current state: problem+json says what to change. */
             409: {
                 headers: {
@@ -43508,7 +43592,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -43547,6 +43631,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not found. */
             404: {
                 headers: {
@@ -43565,7 +43658,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -43588,7 +43681,10 @@ export interface operations {
     update_user: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description User ID */
                 id: number;
@@ -43610,6 +43706,15 @@ export interface operations {
                     "application/json": components["schemas"]["UserInfo"];
                 };
             };
+            /** @description Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not found. */
             404: {
                 headers: {
@@ -43628,7 +43733,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -43737,7 +43842,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, or didn't take the change. Nothing was changed. */
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;

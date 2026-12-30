@@ -13,6 +13,7 @@
   import PauseControl from './lib/components/PauseControl.svelte';
   import AgentInbox from './lib/components/AgentInbox.svelte';
   import UpdateHost from './lib/components/UpdateHost.svelte';
+  import PasswordPrompt from './lib/components/PasswordPrompt.svelte';
   import { watchUpdateReturn } from './lib/updates.svelte';
   import HealthIcon from './lib/components/HealthIcon.svelte';
   import { health, watchHealth } from './lib/health.svelte';
@@ -468,6 +469,7 @@
       {/if}
       <!-- REQ: API-910 (T43.7) — the update dialog and its views, a lazy chunk loaded at the first click. -->
       <UpdateHost />
+      <PasswordPrompt />
     </main>
   </div>
 {/if}

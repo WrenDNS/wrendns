@@ -135,10 +135,50 @@ function qs(q?: Query): string {
   return s ? `?${s}` : '';
 }
 
-async function call<T>(
+/**
+ * REQ: CLU-003 (ADR-045, owner decision 2026-12-29) — asks the user for their password; `why` is the
+ * refusal to show (no password yet, a wrong one, a lockout). `null`: they cancelled.
+ */
+export type PasswordAsk = (why: ApiError) => Promise<string | null>;
+let askPassword: PasswordAsk | undefined;
+/** Called once by the app's password dialog. */
+export function whenPasswordNeeded(f: PasswordAsk | undefined) {
+  askPassword = f;
+}
+
+type CallOptions = { query?: Query; body?: unknown; raw?: Blob; headers?: Record<string, string>; onHeaders?: (h: Headers) => void };
+
+/**
+ * One request. On a node that isn't the primary, a change that gives admin rights is answered with
+ * `password_required`: the user is asked, and the same request goes out again with their password. The
+ * form that made it only waits, so it keeps what was typed. A wrong password or a lockout asks again.
+ */
+async function call<T>(method: string, path: string, opts: CallOptions = {}): Promise<T> {
+  try {
+    return await send<T>(method, path, opts);
+  } catch (first) {
+    if (!(first instanceof ApiError) || first.code !== 'password_required' || !askPassword) throw first;
+    let why = first;
+    for (;;) {
+      const password = await askPassword(why);
+      if (password === null) {
+        throw new ApiError({ status: why.status, code: 'password_required', detail: 'Not confirmed with your password. Nothing was changed.' });
+      }
+      try {
+        const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(password)));
+        return await send<T>(method, path, { ...opts, headers: { ...opts.headers, 'x-wrendns-password': encoded } });
+      } catch (e) {
+        if (!(e instanceof ApiError) || (e.code !== 'password_required' && e.status !== 429)) throw e;
+        why = e;
+      }
+    }
+  }
+}
+
+async function send<T>(
   method: string,
   path: string,
-  opts: { query?: Query; body?: unknown; raw?: Blob; headers?: Record<string, string>; onHeaders?: (h: Headers) => void } = {},
+  opts: CallOptions,
 ): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json', ...opts.headers };
   if (opts.raw) headers['content-type'] = 'application/octet-stream';
