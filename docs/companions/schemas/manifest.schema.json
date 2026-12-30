@@ -77,8 +77,13 @@
         "flow", "wall", "bell", "inbox", "health-healthy", "health-degraded",
         "health-severe", "health-info", "workload", "x", "chevron-right",
         "chevron-down", "check", "alert", "star", "up", "down", "router",
-        "cmdb", "inventory", "wrench", null
+        "cmdb", "inventory", "wrench", "film", null
       ]
+    },
+    "open_hint": {
+      "type": ["string", "null"],
+      "enum": ["link", null],
+      "description": "Asks to be added as a link only: a menu entry that opens the app in a new tab, without pairing or shared sign-in."
     },
     "roles": {
       "type": ["object", "null"],

@@ -126,7 +126,7 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 }
 ```
 
-`open` is computed server-side by the node for the request's shell origin (`"frame" | "tab_signin" | "tab" | "home_only"`). `state` is `"available" | "degraded" | "unavailable" | "licence_ended"`.
+`open` is computed server-side by the node for the request's shell origin (`"frame" | "tab_signin" | "tab" | "home_only" | "link"`). `state` is `"available" | "degraded" | "unavailable" | "licence_ended"`.
 
 #### `Discovery` (`POST /api/v1/companions/discover`)
 
@@ -149,6 +149,8 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
   "name_holder": null
 }
 ```
+
+`link_hint` is present when the app fits a link better: `"no_manifest"`, `"no_sign_in"` (it has a manifest and `GET frame-origins` isn't there) or `"manifest"` (its `open_hint`).
 
 When `address` is provided, discovery connects to that IP address using `proposed_name` as the TLS SNI server name and `Host` header. A `3xx` response is never followed; `location` is returned so the admin can register the target origin.
 
@@ -293,7 +295,7 @@ All companion contract paths live under `/.well-known/wrendns-companion/v1/`. Th
 
 | Method and Path | Caller | Request | Response | Error Codes |
 |---|---|---|---|---|
-| `GET manifest` | Node discovery | none | `Manifest` (max 16 KiB) | none (invalid body -> node `bad_manifest`) |
+| `GET manifest` | Node discovery | none | `Manifest` (max 16 KiB) | none (a manifest with mistakes -> node `bad_manifest`; a body that is no companion manifest -> `link_hint`) |
 | `GET health` | Node probe (30 s) | none | `Health` (HTTP 200, max 1 KiB, within 2 s) | none |
 | `POST revoke` | Node (empty body) | empty (0 bytes) | `204` immediately; refreshes `self` + `keys` | none |
 | `GET embed?route=...&theme=...` | Shell iframe | Query params | Static HTML (no inline script) | none |
@@ -320,11 +322,14 @@ Maximum size 16 KiB. Unknown fields are ignored; invalid optional fields are dro
 | `pages` | array | yes | 1–16 objects `{id: ^[a-z][a-z0-9-]{0,31}$, label: ^[A-Za-z0-9 _.&()-]{1,32}$, path: starts with /, <= 256 bytes, no ? or #}` |
 | `section_hint` | string | no | One of `Monitor`, `Devices`, `Filtering & DNS`, `System`, `Companions` |
 | `icon_hint` | string | no | One of the published node icon names below |
+| `open_hint` | string | no | `"link"`: offers the app as a link only (below) |
 | `roles` | object | no | `{"viewer", "operator", "admin"}` -> display role names (preview only) |
 | `product` | string | no | `^[a-z][a-z0-9.-]{1,63}$` for licensed companions ([Section 14](#14-licensed-companions-and-entitlements)) |
 | `request_headers`, `blocked_paths` | arrays | no | **Stage 2 (B4 pass-through)** — optional extra `x-*` request headers and blocked path prefixes |
 
-**Published `icon_hint` names:** `dashboard`, `queries`, `explain`, `anomalies`, `clients`, `groups`, `networks`, `lists`, `upstreams`, `names`, `rules`, `cluster`, `settings`, `search`, `sun`, `moon`, `auto`, `menu`, `pause`, `cache`, `book`, `logout`, `analyze`, `traffic`, `map`, `world`, `heatmap`, `flow`, `wall`, `bell`, `inbox`, `health-healthy`, `health-degraded`, `health-severe`, `health-info`, `workload`, `x`, `chevron-right`, `chevron-down`, `check`, `alert`, `star`, `up`, `down`, `router`, `cmdb`, `inventory`, `wrench`.
+**Published `icon_hint` names:** `dashboard`, `queries`, `explain`, `anomalies`, `clients`, `groups`, `networks`, `lists`, `upstreams`, `names`, `rules`, `cluster`, `settings`, `search`, `sun`, `moon`, `auto`, `menu`, `pause`, `cache`, `book`, `logout`, `analyze`, `traffic`, `map`, `world`, `heatmap`, `flow`, `wall`, `bell`, `inbox`, `health-healthy`, `health-degraded`, `health-severe`, `health-info`, `workload`, `x`, `chevron-right`, `chevron-down`, `check`, `alert`, `star`, `up`, `down`, `router`, `cmdb`, `inventory`, `wrench`, `film`.
+
+**`open_hint`:** an app that has no use for the sign-in through WrenDNS may send `"link"`. The registration form then offers to add it as a link ([Section 10.1](#101-open-mode-selection-matrix)). It is an offer: the administrator decides, and nothing else is a valid value. There is no hint for more access.
 
 ### 4.2 Health (`GET health`, [`health.schema.json`](schemas/health.schema.json))
 
@@ -724,6 +729,9 @@ Every message is a JSON object `{"wrendns": 1, "type": "<type>", ...}` of at mos
 | Plain HTTP | Any | `tab` | None (companion's own sign-in) |
 | Any | Plain HTTP or untrusted cert | `tab` | None (companion's own sign-in) |
 | Cloud relay name | Any | `home_only` | None (*"Available at home"*) |
+| Any (not the Cloud relay) | Registered as a link | `link` | None: the menu entry is an ordinary link to the app's own address, in a new tab with `noopener` |
+
+**An app that is only a link** (`link: true` on the entry) isn't a companion in the sense of this contract. It has no token, pairing bundle, scopes, claims, ticket, frame or pass-through, and needs none of the endpoints of [Section 4](#4-endpoints-on-the-companion). The node asks its address with `HEAD /` every 30 seconds, sends no credentials, and follows no redirect. Every answer below 500, and 501, counts as available. When a paired companion is made a link, its token answers `companion_removed` from then on.
 
 ### 10.2 Six-Step `tab_signin` Flow (Form POST, Never Ticket in URL)
 
