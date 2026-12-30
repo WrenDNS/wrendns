@@ -15,9 +15,12 @@ use wrendns_api::auth::{self, Role};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_api::{CertificateAction, CertificateOp};
 
+use super::csr::Csr;
 use super::fake_ca::{self, FakeCa};
+use super::order::{Finish, Got, Guard, Old, Order, Step, Unrevoked, Why, revoke};
 use super::{DAY, HOUR, Worker, store, unix_now};
 use crate::credential_tests::{Harness, harness, harness_in};
+use crate::dns_provider::engine::Who;
 use crate::dns_provider::fake::{self, FakeProvider};
 use crate::dns_provider::{ProviderError, ProviderErrorKind, RecordSet, RecordType};
 use crate::dns_provider_engine_tests::store_secret;
@@ -1592,4 +1595,281 @@ fn cld_903_the_proof_is_waited_for_at_every_name_server() {
     let e = see(&[good(), at("ns1", reply(true, &["x"]))]).unwrap_err();
     assert!(e.contains("ns1"), "one of its addresses is behind: {e}");
     assert!(see(&[]).is_err(), "nobody was asked");
+}
+
+// REQ: API-918 (design `companion-certificates`, sections 3 to 6) - the order with a companion's
+// request, and the revocation.
+
+/// The companion's name, in the rig's zone.
+const FILMS: &str = "films.example.net";
+
+/// The caller's say in an order: refuses at one step, and keeps what it was asked and given.
+#[derive(Default)]
+struct Say {
+    refuse: Option<Step>,
+    asked: std::sync::Mutex<Vec<Step>>,
+    signed: std::sync::Mutex<Vec<String>>,
+}
+
+impl Guard for Say {
+    fn check(&self, step: Step) -> Result<(), String> {
+        self.asked.lock().unwrap().push(step);
+        if self.refuse == Some(step) {
+            return Err("the right was taken away".to_owned());
+        }
+        Ok(())
+    }
+
+    fn signed(&self, chain: &str) {
+        self.signed.lock().unwrap().push(chain.to_owned());
+    }
+}
+
+/// A new key of a companion's, and its request for `name` (under 126 characters).
+fn request_for(name: &str) -> Csr {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::default();
+    p.distinguished_name = rcgen::DistinguishedName::new();
+    // `subjectAltName`, not critical: SEQUENCE { dNSName }.
+    let len = u8::try_from(name.len()).unwrap();
+    let names = [&[0x30, len + 2, 0x82, len], name.as_bytes()].concat();
+    let extension = rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], names);
+    p.custom_extensions.push(extension);
+    let der = p.serialize_request(&key).unwrap().der().to_vec();
+    super::csr::check(&der, name).unwrap()
+}
+
+fn companion() -> Csr {
+    request_for(FILMS)
+}
+
+impl Rig {
+    fn entry(&self) -> wrendns_config::CertificateConfig {
+        self.h.src.config.load().certificate[0].clone()
+    }
+
+    async fn account(&self) -> instant_acme::Account {
+        let ca = super::ca(&self.entry());
+        super::account(&self.h.src, &ca).await.unwrap()
+    }
+
+    /// Another account at the same authority, as a node that was rebuilt has one.
+    async fn other_account(&self) -> instant_acme::Account {
+        let key = super::order::account_key().unwrap();
+        let directory = super::ca(&self.entry()).directory;
+        super::order::account(&directory, &key).await.unwrap()
+    }
+
+    async fn order_of(
+        &self,
+        account: &instant_acme::Account,
+        finish: Finish<'_>,
+        replaces: Option<Old<'_>>,
+        say: &Say,
+    ) -> Result<Got, String> {
+        let (cfg, e) = (self.h.src.config.load_full(), self.entry());
+        let names = [FILMS.to_owned()];
+        let place = |d: &str| e.challenge(&cfg, d);
+        let order = Order {
+            src: &self.h.src,
+            account,
+            names: &names,
+            replaces,
+            finish,
+            guard: say,
+            who: Who::System {
+                cause: "a companion's certificate".to_owned(),
+            },
+            place: &place,
+        };
+        order.run(&mut || Ok(())).await
+    }
+
+    /// An order for the companion that has to give a chain.
+    async fn films(&self, account: &instant_acme::Account, csr: &Csr) -> String {
+        let got = self
+            .order_of(account, Finish::Theirs(csr), None, &Say::default())
+            .await;
+        match got {
+            Ok(Got::Theirs { chain }) => chain,
+            Ok(_) => panic!("not a companion's certificate"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn films_proof(&self) -> Option<RecordSet> {
+        self.fake
+            .get(&format!("_acme-challenge.{FILMS}"), RecordType::Txt)
+    }
+
+    fn told(&self) -> usize {
+        let mut n = 0;
+        self.ca.set(|k| n = k.told);
+        n
+    }
+
+    fn judged(&self, chain: &str, csr: &Csr, name: &str) -> Result<store::Facts, String> {
+        store::judge(
+            chain,
+            csr.spki(),
+            &[name.to_owned()],
+            unix_now(),
+            false,
+            &self.ca.roots(),
+        )
+    }
+}
+
+/// The companion's request goes to the authority as it is: no key is made or stored, the caller is
+/// asked before the proof and before the request, and has the chain.
+#[tokio::test]
+async fn api_918_an_order_sends_the_companions_request_and_makes_no_key() {
+    let r = rig("theirs", LIVE).await;
+    let (account, csr, say) = (r.account().await, companion(), Say::default());
+    let got = r.order_of(&account, Finish::Theirs(&csr), None, &say).await;
+    let Ok(Got::Theirs { chain }) = got else {
+        panic!("no chain without a key");
+    };
+    assert_eq!(*say.asked.lock().unwrap(), [Step::Announce, Step::Send]);
+    assert_eq!(*say.signed.lock().unwrap(), std::slice::from_ref(&chain));
+    let f = r.judged(&chain, &csr, FILMS).unwrap();
+    assert_eq!(Some(f.leaf), store::leaf_of(&chain));
+    let e = r.judged(&chain, &companion(), FILMS).unwrap_err();
+    assert!(e.contains("another key"), "{e}");
+    let e = r.judged(&chain, &csr, "other.example.net").unwrap_err();
+    assert!(e.contains("exactly the names"), "{e}");
+    assert_eq!(store::stored(&r.h.src), Vec::<String>::new());
+    assert_eq!(r.films_proof(), None);
+    assert_eq!(r.ca.faults(), Vec::<String>::new());
+}
+
+/// The grant removed, the right taken or the request changed before the request is sent: nothing is
+/// signed, and the proof does not stay.
+#[tokio::test]
+async fn api_918_nothing_is_signed_when_the_caller_says_no() {
+    for (slug, step, told) in [("before", Step::Announce, 0), ("atlast", Step::Send, 1)] {
+        let r = rig(slug, LIVE).await;
+        let (account, csr) = (r.account().await, companion());
+        let say = Say {
+            refuse: Some(step),
+            ..Say::default()
+        };
+        let got = r.order_of(&account, Finish::Theirs(&csr), None, &say).await;
+        assert_eq!(got.err().unwrap(), "the right was taken away", "{slug}");
+        assert_eq!(r.told(), told, "{slug}");
+        assert!(r.ca.signed().is_empty(), "{slug}");
+        assert!(say.signed.lock().unwrap().is_empty(), "{slug}");
+        assert_eq!(r.films_proof(), None, "{slug}");
+    }
+}
+
+/// A request for one name never goes into an order for another.
+#[tokio::test]
+async fn api_918_the_orders_name_is_the_requests() {
+    let r = rig("mixed", LIVE).await;
+    let account = r.account().await;
+    let csr = request_for("a.example.net");
+    let got = r
+        .order_of(&account, Finish::Theirs(&csr), None, &Say::default())
+        .await;
+    assert!(got.err().unwrap().contains("another name"));
+    assert_eq!((r.ca.orders().len(), r.fake.writes()), (0, 0));
+}
+
+/// Whatever the authority signed reaches the caller before it is judged, so that one which is not
+/// kept can be noted and revoked. A life of 45 days is judged like any other.
+#[tokio::test]
+async fn api_918_a_signed_chain_reaches_the_caller_before_it_is_judged() {
+    for (slug, says) in [("wrongkey", "another key"), ("over", "not valid now")] {
+        let r = rig(slug, LIVE).await;
+        let (account, csr, say) = (r.account().await, companion(), Say::default());
+        r.ca.set(|k| (k.other_key, k.ended) = (slug == "wrongkey", slug == "over"));
+        let got = r.order_of(&account, Finish::Theirs(&csr), None, &say).await;
+        let Ok(Got::Theirs { chain }) = got else {
+            panic!("{slug}: no chain");
+        };
+        assert_eq!(say.signed.lock().unwrap().len(), 1, "{slug}");
+        let e = r.judged(&chain, &csr, FILMS).unwrap_err();
+        assert!(e.contains(says), "{slug}: {e}");
+        assert_eq!(r.films_proof(), None, "{slug}");
+    }
+    let r = rig("short", LIVE).await;
+    r.ca.set(|k| k.days = 45);
+    let csr = companion();
+    let chain = r.films(&r.account().await, &csr).await;
+    let f = r.judged(&chain, &csr, FILMS).unwrap();
+    assert_eq!(f.not_after - f.not_before, 45 * DAY);
+}
+
+/// A renewal names the certificate it replaces only when the account that ordered that one is the
+/// present one: the authority refuses it from another.
+#[tokio::test]
+async fn api_918_the_old_certificate_is_named_only_by_its_own_account() {
+    let r = rig("renew", LIVE).await;
+    // With renewal information: without it nothing is named at all.
+    r.ca.set(|k| k.window = Some((r.t0 + DAY, r.t0 + 2 * DAY)));
+    let (account, csr) = (r.account().await, companion());
+    let chain = r.films(&account, &csr).await;
+    let leaf = store::leaf_of(&chain).unwrap();
+    let old = |by| Some(Old { leaf: &leaf, by });
+    let say = Say::default();
+
+    let ours = old(Some(account.id()));
+    r.order_of(&account, Finish::Theirs(&csr), ours, &say)
+        .await
+        .map(|_| ())
+        .unwrap();
+    assert!(r.ca.orders()[1].1.is_some());
+
+    let new = r.other_account().await;
+    let unknown = r
+        .order_of(&new, Finish::Theirs(&csr), old(None), &say)
+        .await;
+    assert!(unknown.is_err(), "the authority refuses another account's");
+    r.order_of(&new, Finish::Theirs(&csr), old(Some(account.id())), &say)
+        .await
+        .map(|_| ())
+        .unwrap();
+    assert_eq!(r.ca.orders()[2].1, None, "an ordinary order");
+}
+
+/// The account that ordered a certificate revokes it. Another one has to prove the name first, in an
+/// order that asks for nothing.
+#[tokio::test]
+async fn api_918_a_revocation_by_another_account_works_after_the_proof() {
+    let r = rig("revoke", LIVE).await;
+    let (account, csr) = (r.account().await, companion());
+    let first = store::leaf_of(&r.films(&account, &csr).await).unwrap();
+    let second = store::leaf_of(&r.films(&account, &csr).await).unwrap();
+    let src = &r.h.src;
+
+    revoke(src, &account, &first, Why::KeyCompromise)
+        .await
+        .unwrap();
+    revoke(src, &account, &first, Why::KeyCompromise)
+        .await
+        .expect("revoked already is done");
+    assert_eq!(r.ca.revoked(), [(first.clone(), 1)]);
+
+    let new = r.other_account().await;
+    let e = revoke(src, &new, &second, Why::Superseded).await;
+    assert!(
+        matches!(&e, Err(Unrevoked::NotAllowed(why)) if why.contains("did not order")),
+        "{e:?}"
+    );
+    let say = Say::default();
+    let got = r.order_of(&new, Finish::ProofOnly, None, &say).await;
+    assert!(matches!(got, Ok(Got::Proved)));
+    assert_eq!(*say.asked.lock().unwrap(), [Step::Announce]);
+    assert_eq!(r.ca.signed().len(), 2, "nothing more is signed");
+    assert_eq!(r.films_proof(), None);
+    revoke(src, &new, &second, Why::Cessation).await.unwrap();
+    assert_eq!(r.ca.revoked()[1], (second, 5));
+    assert_eq!(r.ca.faults(), Vec::<String>::new());
+
+    let e = revoke(src, &new, b"no certificate", Why::Superseded).await;
+    assert!(
+        matches!(&e, Err(Unrevoked::Failed(why)) if why.contains("Let's Encrypt")),
+        "{e:?}"
+    );
 }

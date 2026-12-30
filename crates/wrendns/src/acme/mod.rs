@@ -26,6 +26,8 @@ pub(crate) mod csr;
 #[cfg(test)]
 pub(crate) mod fake_ca;
 pub(crate) mod ops;
+// REQ: API-918 - what only an order for a companion uses waits for the worker for companions.
+#[cfg_attr(not(test), allow(dead_code))]
 mod order;
 pub(crate) mod orders;
 pub(crate) mod restored;
@@ -38,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use rcgen::PublicKeyData as _;
 use rustls::RootCertStore;
 use serde::{Deserialize, Serialize};
 use wrendns_cluster::gate::Feature;
@@ -121,6 +124,15 @@ impl Track {
         self.failures = self.failures.saturating_add(1);
         self.next_try = now + wait;
         self.error = Some(why);
+    }
+}
+
+/// The cluster's own certificates: the entry is looked at after the order, before anything is stored.
+struct OwnNames;
+
+impl order::Guard for OwnNames {
+    fn check(&self, _: order::Step) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -407,17 +419,24 @@ impl Worker {
             // account can't replace would be refused each time.
             replaces: have
                 .filter(|f| t.failures == 0 && f.trusted != e.staging && f.names == names)
-                .map(|f| f.leaf.as_slice()),
+                .map(|f| order::Old {
+                    leaf: &f.leaf,
+                    by: None,
+                }),
+            finish: order::Finish::NewKey,
+            guard: &OwnNames,
             who: Who::System {
                 cause: format!("the certificate {name}"),
             },
             place: &place,
         };
         let mut again = || orders::count(src, e, clock.now());
-        let got = order.run(&mut again).await?;
+        let order::Got::Own { chain, key } = order.run(&mut again).await? else {
+            return Err("the order gave no certificate".into());
+        };
         let f = store::judge(
-            &got.chain,
-            &got.key,
+            &chain,
+            &key.subject_public_key_info(),
             names,
             clock.now(),
             e.staging,
@@ -435,7 +454,7 @@ impl Worker {
         {
             return Err(why);
         }
-        store::keep(src, name, &got.chain, &got.key).await?;
+        store::keep(src, name, &chain, &key).await?;
         Ok(f)
     }
 
