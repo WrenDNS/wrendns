@@ -33,6 +33,7 @@ export function identityChange(method: string, path: string, body: unknown, who?
   if (p[0] === 'tokens' && p.length === 1 && method === 'POST') return `Create the API token${quoted(b.name)} with admin rights`;
   if (p[0] === 'roles' && p.length === 1 && method === 'POST') return `Add the role${quoted(b.name)}`;
   if (p[0] === 'roles' && p.length === 2 && method === 'PATCH') return `Change the role${quoted(last)}`;
+  if (p[0] === 'oidc-providers' && p.length === 2 && method === 'PUT') return `Save the sign-in provider${quoted(last)}, which decides who can sign in and with which role`;
   if (p[0] === 'cloud' && p[1] === 'hosted' && p[2] === 'subjects' && p.length >= 4) {
     if (p.length === 4) return method === 'PUT' ? `Give the cloud sign-in${quoted(last)} the role ${b.role}` : null;
     return `Change the ${p[4] === 'totp' ? 'authenticator' : 'passkeys'} of the cloud sign-in${quoted(last)}`;

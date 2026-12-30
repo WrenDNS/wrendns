@@ -176,7 +176,7 @@
       await load();
       reloadSoon();
     } catch (e) {
-      formError = e instanceof ApiError ? e.message : 'The provider could not be saved.';
+      formError = e instanceof ApiError ? [e.message, e.hint].filter(Boolean).join(' ') : 'The provider could not be saved.';
     } finally {
       busy = false;
     }

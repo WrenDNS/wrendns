@@ -50,7 +50,7 @@
       <h2 id="password-prompt-title">Confirm with your password</h2>
       <p data-testid="password-prompt-what"><strong>{what}</strong></p>
       <p class="muted small">
-        This change gives admin rights or changes an admin's sign-in, and you are on a node that isn't the primary.
+        This change gives admin rights or concerns how people sign in, and you are on a node that isn't the primary.
         The primary checks your password before it makes the change.
       </p>
       {#if problem}

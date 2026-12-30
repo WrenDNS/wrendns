@@ -28333,7 +28333,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -28542,7 +28542,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -28617,7 +28617,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -28688,7 +28688,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -28757,7 +28757,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -28839,7 +28839,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -37949,7 +37949,10 @@ export interface operations {
                  */
                 simulateUntil?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path: {
                 /** @description The provider ID: 1-32 lowercase letters, digits, or -. */
                 id: string;
@@ -38000,6 +38003,24 @@ export interface operations {
             };
             /** @description A field is wrong, the reference names no stored secret (`secret_missing`), or a secret or file path is set through the API. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -39647,7 +39668,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path?: never;
@@ -39817,7 +39838,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
@@ -42441,7 +42462,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path?: never;
@@ -43598,7 +43619,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path?: never;
@@ -43727,7 +43748,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
                 "X-Wrendns-Password"?: string;
             };
             path: {
