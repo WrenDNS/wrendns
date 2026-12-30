@@ -1946,6 +1946,22 @@ fn api_917_a_companion_is_one_device() {
     assert!(e.addrs.iter().all(|b| b.source != Source::Companion));
 }
 
+/// REQ: API-917 (ADR-1237 point 20) - a companion that states another device's MAC doesn't make that device a known
+/// one.
+#[test]
+fn api_917_a_stated_mac_hides_no_new_device() {
+    const M: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x82];
+    let mut inv = Inventory::default();
+    inv.set_companion_claims(&[claim("films-app", "192.168.1.80", Some(M))], 100);
+    inv.apply(&[obs(Source::Mdns, None, Some("192.168.1.80"), 110)], 110);
+    let seen = |at: u64| obs(Source::Router, Some(M), Some("192.168.1.90"), at);
+    let r = inv.apply(&[seen(9_000)], 9_000);
+    assert_eq!(r.new_devices, [key_mac(M)]);
+    assert!(inv.get(&key_mac(M)).unwrap().new_device);
+    let r = inv.apply(&[seen(9_100)], 9_100);
+    assert!(r.new_devices.is_empty(), "once");
+}
+
 /// REQ: API-917, DSC-008 (section 4 points 3 and 4) - without a MAC the entry goes by its address, and moves with
 /// it instead of leaving a second one.
 #[test]

@@ -1348,7 +1348,17 @@ impl Inventory {
         // Randomised MACs raise none (ADR-910: no stable-identity finding for them).
         // REQ: DSC-009 (ADR-912) — a client UniFi remembers from before is history, not a new
         // device: its first sight here raises no `new_device`.
-        if created
+        // REQ: API-917 (ADR-1237 point 20) - a MAC that only a companion stated isn't known yet: its first sight by
+        // somebody else is the device's, unless that finds it at the companion's own address.
+        let only_stated = entry.sources & Source::Companion.bit() != 0
+            && entry.sources & !(Source::Companion.bit() | Source::Mdns.bit()) == 0
+            && !ip.is_some_and(|a| {
+                entry
+                    .addrs
+                    .iter()
+                    .any(|b| b.ip == a && b.source == Source::Companion)
+            });
+        if (created || only_stated)
             && mac_kind
             && !entry.randomized
             && !self.learning(now)
