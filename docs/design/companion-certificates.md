@@ -290,7 +290,7 @@ The certificates card shows the account's address, and the guide has the record 
 
 **Which request is ordered without a question.** A thief who copied the approval key can call from its own address, move the records there and send a request, before the real companion calls again. So **every** request whose key has no certificate yet has to pass, the first one too, and one after `DELETE`. It is ordered at once only when all of these are true:
 
-- The call comes from a **confirmed address**. That is the address of the request that the admin approved by code. When an admin later gives the right, accepts an address or allows a key, it is the addresses that the grant has at that moment.
+- The call comes from a **confirmed address**. That is the address of the request that the admin approved by code. When an admin later gives the right, accepts an address or allows a key, it is the addresses that the grant has at that moment. An address that WrenDNS itself chose for the companion (#576) is confirmed, too, from the moment it is chosen. This build makes the one function that adds a confirmed address and tests it; the choice comes with #576.
 - The router or the DHCP server gives that address to the same MAC as at the confirmation, as far as both are known.
 - The grant has no unseen finding (`new_machine`, `key_changed`, `in_use`, `address_lost`, `name_taken`).
 
@@ -458,6 +458,8 @@ Tracks 1, 2 and 3 can run at the same time and share no file. Then 4 and 5 run a
 | a self-signed certificate; the browser warns, and the TV app can't connect over HTTPS | the chain from WrenDNS for its name |
 | its own store with self-signed, files and ACME, and an empty place for WrenDNS | that place gets the three calls |
 | the menu entry shows a TLS error | it is checked by name and shows "available" |
+
+The certificate is for the name, not for an address. It stays valid when the companion gets another address, and when a public record leads the same name to a system outside while WrenDNS answers with the private address at home.
 
 People have to open it by its **name**. The certificate isn't valid for the IP address, and a page that is opened by the address goes on warning. The companion should lead a browser from there to the name.
 
