@@ -174,6 +174,8 @@ mod privacy;
 mod probes;
 mod profiles;
 #[cfg(test)]
+mod provider_changes_tests;
+#[cfg(test)]
 mod qlog_answers_tests;
 mod qlog_cli;
 mod readiness;

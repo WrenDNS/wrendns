@@ -24,6 +24,8 @@ pub(crate) enum Rule {
     ChangeRole,
     HostedSubject,
     HostedFactor,
+    /// Every one: a provider says who signs in, and with which role.
+    SignInProvider,
 }
 
 /// The rule of a forwarded route. A test checks that every one has a rule; one without (`None`)
@@ -51,6 +53,7 @@ pub(crate) fn rule(method: &Method, path: &str) -> Option<Rule> {
         ("POST", ["auth", "totp", "setup" | "enable"]) => {
             Rule::Free("the caller's own second factor, only while there is none")
         }
+        ("PUT", ["oidc-providers", _]) => Rule::SignInProvider,
         ("POST", ["displays"]) => Rule::Free("a wall display only reads"),
         // REQ: API-906 (ADR-1234) — what such a token may call is fixed by `companion_allows`.
         ("POST", ["companions", _, "token"]) => Rule::Free(
@@ -110,6 +113,7 @@ impl Auth {
     fn judge(&self, rule: Rule, path: &str, body: &[u8]) -> Option<bool> {
         Some(match rule {
             Rule::Free(_) => false,
+            Rule::SignInProvider => true,
             Rule::CreateUser => {
                 let r: super::routes::CreateUser = serde_json::from_slice(body).ok()?;
                 self.admin_level(&r.role)

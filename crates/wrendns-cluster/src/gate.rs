@@ -246,6 +246,11 @@ features! {
     /// a companion's pull of its rotated token there: both go to the primary as an identity change. A
     /// primary with `identity_forward` alone refuses these two routes, so they wait for this.
     CompanionTokens: "companion_tokens", "companion tokens from any node";
+    /// REQ: API-016, CLU-003, CLU-010 (ADR-1235) — a sign-in provider added or changed on a replica goes
+    /// to the primary with the identity changes, which asks for the caller's password. A primary
+    /// without this would take it as a plain forwarded write, so a replica sends it nothing: it
+    /// answers 409 and names the primary.
+    ProviderChanges: "provider_changes", "sign-in provider changes from any node";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -433,6 +438,7 @@ mod tests {
                 "companion_blocks".to_owned(),
                 "identity_forward".to_owned(),
                 "companion_tokens".to_owned(),
+                "provider_changes".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

@@ -1703,6 +1703,13 @@ pub(crate) async fn put_oidc_provider(
         Ok(i) => i,
         Err(p) => return p.into_response(),
     };
+    // REQ: API-016, CLU-003 (ADR-1235) — on a replica, one that did not go to the primary with the
+    // identity changes is refused.
+    if !dry(&q).dry_run
+        && let Err(e) = auth.sign_in_provider_writable()
+    {
+        return e.into_response();
+    }
     let request = format!("PUT /oidc-providers/{id} {}", json_of(&input));
     write(
         backend,
@@ -4529,6 +4536,11 @@ fn dry(q: &DryRun) -> WriteOpts {
     }
 }
 
+/// Whether a write at `uri` is a dry run, as its handler reads it. One that can't be read is not.
+pub(crate) fn is_dry_run(uri: &axum::http::Uri) -> bool {
+    Query::<DryRun>::try_from_uri(uri).is_ok_and(|q| dry(&q).dry_run)
+}
+
 /// REQ: OBS-024 — `simulate`/`simulateUntil` as the backend takes them. Only with a dry run
 /// (`auto` is ignored without one: it means "if the settings say so").
 pub(crate) fn simulate_opts(d: &WriteOpts, now_s: u64) -> Result<Option<SimulateOpts>, Problem> {
@@ -5428,7 +5440,10 @@ async fn write_inner(
                 body,
                 dry_run,
                 expect,
-                by: actor.name.clone(),
+                // REQ: CLU-002 (ADR-1235) — a sign-in provider changed on another node names it.
+                by: ext
+                    .get::<crate::auth::identity_forward::Forwarded>()
+                    .map_or_else(|| actor.name.clone(), |f| f.by(&actor.name)),
                 simulate,
                 // REQ: API-014 (T23.2) — the backend holds credential changes to the role.
                 role: Some(p.role),

@@ -202,3 +202,13 @@ fn clu_003_a_subject_is_read_from_the_path_as_the_handler_reads_it() {
         check(&a, "POST", &path, "", want);
     }
 }
+
+/// REQ: API-016 (ADR-1235, owner decision 2026-12-30) — adding or changing a sign-in provider asks,
+/// whatever its roles or its body.
+#[test]
+fn api_016_a_sign_in_provider_always_asks() {
+    let a = auth();
+    for body in [r#"{"default_role":"viewer"}"#, r#"{"issuer":"x"}"#, ""] {
+        check(&a, "PUT", "oidc-providers/home", body, true);
+    }
+}

@@ -7126,7 +7126,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7385,7 +7385,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7496,7 +7496,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7581,7 +7581,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7666,7 +7666,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7771,7 +7771,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -19692,6 +19692,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -19747,6 +19756,26 @@
           },
           "422": {
             "description": "A field is wrong, the reference names no stored secret (`secret_missing`), or a secret or file path is set through the API.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22113,7 +22142,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -22330,7 +22359,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -25941,7 +25970,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27431,7 +27460,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27599,7 +27628,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"

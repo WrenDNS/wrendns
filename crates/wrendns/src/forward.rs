@@ -4,6 +4,9 @@
 //! stores `<user> via <node>` with the entry, and audits it; the change then reaches every node
 //! with the next published version. The entry node audits it too, under the user's name.
 //!
+//! Two kinds of change don't rest on the entry node's word and go another way
+//! ([`crate::identity_forward`]): identities, and adding or changing a sign-in provider (ADR-1235).
+//!
 //! Forwarding never involves DNS answering (CLU-004): with the primary unreachable, a write on
 //! a replica fails fast with 503 and nothing else changes.
 
@@ -364,6 +367,19 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                         "changing a sign-in provider needs a signed-in session; this write came through a node that can't attest one",
                     )
                     .hint("Upgrade that node, or make the change on an upgraded node.")
+                    .into(),
+                );
+            }
+            // REQ: API-016, CLU-003 (ADR-1235) — adding or changing one also needs the caller's own
+            // password, which this call has no place for: it comes with the identity changes
+            // (`identity_forward`), where this node checks the caller itself.
+            if provider_change(kind, body.as_ref(), dry_run) {
+                return Answer::Err(
+                    Problem::new(
+                        Code::UpgradeRequired,
+                        "adding or changing a sign-in provider on another node needs your password, and the node this was made on is too old to ask for it; nothing was changed",
+                    )
+                    .hint("Upgrade that node, or make the change on the primary.")
                     .into(),
                 );
             }
@@ -1037,6 +1053,12 @@ fn custom_role_understood(cluster: &Cluster, role_name: Option<&str>) -> Result<
         })
 }
 
+/// REQ: API-016, CLU-003 (ADR-1235) — whether a write adds or changes a sign-in provider. A dry run
+/// changes nothing, and a removal only takes a way to sign in away.
+fn provider_change(kind: ManagedKind, body: Option<&serde_json::Value>, dry_run: bool) -> bool {
+    kind == ManagedKind::OidcProvider && body.is_some() && !dry_run
+}
+
 /// Forwards a configuration write. REQ: API-014 — the primary's answer is redacted again here
 /// (an older primary's isn't): it becomes this node's response, audit record, and stored
 /// idempotency response.
@@ -1046,6 +1068,15 @@ pub(crate) async fn managed(
     w: ManagedWrite,
 ) -> Result<ConfigChange, Problem> {
     let kind = w.kind;
+    // REQ: API-016, CLU-010 (ADR-1235) — never sent as a plain write, whatever the primary's version:
+    // an older one would apply it without asking. The API sends it with the identity changes.
+    if provider_change(kind, w.body.as_ref(), w.dry_run) {
+        return Err(Problem::new(
+            Code::Conflict,
+            "adding or changing a sign-in provider needs your password on the cluster's primary; nothing was changed",
+        )
+        .hint("Make this change on the primary; it reaches this node within seconds."));
+    }
     custom_role_understood(&cluster, w.role_name.as_deref())?;
     if let Some(p) = &primary {
         markers_understood(&cluster, p, kind, w.body.as_ref())?;
@@ -2121,11 +2152,12 @@ mod tests {
                 .len(),
             0
         );
-        // With it: applied.
-        let Answer::Ok(c) = apply(&h.src, &local, "node-b", "pi", write(true, false)).await else {
-            panic!("a provider write from a session was refused")
+        // With it, a dry run is answered; the change itself goes another way (ADR-1235,
+        // `provider_changes_tests`).
+        let Answer::Ok(c) = apply(&h.src, &local, "node-b", "pi", write(true, true)).await else {
+            panic!("a provider dry run from a session was refused")
         };
-        assert_eq!(c["applied"], true, "{c}");
+        assert_eq!(c["applied"], false, "{c}");
         // An older node's JSON has no `session`: false, so refused for a provider ...
         let old = br#"{"write":"managed","kind":"oidc_provider","name":"evil2","body":{"issuer":"https://idp.test","client_id":"x","name":"E"},"dry_run":false,"expect":null,"by":"bob","role":"admin"}"#;
         let w: Write = serde_json::from_slice(old).unwrap();

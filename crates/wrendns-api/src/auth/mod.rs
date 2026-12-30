@@ -780,6 +780,24 @@ impl Auth {
         }
     }
 
+    /// REQ: API-016, CLU-003 (ADR-1235) — refuses a change of a sign-in provider on a replica that
+    /// did not go to the primary with the identity changes: a member that doesn't know how, or a
+    /// caller whose sign-in the primary can't check (hosted, or over the remote connection).
+    pub fn sign_in_provider_writable(&self) -> Result<(), Problem> {
+        let Some(primary) = self.identity_primary() else {
+            return Ok(());
+        };
+        Err(Problem::new(
+            crate::problem::Code::Conflict,
+            "adding or changing a sign-in provider needs your password, checked by the cluster's primary; this node can't send it there, because a member is too old or because of how you signed in; nothing was changed",
+        )
+        .hint(if primary.is_empty() {
+            "Make this change on the primary node; it reaches this node within seconds.".to_owned()
+        } else {
+            format!("Make this change on the primary ({primary}); it reaches this node within seconds.")
+        }))
+    }
+
     /// REQ: AGT-007 — agents' change plans (MCP `plan_*` tools, `apply_plan`).
     pub fn plans(&self) -> &crate::plans::Plans {
         &self.plans
