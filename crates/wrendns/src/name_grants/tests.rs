@@ -722,7 +722,10 @@ async fn api_917_a_key_is_changed_by_both_keys() {
         told[0].1.contains("films-app") && told[0].1.contains(HERE),
         "{told:?}"
     );
-    assert!(crate::alerts::recent_companion_keys(&h.auth, now + 2 * 3600).is_empty());
+    assert_eq!(
+        crate::alerts::recent_companion_keys(&h.auth, now + 2 * 3600),
+        []
+    );
 
     // From another address and another start: no.
     let mut thief = App::new(3);
@@ -1162,7 +1165,10 @@ async fn api_917_a_row_that_does_not_read_frees_nothing() {
         "now it is gone"
     );
     upkeep::pass(&h.src, now).await.unwrap();
-    assert!(state.meta_keys("name_grants.good.").unwrap().is_empty());
+    assert_eq!(
+        state.meta_keys("name_grants.good.").unwrap(),
+        Vec::<String>::new()
+    );
 }
 
 /// REQ: API-917 (ADR-1237 point 20) - another MAC at the same address is found, and signing off before the first set
@@ -1185,7 +1191,7 @@ async fn api_917_a_new_mac_is_found_and_a_sign_off_skips_no_rule() {
     );
     h.src.pipeline.router_leases.store(Arc::default());
     app.put(&h).await;
-    assert!(row(&h, "films-app").unwrap().findings.is_empty());
+    assert_eq!(row(&h, "films-app").unwrap().findings, []);
     app.mac = Some(OTHER_MAC);
     app.put(&h).await;
     let f = row(&h, "films-app").unwrap().findings;
@@ -1216,6 +1222,7 @@ api_secret_file = "/nonexistent/s"
 "#;
 
 /// Approves `app` with the reads `given`, and lets it set its records.
+#[allow(clippy::many_single_char_names)] // a status and a body for each step
 async fn reader(h: &Harness, root: &Session, app: &mut App, given: Value) -> Value {
     ok(h, root, "POST", "/api/v1/name-grants/window", json!({})).await;
     app.reads = json!(["devices", "home_assistant", "a_later_one"]);
@@ -1704,6 +1711,7 @@ async fn api_917_without_a_primary_the_last_records_stay() {
 /// REQ: API-917, API-906 (section 2) - a paired companion with the scope `names:own` gets the grant for its own ID
 /// and host with its token; without the scope, or with a managed record, it doesn't.
 #[tokio::test]
+#[allow(clippy::many_single_char_names)] // a status and a body for each step
 async fn api_917_a_paired_companion_needs_no_code() {
     let (h, _root) = node("").await;
     cluster::refresh_members(&h.src, 1).await;
@@ -1763,7 +1771,7 @@ async fn api_917_a_paired_companion_needs_no_code() {
         .unwrap();
     let r = row(&h, "films-app").unwrap();
     assert_eq!(r.findings[0].kind, "key_changed");
-    assert!(r.reads.is_empty());
+    assert_eq!(r.reads, Vec::<String>::new());
     let told = crate::alerts::recent_companion_keys(&h.auth, crate::pipeline::unix_now());
     assert_eq!(told.len(), 1, "{told:?}");
 }

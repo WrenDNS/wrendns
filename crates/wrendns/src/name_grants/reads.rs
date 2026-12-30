@@ -242,21 +242,18 @@ fn origin(url: &str) -> Option<String> {
         return None;
     }
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let (host, port) = match host_port.strip_prefix('[') {
-        Some(v6) => {
-            let (ip, port) = v6.split_once(']')?;
-            ip.parse::<std::net::Ipv6Addr>().ok()?;
-            (format!("[{ip}]"), port)
+    let (host, port) = if let Some(v6) = host_port.strip_prefix('[') {
+        let (ip, port) = v6.split_once(']')?;
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        (format!("[{ip}]"), port)
+    } else {
+        let at = host_port.find(':').unwrap_or(host_port.len());
+        let (host, port) = host_port.split_at(at);
+        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+        if host.is_empty() || !host.bytes().all(plain) {
+            return None;
         }
-        None => {
-            let at = host_port.find(':').unwrap_or(host_port.len());
-            let (host, port) = host_port.split_at(at);
-            let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
-            if host.is_empty() || !host.bytes().all(plain) {
-                return None;
-            }
-            (host.to_owned(), port)
-        }
+        (host.to_owned(), port)
     };
     let port = match port.strip_prefix(':') {
         Some(p) => format!(":{}", p.parse::<u16>().ok()?),

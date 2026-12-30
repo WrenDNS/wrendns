@@ -169,6 +169,7 @@ fn look(
 }
 
 /// One look at every grant.
+#[allow(clippy::too_many_lines)] // what is read, one look at each, and the one write
 pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
     if decides_here(src).is_err() {
         return Ok(()); // nothing may change now; the records stay

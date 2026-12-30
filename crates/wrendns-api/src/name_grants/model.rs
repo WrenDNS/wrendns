@@ -474,6 +474,7 @@ pub struct NameGrantObstacle {
 }
 
 /// The request that a typed code belongs to, and what approving it would do. Nothing is changed.
+#[allow(clippy::struct_excessive_bools)] // independent facts of one request, as the page shows them
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NameGrantPreview {
