@@ -493,7 +493,8 @@ async fn clu_003_a_token_caller_is_checked_on_the_primary() {
         assert_eq!(s, StatusCode::FORBIDDEN, "{uri} needs a session: {v}");
     }
     // Revoked on the primary, still known on the replica.
-    let id = token.split('_').nth(1).unwrap().to_owned();
+    // `tt_`, the ID (16 characters, which may hold a `_`), `_`, the secret.
+    let id = token.strip_prefix("tt_").unwrap()[..16].to_owned();
     let uid = user(&t.primary, "root").unwrap().id;
     assert!(t.primary.auth.state().delete_token(&id, uid).unwrap());
     let (s, v) = as_token(
