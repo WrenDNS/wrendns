@@ -26,3 +26,9 @@
     <span>I agree to the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noreferrer">Let's Encrypt subscriber agreement</a></span>
   </label>
 </div>
+
+<style>
+  select {
+    max-width: 100%;
+  }
+</style>
