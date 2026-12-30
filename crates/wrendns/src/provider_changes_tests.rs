@@ -134,10 +134,18 @@ async fn api_016_a_members_word_is_not_enough_for_a_provider() {
     assert_eq!(a.status, 403, "{v}");
     assert_eq!(v["code"], "forbidden", "{v}");
 
+    // A token of a real admin, checked by its value: it isn't a signed-in session.
+    let call = made_up(&t, "PUT", URI, &body, CallerKind::Token, true);
+    let a = answer_made_up(&t, call).await;
+    let v: Value = serde_json::from_slice(&a.body).unwrap();
+    assert_eq!(a.status, 403, "{v}");
+    let detail = v["detail"].as_str().unwrap();
+    assert!(detail.contains("need a signed-in session"), "{v}");
+
     // The right password doesn't help a sign-in that has ended, or a disabled account.
     let st = t.primary.auth.state();
     let root = user(&t.primary, "root").unwrap().id;
-    for disabled in [false, true] {
+    for (disabled, why) in [(false, "has ended"), (true, "disabled")] {
         let mut call = made();
         call.password = Some(zeroize::Zeroizing::new(PASSWORD.to_owned()));
         if disabled {
@@ -146,7 +154,9 @@ async fn api_016_a_members_word_is_not_enough_for_a_provider() {
             st.delete_user_sessions(root, None).unwrap();
         }
         let a = answer_made_up(&t, call).await;
-        assert_eq!(a.status, 401, "disabled: {disabled}");
+        let v: Value = serde_json::from_slice(&a.body).unwrap();
+        assert_eq!(a.status, 401, "{v}");
+        assert!(v["detail"].as_str().unwrap().contains(why), "{v}");
     }
     assert_eq!(stored(&t.primary), None);
     t.stop();
