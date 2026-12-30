@@ -29,7 +29,19 @@ Only an administrator in an interactive session on the LAN can register a compan
 2. Enter the companion's HTTPS origin (`upstream`, for example `https://xdr.home.example.net`) and its IP address(es) (`address`, for example `192.0.2.20`).
 3. Select **Discover** to probe `/.well-known/wrendns-companion/v1/manifest` by connecting directly to the entered address using the hostname as SNI. WrenDNS previews the manifest (label, menu section, up to 16 pages, required scopes, optional `product` identifier) and the TLS certificate's names, issuer, and expiry.
 4. Review the security summary and type the confirmation phrase to apply. Any widening change (new companion, wider claims or scopes, lower `min_role`, changed `upstream` or `tls_pin`) requires a fresh sign-in within the last 10 minutes.
-5. After registration, select **Issue pairing bundle** to generate the companion's one-time `wrendns.companion.pairing/1` bundle containing its `wdt_` token, cluster member list, and Ed25519 JWKS.
+5. After registration, select **Pairing bundle** on the companion's row to generate its one-time `wrendns.companion.pairing/1` bundle containing its `wdt_` token, cluster member list, and Ed25519 JWKS.
+
+### Pairing in a cluster
+
+You can make the pairing bundle on any node. The primary makes the token and the bundle, and another node passes the request to it. You see a bundle only when the primary has stored its token; the token then works on every node.
+
+- **The primary can't be reached:** you see an error and no bundle, and nothing was changed. Try again when the primary is back.
+- **No answer came back** (`outcome_unknown`): the primary may have made a token, which nobody has seen. The companion's earlier token may have stopped working. Make a new bundle and import it.
+- **A node runs an older version:** the page names the primary. Make the bundle there, or upgrade all nodes first.
+- **"Not on every node"** on the companion's row names the nodes that don't have its current token. After a new bundle this goes away within seconds. If it stays, make a new bundle and import it on the companion. A bundle that an earlier version made on a replica left such a state.
+- **"Needs pairing"** goes away on every node after the companion's first call to any one of them.
+
+A node that doesn't know a companion's token asks the primary before it refuses the token. When a cluster member is removed, only the primary makes the new tokens, and each companion can fetch its own once, through any node.
 
 ### Managed DNS record
 
@@ -68,12 +80,14 @@ When an authenticated user opens a companion inside the shell:
 
 ### Which addresses a companion calls a node at
 
-The pairing bundle and `GET /api/v1/companions/self/keys` list up to four `https` origins for each member (`members[].api`), in the order the node prefers. A companion tries them in that order and remembers the one that worked, for as long as it stays in the list (a companion calls only listed origins and forgets one that is removed). A node builds the list like this:
+The pairing bundle and `GET /api/v1/companions/self/keys` list up to four `https` origins for each member (`members[].api`), a node's own names first and shared names last. A companion tries them in that order and remembers the one that worked, for as long as it stays in the list (a companion calls only listed origins and forgets one that is removed). The list is built like this:
 
 1. `[api] companion_origins`, the node's own list, in file order (or **Settings, System, Web UI and API, Companion API origins**).
-2. `[api] public_url`, when it is `https`.
-3. Names the node works out: a certificate with a one-label wildcard name such as `*.home.example` gives `https://<node name>.home.example` (the `[node] name`, or the host name when that is empty; not the cluster's node ID, and nothing when the name is not one valid DNS label), then `<node name>.<device_domain>` with that same name.
-4. The other names in the certificate, then the node's addresses, then `<member>.local`, where `<member>` is the member's ID in the bundle (the cluster node ID in a cluster, which may not resolve).
+2. Names the node works out: a certificate with a one-label wildcard name such as `*.home.example` gives `https://<node name>.home.example` (the `[node] name`, or the host name when that is empty; not the cluster's node ID, and nothing when the name is not one valid DNS label), then `<node name>.<device_domain>` with that same name.
+3. The other names in the certificate, then the node's addresses, then `<member>.local`, where `<member>` is the member's ID in the bundle (the cluster node ID in a cluster, which may not resolve).
+4. `[api] public_url`, when it is `https`. The nodes of a cluster usually share it. A node that is not in a cluster with others lists it second.
+
+An origin that more than one node lists, `companion_origins` included, goes to the end of each list: a call to it can reach any of these nodes. With more than four, `.local` is left out first, then the last ones, so a shared name never takes the place of a node's own name. If your companion can use only the shared name and a node has four other names, put that node's working name or address in `companion_origins`.
 
 Set `companion_origins` when the companion cannot resolve those names: it runs in a container, on another network, or with a resolver that is not WrenDNS. An IP address is allowed (`https://192.0.2.11`): the companion accepts it because the node's certificate key is pinned (`tls_pins`), not because the certificate names the address. They are used for API calls only. They never become web UI origins, `frame-ancestors` entries or part of the link that confirms a change. The name still has to resolve from the companion: WrenDNS does not add a record for it.
 
