@@ -902,31 +902,44 @@ pub(crate) async fn http1_head<S: AsyncRead + AsyncWrite + Unpin>(
     stream.flush().await.map_err(failed)?;
     let mut raw = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
-    while find_header_end(&raw).is_none() {
+    // `from` is where the next answer starts: interim ones (1xx) come before the final one.
+    let mut from = 0;
+    loop {
+        if let Some(end) = find_header_end(&raw[from..]) {
+            let status = head_status(&raw[from..])?;
+            if !(100..200).contains(&status) || status == 101 {
+                return Ok(HttpAnswer {
+                    status,
+                    location: None,
+                    body: Vec::new(),
+                });
+            }
+            from += end + 4;
+            continue;
+        }
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err("response headers exceeded 32 KiB".to_owned());
+        }
         let n = stream.read(&mut chunk).await.map_err(failed)?;
         if n == 0 {
             return Err("connection closed before response headers".to_owned());
         }
         raw.extend_from_slice(&chunk[..n]);
-        if raw.len() > MAX_HEADER_BYTES {
-            return Err("response headers exceeded 32 KiB".to_owned());
-        }
     }
-    let line = raw.split(|b| *b == b'\r').next().unwrap_or_default();
+}
+
+/// The status of the answer that `head` starts with.
+fn head_status(head: &[u8]) -> Result<u16, String> {
+    let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
     let mut words = std::str::from_utf8(line)
         .map_err(|_| "the status line is not UTF-8".to_owned())?
         .split_whitespace();
-    let status = words
+    words
         .next()
         .filter(|v| v.starts_with("HTTP/1."))
         .and_then(|_| words.next())
         .and_then(|s| s.parse().ok())
-        .ok_or("malformed HTTP status line")?;
-    Ok(HttpAnswer {
-        status,
-        location: None,
-        body: Vec::new(),
-    })
+        .ok_or_else(|| "malformed HTTP status line".to_owned())
 }
 
 #[allow(clippy::too_many_lines)]

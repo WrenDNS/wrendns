@@ -374,6 +374,8 @@ pub(crate) struct CompanionAuthStore {
     session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
     live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
+    /// Whether the configuration has been read: from then on `live_policies` names every companion.
+    policies_read: std::sync::atomic::AtomicBool,
     /// REQ: API-906, CLU-003 — a replica's side of asking the primary about a token
     /// ([`super::companion_ask`]).
     pub(super) ask: super::companion_ask::AskStore,
@@ -503,6 +505,14 @@ pub(super) fn companion_disabled() -> Problem {
     .hint("Re-enable the companion in Settings -> Companions.")
 }
 
+fn companion_not_in_force() -> Problem {
+    Problem::new(
+        Code::CompanionDisabled,
+        "this companion isn't in the configuration that this node uses now",
+    )
+    .hint("Look at Settings -> Companions, the configuration files and the Health page.")
+}
+
 pub(super) fn companion_removed() -> Problem {
     Problem::new(
         Code::CompanionRemoved,
@@ -558,6 +568,19 @@ impl CompanionAuthStore {
             .tokens_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // REQ: API-906 (ADR-1236) — the last word, under the lock: the entry may have become a link since
+        // the caller looked.
+        if self
+            .live_policies
+            .load()
+            .get(companion_id)
+            .is_some_and(|p| p.link)
+        {
+            return Err(Problem::new(
+                Code::CompanionIsLink,
+                format!("companion `{companion_id}` is only a link: it can hold no token"),
+            ));
+        }
         let mut stored = load_tokens(state)?;
         stored.tombstones.retain(|t| t.expires_at > now);
         let token_id = crypto::random_id();
@@ -632,6 +655,8 @@ impl CompanionAuthStore {
     ) -> Result<(), Problem> {
         self.live_policies
             .store(std::sync::Arc::new(policies.clone()));
+        self.policies_read
+            .store(true, std::sync::atomic::Ordering::Release);
         if replica {
             return Ok(());
         }
@@ -718,7 +743,7 @@ impl CompanionAuthStore {
         stored.rotated_for = Some(list);
         if owed {
             stored.tombstones.retain(|t| t.expires_at > now);
-            for (id, policy) in policies {
+            for (id, policy) in policies.iter().filter(|(_, p)| !p.link) {
                 let _ = stored.rotate(id, &policy.scopes, now);
             }
         }
@@ -859,6 +884,16 @@ impl CompanionAuthStore {
         let refused = |comp_id: &str, entry: &StoredTokenEntry| {
             self.refused_here(comp_id)
                 .or_else(|| entry.disabled.then(companion_disabled))
+                .or_else(|| {
+                    // REQ: API-906 (ADR-1236) — no such entry in the configuration in force: taken out of
+                    // the files, or kept back by the start-up hold. The token stays stored, because
+                    // the entry can come back, so the answer isn't the final `companion_removed`.
+                    let gone = self
+                        .policies_read
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        && !live.contains_key(comp_id);
+                    gone.then(companion_not_in_force)
+                })
         };
         let mut matched_active: Option<(String, BTreeSet<String>, bool)> = None;
         for (comp_id, entry) in &stored.entries {

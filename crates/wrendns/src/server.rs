@@ -1370,6 +1370,7 @@ fn register_auth_hooks(
         auth.set_identity_primary(crate::replication::identity_primary_at_start(cfg));
     }
     let _ = auth.sync_companion_tokens(crate::companion_keys::token_policies(cfg));
+    crate::companion_blocks::clear_links(auth, cfg);
     // REQ: CLU-901 (T42.2) - before the API answers: a member must not say that a token is unknown.
     crate::device_links::attach(sources, auth);
     // REQ: CLU-003 (ADR-045 amended 2026-12-19) — a replica sends identity changes to the primary.
@@ -2666,6 +2667,7 @@ async fn reload(
         // REQ: API-906 (#389) — keep companion enabled/scope state synced across reloads
         // (including file-defined companions and replicated configs on replicas).
         let _ = a.sync_companion_tokens(crate::companion_keys::token_policies(&new));
+        crate::companion_blocks::clear_links(a, &new);
     }
     sources
         .pipeline

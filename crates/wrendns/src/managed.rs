@@ -1007,6 +1007,17 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
         }
         cfg.companion.push(c.clone());
     }
+    // REQ: API-906, API-912 (ADR-1236) — a link has no block entries. An entry of the files becomes one
+    // without an API write, so its entries are left out here; their rows go after the reload.
+    let links = cfg.companion.iter().filter(|c| c.link);
+    let links: Vec<&str> = links.map(|c| c.id.as_str()).collect();
+    if !links.is_empty() {
+        cfg.rule.retain(|r| {
+            !links
+                .iter()
+                .any(|id| crate::companion_blocks::owned_by_companion(r, id))
+        });
+    }
     if let Err(v) = wrendns_config::validate_config(&cfg) {
         errs.extend(v.iter().map(ToString::to_string));
     }

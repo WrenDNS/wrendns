@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use wrendns_api::Backend as _;
-use wrendns_api::auth::{Auth, Presented, Role};
+use wrendns_api::auth::{Auth, Presented, Role, Settings};
 use wrendns_api::companions_api::CompanionPatch;
 use wrendns_api::guarded::{GuardedApplyRequest, GuardedPreviewRequest};
 use wrendns_api::problem::Code;
@@ -16,9 +16,11 @@ use wrendns_cluster::gate::{Feature, own_features};
 use wrendns_config::{CompanionConfig, Config};
 
 use crate::api_backend::ApiBackend;
+use crate::companion_keys::{now_secs, token_policies};
 use crate::companions_tests::{Fixture, admin_caller, sample_companion_json};
 use crate::secrets_api_tests::{GATE, pair, pair_both_features};
 
+const TOKENS: &str = "companion.tokens";
 const HOST: &str = "films.home.example.net";
 
 fn link() -> Value {
@@ -41,6 +43,10 @@ fn config(entry: Value) -> Config {
     cfg
 }
 
+fn stored(auth: &Auth) -> String {
+    auth.state().meta_get(TOKENS).unwrap().expect("tokens")
+}
+
 /// What the node says to a call with the companion token `token`.
 fn present(auth: &Auth, token: &str) -> Result<(), Code> {
     let p = Presented {
@@ -51,7 +57,7 @@ fn present(auth: &Auth, token: &str) -> Result<(), Code> {
         remote: None,
         relayed: false,
     };
-    auth.authenticate(&p, crate::companion_keys::now_secs())
+    auth.authenticate(&p, now_secs())
         .map(|_| ())
         .map_err(|p| p.code)
 }
@@ -82,6 +88,10 @@ async fn api_906_a_link_is_up_when_its_address_answers() {
     assert!(!lower.contains("well-known"), "{asked}");
     let (got, _) = head("HTTP/1.1 302 Found\r\nLocation: https://other.example.org/\r\n\r\n").await;
     assert_eq!(got, Ok(302), "reported, and nobody follows it");
+    let interim = "HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n";
+    let (got, _) = head(&format!("{interim}{interim}HTTP/1.1 503 Busy\r\n\r\n")).await;
+    assert_eq!(got, Ok(503), "an interim answer isn't the answer");
+    assert!(head(interim).await.0.is_err());
     for bad in [
         "",
         "SSH-2.0-OpenSSH_9.6\r\n\r\n\r\n",
@@ -155,6 +165,7 @@ async fn api_906_a_link_ends_the_pairing_for_good() {
         .await
         .unwrap();
     assert_eq!(fx.src.config.load().rule.len(), 1);
+    let paired = stored(&auth);
 
     let pv = fx.put(&caller, vec![link()]).await.unwrap();
     assert!(pv.weakening);
@@ -162,6 +173,9 @@ async fn api_906_a_link_ends_the_pairing_for_good() {
     assert!(said.contains("Its pairing ends at once"), "{said}");
     assert_eq!(use_token(), Err(Code::CompanionRemoved));
     assert!(auth.companion_token_states().is_empty());
+    // The stored record says it too, without the configuration.
+    let bare = Auth::new(Arc::clone(auth.state()), Settings::default());
+    assert_eq!(present(&bare, &bundle.token), Err(Code::CompanionRemoved));
     assert!(fx.src.config.load().rule.is_empty(), "its blocks went");
     let list = backend.companions(true);
     let entry = &list.companions[0];
@@ -189,6 +203,9 @@ async fn api_906_a_link_ends_the_pairing_for_good() {
         .unwrap_err();
     assert_eq!(err.code, Code::WeakeningNeedsGuarded);
 
+    // The write ends a token by itself: here one that came back to the store while the entry was a link,
+    // which no sync of the policies has seen.
+    auth.state().meta_set(TOKENS, Some(&paired)).unwrap();
     let pv = fx.put(&caller, vec![full(&scopes)]).await.unwrap();
     assert!(pv.warnings.join(" ").contains("It has no pairing"));
     assert_eq!(use_token(), Err(Code::CompanionRemoved));
@@ -196,26 +213,206 @@ async fn api_906_a_link_ends_the_pairing_for_good() {
     fx.reload.abort();
 }
 
+/// An `Auth` of its own that holds a token for `films`, and the token.
+fn paired_auth(dir: &std::path::Path) -> (Auth, String) {
+    let state = Arc::new(wrendns_store::state::State::open(&dir.join("s.db")).unwrap());
+    let auth = Auth::new(state, Settings::default());
+    let token = auth
+        .issue_companion_token("films", &["companion:self".to_owned()], now_secs())
+        .unwrap();
+    (auth, token)
+}
+
+fn sync(auth: &Auth, cfg: &Config) {
+    auth.sync_companion_tokens(token_policies(cfg)).unwrap();
+}
+
 /// REQ: API-906 — an entry of the files goes through no API write: the token ends when the
-/// configuration is read.
+/// configuration is read, and no new one is made while the entry is a link.
 #[test]
 fn api_906_a_link_in_the_files_ends_the_token_too() {
     let dir = tempfile::tempdir().unwrap();
-    let state = Arc::new(wrendns_store::state::State::open(&dir.path().join("s.db")).unwrap());
-    let auth = Auth::new(state, wrendns_api::auth::Settings::default());
-    let now = crate::companion_keys::now_secs();
-    let token = auth
-        .issue_companion_token("films", &["companion:self".to_owned()], now)
-        .unwrap();
-    let read = |entry: Value| {
-        let policies = crate::companion_keys::token_policies(&config(entry));
-        auth.sync_companion_tokens(policies).unwrap();
-        present(&auth, &token)
+    let (auth, token) = paired_auth(dir.path());
+    let companion = config(full(&["companion:self"]));
+    sync(&auth, &companion);
+    assert_eq!(present(&auth, &token), Ok(()));
+    sync(&auth, &config(link()));
+    assert_eq!(present(&auth, &token), Err(Code::CompanionRemoved));
+    let made = auth.issue_companion_token("films", &[], now_secs());
+    assert_eq!(made.unwrap_err().code, Code::CompanionIsLink);
+    sync(&auth, &companion);
+    assert_eq!(present(&auth, &token), Err(Code::CompanionRemoved));
+}
+
+/// REQ: API-906, CLU-003 — a replica stores nothing, so there the configuration alone refuses the token
+/// that it still holds, and the one that waits for its pull after a member's removal.
+#[test]
+fn api_906_a_replica_refuses_the_stored_token_of_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (auth, token) = paired_auth(dir.path());
+    let companion = config(full(&["companion:self"]));
+    for rotated in [false, true] {
+        if rotated {
+            auth.set_identity_primary(None);
+            let policies = token_policies(&companion);
+            auth.rotate_companion_tokens_for_removed(&policies, &[], Some("gone"), now_secs())
+                .unwrap();
+        }
+        auth.set_identity_primary(Some("attic".into()));
+        sync(&auth, &companion);
+        assert_eq!(present(&auth, &token), Ok(()), "rotated: {rotated}");
+        let before = stored(&auth);
+        sync(&auth, &config(link()));
+        assert_eq!(present(&auth, &token), Err(Code::CompanionRemoved));
+        assert_eq!(stored(&auth), before, "nothing is stored on a replica");
+    }
+    // The primary ends both, the old and the new one.
+    auth.set_identity_primary(None);
+    sync(&auth, &config(link()));
+    let bare = Auth::new(Arc::clone(auth.state()), Settings::default());
+    assert_eq!(present(&bare, &token), Err(Code::CompanionRemoved));
+    assert!(auth.companion_token_states().is_empty());
+}
+
+/// REQ: API-906 (§8.5) — a member's removal makes no new token for a link, not even from one that is
+/// still in the store.
+#[test]
+fn api_906_a_member_removal_makes_no_token_for_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (auth, _) = paired_auth(dir.path());
+    let ids = auth.companion_token_ids().unwrap();
+    let policies = token_policies(&config(link()));
+    let owed = auth.rotate_companion_tokens_for_removed(&policies, &[], Some("gone"), now_secs());
+    assert!(owed.unwrap());
+    assert_eq!(auth.companion_token_ids().unwrap(), ids);
+}
+
+/// REQ: API-906, CLU-010 — an entry that isn't in the configuration in force has no say: a link that the
+/// start-up hold keeps back, or a companion that was taken out of the files. The answer isn't the
+/// final one, since the entry can come back.
+#[test]
+fn api_906_a_token_without_an_entry_in_force_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (auth, token) = paired_auth(dir.path());
+    let hold = crate::upgrade_gate::Hold::new();
+    let mut cfg = config(link());
+    assert!(hold.at_start_for(&mut cfg, true, &[Feature::Companions]));
+    sync(&auth, &cfg);
+    assert_eq!(present(&auth, &token), Err(Code::CompanionDisabled));
+    sync(&auth, &config(full(&["companion:self"])));
+    assert_eq!(present(&auth, &token), Ok(()), "a companion that came back");
+    sync(&auth, &config(link()));
+    assert_eq!(present(&auth, &token), Err(Code::CompanionRemoved));
+}
+
+/// REQ: API-906, API-912 — an entry of the files that becomes a link: its block entries are out of the
+/// configuration at once, and their rows go, so they don't return with the full companion.
+#[tokio::test]
+async fn api_912_a_link_in_the_files_loses_its_blocks() {
+    let entry = |v: Value| -> CompanionConfig { serde_json::from_value(v).unwrap() };
+    let companion = full(&["companion:self", "block:write"]);
+    let fx = Fixture::new(|_, cfg| cfg.companion.push(entry(companion.clone())));
+    let auth = Arc::clone(fx.src.auth.get().unwrap());
+    let backend = ApiBackend {
+        src: Arc::clone(&fx.src),
     };
-    assert_eq!(read(full(&["companion:self"])), Ok(()));
-    assert_eq!(read(link()), Err(Code::CompanionRemoved));
-    let again = read(full(&["companion:self"]));
-    assert_eq!(again, Err(Code::CompanionRemoved));
+    let body = json!({ "domain": "ads.example.org", "reason": "test" });
+    let input = serde_json::from_value(body).unwrap();
+    backend
+        .companion_put_block("films".into(), "one".into(), input, false)
+        .await
+        .unwrap();
+    let read = |v: Value| {
+        let mut file = (**fx.src.file_config.load()).clone();
+        file.companion = vec![entry(v)];
+        let rows = crate::managed::entries(auth.state());
+        crate::managed::merge_on(&file, &file, &rows).unwrap()
+    };
+    assert_eq!(read(companion.clone()).rule.len(), 1);
+    let linked = read(link());
+    assert_eq!(linked.rule.len(), 0);
+    crate::companion_blocks::clear_links(&auth, &linked);
+    assert!(read(companion).rule.is_empty(), "the row went too");
+    fx.reload.abort();
+}
+
+/// This machine's own address, since loopback is refused for a companion. Connecting a UDP socket sends
+/// nothing. `None` where there is only loopback.
+fn own_address() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    wrendns_config::companion::refused_address_reason(ip)
+        .is_none()
+        .then_some(ip)
+}
+
+/// REQ: API-906 — a real HTTP server: the discovery offers the link in the field that the form reads, and
+/// the state check finds the server up, then gone.
+#[tokio::test]
+async fn api_906_a_real_server_is_offered_as_a_link_and_probed() {
+    let Some(ip) = own_address() else {
+        eprintln!("skipped: this machine has no address but loopback");
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = tokio::spawn(async move {
+        loop {
+            let (mut c, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let n = c.read(&mut buf).await.unwrap_or(0);
+            let body = if buf[..n].starts_with(b"HEAD ") {
+                ""
+            } else {
+                "<!doctype html>"
+            };
+            let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{body}");
+            let _ = c.write_all(answer.as_bytes()).await;
+        }
+    });
+    let mut entry = link();
+    entry["upstream"] = json!(format!("http://{HOST}:{port}"));
+    entry["address"] = json!([ip]);
+    let ask = json!({ "upstream": entry["upstream"], "address": [ip] });
+    let runtime = crate::companions::Runtime::default();
+    let empty = Config::default();
+    let found = runtime
+        .discover(
+            serde_json::from_value(ask).unwrap(),
+            &Arc::new(empty.clone()),
+            &empty,
+            &crate::device_dns::DeviceNames::default(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let found = serde_json::to_value(&found).unwrap();
+    assert_eq!(found["linkHint"], "no_manifest", "{found}");
+    assert!(found["manifest"].is_null(), "{found}");
+
+    let cfg = config(entry);
+    runtime.reconfigure(&cfg, Vec::new());
+    assert_eq!(reached(&runtime, "available").await, None);
+    app.abort();
+    let _ = app.await;
+    runtime.reconfigure(&cfg, Vec::new());
+    let why = reached(&runtime, "unavailable").await;
+    assert_eq!(why.as_deref(), Some("unreachable"));
+    runtime.reconfigure(&empty, Vec::new());
+}
+
+/// Waits for the state `want` of `films` and gives its reason.
+async fn reached(runtime: &crate::companions::Runtime, want: &str) -> Option<String> {
+    for _ in 0..200 {
+        if let Some(s) = runtime.snapshots().get("films")
+            && s.state == want
+        {
+            return s.reason.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("never {want}: {:?}", runtime.snapshots());
 }
 
 /// REQ: API-906, CLU-002 — two nodes over mutual TLS: the guarded change made on the replica goes to the
