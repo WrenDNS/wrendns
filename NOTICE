@@ -53,5 +53,11 @@ which the separate service that terminates the tunnel may copy) is licensed
 under the Apache License, Version 2.0; see its LICENSE. The code that generates
 and checks that data is AGPL-3.0-or-later.
 
+docs/companions/ and tools/companion-conformance/ (the companion kit: the
+companion contract, its JSON schemas, test vectors, browser helper, and the
+conformance stub and tests) are licensed under the Apache License, Version 2.0;
+see the LICENSE in each. WrenDNS's own side of the contract is
+AGPL-3.0-or-later.
+
 Third-party components bundled with WrenDNS (fonts, icons, data sets) keep
 their own licences, listed in docs/third-party-notices.md.

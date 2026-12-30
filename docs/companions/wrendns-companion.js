@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // REQ: API-906 (T31.23, ADR-1121): Framework-neutral browser helper for WrenDNS Companion
 // Contract v1 (Option A embedded frame + P5 new-tab callback). Not part of WrenDNS ui/dist.
 
