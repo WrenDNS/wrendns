@@ -7126,7 +7126,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7385,7 +7385,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7496,7 +7496,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7581,7 +7581,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7666,7 +7666,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7771,7 +7771,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -10840,6 +10840,87 @@
           },
           "503": {
             "description": "Node secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/name-key": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917, API-906 (section 2) - a paired companion with the scope `names:own` gets the grant for its own\nID and host name, without a code: an administrator gave the scope.",
+        "description": "Authenticated by the companion's token, which the primary checks itself.",
+        "operationId": "companion_self_name_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantPairedKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantPaired"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The key or the host name can't be used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The companion doesn't have the scope `names:own`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`name_taken`; or a member runs a version without name grants.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18931,6 +19012,1476 @@
         }
       }
     },
+    "/api/v1/name-grants": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - the companions that set their own names, and whether requests are taken now.",
+        "description": "On another node than the primary the primary is asked; without it the grants are those that this\nnode answers from.",
+        "operationId": "list_name_grants",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrators at home only; no token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/approve": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - give the companion that shows this code the right to set its own names, and nothing else.",
+        "operationId": "approve_name_grant",
+        "parameters": [
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantApprove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The label can't be used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No open request has this code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`name_taken`; or `conflict`: the ID is in use, and `replace` or `sameApp` isn't set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong codes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This cluster has no regular primary now. Nothing was made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/confirm": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917, API-007 - confirm the grants that came back with a backup. One that isn't wanted any more\nis removed instead.",
+        "operationId": "confirm_restored_grants",
+        "parameters": [
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The grants that were confirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NameGrantInfo"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such grant; none was confirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/match": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - the request that shows this code, and what approving it would do. Changes nothing.",
+        "description": "Codes of open requests are never told. Five wrong ones lock an administrator's approvals for 10\nminutes, and 20 close the window.",
+        "operationId": "match_name_code",
+        "parameters": [
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantMatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No open request has this code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many wrong codes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This cluster has no regular primary now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/refuse": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - refuse the request that a code showed. The companion is told.",
+        "operationId": "refuse_name_request",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantRefuse"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantWindow"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/requests": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - ask for names. No sign-in: taken only while an administrator has opened *Approve a companion*.",
+        "description": "Over HTTPS only, straight from the companion. 404 while no administrator takes requests: show that,\nand try again after 5 seconds. Then compute the code from both nonces, show it with the address and\nthe MAC in the companion's own log, and send the nonce (`…/reveal`).",
+        "operationId": "ask_for_names",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The request is taken; it ends after 10 minutes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantAsked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Something in the request can't be used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not over the node's own HTTPS, or over the remote connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No administrator takes requests now, or not from this address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`: the stated address isn't the one of the call, it came through a proxy, or no companion may have it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address (5 in 10 minutes), or every place is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached. Nothing was made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/name-grants/requests/{requestId}": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - the result of a request, asked with a signed call until the request ends.",
+        "operationId": "request_result",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "description": "From the answer to the request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Waiting, approved or refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The signature isn't the one of the key in the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`name_counter_old`: the counter isn't higher than the last one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/name-grants/requests/{requestId}/reveal": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - send the nonce whose hash the request had. From then on the code can be typed in WrenDNS.",
+        "operationId": "reveal_nonce",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "description": "From the answer to the request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantReveal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Show the code now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantRevealed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The nonce isn't the one of the hash; the request has ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request of this address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The primary can't be reached.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/name-grants/window": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - *Approve a companion*: for 10 minutes every node takes requests. Again: 10 minutes more,\nor from one device only.",
+        "operationId": "open_name_window",
+        "parameters": [
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantOpen"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantWindow"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No domain for the names (`conflict`), or a member runs a version without name grants (`upgrade_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This cluster has no regular primary now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - take no more requests. The open ones end.",
+        "operationId": "close_name_window",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantWindow"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/window/clear": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - *Clear*: end the open requests and go on taking new ones.",
+        "operationId": "clear_name_requests",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantWindow"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/{id}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - end a grant: its records and the reservation of its names go in the same step.",
+        "description": "An administrator does this on any node. A companion gives its own grant up with the same call and\nits signature (`X-Wrendns-Name-Grant`), and gets its last answer (200).",
+        "operationId": "remove_name_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The companion gave it up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantAnswer"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Removed by an administrator."
+          },
+          "401": {
+            "description": "The signature is wrong, or nobody is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - *Ask me first*, *New key*, and that the findings have been seen.",
+        "operationId": "patch_name_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/{id}/address": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - take or refuse the new address of a grant with *Ask me first*.",
+        "operationId": "decide_name_address",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantAddress"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another address waits by now, or none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/name-grants/{id}/key": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - send a new key, signed by the old one and by the new one. The old key ends with the first\ncall that uses the new one, and a new key that isn't used within an hour lapses.",
+        "operationId": "new_name_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The signature with the old key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantNewKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Use the new key from now on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The new key's own signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`, or the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not from the registered address, and not by the copy that set the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/name-grants/{id}/records": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917, DNS-010 - replace everything that is answered under the companion's own names, in one step.",
+        "description": "Send the full set at each start, when an address changes, and every 10 minutes; the same set again\nis a sign of life and changes nothing. Only the address that the call comes from is taken, so a\ncompanion with both families sends the set over each.",
+        "operationId": "put_own_records",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantRecords"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What is answered now, on every connected node within seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The set breaks a limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`: the grant ended, for good. `unauthorized`: the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not over the node's own HTTPS, or over the remote connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`name_counter_old` (with the last counter as the reason), `name_grant_in_use` (another copy with this key was there first), `name_grant_on_hold` (after a restore, until an administrator confirms), or `name_taken`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "6 changes a minute, 60 an hour, and the same set once a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary: the last records stay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 - sign off: the records go, the names stay reserved for this companion.",
+        "operationId": "sign_off",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Nothing is answered any more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`, or the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary: the last records stay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/networks": {
       "get": {
         "tags": [
@@ -19696,7 +21247,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -22142,7 +23693,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -22359,7 +23910,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -25970,7 +27521,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27460,7 +29011,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27628,7 +29179,7 @@
           {
             "name": "X-Wrendns-Password",
             "in": "header",
-            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
             "required": false,
             "schema": {
               "type": "string"
@@ -36306,6 +37857,10 @@
           "bad_nonce",
           "companion_needs_https",
           "companion_is_link",
+          "name_grant_removed",
+          "name_counter_old",
+          "name_grant_in_use",
+          "name_grant_on_hold",
           "session_not_interactive",
           "below_min_role",
           "step_up_failed",
@@ -52314,6 +53869,939 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "NameGrantAddress": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/{id}/address`: the address that waits.",
+        "required": [
+          "addresses",
+          "accept"
+        ],
+        "properties": {
+          "accept": {
+            "type": "boolean"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses that the administrator saw waiting. When others wait by now, nothing is changed."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantAnswer": {
+        "type": "object",
+        "description": "The answer to every call of a grant's holder.",
+        "required": [
+          "state",
+          "names",
+          "members"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantMember"
+            },
+            "description": "The members of the cluster now."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "newKeyWanted": {
+            "type": "boolean",
+            "description": "An administrator asks for a new key (`POST …/key`)."
+          },
+          "records": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantRecords",
+                "description": "What is answered now."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`active`; `waiting_for_admin` (the new address waits for an administrator, the old records stay);\n`signed_off`; or `ended`."
+          },
+          "unconfirmed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses of the set that no call has come from yet, so they are not answered."
+          }
+        }
+      },
+      "NameGrantApprove": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/approve`.",
+        "required": [
+          "code",
+          "label"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "K7QD-9MXA"
+          },
+          "label": {
+            "type": "string",
+            "description": "The host label that the administrator confirmed.",
+            "example": "films"
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "The grant that has this ID now ends (`replaces` in the preview)."
+          },
+          "sameApp": {
+            "type": "boolean",
+            "description": "The registered companion with this ID is the same app (`companion` in the preview)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantAsk": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/requests`: a companion asks for its names.",
+        "required": [
+          "publicKey",
+          "id",
+          "label",
+          "displayName",
+          "address",
+          "commit"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Its own address, which must be the one that the call comes from.",
+            "example": "192.0.2.80"
+          },
+          "commit": {
+            "type": "string",
+            "description": "SHA-256 of `wrendns-names-commit/1` and the companion's nonce, base64url."
+          },
+          "displayName": {
+            "type": "string",
+            "description": "Its name for people, at most 64 characters."
+          },
+          "id": {
+            "type": "string",
+            "description": "The companion's ID (`^[a-z][a-z0-9-]{1,31}$`); its service names are `_<id>._tcp` and `_<id>._udp`.",
+            "example": "films-app"
+          },
+          "label": {
+            "type": "string",
+            "description": "The host label that it would like.",
+            "example": "films"
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The MAC of the interface with that address, lowercase; left out when it can't be read, and by a\ncontainer behind a bridge, whose address is its host's.",
+            "example": "02:00:5e:10:00:01"
+          },
+          "publicKey": {
+            "type": "string",
+            "description": "The companion's Ed25519 public key: 32 octets, base64url without padding."
+          }
+        }
+      },
+      "NameGrantAsked": {
+        "type": "object",
+        "description": "The node's half of the code.",
+        "required": [
+          "requestId",
+          "nonceN",
+          "issuer",
+          "expires"
+        ],
+        "properties": {
+          "expires": {
+            "type": "string",
+            "description": "When the request ends (RFC 3339)."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "The cluster's name in the code and in every signature.",
+            "example": "wrendns:reg:AAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "nonceN": {
+            "type": "string",
+            "description": "The node's nonce: 32 random octets, base64url."
+          },
+          "requestId": {
+            "type": "string"
+          }
+        }
+      },
+      "NameGrantConfirm": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/confirm`: grants that came back with a backup.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs that the administrator confirms."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantConflict": {
+        "type": "object",
+        "description": "Two running copies of a companion with one key.",
+        "required": [
+          "first",
+          "other",
+          "since"
+        ],
+        "properties": {
+          "first": {
+            "type": "string",
+            "description": "The address of the one that was there first. Its records are kept."
+          },
+          "other": {
+            "type": "string",
+            "description": "The address of the other, which gets `name_grant_in_use`."
+          },
+          "since": {
+            "type": "string"
+          }
+        }
+      },
+      "NameGrantFinding": {
+        "type": "object",
+        "description": "Something that an administrator should look at.",
+        "required": [
+          "kind",
+          "at",
+          "text"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`new_machine` (a new address together with a new MAC), `key_changed`, `address_lost`, `name_taken`\nor `in_use`."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "NameGrantInfo": {
+        "type": "object",
+        "description": "One grant.",
+        "required": [
+          "id",
+          "displayName",
+          "label",
+          "names",
+          "state",
+          "key",
+          "approved",
+          "approvedBy",
+          "quiet",
+          "askFirst",
+          "onHold",
+          "newKeyWanted",
+          "companion"
+        ],
+        "properties": {
+          "approved": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "approvedBy": {
+            "type": "string"
+          },
+          "askFirst": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the records changed last (RFC 3339)."
+          },
+          "companion": {
+            "type": "boolean",
+            "description": "A `[[companion]]` entry has the same ID."
+          },
+          "conflict": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantConflict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "ends": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The grant and its names end then, if it stays silent (RFC 3339); from 14 days before."
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantFinding"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "SHA-256 of the public key, its first 16 hexadecimal digits."
+          },
+          "label": {
+            "type": "string"
+          },
+          "lastHeard": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the companion called last (RFC 3339), as the primary knows it."
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names, reserved whether or not they are answered; empty without a domain."
+          },
+          "newKeyWanted": {
+            "type": "boolean"
+          },
+          "onHold": {
+            "type": "boolean",
+            "description": "It came back with a backup: its records are answered, and nothing is changed until an\nadministrator confirms it."
+          },
+          "quiet": {
+            "type": "boolean",
+            "description": "It has not called for more than an hour."
+          },
+          "records": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantRecords"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`active`; `unused` (approved, and nothing set yet); `signed_off`; `silent` (7 days without a call,\nnot answered); `address_lost` or `name_taken` (not answered)."
+          },
+          "waiting": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantWaiting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "NameGrantList": {
+        "type": "object",
+        "description": "`GET /api/v1/name-grants`.",
+        "required": [
+          "grants",
+          "max",
+          "passwordNeeded"
+        ],
+        "properties": {
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no companion can be approved now, as a stable word: `no_zone` (no `[local] device_domain`),\n`no_primary`, `upgrade_required` or `full` (16 grants)."
+          },
+          "blockedDetail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same in a sentence."
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantInfo"
+            }
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most grants of a cluster.",
+            "minimum": 0
+          },
+          "passwordNeeded": {
+            "type": "boolean",
+            "description": "This node isn't the primary: approving asks for the administrator's password here."
+          },
+          "window": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantWindow",
+                "description": "Absent when the primary can't be asked: then `grants` is what this node last got, without what\nonly the primary knows (`lastHeard`, `conflict`, the open requests)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The domain that the names are in."
+          }
+        }
+      },
+      "NameGrantMatch": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/match`: the code that the companion shows.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "K7QD-9MXA"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Another host label than the one that the companion asked for."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantMember": {
+        "type": "object",
+        "description": "One member of the cluster, for the companion's own list.",
+        "required": [
+          "node",
+          "api",
+          "pins"
+        ],
+        "properties": {
+          "api": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where its API is, best first."
+          },
+          "node": {
+            "type": "string"
+          },
+          "pins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "SHA-256 of the SPKI of its certificate, and of one that is announced (`spki_sha256:<base64url>`);\n`webpki` when a public authority signed it."
+          }
+        }
+      },
+      "NameGrantNewKey": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/{id}/key`, signed with the old key.",
+        "required": [
+          "publicKey",
+          "proof"
+        ],
+        "properties": {
+          "proof": {
+            "type": "string",
+            "description": "The new key's signature over `wrendns-names-key/1`, the issuer, the ID, the new key and the\ncounter of this call."
+          },
+          "publicKey": {
+            "type": "string",
+            "description": "The new public key: 32 octets, base64url."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantObstacle": {
+        "type": "object",
+        "description": "Why an approval can't be given, or what stands in its way.",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`label` (choose another one), `name_taken`, `address` or `full`."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name or the address it is about."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "NameGrantOpen": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/window`.",
+        "properties": {
+          "only": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Take requests from this address only (*Take only this device*). The requests of others end.",
+            "default": null,
+            "example": "192.0.2.80"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantPaired": {
+        "type": "object",
+        "description": "The grant that a paired companion got.",
+        "required": [
+          "issuer",
+          "names",
+          "members"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantMember"
+            }
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NameGrantPairedKey": {
+        "type": "object",
+        "description": "`POST /api/v1/companions/self/name-key`: a paired companion with the scope `names:own`.",
+        "required": [
+          "publicKey"
+        ],
+        "properties": {
+          "publicKey": {
+            "type": "string",
+            "description": "The companion's Ed25519 public key: 32 octets, base64url."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantPatch": {
+        "type": "object",
+        "description": "`PATCH /api/v1/name-grants/{id}`.",
+        "properties": {
+          "askFirst": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "*Ask me first*: a new address waits for an administrator.",
+            "default": null
+          },
+          "newKey": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "*New key*: the companion is asked for a new key with the answer to its next call.",
+            "default": null
+          },
+          "seen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The findings have been seen.",
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantPreview": {
+        "type": "object",
+        "description": "The request that a typed code belongs to, and what approving it would do. Nothing is changed.",
+        "required": [
+          "requestId",
+          "id",
+          "displayName",
+          "label",
+          "address",
+          "node",
+          "names",
+          "replaces",
+          "companion",
+          "managedRecordEnds",
+          "expires"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address that the request came from: compare it with the one beside the code."
+          },
+          "companion": {
+            "type": "boolean",
+            "description": "A registered companion has this ID: confirm that it is the same app."
+          },
+          "deviceName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node's own data calls the device with that address."
+          },
+          "displayName": {
+            "type": "string",
+            "description": "What the companion calls itself. WrenDNS cannot check who this is."
+          },
+          "existingRecords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Records made in WrenDNS that hold one of the names. The companion takes them over when it sets\njust the same content, and is refused otherwise."
+          },
+          "expires": {
+            "type": "string",
+            "description": "When the request ends (RFC 3339)."
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the companion says its MAC is."
+          },
+          "managedRecordEnds": {
+            "type": "boolean",
+            "description": "Its entry has a DNS record that WrenDNS manages. The entry changes to `record = \"own\"` with the\napproval, so that only one of the two sets the address."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The exact names, the host first."
+          },
+          "noServices": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the ID has no service names."
+          },
+          "node": {
+            "type": "string",
+            "description": "The node that took the request."
+          },
+          "obstacles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantObstacle"
+            },
+            "description": "While there is one, the approval is refused."
+          },
+          "replaces": {
+            "type": "boolean",
+            "description": "A grant has this ID now, and would end."
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "vendor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The maker of the network interface, by its MAC."
+          }
+        }
+      },
+      "NameGrantRecords": {
+        "type": "object",
+        "description": "`PUT /api/v1/name-grants/{id}/records`: everything that is to be answered. What isn't in it goes away.",
+        "required": [
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "At most 2 of each family. The address of the call must be among them. Another one counts only\nonce a call has come from it, so a companion with both families sends the same set over each.",
+            "example": [
+              "192.0.2.80"
+            ]
+          },
+          "tcp": {
+            "$ref": "#/components/schemas/NameGrantService",
+            "description": "`_<id>._tcp`."
+          },
+          "ttl": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "30 to 300 seconds; 60 when left out.",
+            "minimum": 0
+          },
+          "udp": {
+            "$ref": "#/components/schemas/NameGrantService",
+            "description": "`_<id>._udp`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantRefuse": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/refuse`: the request that a preview showed.",
+        "required": [
+          "requestId"
+        ],
+        "properties": {
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantResult": {
+        "type": "object",
+        "description": "`GET /api/v1/name-grants/requests/{requestId}`.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantMember"
+            },
+            "description": "With `approved`."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With `approved`: the names that are the companion's now, the host first."
+          },
+          "state": {
+            "type": "string",
+            "description": "`waiting`, `approved` or `refused`."
+          }
+        }
+      },
+      "NameGrantReveal": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/requests/{requestId}/reveal`.",
+        "required": [
+          "nonceC"
+        ],
+        "properties": {
+          "nonceC": {
+            "type": "string",
+            "description": "The companion's nonce, whose hash it sent before: 32 octets, base64url."
+          }
+        }
+      },
+      "NameGrantRevealed": {
+        "type": "object",
+        "description": "The code can be typed from now on.",
+        "required": [
+          "expires"
+        ],
+        "properties": {
+          "expires": {
+            "type": "string",
+            "description": "When the request ends (RFC 3339)."
+          }
+        }
+      },
+      "NameGrantService": {
+        "type": "object",
+        "description": "A service of the companion.",
+        "properties": {
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "An SRV record for each, at most 2. The target is always the companion's own host name.",
+            "example": [
+              443
+            ],
+            "default": []
+          },
+          "txt": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The strings of the one TXT record: `key=value`, at most 10 and 512 octets in all, printable ASCII.",
+            "default": []
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantWaiting": {
+        "type": "object",
+        "description": "An address that waits for an administrator.",
+        "required": [
+          "addresses",
+          "at"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "at": {
+            "type": "string"
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NameGrantWindow": {
+        "type": "object",
+        "description": "The time in which companions may ask.",
+        "required": [
+          "open",
+          "requests",
+          "ready",
+          "maxRequests",
+          "full",
+          "wrongCodes"
+        ],
+        "properties": {
+          "full": {
+            "type": "boolean",
+            "description": "Every place is taken by a request with a code: *Clear*, or take only one device."
+          },
+          "maxRequests": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "only": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this device may ask."
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "openedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ready": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of them have a code that can be typed.",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many requests are open; which ones is never told. The most is `maxRequests`.",
+            "minimum": 0
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it closes (RFC 3339)."
+          },
+          "wrongCodes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wrong codes since the window was opened; 20 close it.",
+            "minimum": 0
           }
         }
       },

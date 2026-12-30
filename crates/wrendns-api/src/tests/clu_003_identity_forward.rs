@@ -610,7 +610,8 @@ async fn clu_003_other_ways_to_sign_in_are_not_forwarded() {
 #[allow(clippy::too_many_lines)] // the lists of routes
 fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
     use IdentityRoute::{
-        CompanionPull, CompanionToken, HostedAdmin, NamesUser, Plain, SignInProvider,
+        CompanionNameKey, CompanionPull, CompanionToken, HostedAdmin, NameGrant, NamesUser, Plain,
+        SignInProvider,
     };
     let forwarded = [
         ("POST", "/api/v1/displays", Plain),
@@ -670,6 +671,21 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
             "/api/v1/companions/self/token/rotated",
             CompanionPull,
         ),
+        ("POST", "/api/v1/companions/self/name-key", CompanionNameKey),
+    ];
+    // REQ: API-917 (ADR-1237) — the names that companions set. The companion's own calls go another way,
+    // with their signature, and are no identity change.
+    let names = [
+        ("POST", "/api/v1/name-grants/window", NameGrant),
+        ("DELETE", "/api/v1/name-grants/window", NameGrant),
+        ("POST", "/api/v1/name-grants/window/clear", NameGrant),
+        ("POST", "/api/v1/name-grants/match", NameGrant),
+        ("POST", "/api/v1/name-grants/approve", NameGrant),
+        ("POST", "/api/v1/name-grants/refuse", NameGrant),
+        ("POST", "/api/v1/name-grants/confirm", NameGrant),
+        ("PATCH", "/api/v1/name-grants/films", NameGrant),
+        ("DELETE", "/api/v1/name-grants/films", NameGrant),
+        ("POST", "/api/v1/name-grants/films/address", NameGrant),
     ];
     // REQ: API-016 (ADR-1235) — a configuration entry that decides who can sign in.
     let provider = [("PUT", "/api/v1/oidc-providers/home", SignInProvider)];
@@ -697,12 +713,20 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         ("GET", "/api/v1/oidc-providers"),
         ("PUT", "/api/v1/oidc-providers/"),
         ("PUT", "/api/v1/sinks/home"),
+        ("GET", "/api/v1/name-grants"),
+        ("POST", "/api/v1/name-grants/requests"),
+        ("GET", "/api/v1/name-grants/requests/r"),
+        ("POST", "/api/v1/name-grants/requests/r/reveal"),
+        ("PUT", "/api/v1/name-grants/films/records"),
+        ("DELETE", "/api/v1/name-grants/films/records"),
+        ("POST", "/api/v1/name-grants/films/key"),
     ];
     for (m, p, kind) in forwarded
         .iter()
         .chain(&hosted)
         .chain(&companion)
         .chain(&provider)
+        .chain(&names)
     {
         assert_eq!(
             identity_route(&m.parse().unwrap(), p),
@@ -719,6 +743,7 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         .chain(&hosted)
         .chain(&companion)
         .chain(&provider)
+        .chain(&names)
     {
         let rule = auth::admin_power::rule(&m.parse().unwrap(), p);
         assert!(rule.is_some(), "{m} {p}: can it give admin power?");

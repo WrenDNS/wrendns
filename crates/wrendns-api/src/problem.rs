@@ -290,6 +290,14 @@ pub enum Code {
     /// REQ: API-906 (issue #555, ADR-1236) — the companion entry is only a link, so it has no pairing
     /// bundle, no ticket and no pass.
     CompanionIsLink,
+    /// REQ: API-917 (ADR-1237) — the companion's name grant ended: for good, until an admin approves again.
+    NameGrantRemoved,
+    /// REQ: API-917 — the counter of a signed call isn't higher than the last one, which is the reason.
+    NameCounterOld,
+    /// REQ: API-917 — another running copy with the same key was there first.
+    NameGrantInUse,
+    /// REQ: API-917 — the grant came back with a backup and waits for an admin; its records stay.
+    NameGrantOnHold,
     /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an interactive browser session
     /// (API tokens, HTTP Basic, and wall displays are refused).
     SessionNotInteractive,
@@ -499,6 +507,10 @@ impl Code {
             Self::BadNonce => "https://wrendns.com/problems/bad_nonce",
             Self::CompanionNeedsHttps => "https://wrendns.com/problems/companion_needs_https",
             Self::CompanionIsLink => "https://wrendns.com/problems/companion_is_link",
+            Self::NameGrantRemoved => "https://wrendns.com/problems/name_grant_removed",
+            Self::NameCounterOld => "https://wrendns.com/problems/name_counter_old",
+            Self::NameGrantInUse => "https://wrendns.com/problems/name_grant_in_use",
+            Self::NameGrantOnHold => "https://wrendns.com/problems/name_grant_on_hold",
             Self::SessionNotInteractive => "https://wrendns.com/problems/session_not_interactive",
             Self::BelowMinRole => "https://wrendns.com/problems/below_min_role",
             Self::StepUpFailed => "https://wrendns.com/problems/step_up_failed",
@@ -645,6 +657,10 @@ impl Code {
             Self::BadNonce => "Invalid ticket nonce",
             Self::CompanionNeedsHttps => "HTTPS is required for companions",
             Self::CompanionIsLink => "Companion is only a link",
+            Self::NameGrantRemoved => "The companion's names were taken away",
+            Self::NameCounterOld => "The counter is too old",
+            Self::NameGrantInUse => "Another copy uses these names",
+            Self::NameGrantOnHold => "The names wait for an administrator",
             Self::SessionNotInteractive => "Interactive browser session required",
             Self::BelowMinRole => "Role below companion minimum",
             Self::StepUpFailed => "Step-up verification failed",
@@ -713,6 +729,7 @@ impl Code {
             | Self::TokenRotated
             | Self::CompanionRemoved
             | Self::CompanionDisabled
+            | Self::NameGrantRemoved
             | Self::PassExpired
             | Self::PassOtherNode => StatusCode::UNAUTHORIZED,
             Self::Forbidden
@@ -788,6 +805,9 @@ impl Code {
             | Self::ManagedByCompanion
             | Self::WeakeningNeedsGuarded
             | Self::CompanionIsLink
+            | Self::NameCounterOld
+            | Self::NameGrantInUse
+            | Self::NameGrantOnHold
             | Self::NameTaken
             | Self::TokenAlreadyPulled
             | Self::ProposalChanged

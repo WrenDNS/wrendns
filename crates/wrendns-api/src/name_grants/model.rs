@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: API-917 (ADR-1237) - what a companion and an administrator send and get.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::proof::SignedHeader;
+use std::net::IpAddr;
+
+// ---- the companion's side
+
+/// `POST /api/v1/name-grants/requests`: a companion asks for its names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantAsk {
+    /// The companion's Ed25519 public key: 32 octets, base64url without padding.
+    pub public_key: String,
+    /// The companion's ID (`^[a-z][a-z0-9-]{1,31}$`); its service names are `_<id>._tcp` and `_<id>._udp`.
+    #[schema(example = "films-app")]
+    pub id: String,
+    /// The host label that it would like.
+    #[schema(example = "films")]
+    pub label: String,
+    /// Its name for people, at most 64 characters.
+    pub display_name: String,
+    /// Its own address, which must be the one that the call comes from.
+    #[schema(example = "192.0.2.80")]
+    pub address: String,
+    /// The MAC of the interface with that address, lowercase; left out when it can't be read, and by a
+    /// container behind a bridge, whose address is its host's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "02:00:5e:10:00:01")]
+    pub mac: Option<String>,
+    /// SHA-256 of `wrendns-names-commit/1` and the companion's nonce, base64url.
+    pub commit: String,
+}
+
+/// The node's half of the code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantAsked {
+    pub request_id: String,
+    /// The node's nonce: 32 random octets, base64url.
+    pub nonce_n: String,
+    /// The cluster's name in the code and in every signature.
+    #[schema(example = "wrendns:reg:AAAAAAAAAAAAAAAAAAAAAA")]
+    pub issuer: String,
+    /// When the request ends (RFC 3339).
+    pub expires: String,
+}
+
+/// `POST /api/v1/name-grants/requests/{requestId}/reveal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantReveal {
+    /// The companion's nonce, whose hash it sent before: 32 octets, base64url.
+    pub nonce_c: String,
+}
+
+/// The code can be typed from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantRevealed {
+    /// When the request ends (RFC 3339).
+    pub expires: String,
+}
+
+/// One member of the cluster, for the companion's own list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantMember {
+    pub node: String,
+    /// Where its API is, best first.
+    pub api: Vec<String>,
+    /// SHA-256 of the SPKI of its certificate, and of one that is announced (`spki_sha256:<base64url>`);
+    /// `webpki` when a public authority signed it.
+    pub pins: Vec<String>,
+}
+
+/// `GET /api/v1/name-grants/requests/{requestId}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantResult {
+    /// `waiting`, `approved` or `refused`.
+    pub state: String,
+    /// With `approved`: the names that are the companion's now, the host first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// With `approved`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<NameGrantMember>,
+}
+
+/// A service of the companion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantService {
+    /// An SRV record for each, at most 2. The target is always the companion's own host name.
+    #[schema(example = json!([443]))]
+    pub ports: Vec<u16>,
+    /// The strings of the one TXT record: `key=value`, at most 10 and 512 octets in all, printable ASCII.
+    pub txt: Vec<String>,
+}
+
+impl NameGrantService {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ports.is_empty() && self.txt.is_empty()
+    }
+}
+
+/// `PUT /api/v1/name-grants/{id}/records`: everything that is to be answered. What isn't in it goes away.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantRecords {
+    /// At most 2 of each family. The address of the call must be among them. Another one counts only
+    /// once a call has come from it, so a companion with both families sends the same set over each.
+    #[schema(example = json!(["192.0.2.80"]))]
+    pub addresses: Vec<String>,
+    /// `_<id>._tcp`.
+    #[serde(default, skip_serializing_if = "NameGrantService::is_empty")]
+    pub tcp: NameGrantService,
+    /// `_<id>._udp`.
+    #[serde(default, skip_serializing_if = "NameGrantService::is_empty")]
+    pub udp: NameGrantService,
+    /// 30 to 300 seconds; 60 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u32>,
+}
+
+/// The answer to every call of a grant's holder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantAnswer {
+    /// `active`; `waiting_for_admin` (the new address waits for an administrator, the old records stay);
+    /// `signed_off`; or `ended`.
+    pub state: String,
+    pub names: Vec<String>,
+    /// What is answered now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<NameGrantRecords>,
+    /// Addresses of the set that no call has come from yet, so they are not answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
+    /// An administrator asks for a new key (`POST …/key`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_key_wanted: bool,
+    /// The members of the cluster now.
+    pub members: Vec<NameGrantMember>,
+}
+
+/// `POST /api/v1/name-grants/{id}/key`, signed with the old key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantNewKey {
+    /// The new public key: 32 octets, base64url.
+    pub public_key: String,
+    /// The new key's signature over `wrendns-names-key/1`, the issuer, the ID, the new key and the
+    /// counter of this call.
+    pub proof: String,
+}
+
+/// `POST /api/v1/companions/self/name-key`: a paired companion with the scope `names:own`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantPairedKey {
+    /// The companion's Ed25519 public key: 32 octets, base64url.
+    pub public_key: String,
+}
+
+/// The grant that a paired companion got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantPaired {
+    pub issuer: String,
+    pub names: Vec<String>,
+    pub members: Vec<NameGrantMember>,
+}
+
+/// A signed call as the node that took it in passes it to the primary: the primary checks the signature
+/// itself, over these very octets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedCall {
+    pub header: SignedHeader,
+    pub method: String,
+    pub path: String,
+    pub body: String,
+}
+
+/// What a companion wants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum CompanionOp {
+    Ask {
+        ask: NameGrantAsk,
+    },
+    Reveal {
+        request: String,
+        reveal: NameGrantReveal,
+    },
+    Result {
+        request: String,
+        call: SignedCall,
+    },
+    Records {
+        id: String,
+        call: SignedCall,
+    },
+    SignOff {
+        id: String,
+        call: SignedCall,
+    },
+    GiveUp {
+        id: String,
+        call: SignedCall,
+    },
+    NewKey {
+        id: String,
+        call: SignedCall,
+    },
+}
+
+impl CompanionOp {
+    #[must_use]
+    pub const fn signed(&self) -> Option<&SignedCall> {
+        match self {
+            Self::Ask { .. } | Self::Reveal { .. } => None,
+            Self::Result { call, .. }
+            | Self::Records { call, .. }
+            | Self::SignOff { call, .. }
+            | Self::GiveUp { call, .. }
+            | Self::NewKey { call, .. } => Some(call),
+        }
+    }
+}
+
+/// A companion's call as the node saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionCall {
+    /// The address that the connection came from.
+    pub source: IpAddr,
+    pub op: CompanionOp,
+}
+
+/// What a companion gets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "answer", rename_all = "snake_case")]
+pub enum CompanionReply {
+    Asked(NameGrantAsked),
+    Revealed(NameGrantRevealed),
+    Result(NameGrantResult),
+    Answer(NameGrantAnswer),
+}
+
+// ---- the administrator's side
+
+/// `GET /api/v1/name-grants`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantList {
+    /// Why no companion can be approved now, as a stable word: `no_zone` (no `[local] device_domain`),
+    /// `no_primary`, `upgrade_required` or `full` (16 grants).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    /// The same in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_detail: Option<String>,
+    /// The domain that the names are in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// Absent when the primary can't be asked: then `grants` is what this node last got, without what
+    /// only the primary knows (`lastHeard`, `conflict`, the open requests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<NameGrantWindow>,
+    pub grants: Vec<NameGrantInfo>,
+    /// The most grants of a cluster.
+    pub max: u32,
+    /// This node isn't the primary: approving asks for the administrator's password here.
+    pub password_needed: bool,
+}
+
+/// The time in which companions may ask.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantWindow {
+    pub open: bool,
+    /// When it closes (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Only this device may ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
+    /// How many requests are open; which ones is never told. The most is `maxRequests`.
+    pub requests: u32,
+    /// How many of them have a code that can be typed.
+    pub ready: u32,
+    pub max_requests: u32,
+    /// Every place is taken by a request with a code: *Clear*, or take only one device.
+    pub full: bool,
+    /// Wrong codes since the window was opened; 20 close it.
+    pub wrong_codes: u32,
+}
+
+/// `POST /api/v1/name-grants/window`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantOpen {
+    /// Take requests from this address only (*Take only this device*). The requests of others end.
+    #[schema(example = "192.0.2.80")]
+    pub only: Option<String>,
+}
+
+/// `POST /api/v1/name-grants/match`: the code that the companion shows.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantMatch {
+    #[schema(example = "K7QD-9MXA")]
+    pub code: String,
+    /// Another host label than the one that the companion asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// `POST /api/v1/name-grants/approve`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantApprove {
+    #[schema(example = "K7QD-9MXA")]
+    pub code: String,
+    /// The host label that the administrator confirmed.
+    #[schema(example = "films")]
+    pub label: String,
+    /// The grant that has this ID now ends (`replaces` in the preview).
+    #[serde(default)]
+    pub replace: bool,
+    /// The registered companion with this ID is the same app (`companion` in the preview).
+    #[serde(default)]
+    pub same_app: bool,
+}
+
+macro_rules! no_code_in_debug {
+    ($($t:ident),+) => {$(
+        /// The code is good for an approval while its request is open.
+        impl std::fmt::Debug for $t {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($t)).field("label", &self.label).finish_non_exhaustive()
+            }
+        }
+    )+};
+}
+no_code_in_debug!(NameGrantMatch, NameGrantApprove);
+
+/// Why an approval can't be given, or what stands in its way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantObstacle {
+    /// `label` (choose another one), `name_taken`, `address` or `full`.
+    pub kind: String,
+    /// The name or the address it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub text: String,
+}
+
+/// The request that a typed code belongs to, and what approving it would do. Nothing is changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantPreview {
+    pub request_id: String,
+    pub id: String,
+    /// What the companion calls itself. WrenDNS cannot check who this is.
+    pub display_name: String,
+    pub label: String,
+    /// The address that the request came from: compare it with the one beside the code.
+    pub address: String,
+    /// What the companion says its MAC is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// What the node's own data calls the device with that address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// The maker of the network interface, by its MAC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// The node that took the request.
+    pub node: String,
+    /// The exact names, the host first.
+    pub names: Vec<String>,
+    /// Why the ID has no service names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_services: Option<String>,
+    /// A grant has this ID now, and would end.
+    pub replaces: bool,
+    /// A registered companion has this ID: confirm that it is the same app.
+    pub companion: bool,
+    /// Its entry has a DNS record that WrenDNS manages. The entry changes to `record = "own"` with the
+    /// approval, so that only one of the two sets the address.
+    pub managed_record_ends: bool,
+    /// Records made in WrenDNS that hold one of the names. The companion takes them over when it sets
+    /// just the same content, and is refused otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub existing_records: Vec<String>,
+    /// While there is one, the approval is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obstacles: Vec<NameGrantObstacle>,
+    /// When the request ends (RFC 3339).
+    pub expires: String,
+}
+
+/// `POST /api/v1/name-grants/refuse`: the request that a preview showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantRefuse {
+    pub request_id: String,
+}
+
+/// `PATCH /api/v1/name-grants/{id}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantPatch {
+    /// *Ask me first*: a new address waits for an administrator.
+    pub ask_first: Option<bool>,
+    /// *New key*: the companion is asked for a new key with the answer to its next call.
+    pub new_key: Option<bool>,
+    /// The findings have been seen.
+    pub seen: Option<bool>,
+}
+
+/// `POST /api/v1/name-grants/{id}/address`: the address that waits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantAddress {
+    /// The addresses that the administrator saw waiting. When others wait by now, nothing is changed.
+    pub addresses: Vec<String>,
+    pub accept: bool,
+}
+
+/// `POST /api/v1/name-grants/confirm`: grants that came back with a backup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantConfirm {
+    /// The IDs that the administrator confirms.
+    pub ids: Vec<String>,
+}
+
+/// Something that an administrator should look at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantFinding {
+    /// `new_machine` (a new address together with a new MAC), `key_changed`, `address_lost`, `name_taken`
+    /// or `in_use`.
+    pub kind: String,
+    /// RFC 3339.
+    pub at: String,
+    pub text: String,
+}
+
+/// An address that waits for an administrator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantWaiting {
+    pub addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    pub at: String,
+}
+
+/// Two running copies of a companion with one key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantConflict {
+    /// The address of the one that was there first. Its records are kept.
+    pub first: String,
+    /// The address of the other, which gets `name_grant_in_use`.
+    pub other: String,
+    pub since: String,
+}
+
+/// One grant.
+#[allow(clippy::struct_excessive_bools)] // independent marks of one row, as the page shows them
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantInfo {
+    pub id: String,
+    pub display_name: String,
+    pub label: String,
+    /// The names, reserved whether or not they are answered; empty without a domain.
+    pub names: Vec<String>,
+    /// `active`; `unused` (approved, and nothing set yet); `signed_off`; `silent` (7 days without a call,
+    /// not answered); `address_lost` or `name_taken` (not answered).
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<NameGrantRecords>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// SHA-256 of the public key, its first 16 hexadecimal digits.
+    pub key: String,
+    /// RFC 3339.
+    pub approved: String,
+    pub approved_by: String,
+    /// When the records changed last (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
+    /// When the companion called last (RFC 3339), as the primary knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heard: Option<String>,
+    /// It has not called for more than an hour.
+    pub quiet: bool,
+    /// The grant and its names end then, if it stays silent (RFC 3339); from 14 days before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<String>,
+    pub ask_first: bool,
+    /// It came back with a backup: its records are answered, and nothing is changed until an
+    /// administrator confirms it.
+    pub on_hold: bool,
+    pub new_key_wanted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<NameGrantWaiting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<NameGrantConflict>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<NameGrantFinding>,
+    /// A `[[companion]]` entry has the same ID.
+    pub companion: bool,
+}
+
+/// What an administrator wants, on the primary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminOp {
+    Open(NameGrantOpen),
+    Close,
+    Clear,
+    Match(NameGrantMatch),
+    Approve(NameGrantApprove),
+    Refuse(NameGrantRefuse),
+    Patch(String, NameGrantPatch),
+    Address(String, NameGrantAddress),
+    Confirm(NameGrantConfirm),
+    Remove(String),
+}
+
+/// What it gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminReply {
+    Window(NameGrantWindow),
+    Preview(Box<NameGrantPreview>),
+    Grant(Box<NameGrantInfo>),
+    Grants(Vec<NameGrantInfo>),
+    Done,
+}
+
+/// The administrator who asks, for the limits and the audit log.
+#[derive(Debug, Clone)]
+pub struct AdminCaller {
+    /// The account, whose wrong codes are counted.
+    pub username: String,
+    /// Who the audit log names.
+    pub actor: crate::auth::Actor,
+}

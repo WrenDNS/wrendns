@@ -49,4 +49,6 @@ export const alertConditions: string[] = [
   'dhcp_pool_full',
   // REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB companion.
   'cmdb_companion',
+  // REQ: API-917 (ADR-1237) — a companion that sets its own DNS names needs an administrator.
+  'companion_names',
 ];

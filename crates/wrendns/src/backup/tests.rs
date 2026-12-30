@@ -383,3 +383,31 @@ fn ops_014_backup_excludes_secret_rows() {
     );
     assert!(!new.join("data/secrets.key").exists());
 }
+
+/// REQ: API-917, API-007 (ADR-1237 point 9) - a restore puts the names that companions set on hold before the node
+/// starts; a database that has some and can't be opened stops the restore.
+#[test]
+fn api_917_a_restore_holds_the_names_of_companions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("state.db");
+    let state = wrendns_store::state::State::open(&db).unwrap();
+    let row = r#"{"key":"k","issuer":"i","label":"films","name":"Films","created":1,"by":"root","waiting":{"set":{"addresses":[],"ttl":60},"at":1}}"#;
+    let kind = crate::name_grants::store::KIND;
+    state
+        .put_managed(kind, "films-app", row, None, None, 1, "root")
+        .unwrap();
+    drop(state);
+    assert_eq!(crate::name_grants::store::mark_restored(&db, 77), Ok(1));
+    let state = wrendns_store::state::State::open(&db).unwrap();
+    let rows = crate::name_grants::store::rows(&state).unwrap();
+    assert!(rows[0].1.on_hold && rows[0].1.waiting.is_none());
+    let heard = crate::name_grants::store::heard(&state, "films-app").unwrap();
+    assert_eq!(heard.at, 77, "its time starts again");
+    drop(state);
+
+    let bad = tmp.path().join("bad.db");
+    fs::write(&bad, "no database").unwrap();
+    assert_eq!(crate::name_grants::store::mark_restored(&bad, 77), Ok(0));
+    fs::write(&bad, "no database, but name_grant").unwrap();
+    assert!(crate::name_grants::store::mark_restored(&bad, 77).is_err());
+}

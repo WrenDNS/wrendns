@@ -777,6 +777,8 @@ fn observe(
         ),
         // REQ: DSC-926 (T31.15) — pushed via POST /api/v1/alerts/companion, not polled.
         AlertWhen::CmdbCompanion => Vec::new(),
+        // REQ: API-917 (ADR-1237) — the primary's own view of the companions that set their names.
+        AlertWhen::CompanionNames => b.name_grant_notices(now),
     }
 }
 

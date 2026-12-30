@@ -1385,6 +1385,14 @@ fn alerts(cfg: &Config, r: &mut Report<'_>) {
                     "not used for when = \"cmdb_companion\"",
                 );
             }
+        } else if x.when == crate::schema::AlertWhen::CompanionNames {
+            // REQ: API-917 (ADR-1237) — nothing to compare with a threshold.
+            if x.threshold.is_some() {
+                r.err(
+                    format!("{p}.threshold"),
+                    "not used for when = \"companion_names\"",
+                );
+            }
         } else if let Some(t) = x.threshold
             && !(0.0..=100.0).contains(&t)
         {

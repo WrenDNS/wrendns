@@ -26,6 +26,9 @@ pub(crate) enum Rule {
     HostedFactor,
     /// Every one: a provider says who signs in, and with which role.
     SignInProvider,
+    /// REQ: API-917 (ADR-1237 point 4) — every change that lets a companion ask, or gives it something: the
+    /// request for it comes from outside, and a node that was taken over could approve its own.
+    NameGrant,
 }
 
 /// The rule of a forwarded route. A test checks that every one has a rule; one without (`None`)
@@ -59,9 +62,15 @@ pub(crate) fn rule(method: &Method, path: &str) -> Option<Rule> {
         ("POST", ["companions", _, "token"]) => Rule::Free(
             "a companion token never has more than the operator role, on the few routes and scopes that an administrator gave the companion when registering it",
         ),
-        ("POST", ["companions", "self", "token", "rotated"]) => {
-            Rule::Free("the companion's own token, which the primary checks by its value")
+        (
+            "POST",
+            ["companions", "self", "token", "rotated"] | ["companions", "self", "name-key"],
+        ) => Rule::Free("the companion's own token, which the primary checks by its value"),
+        ("POST", ["name-grants", "refuse"] | ["name-grants", "window", "clear"]) => {
+            Rule::Free("it ends requests and gives nothing")
         }
+        ("POST" | "PATCH", ["name-grants", ..]) => Rule::NameGrant,
+        ("DELETE", ["name-grants", _]) => Rule::Free("it takes a companion's names away"),
         (
             "DELETE",
             ["users" | "roles" | "tokens" | "displays", _]
@@ -113,7 +122,7 @@ impl Auth {
     fn judge(&self, rule: Rule, path: &str, body: &[u8]) -> Option<bool> {
         Some(match rule {
             Rule::Free(_) => false,
-            Rule::SignInProvider => true,
+            Rule::SignInProvider | Rule::NameGrant => true,
             Rule::CreateUser => {
                 let r: super::routes::CreateUser = serde_json::from_slice(body).ok()?;
                 self.admin_level(&r.role)

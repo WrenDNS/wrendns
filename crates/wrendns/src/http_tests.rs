@@ -93,6 +93,8 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         oidc_fetch: crate::auth_setup::FetchSlot::default(),
         reload: tokio::sync::mpsc::channel(1).0,
         listeners: crate::server::ListenerHandle::detached(),
+        name_grants: crate::name_grants::desk::Desk::default(),
+        name_door: crate::name_grants::cluster::Door::default(),
         config_writes: tokio::sync::Mutex::new(()),
         allowed: ArcSwap::from_pointee(Vec::new()),
         dnstap_started: ArcSwapOption::empty(),

@@ -104,6 +104,9 @@ impl IdentityForwarder for ClusterForwarder {
                 Some(Feature::CompanionTokens)
             }
             IdentityRoute::SignInProvider => Some(Feature::ProviderChanges),
+            IdentityRoute::NameGrant | IdentityRoute::CompanionNameKey => {
+                Some(Feature::CompanionNames)
+            }
             IdentityRoute::Plain | IdentityRoute::NamesUser | IdentityRoute::HostedAdmin => None,
         };
         has(Feature::IdentityForward) && own.is_none_or(has)

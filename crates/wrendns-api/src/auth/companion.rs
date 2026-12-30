@@ -306,6 +306,13 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
     {
         return true;
     }
+    // REQ: API-917 (ADR-1237) — the key for its own names requires `names:own`.
+    if *method == Method::POST
+        && p == "/api/v1/companions/self/name-key"
+        && grant.scopes.contains("names:own")
+    {
+        return true;
+    }
     // REQ: API-912 (T55.2, ADR-1139 point 5) — companion block entries require `block:write`.
     if grant.scopes.contains("block:write") {
         if read && p == "/api/v1/companions/self/blocks" {

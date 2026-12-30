@@ -986,6 +986,7 @@ pub const ORDER_KINDS: &[&str] = &[
     "companions.write",
     "companions.guarded",
     "companions.blocks",
+    "names.call",
     "secrets.adopt",
     "secret.put",
     "secret.delete",
@@ -3340,6 +3341,46 @@ impl Cluster {
             signed: Arc::new(signed),
             peers: Arc::new(peers),
         }));
+        true
+    }
+
+    /// REQ: CLU-013, API-917 (ADR-1237 point 7) — while a version bakes: a new stable head and a new canary
+    /// head at once, for something that must not wait for the bake. Each peer goes on with the version
+    /// it has, and the canaries stay the same. Returns whether it was published: not without a
+    /// canary head, and not when this node isn't the primary of `epoch` any more.
+    pub fn publish_beside_canary_as(
+        &self,
+        epoch: u64,
+        stable: Signed,
+        canary: Signed,
+        blobs: HashMap<String, BlobSource>,
+    ) -> bool {
+        let _fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        let (role, current) = self.role();
+        let Some(peers) = self.canary.borrow().as_ref().map(|c| Arc::clone(&c.peers)) else {
+            return false;
+        };
+        if !matches!(role, Role::Primary) || current != epoch {
+            return false;
+        }
+        self.withheld
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(
+                identities_of(&stable)
+                    .into_iter()
+                    .chain(identities_of(&canary)),
+            );
+        self.served
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(blobs);
+        // The canary head first: a canary never sees the stable one in between.
+        self.canary.send_replace(Some(Canary {
+            signed: Arc::new(canary),
+            peers,
+        }));
+        self.published.send_replace(Some(Arc::new(stable)));
         true
     }
 

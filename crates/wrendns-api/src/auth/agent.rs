@@ -816,7 +816,10 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
         || p.starts_with("/api/v1/auth/hosted/");
     // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions
     // only, never agent tokens whatever their scopes (`GET /api/v1/companions` is read-only).
-    let companion_writes = p.starts_with("/api/v1/companions/")
+    // REQ: API-917 (ADR-1237 point 4) — nor the names that companions set, reads included.
+    let companion_writes = p == "/api/v1/name-grants"
+        || p.starts_with("/api/v1/name-grants/")
+        || p.starts_with("/api/v1/companions/")
         || (p == "/api/v1/companions" && *method != Method::GET && *method != Method::HEAD);
     // REQ: API-004 (T36.3; ADR-1049 point 5) — custom RBAC role changes are admin-only, never
     // for agent tokens whatever their scopes (`GET /api/v1/roles*` is read-only with `config:read`).

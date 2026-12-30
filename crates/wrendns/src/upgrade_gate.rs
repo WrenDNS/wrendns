@@ -452,6 +452,14 @@ pub(crate) fn uses_companion_links(cfg: &wrendns_config::Config) -> bool {
     cfg.companion.iter().any(|c| c.link)
 }
 
+/// REQ: API-917, CLU-010 (ADR-1237) - whether any companion holds `names:own`, which an older member rejects
+/// as an unknown scope.
+fn uses_own_names(cfg: &wrendns_config::Config) -> bool {
+    cfg.companion
+        .iter()
+        .any(|c| c.scopes.iter().any(|s| s.as_str() == "names:own"))
+}
+
 /// REQ: API-906, API-912, CLU-010 (T31.20, T55.2; ADR-1121 point 2, ADR-1139, ADR-1236) - the gate for
 /// the first companion entry, the first link and for newly granted `block:write` scopes. Used by the guarded/API write
 /// path and by the file loader on reload.
@@ -468,6 +476,9 @@ pub(crate) fn enforce_companions(
     }
     if uses_companion_links(after) && !uses_companion_links(before) {
         enforce(cluster, Feature::CompanionLinks)?;
+    }
+    if uses_own_names(after) && !uses_own_names(before) {
+        enforce(cluster, Feature::CompanionNames)?;
     }
     Ok(())
 }
@@ -613,6 +624,25 @@ pub(crate) fn enforce_cmdb_companion(
         return Ok(());
     }
     enforce(cluster, Feature::CmdbCompanion)
+}
+
+/// REQ: API-917, CLU-010 (ADR-1237) — `Ok` unless `after` adds or changes a `companion_names` alert rule while a
+/// member doesn't know the condition.
+pub(crate) fn enforce_companion_names_rule(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| r.when == wrendns_config::AlertWhen::CompanionNames)
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::CompanionNames)
 }
 
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS

@@ -152,6 +152,7 @@ mod masking;
 mod match_kinds_tests;
 mod mcp_stdio;
 mod mdns;
+mod name_grants;
 mod names;
 mod names_repair;
 #[cfg(test)]

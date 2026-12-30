@@ -1828,6 +1828,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         oidc_fetch: crate::auth_setup::FetchSlot::default(),
         reload: reload_tx,
         listeners: ListenerHandle::new(listener_tx),
+        name_grants: crate::name_grants::desk::Desk::default(),
+        name_door: crate::name_grants::cluster::Door::default(),
         config_writes: tokio::sync::Mutex::new(()),
         probes: Arc::default(),
         network_dns: Arc::default(),
@@ -1941,6 +1943,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     crate::network_dns::spawn(Arc::clone(&sources), http_stopped.clone());
     // REQ: DSC-915 (T36.10e, ADR-1083) - dynamic DNS, off the DNS path; idle without an entry.
     crate::dynamic_dns::spawn(Arc::clone(&sources), http_stopped.clone());
+    // REQ: API-917 (ADR-1237) - silent companions, lost addresses and grants that end; off the DNS path.
+    tokio::spawn(crate::name_grants::upkeep::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database: fetched only after an admin's opt-in,
     // in the background, on nodes that serve the console (a resolver pod never fetches).
     if cfg.node.role != wrendns_config::Role::Resolver {
@@ -2462,6 +2469,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_device_quiet(cluster, current, new),
         crate::upgrade_gate::enforce_network_alert_rules(cluster, current, new),
         crate::upgrade_gate::enforce_cmdb_companion(cluster, current, new),
+        crate::upgrade_gate::enforce_companion_names_rule(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)

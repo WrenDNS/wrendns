@@ -1941,6 +1941,11 @@ pub enum AlertWhen {
     /// `unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;
     /// refused with 409 `privacy_level` at level 2 and above.
     CmdbCompanion,
+    /// REQ: API-917 (ADR-1237) — a companion that sets its own DNS names needs you: silent for more than
+    /// an hour, a new address together with a new MAC, a new key, two copies with one key, an address or
+    /// name that went to somebody else, a new address that waits for you, a confirmation after a restore,
+    /// or names that end soon. Clears when it is settled or marked as seen.
+    CompanionNames,
 }
 
 impl AlertWhen {

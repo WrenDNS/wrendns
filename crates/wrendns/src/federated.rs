@@ -769,6 +769,21 @@ pub(crate) fn rpc_handler(
                 return crate::companion_blocks::handle_cluster_blocks(src, cluster, peer, body)
                     .await;
             }
+            // REQ: API-917 (ADR-1237) - the names that companions set: a call passed on to the primary, where a
+            // member is reached, and the list for an administrator.
+            if kind == crate::name_grants::cluster::KIND_CALL {
+                return crate::name_grants::cluster::answer_call(src, cluster, peer, body).await;
+            }
+            if kind == crate::name_grants::cluster::KIND_VIEW {
+                return crate::name_grants::cluster::answer_view(src, cluster, peer).await;
+            }
+            if kind == crate::name_grants::cluster::KIND_MEMBER {
+                return tokio::task::spawn_blocking(move || {
+                    crate::name_grants::cluster::answer_member(&src)
+                })
+                .await
+                .map_err(|e| format!("member worker failed: {e}"))?;
+            }
             if kind == crate::companion_keys::KIND_KEYS {
                 // REQ: API-906 (T31.21; ADR-1121 point 6) — each full member answers with its own
                 // Ed25519 public JWKS, API addresses, TLS pins, and HTTPS shell origins.
@@ -5051,6 +5066,35 @@ impl Backend for Federated {
     {
         self.local.companion_delete_all_blocks(companion_id)
     }
+    // REQ: API-917 (ADR-1237) - the names that companions set themselves.
+    fn name_grant_notices(&self, now: u64) -> Vec<(String, String)> {
+        self.local.name_grant_notices(now)
+    }
+    fn name_grant_call(
+        &self,
+        call: wrendns_api::name_grants::model::CompanionCall,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::CompanionReply, Problem>> {
+        self.local.name_grant_call(call)
+    }
+    fn name_grants(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::NameGrantList, Problem>> {
+        self.local.name_grants()
+    }
+    fn name_grant_admin(
+        &self,
+        op: wrendns_api::name_grants::model::AdminOp,
+        by: wrendns_api::name_grants::model::AdminCaller,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::AdminReply, Problem>> {
+        self.local.name_grant_admin(op, by)
+    }
+    fn name_grant_pair(
+        &self,
+        companion: String,
+        public_key: String,
+    ) -> BoxFuture<Result<wrendns_api::name_grants::model::NameGrantPaired, Problem>> {
+        self.local.name_grant_pair(companion, public_key)
+    }
     fn companion_shell_origins_for_csp(
         &self,
         host: &str,
@@ -5616,6 +5660,7 @@ mod bounded_tests {
             crate::companions::KIND_WRITE,
             crate::companions::KIND_GUARDED,
             crate::companion_blocks::KIND_BLOCKS,
+            crate::name_grants::cluster::KIND_CALL,
             crate::secrets::sync::KIND_ADOPT,
             crate::secrets_api::KIND_PUT,
             crate::secrets_api::KIND_DELETE,

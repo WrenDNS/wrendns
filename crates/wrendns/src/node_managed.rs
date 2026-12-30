@@ -48,6 +48,8 @@ pub(crate) const KINDS: &[&str] = &[
     crate::cmdb_hint::KIND,
     // REQ: CLD-923 (T36.8a) - the keys of roaming devices: a DoH key only as its hash.
     crate::device_keys::KIND,
+    // REQ: API-917 (ADR-1237) - the name grants of companions, with what they answer. A public key each.
+    crate::name_grants::store::KIND,
     // REQ: DSC-925 (T44.9) - when each configured device's name changed and what changed it.
     crate::client_names::KIND,
     // REQ: AGT-904, CLU-015 (T59.2(b)) - the primary's persistent assistant cost ledger.
@@ -357,10 +359,27 @@ pub(crate) fn with_kind_of(blob: &[u8], from: &[u8], kind: &str) -> Vec<u8> {
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
+/// REQ: API-917 (ADR-1237 point 7) - the entries of `kind` in `blob`, and the others, each as a text to
+/// compare. An unreadable blob is all "others".
+pub(crate) fn parted(blob: &[u8], kind: &str) -> (String, String) {
+    let Ok(doc) = serde_json::from_slice::<Doc>(blob) else {
+        return (String::new(), String::from_utf8_lossy(blob).into_owned());
+    };
+    let (of_kind, others): (Vec<Entry>, Vec<Entry>) =
+        doc.entries.into_iter().partition(|e| e.kind == kind);
+    let text = |e: &[Entry]| serde_json::to_string(e).unwrap_or_default();
+    (text(&of_kind), text(&others))
+}
+
 /// REQ: CLD-923, API-016, CLU-013 (ADR-1179 point 5, ADR-1235) — the kinds that a pinned version never
 /// decides, because they say who gets in: a pin changes the configuration, and must neither make a
-/// revoked key valid again nor bring back an earlier sign-in provider or its role rules.
-const OF_NOW: &[&str] = &[crate::device_keys::KIND, OIDC_PROVIDER];
+/// revoked key valid again nor bring back an earlier sign-in provider or its role rules. REQ: API-917
+/// (ADR-1237) — nor the name grants: a pin brings back neither a removed one nor an old address.
+const OF_NOW: &[&str] = &[
+    crate::device_keys::KIND,
+    OIDC_PROVIDER,
+    crate::name_grants::store::KIND,
+];
 
 /// The blob `pinned` of an older version with the rows of `now` for the kinds [`OF_NOW`], and with
 /// nothing else changed. A kind with no row in either changes nothing; a version from before the blob
@@ -702,6 +721,8 @@ pub(crate) fn overlay_blob(cfg: &mut Config, bytes: &[u8]) {
     crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
     // REQ: CLD-923 (T36.8a) - the device keys, which the registry IDs above bind to their devices.
     cfg.device_key = crate::device_keys::keys_of_entries(&entries);
+    // REQ: API-917 - the names that companions set themselves.
+    cfg.name_grant = crate::name_grants::store::grants_of_entries(&entries);
 }
 
 /// REQ: API-902 (T27.13) — the guarded entries of `entries` that name this node, as stored
@@ -809,6 +830,8 @@ pub(crate) fn overlay_own(cfg: &mut Config, state_path: &Path) {
     crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
     // REQ: CLD-923 (T36.8a) - the device keys, which the registry IDs above bind to their devices.
     cfg.device_key = crate::device_keys::keys_of_entries(&entries);
+    // REQ: API-917 - the names that companions set themselves.
+    cfg.name_grant = crate::name_grants::store::grants_of_entries(&entries);
 }
 
 /// A promoted primary's seeding (ADR-903 §6): the entries of the blob it inherited that it has no
