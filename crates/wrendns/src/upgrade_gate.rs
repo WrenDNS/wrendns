@@ -626,8 +626,8 @@ pub(crate) fn enforce_cmdb_companion(
     enforce(cluster, Feature::CmdbCompanion)
 }
 
-/// REQ: API-917, CLU-010 (ADR-1237) — `Ok` unless `after` adds or changes a `companion_names` alert rule while a
-/// member doesn't know the condition.
+/// REQ: API-917, CLU-010 (ADR-1237) — `Ok` unless `after` adds or changes a `companion_names` or
+/// `companion_key_changed` alert rule while a member doesn't know the conditions.
 pub(crate) fn enforce_companion_names_rule(
     cluster: Option<&Cluster>,
     before: &wrendns_config::Config,
@@ -637,7 +637,13 @@ pub(crate) fn enforce_companion_names_rule(
         .alerts
         .rule
         .iter()
-        .filter(|r| r.when == wrendns_config::AlertWhen::CompanionNames)
+        .filter(|r| {
+            matches!(
+                r.when,
+                wrendns_config::AlertWhen::CompanionNames
+                    | wrendns_config::AlertWhen::CompanionKeyChanged
+            )
+        })
         .any(|r| !before.alerts.rule.iter().any(|b| b == r));
     if !changed {
         return Ok(());

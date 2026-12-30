@@ -1899,7 +1899,11 @@
         },
         {
           "name": "companion_names",
-          "line": "a companion that sets its own DNS names needs you: silent for more than an hour, a new address with a new MAC, a changed key, two copies with one key, a lost address or name, an address that waits, a confirmation after a restore, or names that end soon."
+          "line": "a companion that sets its own DNS names needs you: silent for more than an hour, a new address with a new MAC, two copies with one key, a lost address or name, an address that waits, a confirmation after a restore, or names that end soon."
+        },
+        {
+          "name": "companion_key_changed",
+          "line": "a companion that sets its own DNS names changed its key; sent to every destination without a rule, because somebody with a copy of the key would do the same."
         }
       ]
     },

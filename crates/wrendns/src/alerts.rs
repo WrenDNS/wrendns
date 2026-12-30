@@ -142,6 +142,7 @@ fn one_off(w: AlertWhen) -> bool {
             | AlertWhen::GuardedSettingChanged
             | AlertWhen::UpdateFailed
             | AlertWhen::UpdateAction
+            | AlertWhen::CompanionKeyChanged
     )
 }
 
@@ -447,6 +448,7 @@ fn observe(
                 !s.starts_with(GUARDED_PREFIX)
                     && !s.starts_with(UPDATE_ACTION_PREFIX)
                     && !s.starts_with(UPDATE_FAILED_PREFIX)
+                    && !s.starts_with(COMPANION_KEY_PREFIX)
             })
             .cloned()
             .collect(),
@@ -460,6 +462,12 @@ fn observe(
         AlertWhen::UpdateFailed => exports
             .iter()
             .filter(|(s, _)| s.starts_with(UPDATE_FAILED_PREFIX))
+            .cloned()
+            .collect(),
+        // REQ: API-917 (ADR-1237 point 18) — a companion that sets its own names has another key.
+        AlertWhen::CompanionKeyChanged => exports
+            .iter()
+            .filter(|(s, _)| s.starts_with(COMPANION_KEY_PREFIX))
             .cloned()
             .collect(),
         // REQ: API-902 (T27.13, ADR-956 §6) — a guarded setting was changed, or its change ended.
@@ -1393,6 +1401,7 @@ pub(crate) fn recent_exports(sources: &crate::http::Sources, now: u64) -> Vec<(S
     };
     let mut out = recent_guarded(auth, now);
     out.extend(recent_update_actions(auth, now));
+    out.extend(recent_companion_keys(auth, now));
     #[cfg(unix)]
     out.extend(update_failures(sources, now));
     let since = now.saturating_sub(REDIRECT_WINDOW_SECS);
@@ -1422,6 +1431,8 @@ pub(crate) fn recent_exports(sources: &crate::http::Sources, now: u64) -> Vec<(S
 /// `update_failed` event (they travel with the exports, like the guarded-setting events).
 const UPDATE_ACTION_PREFIX: &str = "update_action:";
 const UPDATE_FAILED_PREFIX: &str = "update_failed:";
+/// REQ: API-917 (ADR-1237 point 18) — the same for a `companion_key_changed` event.
+const COMPANION_KEY_PREFIX: &str = "companion_key_changed:";
 
 /// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2 and 8.2) — the audit actions that can make
 /// the `update_action` alert. Each is read on its own, so rows of other `update.` actions (a
@@ -1447,9 +1458,51 @@ pub(crate) fn recent_update_actions(
     auth: &wrendns_api::auth::Auth,
     now: u64,
 ) -> Vec<(String, String)> {
+    recent_rows(auth, &UPDATE_ACTIONS, now)
+        .into_iter()
+        .filter_map(|e| {
+            let d: serde_json::Value = serde_json::from_str(&e.detail).unwrap_or_default();
+            update_action_summary(&e.action, &d)
+                .map(|what| (format!("{UPDATE_ACTION_PREFIX}{}", e.seq), what))
+        })
+        .collect()
+}
+
+/// REQ: API-917 (ADR-1237 point 18, threat 1) — the companions that came into use with another key in the last
+/// hour, once each, from this node's audit log. A thief with a copied key would change it, so it must not
+/// depend on a rule, nor on a finding that somebody marked as seen.
+pub(crate) fn recent_companion_keys(
+    auth: &wrendns_api::auth::Auth,
+    now: u64,
+) -> Vec<(String, String)> {
+    recent_rows(auth, &["name_grant.key_changed"], now)
+        .into_iter()
+        .map(|e| {
+            let from = e.remote.map_or_else(
+                || "with its companion token".to_owned(),
+                |ip| format!("in a call from {ip}"),
+            );
+            (
+                format!("{COMPANION_KEY_PREFIX}{}", e.seq),
+                format!(
+                    "the companion {} changed the key that it sets its DNS names with, {from}; if nobody asked for that, remove it in Settings, Companions",
+                    e.target
+                ),
+            )
+        })
+        .collect()
+}
+
+/// This node's audit records of `actions` in the last hour, newest first. Each action is read on its
+/// own, so rows of others never push one out.
+fn recent_rows(
+    auth: &wrendns_api::auth::Auth,
+    actions: &[&str],
+    now: u64,
+) -> Vec<wrendns_store::state::AuditEntry> {
     let since = now.saturating_sub(REDIRECT_WINDOW_SECS);
     let mut rows = Vec::new();
-    for action in UPDATE_ACTIONS {
+    for action in actions {
         let mut before = None;
         let mut read = 0;
         while read < UPDATE_ACTION_ROWS {
@@ -1465,7 +1518,7 @@ pub(crate) fn recent_update_actions(
             let full = page.len() == 50;
             rows.extend(
                 page.into_iter()
-                    .filter(|e| e.action == action && e.ts >= since),
+                    .filter(|e| e.action == *action && e.ts >= since),
             );
             if older || !full {
                 break;
@@ -1474,13 +1527,7 @@ pub(crate) fn recent_update_actions(
         }
     }
     rows.sort_by_key(|e| std::cmp::Reverse(e.seq));
-    rows.into_iter()
-        .filter_map(|e| {
-            let d: serde_json::Value = serde_json::from_str(&e.detail).unwrap_or_default();
-            update_action_summary(&e.action, &d)
-                .map(|what| (format!("{UPDATE_ACTION_PREFIX}{}", e.seq), what))
-        })
-        .collect()
+    rows
 }
 
 /// The sentence an `update_action` alert carries for one audit record.
@@ -1551,13 +1598,13 @@ pub(crate) fn update_failure(
     ))
 }
 
-/// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2) — the primary sends `update_action` and
-/// `update_failed` through every alert destination configured on it: a rule of its own for each
-/// condition, to every destination no enabled configured rule for that condition already names.
+/// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2), API-917 (ADR-1237 point 18) — the primary sends
+/// `update_action`, `update_failed` and `companion_key_changed` through every alert destination
+/// configured on it: a rule of its own for each condition, to every destination no enabled configured rule for that condition already names.
 /// A configured rule only adds destinations (one it names gets the alert once, through it); it
 /// never takes one away (ADR-1125 point 24d): alert rules are writable with an agent's
 /// `config:write:alerts`.
-pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<AlertRule> {
+pub(crate) fn with_own_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<AlertRule> {
     let to: Vec<wrendns_config::SafeString> = cfg
         .alerts
         .destination
@@ -1570,6 +1617,7 @@ pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<
     for (when, name) in [
         (AlertWhen::UpdateAction, "update_action"),
         (AlertWhen::UpdateFailed, "update_failed"),
+        (AlertWhen::CompanionKeyChanged, "companion_key_changed"),
     ] {
         let named: Vec<&str> = rules
             .iter()
@@ -1730,7 +1778,7 @@ pub(crate) async fn run(
             .filter(|r| r.enabled)
             .cloned()
             .collect();
-        let rules = with_update_rules(rules, &cfg);
+        let rules = with_own_rules(rules, &cfg);
         // New rules: start over (indexes changed).
         if rules_for.as_ref() != Some(&rules) {
             engine = Engine::default();

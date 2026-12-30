@@ -1393,6 +1393,13 @@ fn alerts(cfg: &Config, r: &mut Report<'_>) {
                     "not used for when = \"companion_names\"",
                 );
             }
+        } else if x.when == crate::schema::AlertWhen::CompanionKeyChanged {
+            if x.threshold.is_some() {
+                r.err(
+                    format!("{p}.threshold"),
+                    "not used for when = \"companion_key_changed\"",
+                );
+            }
         } else if let Some(t) = x.threshold
             && !(0.0..=100.0).contains(&t)
         {

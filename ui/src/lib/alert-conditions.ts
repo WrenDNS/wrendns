@@ -51,4 +51,6 @@ export const alertConditions: string[] = [
   'cmdb_companion',
   // REQ: API-917 (ADR-1237) — a companion that sets its own DNS names needs an administrator.
   'companion_names',
+  // Sent to every destination without a rule, like the update conditions.
+  'companion_key_changed',
 ];

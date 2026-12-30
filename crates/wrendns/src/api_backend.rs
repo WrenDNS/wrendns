@@ -6337,6 +6337,8 @@ impl Backend for ApiBackend {
     fn name_grant_notices(&self, now: u64) -> Vec<(String, String)> {
         crate::name_grants::upkeep::notices(&self.src, now)
             .into_iter()
+            // A changed key has a condition of its own, which goes out without a rule.
+            .filter(|(code, ..)| *code != crate::name_grants::upkeep::KEY_CHANGED)
             .map(|(_, subject, text)| (subject, text))
             .collect()
     }

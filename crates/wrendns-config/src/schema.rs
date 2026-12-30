@@ -1942,10 +1942,15 @@ pub enum AlertWhen {
     /// refused with 409 `privacy_level` at level 2 and above.
     CmdbCompanion,
     /// REQ: API-917 (ADR-1237) — a companion that sets its own DNS names needs you: silent for more than
-    /// an hour, a new address together with a new MAC, a new key, two copies with one key, an address or
-    /// name that went to somebody else, a new address that waits for you, a confirmation after a restore,
-    /// or names that end soon. Clears when it is settled or marked as seen.
+    /// an hour, a new address together with a new MAC, two copies with one key, an address or name that
+    /// went to somebody else, a new address that waits for you, a confirmation after a restore, or names
+    /// that end soon. Clears when it is settled or marked as seen.
     CompanionNames,
+    /// REQ: API-917 (ADR-1237 point 18) — a companion that sets its own DNS names changed its key (once each,
+    /// from the primary's audit log): somebody with a copy of the key would do the same. The primary
+    /// sends it through every alert destination whatever the rules: a rule for it can only add
+    /// destinations, never take one away.
+    CompanionKeyChanged,
 }
 
 impl AlertWhen {

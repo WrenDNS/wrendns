@@ -23,6 +23,8 @@ use crate::http::Sources;
 
 const EVERY: Duration = Duration::from_secs(10);
 const MEMBERS_EVERY: u64 = 60;
+/// The notice of a changed key.
+pub(crate) const KEY_CHANGED: &str = "companion_names_key";
 
 pub(crate) async fn run(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(EVERY);
@@ -305,7 +307,11 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
         }
         for f in &r.findings {
             out.push((
-                "companion_names_finding",
+                if f.kind == "key_changed" {
+                    KEY_CHANGED
+                } else {
+                    "companion_names_finding"
+                },
                 format!("{id}:{}:{}", f.kind, f.at),
                 format!("{name}: {}", f.text),
             ));
