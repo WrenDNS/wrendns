@@ -11,7 +11,9 @@
 //!
 //! Both are the same question: the token's ID and the hash of its secret, never the token. Anybody can
 //! send a made-up token, so the questions are counted ([`ASKS_PER_MINUTE`]) and the answers are kept
-//! for a moment. Without an answer the replica's own records decide, as before.
+//! for a moment. Without an answer the replica says that it can't tell (503): `token_invalid` is a
+//! refusal by the contract (section 6.2), and only the primary knows that a token is no good. A made-up
+//! token gets the same 503, so nobody learns from it which tokens exist.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,7 +22,8 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use super::companion::{
-    CompanionAuthStore, PresentedToken, companion_disabled, companion_removed, pull_window_over,
+    CompanionAuthStore, PresentedToken, cannot_tell, companion_disabled, companion_removed,
+    pull_window_over, token_invalid,
 };
 use super::{Auth, CompanionGrant, Principal};
 use crate::problem::{Code, Problem};
@@ -35,7 +38,7 @@ const KNOWN_SECS: u64 = 30;
 /// How long a token that the primary refused isn't asked about again.
 const REFUSED_SECS: u64 = 60;
 /// How long to wait after a question that got no answer.
-const NO_ANSWER_SECS: u64 = 5;
+pub(super) const NO_ANSWER_SECS: u64 = 5;
 /// How long after telling the primary of a token's use it is told again, if the mark still stands.
 const TOLD_SECS: u64 = 3600;
 /// The most tokens held in each of the maps below.
@@ -76,11 +79,20 @@ fn key(q: &PresentedToken) -> Key {
 struct Asked {
     /// When the questions of the last minute were sent.
     recent: Vec<u64>,
-    /// Until when a token isn't asked about.
-    quiet: HashMap<Key, u64>,
+    /// Until when a token isn't asked about, and whether that is because the primary refused it.
+    quiet: HashMap<Key, (u64, bool)>,
     /// What the primary said of a token it knows, and until when that counts. An entry stays after
     /// that, up to [`MAX_HELD`]: the token may use the questions kept for confirmed ones.
     known: HashMap<Key, (CompanionGrant, u64)>,
+}
+
+/// What to do about a token that this node's records don't settle.
+enum Next {
+    Ask,
+    /// The primary has refused it a moment ago.
+    Refused,
+    /// It was asked and gave no answer yet, or the questions of this minute are used up.
+    CannotTell,
 }
 
 /// What a replica remembers of its questions.
@@ -135,23 +147,34 @@ impl AskStore {
             .map(|(grant, _)| grant.clone())
     }
 
+    /// Drops the primary's "known" for the companions that `gone` names.
+    pub(super) fn forget_companions(&self, gone: impl Fn(&str) -> bool) {
+        lock(&self.asked)
+            .known
+            .retain(|_, (grant, _)| !gone(&grant.companion_id));
+    }
+
     /// Whether a question about this unknown token may go out now; counts it.
-    fn may_ask(&self, q: &PresentedToken, now: u64) -> bool {
+    fn may_ask(&self, q: &PresentedToken, now: u64) -> Next {
         let mut a = lock(&self.asked);
         a.recent.retain(|t| t.saturating_add(60) > now);
-        a.quiet.retain(|_, until| *until > now);
+        a.quiet.retain(|_, (until, _)| *until > now);
         let key = key(q);
         let most = if a.known.contains_key(&key) {
             ASKS_PER_MINUTE
         } else {
             ASKS_PER_MINUTE - ASKS_KEPT
         };
-        if a.quiet.contains_key(&key) || a.recent.len() >= most {
-            return false;
+        match a.quiet.get(&key) {
+            Some((_, true)) => return Next::Refused,
+            Some((_, false)) => return Next::CannotTell,
+            None if a.recent.len() >= most => return Next::CannotTell,
+            None => {}
         }
         a.recent.push(now);
-        a.quiet.insert(key, now.saturating_add(NO_ANSWER_SECS));
-        true
+        a.quiet
+            .insert(key, (now.saturating_add(NO_ANSWER_SECS), false));
+        Next::Ask
     }
 
     fn keep(&self, q: &PresentedToken, word: &TokenWord, now: u64) {
@@ -165,7 +188,8 @@ impl AskStore {
             a.known.insert(key(q), (grant.clone(), until));
         } else {
             a.known.remove(&key(q));
-            a.quiet.insert(key(q), now.saturating_add(REFUSED_SECS));
+            a.quiet
+                .insert(key(q), (now.saturating_add(REFUSED_SECS), true));
         }
     }
 
@@ -200,22 +224,26 @@ impl Auth {
     }
 
     /// REQ: API-906, CLU-003 — the primary's answer to a replica's question. The token is in use, so
-    /// its companion counts as paired from here on. Blocking.
-    pub fn companion_token_word(&self, q: &PresentedToken, now: u64) -> TokenWord {
+    /// its companion counts as paired from here on. `None` when this node can't tell either: an emergency
+    /// primary about a token that it doesn't have, or one that has just taken over. Blocking.
+    pub fn companion_token_word(&self, q: &PresentedToken, now: u64) -> Option<TokenWord> {
         match self.companions.judge(&self.state, q, now, false) {
-            Ok(grant) => TokenWord::Known(grant),
+            Ok(grant) => Some(TokenWord::Known(grant)),
             Err(p) => match p.code {
-                Code::CompanionDisabled => TokenWord::Disabled,
-                Code::CompanionRemoved => TokenWord::Removed,
-                Code::TokenRotated => TokenWord::PullWindowOver,
-                _ => TokenWord::Unknown,
+                Code::CompanionDisabled => Some(TokenWord::Disabled),
+                Code::CompanionRemoved => Some(TokenWord::Removed),
+                Code::TokenRotated => Some(TokenWord::PullWindowOver),
+                Code::TokenInvalid if !self.companions.borrows_tokens() => Some(TokenWord::Unknown),
+                _ => None,
             },
         }
     }
 
     /// REQ: API-906, CLU-003 — `result` is what this node's own records say of the companion token
     /// `presented`. On a replica the primary is told of a token's first use (without waiting), and
-    /// asked about a token that isn't known here.
+    /// asked about a token that isn't known here, or that this node can't judge. Without its word the
+    /// answer is that this node can't tell, never a refusal; so too on an emergency primary, which has
+    /// nobody to ask.
     pub(crate) async fn settle_companion_token(
         self: &Arc<Self>,
         presented: &str,
@@ -223,17 +251,19 @@ impl Auth {
         now: u64,
     ) -> Result<Option<Principal>, Problem> {
         let ask = &self.companions.ask;
-        let (Some(_), Some(asker), Some(q)) = (
-            self.identity_primary(),
-            ask.asker(),
-            PresentedToken::parse(presented),
-        ) else {
+        let replica = self.identity_primary().is_some();
+        let Some(q) = PresentedToken::parse(presented)
+            .filter(|_| replica || self.companions.borrows_tokens())
+        else {
             return result;
         };
         let unknown = match &result {
             Ok(_) => false,
-            Err(p) if p.code == Code::TokenInvalid => true,
+            Err(p) if matches!(p.code, Code::TokenInvalid | Code::Unavailable) => true,
             Err(_) => return result,
+        };
+        let Some(asker) = ask.asker().filter(|_| replica) else {
+            return if unknown { Err(cannot_tell()) } else { result };
         };
         if !unknown {
             if ask.take_due(&q.token_id, now) {
@@ -250,11 +280,13 @@ impl Auth {
         if let Some(grant) = ask.known(&q, now) {
             return self.companions.admit(&q.token_id, grant).map(Some);
         }
-        if !ask.may_ask(&q, now) {
-            return result;
+        match ask.may_ask(&q, now) {
+            Next::Ask => {}
+            Next::Refused => return Err(token_invalid()),
+            Next::CannotTell => return Err(cannot_tell()),
         }
         let Some(word) = asker.ask(q.clone()).await else {
-            return result;
+            return Err(cannot_tell());
         };
         let id = q.token_id.clone();
         ask.keep(&q, &word, now);
@@ -263,7 +295,7 @@ impl Auth {
             TokenWord::Disabled => Err(companion_disabled()),
             TokenWord::Removed => Err(companion_removed()),
             TokenWord::PullWindowOver => Err(pull_window_over()),
-            TokenWord::Unknown => result,
+            TokenWord::Unknown => Err(token_invalid()),
         }
     }
 }

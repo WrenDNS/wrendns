@@ -41,9 +41,19 @@ struct Node {
     pulled: bool,
     /// Calls of the pull.
     pulls: usize,
+    /// The node can't check the token: the pull answers 503 too.
+    pull_down: bool,
 }
 
 type Shared = Arc<Mutex<Node>>;
+
+/// What a node answers that can't check the token now (contract v1 section 6.2).
+fn cannot_tell() -> Response {
+    let body = axum::Json(json!({"code": "unavailable"}));
+    let mut r = (StatusCode::SERVICE_UNAVAILABLE, body).into_response();
+    r.headers_mut().insert("retry-after", "5".parse().unwrap());
+    r
+}
 
 fn refusal(s: &Shared, h: &HeaderMap) -> Option<Response> {
     let mut n = s.lock().unwrap();
@@ -55,7 +65,7 @@ fn refusal(s: &Shared, h: &HeaderMap) -> Option<Response> {
     }
     let bearer = h["authorization"].to_str().unwrap();
     let code = match n.refuses? {
-        "down" => return Some(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+        "down" => return Some(cannot_tell()),
         // The new token is known; the old one is to be pulled for.
         "token_rotated" if bearer.ends_with(&rotated_cred()) => return None,
         code => code,
@@ -97,6 +107,9 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
     }
     async fn pull(State(s): State<Shared>) -> Response {
         s.lock().unwrap().pulls += 1;
+        if s.lock().unwrap().pull_down {
+            return cannot_tell();
+        }
         if s.lock().unwrap().pulled {
             let body = axum::Json(json!({"code": "token_already_pulled"}));
             return (StatusCode::CONFLICT, body).into_response();
@@ -115,6 +128,7 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
         refusals: 0,
         pulled: false,
         pulls: 0,
+        pull_down: false,
     }));
     let app = Router::new()
         .route("/api/v1/companions/self/keys", get(keys))
@@ -172,13 +186,20 @@ impl Rig {
 
     /// A sign-in with a ticket of `node`: the refusal's code.
     async fn sign_in(&self, node: usize, now: i64) -> Result<(), &'static str> {
+        self.cookie(node, now).await.map(|_| ())
+    }
+
+    /// [`Self::sign_in`], giving the session's cookie.
+    async fn cookie(&self, node: usize, now: i64) -> Result<String, &'static str> {
         let req = serde_json::from_value(json!({"purpose": "signin", "mode": "frame"})).unwrap();
         let pre = self.signin.pre_session(&req, None, None, "test", now);
         let (nonce, binding, _) = pre.map_err(|e| e.code)?;
         let sid = format!("{:0>22}", node + 1);
         let ticket = sign(&self.keys[node], &nonce, now, |c| c["sid"] = json!(sid));
         let done = self.signin.handoff(&ticket, Some(&binding), None, now);
-        done.await.map(|_| ()).map_err(|e| e.code)
+        done.await
+            .map(|d| d.0.expect("a cookie"))
+            .map_err(|e| e.code)
     }
 }
 
@@ -455,6 +476,46 @@ async fn dsc_918_a_silent_node_that_refused_gets_no_sign_in() {
     r.signin.poll_once(now + 17 * 60).await;
     r.sign_in(0, now).await.unwrap();
     assert!(!r.signin.token_refused());
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - no node can check the token (503), as while the cluster has
+/// no primary: that is no refusal on any call, so no pairing is needed and nobody is signed out. Only the
+/// 15 minutes without a sign-out poll end the sessions, as with a node that is away.
+#[tokio::test]
+async fn dsc_918_nodes_that_cannot_check_the_token_refuse_nothing() {
+    let r = rig(2, false).await;
+    let now = now_secs();
+    let cookie = r.cookie(0, now).await.unwrap();
+    r.signin.poll_once(now).await;
+    r.say(0, Some("down"));
+    r.say(1, Some("down"));
+    let fine = || !r.signin.pairing_needed() && !r.signin.token_refused();
+    let signed_in = || r.signin.session(&cookie, now).is_some();
+    for minute in 1..=14 {
+        let at = now + minute * 60;
+        r.signin.refresh_keys(at).await;
+        r.signin.poll_once(at).await;
+        let feed = r.signin.node_get(None, "/feed").await.unwrap();
+        assert_eq!(feed.0.as_u16(), 503);
+        assert!(fine() && signed_in(), "minute {minute}");
+    }
+    r.signin.poll_once(now + 15 * 60).await;
+    assert!(fine() && !signed_in(), "the 15-minute rule");
+    r.say(0, None);
+    r.signin.poll_once(now + 16 * 60).await;
+    r.sign_in(0, now).await.unwrap();
+
+    // The pull of a rotated token: nothing was handed out, and the next call tries again.
+    r.say(0, Some("token_rotated"));
+    r.nodes[0].lock().unwrap().pull_down = true;
+    r.signin.refresh_keys(now + 17 * 60).await;
+    assert!(fine());
+    assert_eq!(r.nodes[0].lock().unwrap().pulls, 1);
+    r.nodes[0].lock().unwrap().pull_down = false;
+    r.signin.refresh_keys(now + 18 * 60).await;
+    assert!(fine());
+    let stored = std::fs::read_to_string(r.dir.path().join(crate::signin::FILE_NAME)).unwrap();
+    assert!(stored.contains(&rotated_cred()));
 }
 
 /// REQ: DSC-918, API-906 (contract v1 section 6.2) - while a pairing is needed, most nodes say that the token

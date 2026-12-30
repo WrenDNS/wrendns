@@ -1821,10 +1821,7 @@ fn ca_pem_text() -> String {
 
 /// A loopback address nothing listens on (a closed port), so that a webhook to it keeps its batches.
 fn dead_url() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let a = l.local_addr().unwrap();
-    drop(l);
-    format!("http://{a}/in")
+    format!("http://{}/in", crate::test_ports::tcp())
 }
 
 /// A node whose files define the webhook sink `fromfile` (with kept batches on disk) and one

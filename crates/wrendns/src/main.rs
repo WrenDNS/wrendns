@@ -221,6 +221,8 @@ mod support_cli;
 mod support_log;
 mod tail;
 mod technitium;
+#[cfg(test)]
+mod test_ports;
 mod traces;
 /// REQ: API-903 (T40.10)
 mod unbound;

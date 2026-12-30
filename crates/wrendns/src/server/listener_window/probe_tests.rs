@@ -27,11 +27,7 @@ fn udp(addr: SocketAddr) -> Listener {
 }
 
 fn free_udp_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    crate::test_ports::udp(IpAddr::V4(Ipv4Addr::LOCALHOST)).port()
 }
 
 // A staged plain UDP socket answers the node's own probe through the evidence wrapper, and the

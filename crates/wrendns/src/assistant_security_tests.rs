@@ -2432,9 +2432,7 @@ async fn agt_901_t59_6_failure_mode_table_backend_all_rows() {
     h.src.config.store(prev_cfg);
 
     // Row 6: API unreachable (closed port) shows Can't reach the model service; health still 200 OK.
-    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead_listener.local_addr().unwrap();
-    drop(dead_listener);
+    let dead_addr = crate::test_ports::tcp();
     engine_of(&h.src).set_test_endpoint(Endpoint::Loopback(dead_addr));
     let (_, evs6, _) = send_sse(
         &h,

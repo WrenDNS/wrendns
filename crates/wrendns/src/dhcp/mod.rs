@@ -837,7 +837,7 @@ mod tests {
     fn ops_008_active_devices_leases_privacy_probe_and_reservation_override() {
         let now = BootMs::new(100_000);
         let unix_now = 1_800_000_000u64;
-        super::probe::set_active_probe_mac("t515-probe-node");
+        super::probe::register_probe_mac("t515-probe-node");
         let p_mac = super::probe::probe_mac("t515-probe-node");
 
         let mk_row = |ip: [u8; 4], client: ClientKey, state: LeaseState, e_ms: i64| LeaseRow {

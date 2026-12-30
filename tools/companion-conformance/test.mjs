@@ -1376,6 +1376,16 @@ await test('Section 6.2: a last word outlives one missed round, and ends with th
   assert.equal(state.mergeNodeAnswers(words(INVALID, null, 'down')).action, 'pairing_needed');
 });
 
+await test('Section 6.2: members that cannot check the token (503) refuse nothing: no pairing_needed, however long it takes', () => {
+  const { state, later } = threeMembers();
+  const cannotTell = M3.map((m) => ({ fromNode: m.node, status: 503, errorCode: 'unavailable' }));
+  for (let minute = 0; minute < 30; minute++) {
+    assert.equal(state.mergeNodeAnswers(cannotTell).action, 'ok', `minute ${minute}`);
+    assert.equal(state.judgeToken(), 'fine');
+    later(60);
+  }
+});
+
 await test('Section 6.2: only an accepting answer ends a refusal: a silent member that refused takes no sign-ins, and counts as neither', () => {
   const { state, later } = threeMembers();
   const check = () => state._check11('x', 'pi-01', state.nowSec())?.code;

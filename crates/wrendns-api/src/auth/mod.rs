@@ -1948,6 +1948,22 @@ impl Auth {
         self.companions.tokens_coming(&self.state, from)
     }
 
+    /// Whether the note says that the stored companion tokens came with the identities `from`.
+    #[must_use]
+    pub fn companion_tokens_are_from(&self, from: &str) -> bool {
+        companion::tokens_from(&self.state).is_ok_and(|f| f.as_deref() == Some(from))
+    }
+
+    /// REQ: API-906, CLU-003 — notes that the stored companion tokens came with the identities `from`, when
+    /// there is no note and they are the ones of that document (`tokens`).
+    pub fn note_companion_tokens_from(
+        &self,
+        from: &str,
+        tokens: Option<&str>,
+    ) -> Result<(), Problem> {
+        self.companions.note_from(&self.state, from, tokens)
+    }
+
     /// Whether the stored companion tokens came from a primary: this node was a replica when it last
     /// took identities in.
     #[must_use]
