@@ -340,7 +340,7 @@ pub(crate) type TestLookup = (
 );
 
 /// The upstreams the node finds a zone's name servers through, and the bounds of a lookup.
-fn lookup(
+pub(crate) fn lookup(
     src: &Sources,
     name: &str,
 ) -> Result<

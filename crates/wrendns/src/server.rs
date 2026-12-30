@@ -837,6 +837,10 @@ impl Listeners {
                 t.key.as_str(),
                 hosted,
             )?),
+            // REQ: CLD-903 (ADR-1232) - the cluster's own certificate, which comes and changes while it runs.
+            None if let Some(c) = &l.certificate => {
+                Some(CertStore::issued(crate::acme::store::serving(c), hosted))
+            }
             None if l.proto.needs_tls() => Some(CertStore::hosted_only(hosted)),
             None => None,
         };
@@ -1718,6 +1722,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     };
     // REQ: CLD-926 — before the listeners, so that none of them starts without it.
     crate::cloud::hosted_cert::load_at_start(std::path::Path::new(cfg.node.data_dir.as_str()));
+    crate::acme::store::load_at_start(&cfg);
     listeners.apply(&cfg.listen).await?;
 
     // REQ: OBS-004, `spec/06` §3 — rollups on disk, fed once a minute off the query path.
@@ -1948,6 +1953,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
+    // REQ: CLD-903 (T36.10d, ADR-1232) - certificates, on a thread of their own; idle without an entry.
+    crate::acme::spawn(Arc::clone(&sources), http_stopped.clone());
     // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database: fetched only after an admin's opt-in,
     // in the background, on nodes that serve the console (a resolver pod never fetches).
     if cfg.node.role != wrendns_config::Role::Resolver {
@@ -2453,6 +2460,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
         crate::upgrade_gate::enforce_public_names(cluster, current, new),
         crate::upgrade_gate::enforce_public_wan_names(cluster, current, new),
+        crate::upgrade_gate::enforce_certificates(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_local_root(cluster, current, new),
         crate::upgrade_gate::enforce_edns_options(cluster, current, new),
@@ -3116,6 +3124,7 @@ pub(crate) mod tests {
             proto,
             addr: addr.parse().unwrap(),
             path: None,
+            certificate: None,
             tls: None,
             proxy_protocol: false,
             max_connections: None,
@@ -3201,6 +3210,7 @@ pub(crate) mod tests {
             proto: ListenProto::Dot,
             addr: "127.0.0.1:0".parse().unwrap(),
             path: None,
+            certificate: None,
             tls: Some(wrendns_config::TlsFiles {
                 cert: wrendns_config::SafeString::new(cert2.to_string_lossy()).unwrap(),
                 key: wrendns_config::SafeString::new(key.to_string_lossy()).unwrap(),
@@ -3231,7 +3241,8 @@ pub(crate) mod tests {
     }
 
     /// DoT, DoH and plain TCP listeners on free ports of this host, answering from `cfg`; the two
-    /// encrypted ones have no certificate files. They run as long as the first value is kept.
+    /// encrypted ones have no certificate files, but the certificate the listeners of `cfg` name, if any.
+    /// They run as long as the first value is kept.
     pub(crate) async fn listeners_without_files(
         cfg: &Config,
     ) -> (impl Sized, [Listener; 3], [u16; 3]) {
@@ -3241,6 +3252,7 @@ pub(crate) mod tests {
             proto,
             addr: "127.0.0.1:0".parse().unwrap(),
             path: None,
+            certificate: cfg.listen.iter().find_map(|l| l.certificate.clone()),
             tls: None,
             proxy_protocol: false,
             max_connections: None,
@@ -3308,6 +3320,7 @@ pub(crate) mod tests {
         let (_dir, _cert, listen) = gate_fixture();
         let own = listen(Some(false));
         let bare = Listener {
+            certificate: None,
             tls: None,
             ..own.clone()
         };
@@ -3431,6 +3444,7 @@ pub(crate) mod tests {
         // The listener fails; the plain TCP one after it is still bound.
         let tcp = Listener {
             proto: ListenProto::Tcp,
+            certificate: None,
             tls: None,
             ..listen(None)
         };

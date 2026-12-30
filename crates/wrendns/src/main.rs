@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod access_settings_tests;
+mod acme;
 mod alerts;
 mod anchors;
 mod annotations;

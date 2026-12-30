@@ -31,7 +31,7 @@ The XDR side asked for these. They are weighed here, not taken as demands:
 - a documented public contract;
 - theme tokens, so a companion can match the node.
 
-After the measurements the XDR team added (section 14 holds the full list): Safari is a real target, because the family uses Macs and phones; the companion's own console should work the same embedded and direct, with the same deep links; large downloads and slow endpoints should not have to fit the node's proxy limits; a destructive action needs a fresh second factor; the companion must know the real client address; and the endpoint agents an XDR runs must never go through the node.
+After the measurements the XDR team added (section 14 holds the full list): Safari is a real target, because the family uses Macs and phones; the companion's own console should work the same embedded and direct, with the same deep links; large downloads and slow endpoints should not have to fit the node's proxy limits; a destructive action needs a fresh second factor; the companion must know the real client address; and the endpoint agents an XDR runs must never go through the node *(changed on 2026-12-30: the node may carry their connection without decrypting it, see section 8.19)*.
 
 ## 2. The owner's decisions this design follows
 
@@ -576,7 +576,7 @@ The common part of section 8.15 (manifest, health, revocation hint, roles, keys,
 3. Keep its own session cookie host-only and `__Host-`; end it at `session_exp`, on `signed_out` and for an ended `sid`.
 4. Embedded (after `init`), drop its brand, user menu, sign-in and password pages. It may keep a compact section navigation and its own search inside the pane (XDR item 4). Never show its own password or code form inside the pane: ask the shell with `reauth` or `step_up`.
 5. Send `navigated` on every route change, query-only changes included, at most 10 a second (the shell keeps the last).
-6. Its own API and MCP for its own clients stay at its own address with its own tokens. Its other listeners (an XDR's endpoint agents) are outside the contract; WrenDNS never touches them.
+6. Its own API and MCP for its own clients stay at its own address with its own tokens. Its other listeners (an XDR's endpoint agents) are outside the contract; WrenDNS never touches them. (For agents away from home, section 8.19.)
 7. **Client storage (Safari difference 3):** do not rely on sharing `localStorage` between the embedded frame and a direct visit to the companion (Safari partitions frame `localStorage` from direct visits while sharing the `__Host-` session cookie); persist user state server-side behind the session cookie.
 8. **No `target="_top"` when embedded (Safari differences 5 and 8):** never render `<a target="_top">` or `<form target="_top">` inside an embedded companion document; use `open_node` / `open_tab` messages or `target="_blank"`, because Safari lets a user click on `target="_top"` navigate the shell tab away and COOP then blocks navigating back to WrenDNS in that tab.
 
@@ -1181,7 +1181,7 @@ Each is a T31.19 test. If a result differs, this part changes before T31.20.
 - **A small message protocol** for the address bar, the theme and links back into the node. No secret crosses it.
 - **Node API protections** that become mandatory: a Fetch Metadata gate and an `Origin: null` refusal on `/api/v1` and `/mcp`, COOP on UI documents, one session cookie per request, a `Host` check, and the shell's `script-src` and `style-src` limited to `/assets/` while a companion is enabled.
 - **An optional entitlement** from WrenDNS Cloud for licensed companions, checked at registration and every day, with an offline grace period (section 8.18).
-- **A companion token** for the companion's own calls to the node, and an **API-client path** through the proxy for automation with scoped node tokens. (The fourth version called it the "agent path"; for an XDR, "agent" means its endpoint sensors, which never go through the node, XDR item 42.)
+- **A companion token** for the companion's own calls to the node, and an **API-client path** through the proxy for automation with scoped node tokens. (The fourth version called it the "agent path"; for an XDR, "agent" means its endpoint sensors, which never go through this proxy, XDR item 42; section 8.19.)
 - **Health probes** off the DNS path, and menu states for a companion that is down or slow.
 - **A public contract**, `docs/companions/contract-v1.md`, with a reference helper that is never in the node's bundle.
 
@@ -1676,6 +1676,16 @@ Items 1, 2, 5, 10, 12, 13, 15 and 17 to 22 are common to A and B4; items 3, 4, 6
 10. **The entitlement stream in the timestamp statement**, so that a node can prove it has seen the latest entitlement sequence (above).
 
 **Cost on the node.** About 120 lines of Rust, reusing T36.18's envelope and manifest code; about 0.5 KiB of bundle for the card's licence lines; no new dependency; no RSS worth counting (a few statements of under 1 KiB). Built in T31.21 (the owner decided Q6 on 2026-11-29), and only once T36.18 exists; until then licensed companions cannot be enabled, and free ones are not affected.
+
+### 8.19 An XDR's endpoint agents away from home (owner decision, 2026-12-30; to be designed)
+
+The rule was that an XDR's endpoint agents never go through the node (XDR item 42). The owner changed it for agents away from home, so that no port has to be opened at home:
+
+- The connection may pass through WrenDNS Cloud and a node **without being decrypted by either**. It is the agent's own mutual TLS with the XDR's own certificate authority, and it ends at the XDR.
+- The node reads nothing in it, checks no agent and gives an agent no right. The XDR alone decides who may connect.
+- Everything else of the rule stays: agent traffic never goes through the proxy of section 8.7 or its API-client path, and at home agents reach the XDR directly.
+
+This is close to option R2 above, for a listener instead of the console. Nothing is built or scheduled, and `spec/14` doesn't allow it yet: relayed names are fixed, and their TLS ends at the node. To be designed first, with the cloud side: the name and the port, an own class of streams so that agents never take the places of the UI or DNS, limits, how the XDR learns the caller's address, turning it on (off by default, a guarded change by an admin), and what somebody on the internet can reach before the XDR has checked the client certificate.
 
 ## 9. Option C, and the new tab as A's fallback
 

@@ -813,6 +813,7 @@ impl Backend for Fake {
                 max_connections_per_address: Some(16),
                 proxy_protocol: Some(true),
                 tls_cert_name: Some("dns.pem".into()),
+                certificate: None,
                 ui: false,
             }],
             query_log: true,

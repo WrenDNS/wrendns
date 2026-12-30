@@ -260,6 +260,9 @@ features! {
     /// answer the names and would give them to devices, so approvals wait until every member announces
     /// this. Taking a grant away never waits on the primary.
     CompanionNames: "companion_names", "names that a companion sets itself";
+    /// REQ: CLD-903, CLU-010 (T36.10d, ADR-1232) - the `[[certificate]]` table and its forwarded actions: an
+    /// older member refuses the unknown table and does not know the actions.
+    Certificates: "certificates", "certificates";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -450,6 +453,7 @@ mod tests {
                 "provider_changes".to_owned(),
                 "companion_links".to_owned(),
                 "companion_names".to_owned(),
+                "certificates".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

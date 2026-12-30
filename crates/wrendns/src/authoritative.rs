@@ -164,6 +164,12 @@ fn name_at(msg: &[u8], off: usize) -> Option<String> {
 }
 
 impl Reply {
+    /// An answer as `msg` has it, for tests of what is made of one.
+    #[cfg(test)]
+    pub(crate) fn of(aa: bool, msg: Vec<u8>) -> Self {
+        Self { rcode: 0, aa, msg }
+    }
+
     /// The targets of the CNAME records the answer section holds for `owner` (lowercase, no
     /// trailing dot).
     pub(crate) fn cnames(&self, owner: &str) -> Vec<String> {

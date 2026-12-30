@@ -714,6 +714,7 @@ fn dsc_917_every_writer_of_stored_entries_is_known() {
         // published name is not among its kinds.
         ("names_repair.rs", 1),
         // Each writes only kinds of its own.
+        ("acme/orders.rs", 1),
         ("client_ids.rs", 1),
         ("cmdb_hint.rs", 2),
         ("cloud/api.rs", 1),
