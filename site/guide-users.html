@@ -299,9 +299,12 @@ trusted_proxies = ["10.0.0.0/8"]   # e.g. the Kubernetes pod network your ingres
 
 <section id="cluster">
   <h2>Users in a cluster</h2>
-  <p><b>Users and tokens are the primary's, everywhere.</b> Users (passwords, roles, two-factor settings, recovery codes) and API and agent tokens are made and changed on the primary, and every node takes them within seconds. You sign in to any node with the same account, and a token works against any node. Only hashes travel, over the cluster's encrypted channel.</p>
+  <p><b>Users and tokens are the primary's, everywhere.</b> Users (passwords, roles, two-factor settings, recovery codes) and API and agent tokens are kept on the primary, and every node takes them within seconds. You sign in to any node with the same account, and a token works against any node. The nodes copy only hashes, over the cluster's encrypted channel.</p>
   <ul>
-    <li>On a replica, changing a user, a password, two-factor settings, or a token is refused with a pointer to the primary.</li>
+    <li>You can change users, passwords, two-factor settings, tokens, wall displays and roles on any node: a replica sends the change to the primary, which checks you again and answers.</li>
+    <li>On a replica, some changes to users, tokens, roles and cloud sign-ins also ask for <b>your password</b>, and the primary checks it: a new admin, an admin token, a role with more rights than an operator, and changes to how an admin signs in. If you sign in through a provider and have no password, make that change on the primary.</li>
+    <li>The primary trusts its replicas, so give <b>every node that serves the web UI</b> the same protection as the primary.</li>
+    <li>If the message says that the change <b>may have been applied</b>, the primary did not answer in time. Look at the list before you try again.</li>
     <li>Sessions stay per node: signing in to a second node is a second sign-in (with SSO, a silent redirect).</li>
     <li>Users that exist only on a replica (an admin made before it joined) keep working there. If the primary has a user of the same name, the primary's account and password take over on every node.</li>
     <li>A promoted replica becomes the place to manage users, with everything it had synced.</li>

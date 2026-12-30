@@ -1343,6 +1343,7 @@ fn clu_002_an_answer_counts_only_from_the_peer_asked() {
             id: 7,
             body: text.as_bytes().to_vec(),
             error: String::new(),
+            secret: false,
         })),
     };
     let mut other = Some("node-b".to_owned());
@@ -1361,7 +1362,7 @@ fn clu_002_an_answer_counts_only_from_the_peer_asked() {
     let mut asked = Some("node-a".to_owned());
     c.on_frame(&mut asked, reply("real"), "inbound", &EchoSlot::default())
         .unwrap();
-    assert_eq!(answer.try_recv().unwrap().unwrap(), b"real");
+    assert_eq!(answer.try_recv().unwrap().unwrap().body, b"real");
 }
 
 // REQ: CLU-003 (T10.7, ADR-143) — the users and tokens (password hashes, TOTP secrets) aren't
@@ -4127,7 +4128,7 @@ fn request(id: u64, kind: &str) -> Frame {
 /// The answer in `f`: `(request ID, error)`.
 fn answered(f: Frame) -> (u64, String) {
     match f.body {
-        Some(Body::RpcResponse(r)) => (r.id, r.error),
+        Some(Body::RpcResponse(r)) => (r.id, r.error.clone()),
         other => panic!("expected an RPC answer, got {other:?}"),
     }
 }
@@ -4332,6 +4333,84 @@ async fn clu_005_a_vote_request_goes_out_on_the_election_channel() {
     let _ = call.await;
 }
 
+// REQ: CLU-003 (ADR-045 amended 2026-12-19) — a failed identity call says what is known of the
+// request: never sent, refused by the peer, or on its way with no answer.
+#[tokio::test]
+async fn clu_003_a_failed_identity_call_says_whether_it_was_sent() {
+    let (c, _dir, listed, mut rx, _crx) = stream_from("peer");
+    let body = zeroize::Zeroizing::new(b"secret".to_vec());
+    let short = Duration::from_millis(100);
+    assert!(matches!(
+        c.call_secret("nobody", &body, short).await,
+        Err(CallError::NotSent(_))
+    ));
+    // Queued, never answered.
+    assert!(matches!(
+        c.call_secret("peer", &body, short).await,
+        Err(CallError::NoAnswer(_))
+    ));
+    next_request(&mut rx).await;
+    // Refused by the peer, and answered: the answer is marked secret on the wire.
+    for (error, body2) in [("no", &b""[..]), ("", &b"new token"[..])] {
+        let call = {
+            let (c, body) = (Arc::clone(&c), body.clone());
+            tokio::spawn(async move { c.call_secret("peer", &body, Duration::from_secs(5)).await })
+        };
+        let id = next_request(&mut rx).await;
+        let mut peer = Some("peer".to_owned());
+        c.on_frame(
+            &mut peer,
+            response(id, error, body2),
+            "inbound",
+            &EchoSlot::default(),
+        )
+        .unwrap();
+        match call.await.unwrap() {
+            Ok(b) => assert_eq!(&b[..], b"new token"),
+            Err(e) => assert_eq!(e, CallError::Refused("no".into())),
+        }
+    }
+    // The queue is full: the request never left.
+    let mut sent = 0;
+    while let Some(tx) = c.rpc_lane_sender("peer", false) {
+        if tx.try_send(request(1, "api.read")).is_err() {
+            break;
+        }
+        sent += 1;
+    }
+    assert!(sent > 0);
+    assert!(matches!(
+        c.call_secret("peer", &body, short).await,
+        Err(CallError::NotSent(_))
+    ));
+    // The stream closes while the request is on its queue or behind it.
+    drop(rx);
+    assert!(c.call_secret("peer", &body, short).await.is_err());
+    drop(listed);
+}
+
+// REQ: CLU-003 — the answer to an identity change is marked, so both nodes wipe it.
+#[tokio::test]
+async fn clu_003_an_identity_answer_is_marked_secret() {
+    let (c, _dir, _listed, mut rx, _crx) = stream_from("peer");
+    c.set_rpc_handler(Arc::new(|_peer, _kind, _body| {
+        Box::pin(async { Ok(b"ok".to_vec()) })
+    }));
+    let mut peer = Some("peer".to_owned());
+    for (kind, secret) in [(wire::IDENTITY_KIND, true), ("api.write", false)] {
+        c.on_frame(&mut peer, request(1, kind), "inbound", &EchoSlot::default())
+            .unwrap();
+        let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match &f.body {
+            Some(Body::RpcResponse(r)) => assert_eq!(r.secret, secret, "{kind}"),
+            other => panic!("expected an answer, got {other:?}"),
+        }
+    }
+}
+
 // REQ: CLU-009 (ADR-1141; upstream 07a779ce8) — host samples are kept for at most 256 nodes (the
 // one heard from longest ago goes first) and are dropped with the node they belong to.
 #[test]
@@ -4377,6 +4456,7 @@ fn response(id: u64, error: &str, body: &[u8]) -> Frame {
             id,
             error: error.to_owned(),
             body: body.to_vec(),
+            secret: false,
         })),
     }
 }
@@ -4460,6 +4540,8 @@ async fn clu_004_orders_have_their_own_lane() {
 fn clu_004_a_handler_has_a_bound_and_the_long_kinds_a_longer_one() {
     assert_eq!(handler_limit("api.write"), HANDLER_LIMIT);
     assert_eq!(handler_limit("cluster.remove"), HANDLER_LIMIT);
+    // REQ: CLU-003 — the primary answers a forwarded identity change before its caller gives up.
+    assert!(handler_limit(wire::IDENTITY_KIND) < IDENTITY_DEADLINE);
     for kind in [
         "update.step",
         "guarded.forward",

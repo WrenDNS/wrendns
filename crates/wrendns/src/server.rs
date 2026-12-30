@@ -1376,6 +1376,12 @@ fn register_auth_hooks(
     );
     // REQ: CLU-901 (T42.2) - before the API answers: a member must not say that a token is unknown.
     crate::device_links::attach(sources, auth);
+    // REQ: CLU-003 (ADR-045 amended 2026-12-19) — a replica sends identity changes to the primary.
+    if let Some(c) = &sources.cluster {
+        auth.set_identity_forwarder(Some(Arc::new(
+            crate::identity_forward::ClusterForwarder::new(Arc::clone(c)),
+        )));
+    }
     let _ = sources.auth.set(Arc::clone(auth));
     // REQ: OBS-906 (T55.1, ADR-1139 point 10) — bounded, non-blocking audit feed to event sinks.
     let mgr = Arc::clone(&sources.sinks);

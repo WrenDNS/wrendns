@@ -253,6 +253,7 @@ for i in $(seq 5); do q 25302 "fed$i.r.test" >/dev/null; done
 API=http://127.0.0.1:28001
 ST=$(cat "$E/p/setup-token")
 field() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+ADMIN_PW=e2e-password-123
 PCSRF=$(curl -sf -c "$E/jar" -H 'content-type: application/json' \
   -d "{\"setupToken\":\"$ST\",\"username\":\"admin\",\"password\":\"e2e-password-123\"}" \
   "$API/api/v1/auth/setup" | field 'd["csrfToken"]') || fail "couldn't set up the primary's admin"
@@ -391,12 +392,40 @@ for _ in $(seq 60); do
   [ "$code" = 200 ] && break; sleep 0.5
 done
 [ "$code" = 200 ] || fail "a token made on the primary doesn't work on the replica ($code)"
-code=$(curl -s -o "$E/user.json" -w '%{http_code}' -b "$E/rjar" -H "x-csrf-token: $CSRF" \
-  -H 'content-type: application/json' -d '{"username":"carol","password":"e2e-password-456","role":"viewer"}' \
-  "$RAPI/api/v1/users")
-{ [ "$code" = 409 ] && grep -q 'managed on the cluster' "$E/user.json"; } \
-  || fail "making a user on the replica wasn't refused ($code: $(cat "$E/user.json"))"
-echo "ok (sign-in and a token work on the replica; user changes there are refused)"
+echo "ok (sign-in and a token work on the replica)"
+
+# REQ: CLU-003 (ADR-045, issue #554) - a user made through the replica is made on the primary and syncs
+# back; an admin made there needs the caller's own proof, which the primary checks.
+echo "== identity changes from the replica (CLU-003)"
+mkuser() { # mkuser <name> <role> [curl options]: prints the status; the answer is in user.json
+  local body
+  body=$(python3 -c 'import json, sys; n, r, w = sys.argv[1:]; print(json.dumps({"username": n, "role": r, "pass" + "word": w}))' \
+    "$1" "$2" "new-$ADMIN_PW")
+  shift 2
+  curl -s -o "$E/user.json" -w '%{http_code}' -b "$E/rjar" -H "x-csrf-token: $CSRF" "$@" \
+    -H 'content-type: application/json' -d "$body" "$RAPI/api/v1/users"
+}
+proof() { printf 'x-wrendns-password: %s' "$(printf %s "$1" | base64)"; }
+users() { curl -sf -b "$1" "$2/api/v1/users" | field '" ".join(sorted(u["username"] for u in d["items"]))'; }
+# Until each node has heard that the other can do it, the replica answers 409.
+for _ in $(seq 60); do
+  code=$(mkuser carol viewer)
+  [ "$code" = 409 ] || break; sleep 0.5
+done
+[ "$code" = 201 ] || fail "making a user through the replica failed ($code: $(cat "$E/user.json"))"
+grep -qw carol <<<"$(users "$E/jar" "$API")" || fail "the user made through the replica isn't on the primary"
+for _ in $(seq 60); do grep -qw carol <<<"$(users "$E/rjar" "$RAPI")" && break; sleep 0.5; done
+grep -qw carol <<<"$(users "$E/rjar" "$RAPI")" || fail "the new user didn't come back to the replica"
+code=$(mkuser dave admin)
+{ [ "$code" = 403 ] && grep -q '_required' "$E/user.json"; } \
+  || fail "making an admin through the replica didn't ask for proof ($code: $(cat "$E/user.json"))"
+code=$(mkuser dave admin -H "$(proof "not-$ADMIN_PW")")
+[ "$code" = 403 ] || fail "making an admin with a wrong proof wasn't refused ($code: $(cat "$E/user.json"))"
+if grep -qw dave <<<"$(users "$E/jar" "$API")"; then fail "a refused admin was made all the same"; fi
+code=$(mkuser dave admin -H "$(proof "$ADMIN_PW")")
+[ "$code" = 201 ] || fail "making an admin with the proof failed ($code: $(cat "$E/user.json"))"
+grep -q 'identity.forwarded' <<<"$(get '/api/v1/audit')" || fail "the primary's audit log doesn't record the forwarded change"
+echo "ok (made on the primary, back on the replica; an admin needs the caller's proof)"
 
 echo "== write forwarding (CLU-002)"
 code=$(curl -s -o "$E/fwd.json" -w '%{http_code}' -b "$E/rjar" -X PUT -H "x-csrf-token: $CSRF" \

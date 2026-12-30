@@ -319,6 +319,10 @@ const MIGRATIONS: &[&str] = &[
         ON assistant_conversations(user_id, updated_at DESC);
     CREATE INDEX assistant_conversations_updated
         ON assistant_conversations(updated_at DESC);",
+    // 21: REQ: CLU-003 (ADR-045 amended 2026-12-19) — `sessions_epoch`: a random number written each
+    // time all sign-ins of a user are ended (a changed password, a disabled account), and
+    // replicated, so the primary can tell a session on another node that it would have ended.
+    "ALTER TABLE users ADD COLUMN sessions_epoch INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// REQ: API-910 (T43.6, ADR-1124 point 18) — the `meta` key holding when this node first ran a
@@ -384,6 +388,7 @@ pub mod audit;
 pub mod hosted;
 pub mod identity;
 pub mod managed;
+pub mod password_forward;
 pub mod roles;
 pub mod secrets;
 pub use acks::AnomalyAck;
@@ -428,6 +433,8 @@ pub struct User {
     /// REQ: API-910 (T43.6, ADR-1124 point 18) — when the TOTP secret was stored (Unix seconds;
     /// `None`: stored before this build, see [`TOTP_BASELINE`]).
     pub totp_enrolled_at: Option<u64>,
+    /// REQ: CLU-003 — changes each time all sign-ins of this user are ended (never ordered).
+    pub sessions_epoch: i64,
 }
 
 /// A session row (the session ID itself is never stored, only its hash).
@@ -555,6 +562,8 @@ pub struct State {
     /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — non-blocking observer notified after each
     /// committed [`Self::audit_append`], outside the database mutex.
     audit_hook: std::sync::OnceLock<AuditHook>,
+    /// REQ: CLU-003 — sessions whose own password change is on its way to the primary.
+    held_sessions: Mutex<Vec<Vec<u8>>>,
 }
 
 /// How long a statement waits for another connection's lock (`busy_timeout`).
@@ -634,6 +643,7 @@ impl State {
             conn: Mutex::new(conn),
             owed: AtomicBool::new(false),
             audit_hook: std::sync::OnceLock::new(),
+            held_sessions: Mutex::new(Vec::new()),
         })
     }
 
@@ -804,7 +814,7 @@ impl State {
 
     const USER_COLS: &'static str = "id, username, password_hash, role, totp_secret, totp_enabled, \
         totp_last_step, allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_issuer, \
-        totp_enrolled_at";
+        totp_enrolled_at, sessions_epoch";
 
     fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         Ok(User {
@@ -822,6 +832,7 @@ impl State {
             oidc_provider: r.get(11)?,
             oidc_issuer: r.get(12)?,
             totp_enrolled_at: r.get::<_, Option<i64>>(13)?.map(u),
+            sessions_epoch: r.get(14)?,
         })
     }
 
@@ -911,6 +922,8 @@ impl State {
         })
     }
 
+    /// Stores a password hash and nothing else. A change by a person goes through
+    /// [`Self::change_password`], which also ends the user's sign-ins.
     pub fn set_password(&self, id: i64, password_hash: &str, now: u64) -> Result<bool> {
         self.with(|c| {
             c.execute(
@@ -1145,8 +1158,15 @@ impl State {
     }
 
     /// Ends a user's sessions, except `keep` (the one changing the password, say).
+    ///
+    /// REQ: CLU-003 (ADR-045 amended 2026-12-19) — also moves the user's `sessions_epoch`: the
+    /// record that sign-ins from before now, on any node, have ended.
     pub fn delete_user_sessions(&self, user_id: i64, keep: Option<&[u8]>) -> Result<u64> {
         self.with(|c| {
+            c.execute(
+                "UPDATE users SET sessions_epoch = random() WHERE id = ?1",
+                [user_id],
+            )?;
             c.execute(
                 // A display session belongs to its token (revoke that to end it), not the user's
                 // sign-ins.
