@@ -70,6 +70,12 @@ pub(super) struct Knobs {
     pub(super) finalize_at: Option<String>,
     /// Asks for a proof of this name instead of the first one ordered.
     pub(super) asks_about: Option<String>,
+    /// An order takes over a proof that the account gave before, as Let's Encrypt does for a while.
+    pub(super) reuse: bool,
+    /// It signs, and its answer to the request is lost.
+    pub(super) lost_answer: bool,
+    /// The chain can't be downloaded.
+    pub(super) no_chain: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +120,8 @@ struct Inner {
     authz: Vec<Authz>,
     orders: Vec<Order>,
     issued: Vec<Issued>,
+    /// The requests for a certificate as they came (DER).
+    requests: Vec<Vec<u8>>,
     /// What was revoked: the certificate, the reason and the account that asked.
     revoked: Vec<(Vec<u8>, u64, usize)>,
     faults: Vec<String>,
@@ -233,6 +241,14 @@ struct Signed {
 
 type Refusal = (StatusCode, &'static str, String);
 
+fn down(why: &str) -> Refusal {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "serverInternal",
+        why.into(),
+    )
+}
+
 fn malformed(why: impl Into<String>) -> Refusal {
     (StatusCode::BAD_REQUEST, "malformed", why.into())
 }
@@ -270,6 +286,18 @@ impl FakeCa {
     /// Every certificate it signed (DER), in order.
     pub(super) fn signed(&self) -> Vec<Vec<u8>> {
         self.knobs().issued.iter().map(|i| i.leaf.clone()).collect()
+    }
+
+    /// Every request for a certificate it signed (DER), as it came.
+    pub(super) fn requests(&self) -> Vec<Vec<u8>> {
+        self.knobs().requests.clone()
+    }
+
+    /// Finishes the orders that still say `processing`.
+    pub(super) fn finish(&self) {
+        for o in &mut self.knobs().orders {
+            o.left = 0;
+        }
     }
 
     /// What was revoked: each certificate and its reason.
@@ -437,6 +465,18 @@ impl FakeCa {
         let mut authz = Vec::new();
         for n in &names {
             let n = g.knobs.asks_about.take().unwrap_or_else(|| n.clone());
+            let proved = |a: &Authz| {
+                a.account == account
+                    && a.status == "valid"
+                    && a.wildcard == n.starts_with("*.")
+                    && a.domain == n.trim_start_matches("*.")
+            };
+            if g.knobs.reuse
+                && let Some(at) = g.authz.iter().position(proved)
+            {
+                authz.push(at);
+                continue;
+            }
             let token = format!("token-{}-{}", g.orders.len(), g.authz.len());
             authz.push(g.authz.len());
             g.authz.push(Authz {
@@ -573,9 +613,9 @@ impl FakeCa {
         let der = B64
             .decode(p["csr"].as_str().unwrap_or_default())
             .map_err(|e| malformed(e.to_string()))?;
-        let mut csr =
-            CertificateSigningRequestParams::from_der(&CertificateSigningRequestDer::from(der))
-                .map_err(|e| (StatusCode::BAD_REQUEST, "badCSR", e.to_string()))?;
+        let sent = CertificateSigningRequestDer::from(der.clone());
+        let mut csr = CertificateSigningRequestParams::from_der(&sent)
+            .map_err(|e| (StatusCode::BAD_REQUEST, "badCSR", e.to_string()))?;
         let mut asked: Vec<String> = (csr.params.subject_alt_names.iter())
             .map(|s| match s {
                 SanType::DnsName(n) => n.to_string(),
@@ -623,6 +663,7 @@ impl FakeCa {
             names: g.orders[n].names.clone(),
         };
         g.issued.push(issued);
+        g.requests.push(der);
         g.orders[n].chain = chain;
         g.orders[n].status = "processing";
         Ok(())
@@ -688,9 +729,15 @@ impl FakeCa {
             "chall" => self.prove(n, &s.key),
             "finalize" => {
                 self.finalize(n, &s.payload)?;
+                if self.knobs().knobs.lost_answer {
+                    return Err(down("the answer is lost"));
+                }
                 self.order(n)
             }
             "cert" => {
+                if self.knobs().knobs.no_chain {
+                    return Err(down("no chain now"));
+                }
                 let pem = self.knobs().orders[n].chain.clone();
                 return Ok(pem.into_response());
             }

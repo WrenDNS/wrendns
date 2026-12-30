@@ -16,6 +16,8 @@
 //!   unchanged, and no key is made. An order can also stop once the names are proved ([`Finish`]).
 //! - **The caller's say** ([`Guard`]): it is asked before the proof is announced and again
 //!   immediately before the request is sent, and it gets the chain as soon as the authority gave it.
+//!   Once the request is out, a failure does not mean that nothing was signed: the caller is told the
+//!   order's address first, and can read it later ([`late_chain`]).
 //! - **Nothing here stores or installs anything:** the caller judges the chain first.
 
 use std::collections::BTreeMap;
@@ -275,8 +277,35 @@ pub(super) trait Guard: Send + Sync {
     /// Whether what is ordered is still wanted, or why not.
     fn check(&self, step: Step) -> Result<(), Fault>;
 
+    /// The request goes out now, for the order at the address `order`. From here on the certificate
+    /// may be signed, also when [`Order::run`] then fails and [`Guard::signed`] was never called:
+    /// [`late_chain`] reads it.
+    fn sent(&self, order: &str);
+
     /// The authority signed: its chain, before anything else is done, the proof's clean-up included.
-    fn signed(&self, _chain: &str) {}
+    fn signed(&self, chain: &str);
+}
+
+/// REQ: API-918 - what became of an order whose request was sent.
+#[derive(Debug)]
+pub(super) enum Late {
+    /// It was signed: the chain (PEM).
+    Signed(String),
+    /// The authority is still at it: ask again later.
+    Pending,
+    /// The request did not arrive or was not taken: nothing was signed.
+    Nothing,
+}
+
+/// Reads the order at `order` ([`Guard::sent`]) with the account that made it.
+pub(super) async fn late_chain(account: &Account, order: &str) -> Result<Late, Fault> {
+    let mut order = (account.order(order.to_owned()).await).map_err(|e| words(&e))?;
+    match order.state().status {
+        OrderStatus::Valid | OrderStatus::Processing => {}
+        _ => return Ok(Late::Nothing),
+    }
+    let chain = order.certificate().await.map_err(|e| words(&e))?;
+    Ok(chain.map_or(Late::Pending, Late::Signed))
 }
 
 /// The certificate an order replaces.
@@ -422,7 +451,7 @@ impl Order<'_> {
         }
         let patience = RetryPolicy::new()
             .initial_delay(Duration::from_secs(if cfg!(test) { 0 } else { 2 }))
-            .timeout(JUDGE);
+            .timeout(if cfg!(test) { CALL / 10 } else { JUDGE });
         match order.poll_ready(&patience).await {
             Ok(OrderStatus::Ready) => {}
             Ok(_) => return Err(self.refusal(order).await),
@@ -439,6 +468,7 @@ impl Order<'_> {
         // REQ: API-918 - the last look: after the request the authority signs.
         super::issuer(self.src)?;
         self.guard.check(Step::Send)?;
+        self.guard.sent(order.url());
         order.finalize_csr(&csr).await.map_err(|e| words(&e))?;
         let chain = order
             .poll_certificate(&patience)

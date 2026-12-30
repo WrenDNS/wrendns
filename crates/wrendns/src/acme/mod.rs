@@ -134,6 +134,11 @@ impl order::Guard for OwnNames {
     fn check(&self, _: order::Step) -> Result<(), String> {
         Ok(())
     }
+
+    // The cluster's own certificates are not noted apart from the stored chain.
+    fn sent(&self, _: &str) {}
+
+    fn signed(&self, _: &str) {}
 }
 
 /// The certificate worker of the process.

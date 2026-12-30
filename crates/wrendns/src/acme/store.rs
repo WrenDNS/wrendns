@@ -142,9 +142,11 @@ pub(super) fn facts(chain: &str, roots: &Arc<RootCertStore>, now: i64) -> Option
     })
 }
 
-/// The certificate itself (DER) of a chain.
+/// The certificate itself (DER) of a chain. It is read alone: a signed certificate is noted also
+/// when the rest of the chain is broken or too long and [`judge`] refuses it.
 pub(super) fn leaf_of(chain: &str) -> Option<Vec<u8>> {
-    ders(chain).map(|d| d[0].to_vec())
+    let first = CertificateDer::pem_slice_iter(chain.as_bytes()).next()?;
+    first.ok().map(|d| d.to_vec())
 }
 
 /// Judges a chain that the authority gave for `names` and the public key `spki`
