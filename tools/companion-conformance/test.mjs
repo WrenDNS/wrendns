@@ -1935,6 +1935,28 @@ await test('Section 17: the commit, the code, the signed calls and the new key m
   assert.deepEqual(Object.keys(v.answers.devices.devices[0]).sort(), ['address', 'cmdbId', 'mac', 'name']);
   assert.deepEqual(Object.keys(v.answers.homeAssistant.homeAssistant[0]).sort(), ['name', 'url']);
 
+  // Reached at another address than it calls from: the code and the call have the reached one.
+  const s = v.separateAddress;
+  assert.equal(s.request.separateAddress, true);
+  assert.notEqual(s.request.address, s.callsFrom);
+  const other = sha(text('wrendns-names-code/1', [
+    v.issuer, raw(c.nodeSpkiSha256), raw(v.publicKey), c.id, c.label, s.request.address, raw(c.nonceC), raw(c.nonceN),
+  ]));
+  let otherBits = BigInt('0x' + other.subarray(0, 5).toString('hex'));
+  let otherCode = '';
+  for (let i = 0; i < 8; i += 1) {
+    otherCode = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'[Number(otherBits & 31n)] + otherCode;
+    otherBits >>= 5n;
+  }
+  assert.equal(otherCode, s.code);
+  const sh = Object.fromEntries(s.call.header.split(';').map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
+  assert.equal(sh.address, s.request.address);
+  const signed = text('wrendns-names-call/1', [
+    s.call.method, s.call.path, sha(Buffer.from(s.call.body)), v.issuer, sh.id, sh.address, sh.mac ?? '', sh.counter, sh.instance,
+  ]);
+  assert.equal(signed.toString('hex'), s.call.messageHex);
+  assert.equal(sign(null, signed, privateKey(v.seed)).toString('base64url'), sh.sig);
+
   const k = v.newKey;
   const message = text('wrendns-names-key/1', [v.issuer, 'films-app', k.publicKey, k.counter]);
   assert.equal(message.toString('hex'), k.messageHex);
