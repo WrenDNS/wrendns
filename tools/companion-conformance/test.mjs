@@ -1370,6 +1370,23 @@ await test('Section 6.2: a last word outlives one missed round, and ends with th
   assert.equal(state.mergeNodeAnswers(words(INVALID, null, 'down')).action, 'pairing_needed');
 });
 
+await test('Section 6.2: only an accepting answer ends a refusal: a silent member that refused takes no sign-ins, and counts as neither', () => {
+  const { state, later } = threeMembers();
+  const check = () => state._check11('x', 'pi-01', state.nowSec())?.code;
+  state.mergeNodeAnswers(words('token_invalid', null, null));
+  for (let minute = 1; minute <= 16; minute++) {
+    later(60);
+    assert.equal(state.mergeNodeAnswers(words('down', null, null)).action, 'ok');
+    assert.equal(check(), 'poll_failing', `minute ${minute}`);
+  }
+  assert.equal(state.judgeToken(), 'fine', 'it counts as neither');
+  assert.equal(state.health().reason, 'token_refused');
+  later(60);
+  state.mergeNodeAnswers(words(null, null, null));
+  assert.equal(check(), undefined);
+  assert.equal(state.health().status, 'ok');
+});
+
 await test('Section 6.2: in pairing_needed the same token is tried again after 5 to 15 minutes, and a strict majority ends the state', () => {
   const INVALID = 'token_invalid';
   const named = (...codes) => words(...codes).map((a) => ({ ...a, named: a.status === 200 }));
@@ -1390,6 +1407,21 @@ await test('Section 6.2: in pairing_needed the same token is tried again after 5
   assert.equal(state.health().reason, 'token_refused');
   assert.equal(state._check11('x', 'pi-01', state.nowSec()).code, 'poll_failing');
   assert.equal(state._check11('x', 'pi-02', state.nowSec()), null);
+
+  // Rotated in the meantime: the usual single pull, for a strict majority at origins of their own.
+  const ROTATED = 'token_rotated';
+  const turned = threeMembers();
+  turned.state.mergeNodeAnswers(words(INVALID, INVALID, INVALID));
+  turned.later(900);
+  assert.equal(turned.state.recheckToken(words(ROTATED, INVALID, INVALID)), false, 'one of three');
+  turned.later(900);
+  const shared = words(ROTATED, ROTATED, INVALID).map((a) => ({ ...a, sharedOrigin: true }));
+  assert.equal(turned.state.recheckToken(shared), false, 'nobody knows whose answers');
+  turned.later(900);
+  assert.equal(turned.state.recheckToken(words(ROTATED, ROTATED, INVALID)), 'pull_rotated_token');
+  assert.equal(turned.state.health().reason, 'pairing_needed', 'until the token is there');
+  turned.state.adoptPulledToken('wdt_new');
+  assert.equal(turned.state.health().status, 'ok');
 
   // Never after the companion was removed, nor after somebody else pulled its token.
   const gone = threeMembers();

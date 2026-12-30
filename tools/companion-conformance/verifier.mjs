@@ -274,6 +274,8 @@ export class CompanionState {
     // Section 6.2: what each member said last of the token in use: 'accepts', 'refuses', 'removed', or
     // 'refused_by_some' (refused over an origin that several members list).
     this.tokenWords = new Map();
+    // The members that refused the token and have not accepted it since. Silence takes nobody out.
+    this.tokenRefusing = new Set();
     this.missedRounds = new Map(); // node -> rounds in a row without an answer
     this.lastRoundSec = -Infinity;
     this.patienceUntilSec = 0;
@@ -315,7 +317,7 @@ export class CompanionState {
         return { status: 'degraded', reason: 'poll_failing', version: '1.0.0-conformance', time };
       }
     }
-    if (this.judgeToken() !== 'fine') {
+    if (this.tokenRefusing.size > 0 || this.judgeToken() !== 'fine') {
       return { status: 'degraded', reason: 'token_refused', version: '1.0.0-conformance', time };
     }
     return { status: 'ok', version: '1.0.0-conformance', time };
@@ -547,14 +549,22 @@ export class CompanionState {
   /** Section 6.2: a rotated token that the companion pulled itself. Refusals wait 10 minutes. */
   adoptPulledToken(token) {
     this.token = token;
+    this.pairingNeeded = false;
+    this.recheckAtSec = null;
     this._newToken(this.nowSec() + 600);
   }
 
   _newToken(patienceUntilSec) {
+    this.tokenRefusing.clear();
+    this._voidWords();
+    this.patienceUntilSec = patienceUntilSec;
+  }
+
+  _voidWords() {
     this.tokenWords.clear();
     this.missedRounds.clear();
     this.lastRoundSec = -Infinity;
-    this.patienceUntilSec = patienceUntilSec;
+    this.patienceUntilSec = 0;
   }
 
   /**
@@ -583,6 +593,8 @@ export class CompanionState {
       const word = CompanionState.tokenWord(a);
       if (!word) continue;
       this.tokenWords.set(a.fromNode, word);
+      if (word === 'accepts') this.tokenRefusing.delete(a.fromNode);
+      else this.tokenRefusing.add(a.fromNode);
       this.missedRounds.delete(a.fromNode);
       heard.add(a.fromNode);
     }
@@ -615,7 +627,11 @@ export class CompanionState {
     return this.pairingNeeded && this.recheckAtSec !== null && this.nowSec() >= this.recheckAtSec;
   }
 
-  /** Section 6.2: the answers of one later round with the same token, in `pairing_needed`. */
+  /**
+   * Section 6.2: the answers of one later round with the same token, in `pairing_needed`. True: the state has
+   * ended. 'pull_rotated_token': pull it once; `adoptPulledToken` ends the state, and `token_already_pulled`
+   * makes it final (`needPairing({ final: true })`).
+   */
   recheckToken(answers) {
     if (!this.recheckDue()) return false;
     const majority = Math.floor(this.members.size / 2) + 1;
@@ -625,13 +641,14 @@ export class CompanionState {
       this.recheckAtSec = null;
       return false;
     }
+    const rotated = answers.filter((a) => a.status === 401 && a.errorCode === 'token_rotated' && !a.sharedOrigin);
     if (accepted < majority) {
       this._planRecheck();
-      return false;
+      return rotated.length >= majority ? 'pull_rotated_token' : false;
     }
     this.pairingNeeded = false;
     this.recheckAtSec = null;
-    this._newToken(0);
+    this._voidWords();
     this.noteTokenRound(answers);
     return true;
   }
@@ -707,6 +724,9 @@ export class CompanionState {
           }
           for (const n of [...this.tokenWords.keys()]) {
             if (!this.members.has(n)) this.tokenWords.delete(n);
+          }
+          for (const n of [...this.tokenRefusing]) {
+            if (!this.members.has(n)) this.tokenRefusing.delete(n);
           }
           for (const n of [...this.missedRounds.keys()]) {
             if (!this.members.has(n)) this.missedRounds.delete(n);
@@ -1079,7 +1099,7 @@ export class CompanionState {
       return { status: 401, code: 'session_ended' };
     }
     const ps = this.pollState.get(node);
-    const refusing = !['accepts', undefined].includes(this.tokenWords.get(node));
+    const refusing = this.tokenRefusing.has(node);
     if (this.pairingNeeded || refusing || (ps && ps.failing)) {
       return { status: 503, code: 'poll_failing' };
     }
