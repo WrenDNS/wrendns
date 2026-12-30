@@ -429,6 +429,8 @@ async fn clu_003_the_primary_replays_only_identity_routes() {
             reason: None,
             client: None,
             host: None,
+            if_match: None,
+            idempotency_key: None,
             primary: String::new(),
             caller: Caller {
                 kind: CallerKind::Token,
@@ -607,7 +609,9 @@ async fn clu_003_other_ways_to_sign_in_are_not_forwarded() {
 #[test]
 #[allow(clippy::too_many_lines)] // the lists of routes
 fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
-    use IdentityRoute::{CompanionPull, CompanionToken, HostedAdmin, NamesUser, Plain};
+    use IdentityRoute::{
+        CompanionPull, CompanionToken, HostedAdmin, NamesUser, Plain, SignInProvider,
+    };
     let forwarded = [
         ("POST", "/api/v1/displays", Plain),
         ("DELETE", "/api/v1/displays/abc", Plain),
@@ -667,6 +671,8 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
             CompanionPull,
         ),
     ];
+    // REQ: API-016 (ADR-1235) — a configuration entry that decides who can sign in.
+    let provider = [("PUT", "/api/v1/oidc-providers/home", SignInProvider)];
     // The caller's own factors need a hosted sign-in, which is checked with this node's records and
     // role limit; a pending request is kept only by the node that the sign-in came through.
     let refused = [
@@ -687,8 +693,17 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         ("POST", "/api/v1/companions/keys/rotate"),
         ("POST", "/api/v1/companions/xdr/ticket"),
         ("POST", "/api/v1/companions//token"),
+        ("DELETE", "/api/v1/oidc-providers/home"),
+        ("GET", "/api/v1/oidc-providers"),
+        ("PUT", "/api/v1/oidc-providers/"),
+        ("PUT", "/api/v1/sinks/home"),
     ];
-    for (m, p, kind) in forwarded.iter().chain(&hosted).chain(&companion) {
+    for (m, p, kind) in forwarded
+        .iter()
+        .chain(&hosted)
+        .chain(&companion)
+        .chain(&provider)
+    {
         assert_eq!(
             identity_route(&m.parse().unwrap(), p),
             Some(*kind),
@@ -699,7 +714,12 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         assert!(identity_route(&m.parse().unwrap(), p).is_none(), "{m} {p}");
     }
     // REQ: CLU-003 (owner decision 2026-12-29) — and each has a rule for the password step.
-    for (m, p, _) in forwarded.iter().chain(&hosted).chain(&companion) {
+    for (m, p, _) in forwarded
+        .iter()
+        .chain(&hosted)
+        .chain(&companion)
+        .chain(&provider)
+    {
         let rule = auth::admin_power::rule(&m.parse().unwrap(), p);
         assert!(rule.is_some(), "{m} {p}: can it give admin power?");
     }

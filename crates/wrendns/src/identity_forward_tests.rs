@@ -22,7 +22,7 @@ use crate::credential_tests::{Harness, harness_in};
 use crate::identity_forward::ClusterForwarder;
 use crate::secrets_api_tests::{GATE, Pair, pair, pair_both_features};
 
-const PASSWORD: &str = "correct horse battery";
+pub(crate) const PASSWORD: &str = "correct horse battery";
 const NEW_PASSWORD: &str = "a brand new password";
 
 pub(crate) struct Session {
@@ -35,10 +35,10 @@ pub(crate) struct Two {
     pub(crate) primary: Harness,
     pub(crate) replica: Harness,
     /// The admin's sign-in on the replica.
-    root: Session,
+    pub(crate) root: Session,
 }
 
-fn user(h: &Harness, name: &str) -> Option<User> {
+pub(crate) fn user(h: &Harness, name: &str) -> Option<User> {
     h.auth.state().user_by_name(name).unwrap()
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn sign_in(h: &Harness, name: &str) -> Session {
     }
 }
 
-fn session_request(s: &Session, method: &str, uri: &str, body: &Value) -> Request<Body> {
+pub(crate) fn session_request(s: &Session, method: &str, uri: &str, body: &Value) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(uri)
@@ -106,7 +106,7 @@ impl Two {
         Self::on(pair("1.2.0", "1.2.0").await, true, Duration::from_secs(20))
     }
 
-    fn on(nodes: Pair, serve: bool, deadline: Duration) -> Self {
+    pub(crate) fn on(nodes: Pair, serve: bool, deadline: Duration) -> Self {
         Self::with(nodes, "", serve, deadline)
     }
 
@@ -160,7 +160,7 @@ impl Two {
         v
     }
 
-    fn add_user(&self, name: &str) {
+    pub(crate) fn add_user(&self, name: &str) {
         self.primary
             .auth
             .create_user(name, PASSWORD, auth::Role::Viewer, false, 1)
@@ -785,6 +785,8 @@ async fn stuck_for(stuck: &'static [&'static str]) -> (Arc<Two>, Arc<AtomicUsize
                 status: 201,
                 content_type: None,
                 retry_after: None,
+                etag: None,
+                replayed: None,
                 body: zeroize::Zeroizing::default(),
                 password: None,
             };
@@ -959,7 +961,7 @@ async fn clu_003_both_nodes_judge_the_local_network_behind_a_proxy() {
 }
 
 /// A call as a replica could make it up: `caller` is its word only.
-fn made_up(
+pub(crate) fn made_up(
     t: &Two,
     method: &str,
     path: &str,
@@ -977,6 +979,8 @@ fn made_up(
             reason: None,
             client: None,
             host: None,
+            if_match: None,
+            idempotency_key: None,
             primary: String::new(),
             caller: Caller {
                 kind,
@@ -1000,7 +1004,7 @@ fn made_up(
     }
 }
 
-async fn answer_made_up(t: &Two, call: ForwardedCall) -> ForwardedAnswer {
+pub(crate) async fn answer_made_up(t: &Two, call: ForwardedCall) -> ForwardedAnswer {
     let app = t.primary.app.clone();
     serve_forwarded(app, &t.primary.auth, call, "node-a").await
 }
@@ -1033,7 +1037,7 @@ async fn clu_003_the_primary_checks_the_name_and_the_network_it_is_told() {
 }
 
 /// A session's request to the replica that carries the caller's password.
-async fn confirmed(
+pub(crate) async fn confirmed(
     t: &Two,
     s: &Session,
     typed: &str,

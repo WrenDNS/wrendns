@@ -14,6 +14,7 @@ const ADMIN = { user: 'admin', pass: 'correct horse battery' };
 const USER = 'prompt-admin';
 const ROLE = 'prompt-role';
 const TOKEN = 'prompt-token';
+const PROVIDER = 'prompt-idp';
 
 let ctx: BrowserContext;
 let page: Page;
@@ -25,10 +26,11 @@ async function cleanup() {
   for (const u of await items('users')) if (u.username === USER) await page.request.delete(`/api/v1/users/${u.id}`, { headers });
   for (const t of await items('tokens')) if (t.name === TOKEN) await page.request.delete(`/api/v1/tokens/${t.id}`, { headers });
   await page.request.delete(`/api/v1/roles/${ROLE}`, { headers });
+  await page.request.delete(`/api/v1/oidc-providers/${PROVIDER}`, { headers });
 }
 
 /** What a replica answers for one kind of change; every confirmed request that arrives is kept. */
-async function asReplica(what: 'users' | 'tokens' | 'roles') {
+async function asReplica(what: 'users' | 'tokens' | 'roles' | `oidc-providers/${string}`, method = 'POST') {
   const seen: { password?: string; body: string | null }[] = [];
   const refuse = (route: Route, status: number, code: string, extra: object, headers = {}) =>
     route.fulfill({
@@ -39,7 +41,7 @@ async function asReplica(what: 'users' | 'tokens' | 'roles') {
     });
   await page.route(`**/api/v1/${what}`, async (route) => {
     const r = route.request();
-    if (r.method() !== 'POST') return route.fallback();
+    if (r.method() !== method) return route.fallback();
     const sent = r.headers()['x-wrendns-password'];
     const password = sent === undefined ? undefined : Buffer.from(sent, 'base64').toString('utf8');
     seen.push({ password, body: r.postData() });
@@ -149,6 +151,33 @@ test('clu_003_role_password_prompt: a role asks, and cancel keeps the editor ope
   await page.getByTestId('password-prompt-ok').click();
   await expect(editor.getByTestId(`role-row-${ROLE}`)).toBeVisible();
   expect(seen.map((s) => s.password)).toEqual([undefined, undefined, ADMIN.pass]);
+});
+
+test('api_016_provider_password_prompt: a sign-in provider asks, cancel and a wrong password keep the form', async () => {
+  const seen = await asReplica(`oidc-providers/${PROVIDER}`, 'PUT');
+  await page.goto('/#/settings?tab=signin');
+  await page.getByTestId('oidc-add').click();
+  const editor = page.getByTestId('oidc-editor');
+  await editor.getByLabel('ID', { exact: true }).fill(PROVIDER);
+  await editor.getByLabel('Button label').fill('Prompt');
+  await editor.getByLabel('Issuer').fill('https://idp.e2e.test');
+  await editor.getByLabel('Client ID').fill('wrendns');
+  await editor.getByLabel('Role for everyone else').selectOption('viewer');
+  const save = page.getByTestId('oidc-save');
+  await save.click();
+  await expect(page.getByTestId('password-prompt-what')).toHaveText(`Save the sign-in provider “${PROVIDER}”, which decides who can sign in and with which role`);
+  await page.getByTestId('password-prompt-cancel').click();
+  await expect(editor).toContainText('Not confirmed with your password. Nothing was changed.');
+  await expect(editor.getByLabel('Issuer')).toHaveValue('https://idp.e2e.test');
+  await save.click();
+  await page.getByTestId('password-prompt-input').fill('not it');
+  await page.getByTestId('password-prompt-ok').click();
+  await expect(page.getByTestId('password-prompt-error')).toContainText('The password is wrong');
+  await page.getByTestId('password-prompt-input').fill(ADMIN.pass);
+  await page.getByTestId('password-prompt-ok').click();
+  await expect(page.getByTestId('oidc-notice')).toContainText(`Saved ${PROVIDER}`);
+  await expect(page.getByTestId('oidc-card').filter({ hasText: PROVIDER })).toBeVisible();
+  expect(seen.map((s) => s.password)).toEqual([undefined, undefined, 'not it', ADMIN.pass]);
 });
 
 test('clu_003_second_change_replaces_the_first: the first ends with a message, and the dialog names the second', async () => {

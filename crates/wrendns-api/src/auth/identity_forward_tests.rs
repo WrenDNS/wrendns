@@ -54,6 +54,8 @@ fn call_of(caller: Caller, password: Option<&str>, body: &[u8]) -> ForwardedCall
             reason: None,
             client: None,
             host: None,
+            if_match: None,
+            idempotency_key: None,
             primary: "pi".into(),
             caller,
         },
@@ -176,6 +178,8 @@ fn clu_003_the_wire_form_round_trips() {
         status: 204,
         content_type: None,
         retry_after: Some("30".into()),
+        etag: None,
+        replayed: None,
         body: Zeroizing::new(b"a\nb\n\xff".to_vec()),
         password: Some(ChangedPassword {
             hash: Zeroizing::new("$argon2id$x".into()),

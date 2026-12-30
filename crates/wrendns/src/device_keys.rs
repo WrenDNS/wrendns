@@ -446,19 +446,6 @@ pub(crate) fn keys_at(cfg: &Config) -> Option<Vec<DeviceKey>> {
         .map(|s| keys_of(&s))
 }
 
-/// REQ: CLD-923, CLU-013 - the blob `pinned` of an older version with the device keys of `now`: a pin
-/// changes the configuration, and must not make a revoked key valid again.
-/// Without a key in either, `pinned` as it is. A version from before the blob gets one for the keys.
-pub(crate) fn with_keys_of(pinned: Option<Vec<u8>>, now: &[u8]) -> Option<Vec<u8>> {
-    let has =
-        |b: &[u8]| crate::node_managed::parse(b).is_ok_and(|e| e.iter().any(|e| e.kind == KIND));
-    if !has(now) && !pinned.as_deref().is_some_and(has) {
-        return pinned;
-    }
-    let base = pinned.unwrap_or_else(|| crate::node_managed::encode(&[]));
-    Some(crate::node_managed::with_kind_of(&base, now, KIND))
-}
-
 /// REQ: CLD-923 (ADR-1179) - the registry IDs that a stored row still holds although `cfg` may not
 /// show them: every device made through the API, also one whose row does not read, and the kept ID
 /// of a device that a file still names. `None` when the store cannot tell.

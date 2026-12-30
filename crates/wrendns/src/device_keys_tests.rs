@@ -485,13 +485,16 @@ fn cld_923_a_pinned_version_takes_the_keys_of_now() {
         .unwrap();
     let now = crate::node_managed::export(&s);
     assert!(
-        with_keys_of(None, &now).is_some(),
+        crate::node_managed::with_rows_of_now(None, &now).is_some(),
         "a version without a blob"
     );
     let bare = crate::node_managed::encode(&[]);
-    assert_eq!(with_keys_of(Some(bare.clone()), &bare), Some(bare.clone()));
-    assert_eq!(with_keys_of(None, &bare), None);
-    let out = with_keys_of(Some(pinned), &now).unwrap();
+    assert_eq!(
+        crate::node_managed::with_rows_of_now(Some(bare.clone()), &bare),
+        Some(bare.clone())
+    );
+    assert_eq!(crate::node_managed::with_rows_of_now(None, &bare), None);
+    let out = crate::node_managed::with_rows_of_now(Some(pinned), &now).unwrap();
     let mut c = cfg.clone();
     crate::node_managed::overlay_blob(&mut c, &out);
     let t = ClientTable::from_config(&c);

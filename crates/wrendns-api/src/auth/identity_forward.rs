@@ -62,6 +62,8 @@ const MAX_SKEW_SECS: u64 = 300;
 /// bytes, sent with a change that the primary answered with `password_required`.
 pub const PASSWORD_HEADER: &str = "x-wrendns-password";
 
+const REPLAYED: header::HeaderName = header::HeaderName::from_static("idempotency-replayed");
+
 /// How the caller signed in on the entry node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -174,6 +176,12 @@ pub struct CallMeta {
     pub reason: Option<String>,
     pub client: Option<String>,
     pub host: Option<String>,
+    /// `If-Match` and `Idempotency-Key`: a sign-in provider is a configuration entry, whose handler
+    /// honours both here (the primary).
+    #[serde(default)]
+    pub if_match: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
     /// The entry node's name for the primary, for the texts that send the caller there.
     #[serde(default)]
     pub primary: String,
@@ -269,6 +277,9 @@ pub struct ForwardedAnswer {
     pub content_type: Option<String>,
     /// The primary's `Retry-After`, if it sent one.
     pub retry_after: Option<String>,
+    /// The primary's `ETag` and `Idempotency-Replayed`, of a sign-in provider's write.
+    pub etag: Option<String>,
+    pub replayed: Option<String>,
     pub body: Zeroizing<Vec<u8>>,
     /// Set when the caller changed their own password: the entry node stores it, as the identity
     /// sync would a moment later, and keeps the session that made the change.
@@ -290,6 +301,10 @@ struct AnswerMeta {
     content_type: Option<String>,
     #[serde(default)]
     retry_after: Option<String>,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    replayed: Option<String>,
     changed: u64,
     sessions_epoch: i64,
 }
@@ -302,6 +317,8 @@ impl ForwardedAnswer {
             status: self.status,
             content_type: self.content_type.clone(),
             retry_after: self.retry_after.clone(),
+            etag: self.etag.clone(),
+            replayed: self.replayed.clone(),
             changed: p.map_or(0, |p| p.changed),
             sessions_epoch: p.map_or(0, |p| p.sessions_epoch),
         };
@@ -315,6 +332,8 @@ impl ForwardedAnswer {
             status: meta.status,
             content_type: meta.content_type,
             retry_after: meta.retry_after,
+            etag: meta.etag,
+            replayed: meta.replayed,
             body,
             password: hash.map(|hash| ChangedPassword {
                 hash,
@@ -420,6 +439,12 @@ struct Step {
 }
 
 impl Forwarded {
+    /// REQ: CLU-002 — `by` with the node that the change came through, as a forwarded configuration
+    /// write names it.
+    pub(crate) fn by(&self, by: &str) -> String {
+        format!("{by} via {}", self.entry_node)
+    }
+
     /// Called by the middleware with the caller that this node has authenticated.
     pub(crate) fn verified(&self, p: &Principal) {
         let _ = self.step.checked.who.set(p.username.clone());
@@ -453,7 +478,7 @@ impl Step {
         if u.oidc_provider.is_some() || !u.password_hash.starts_with('$') {
             return Err(Problem::new(
                 Code::Conflict,
-                "this change gives admin rights, so from another node it needs your password, and your account has none (you sign in through a provider); nothing was changed",
+                "this change gives admin rights or decides who can sign in, so from another node it needs your password, and your account has none (you sign in through a provider); nothing was changed",
             )
             .hint(if self.primary.is_empty() {
                 "Make this change on the primary node.".to_owned()
@@ -464,7 +489,7 @@ impl Step {
         let Some(password) = &self.password else {
             return Err(Problem::new(
                 Code::PasswordRequired,
-                "this change gives admin rights, and it was made on a node that isn't the primary: confirm it with your password; nothing was changed",
+                "this change gives admin rights or decides who can sign in, and it was made on a node that isn't the primary: confirm it with your password; nothing was changed",
             )
             .reason("missing")
             .hint("Send it again with your password (base64) in X-Wrendns-Password, or make the change on the primary."));
@@ -582,6 +607,10 @@ pub enum IdentityRoute {
     /// REQ: API-906 (ADR-1234) — a companion's pull of its rotated token, with the old one, which
     /// goes along like an API token.
     CompanionPull,
+    /// REQ: API-016 (ADR-1235) — a sign-in provider, added or changed. It is a configuration entry,
+    /// and goes this way because it decides who can sign in: the primary checks the caller itself
+    /// and asks for their password.
+    SignInProvider,
 }
 
 /// REQ: CLU-003 — the identity routes a replica forwards. Every handler that calls
@@ -625,6 +654,7 @@ pub fn identity_route(method: &Method, path: &str) -> Option<IdentityRoute> {
                 "begin" | "finish",
             ],
         ) => Some(IdentityRoute::HostedAdmin),
+        ("PUT", ["oidc-providers", _]) => Some(IdentityRoute::SignInProvider),
         ("POST", ["companions", _, "token"]) => Some(IdentityRoute::CompanionToken),
         ("POST", ["companions", "self", "token", "rotated"]) => Some(IdentityRoute::CompanionPull),
         _ => None,
@@ -657,7 +687,7 @@ fn password_parameter(op: &mut utoipa::openapi::path::Operation, method: &Method
         .parameter_in(ParameterIn::Header)
         .required(Required::False)
         .description(Some(
-            "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account or decides who can sign in: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
         ))
         .schema(Some(ObjectBuilder::new().schema_type(Type::String).build()))
         .build();
@@ -942,8 +972,15 @@ fn sends_on(
         let c = principal.companion.as_ref()?;
         return c.rotated_pull_only.then_some(Ok((route, fwd)));
     }
-    // The hosted routes answer an agent themselves (`agent_not_allowed`).
-    if principal.agent.is_some() && route != IdentityRoute::HostedAdmin {
+    if route == IdentityRoute::SignInProvider && crate::config_api::is_dry_run(req.uri()) {
+        return None; // it changes nothing: a plain forwarded write answers it
+    }
+    // The hosted and the provider routes answer an agent themselves.
+    let own_answer = matches!(
+        route,
+        IdentityRoute::HostedAdmin | IdentityRoute::SignInProvider
+    );
+    if principal.agent.is_some() && !own_answer {
         return Some(Err(refused_agent()));
     }
     if principal.agent.is_some() || principal.companion.is_some() || principal.display.is_some() {
@@ -1083,6 +1120,8 @@ fn call_meta(
         reason: text("x-wrendns-reason"),
         client: text("x-wrendns-client"),
         host: text("host"),
+        if_match: text("if-match"),
+        idempotency_key: text("idempotency-key"),
         primary: String::new(),
         caller: Caller {
             kind,
@@ -1293,8 +1332,14 @@ fn answer_response(a: ForwardedAnswer) -> Response {
     if let Some(ct) = a.content_type.and_then(|c| HeaderValue::from_str(&c).ok()) {
         h.insert(header::CONTENT_TYPE, ct);
     }
-    if let Some(v) = a.retry_after.and_then(|v| HeaderValue::from_str(&v).ok()) {
-        h.insert(header::RETRY_AFTER, v);
+    for (name, value) in [
+        (header::RETRY_AFTER, a.retry_after),
+        (header::ETAG, a.etag),
+        (REPLAYED, a.replayed),
+    ] {
+        if let Some(v) = value.and_then(|v| HeaderValue::from_str(&v).ok()) {
+            h.insert(name, v);
+        }
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
@@ -1328,6 +1373,8 @@ async fn read_answer(r: Response) -> ForwardedAnswer {
         status: head.status.as_u16(),
         content_type: text(header::CONTENT_TYPE),
         retry_after: text(header::RETRY_AFTER),
+        etag: text(header::ETAG),
+        replayed: text(REPLAYED),
         body: wiped_copy(body),
         password: None,
     }
@@ -1375,6 +1422,8 @@ fn replay_request(
         ("x-wrendns-reason", &meta.reason),
         ("x-wrendns-client", &meta.client),
         ("host", &meta.host),
+        ("if-match", &meta.if_match),
+        ("idempotency-key", &meta.idempotency_key),
     ] {
         if let Some(v) = value {
             b = b.header(name, v);

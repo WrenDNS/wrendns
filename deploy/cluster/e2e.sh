@@ -438,6 +438,29 @@ code=$(mkuser dave admin -H "$(proof "$ADMIN_PW")")
 grep -q 'identity.forwarded' <<<"$(get '/api/v1/audit')" || fail "the primary's audit log doesn't record the forwarded change"
 echo "ok (made on the primary, back on the replica; an admin needs the caller's proof)"
 
+# REQ: API-016, CLU-003 (ADR-1235) - a sign-in provider made through the replica: the primary asks for proof,
+# makes it, and it comes back. Removing it needs none.
+echo "== a sign-in provider from the replica (API-016)"
+ASKS=password_required
+provider() { # METHOD [curl args]
+  local m=$1; shift
+  curl -s -o "$E/idp.json" -w '%{http_code}' -b "$E/rjar" -X "$m" -H "x-csrf-token: $CSRF" "$@" \
+    -H 'content-type: application/json' "$RAPI/api/v1/oidc-providers/e2e-idp"
+}
+idp='{"issuer":"https://idp.e2e.test","client_id":"wrendns","name":"E2E","default_role":"viewer"}'
+idps() { curl -sf -b "$1" "$2/api/v1/oidc-providers" | field '" ".join(p["id"] for p in d["items"])'; }
+code=$(provider PUT -d "$idp")
+{ [ "$code" = 403 ] && [ "$(field 'd.get("code")' <"$E/idp.json")" = "$ASKS" ]; } \
+  || fail "a provider through the replica didn't ask for proof ($code: $(cat "$E/idp.json"))"
+if grep -qw e2e-idp <<<"$(idps "$E/jar" "$API")"; then fail "a refused provider was made all the same"; fi
+code=$(provider PUT -d "$idp" -H "$(proof "$ADMIN_PW")")
+[ "$code" = 200 ] || fail "making a provider with the proof failed ($code: $(cat "$E/idp.json"))"
+grep -qw e2e-idp <<<"$(idps "$E/jar" "$API")" || fail "the provider isn't on the primary"
+for _ in $(seq 60); do grep -qw e2e-idp <<<"$(idps "$E/rjar" "$RAPI")" && break; sleep 0.5; done
+grep -qw e2e-idp <<<"$(idps "$E/rjar" "$RAPI")" || fail "the provider didn't come back to the replica"
+code=$(provider DELETE); [ "$code" = 200 ] || fail "removing the provider through the replica failed ($code)"
+echo "ok (asked for the caller's proof; made on the primary, back on the replica)"
+
 # REQ: API-906, CLU-003 (ADR-1234, issue #558) - a pairing bundle made through the replica: its credential
 # works on both nodes, before the identity sync and after it. The companion's address answers nothing.
 echo "== a companion paired through the replica (API-906)"

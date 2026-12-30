@@ -98,11 +98,15 @@ impl IdentityForwarder for ClusterForwarder {
         // REQ: CLU-010 — while any member lacks the feature, the replica keeps the 409 that names
         // the primary.
         let has = |f| crate::upgrade_gate::enforce(Some(&self.cluster), f).is_ok();
-        let companion = matches!(
-            route,
-            IdentityRoute::CompanionToken | IdentityRoute::CompanionPull
-        );
-        has(Feature::IdentityForward) && (!companion || has(Feature::CompanionTokens))
+        // What a route needs beyond the first version of this call.
+        let own = match route {
+            IdentityRoute::CompanionToken | IdentityRoute::CompanionPull => {
+                Some(Feature::CompanionTokens)
+            }
+            IdentityRoute::SignInProvider => Some(Feature::ProviderChanges),
+            IdentityRoute::Plain | IdentityRoute::NamesUser | IdentityRoute::HostedAdmin => None,
+        };
+        has(Feature::IdentityForward) && own.is_none_or(has)
     }
 
     fn forward(
