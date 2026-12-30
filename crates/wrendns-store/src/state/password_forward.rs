@@ -25,6 +25,15 @@ pub struct NewCredentials<'a> {
     pub sessions_epoch: i64,
 }
 
+/// What [`State::change_password`] stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordChanged {
+    pub password_changed: u64,
+    pub sessions_epoch: i64,
+    /// The hashes of the sessions that it ended.
+    pub ended: Vec<Vec<u8>>,
+}
+
 /// Ends a user's sign-ins except `keep`. A display session belongs to its token, not to them.
 /// Returns the ended sessions' hashes.
 pub(super) fn end_sign_ins(
@@ -45,6 +54,45 @@ pub(super) fn end_sign_ins(
 }
 
 impl State {
+    /// REQ: CLU-003, API-003 — stores a new password, moves the `sessions_epoch` and ends the
+    /// user's sign-ins except `keep`, all in one transaction: nobody (an identity sync, a second
+    /// change) sees the new password with the old epoch or a session that should have ended.
+    ///
+    /// `expected`: the password hash that the caller proved to know. `None` is returned, and
+    /// nothing changes, when the account is gone, or holds another password by now or is disabled
+    /// (a reset by an admin wins over a change that was on its way).
+    pub fn change_password(
+        &self,
+        user_id: i64,
+        expected: Option<&str>,
+        password_hash: &str,
+        now: u64,
+        keep: Option<&[u8]>,
+    ) -> Result<Option<PasswordChanged>> {
+        let conn = self.lock();
+        let tx = super::write_tx(&conn)?;
+        let sessions_epoch: Option<i64> = tx
+            .query_row(
+                "UPDATE users SET password_hash = ?2, password_changed = ?3, sessions_epoch = random()
+                 WHERE id = ?1 AND (?4 IS NULL OR (password_hash = ?4 AND disabled = 0))
+                 RETURNING sessions_epoch",
+                params![user_id, password_hash, i(now), expected],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(sessions_epoch) = sessions_epoch else {
+            return Ok(None);
+        };
+        let keep: Vec<Vec<u8>> = keep.map(<[u8]>::to_vec).into_iter().collect();
+        let ended = end_sign_ins(&tx, user_id, &keep)?;
+        tx.commit()?;
+        Ok(Some(PasswordChanged {
+            password_changed: now,
+            sessions_epoch,
+            ended,
+        }))
+    }
+
     pub(super) fn held_sessions(&self) -> Vec<Vec<u8>> {
         self.held_sessions
             .lock()
@@ -183,6 +231,40 @@ mod tests {
                 .unwrap();
             assert!(!live(&r, 1), "the hold is over");
         }
+    }
+
+    /// REQ: CLU-003, API-003 — an admin's reset that lands while the user's own change is on its way
+    /// wins: the change proved the old password only. And what a change returns is what it stored.
+    #[test]
+    fn clu_003_a_reset_wins_over_a_change_that_was_on_its_way() {
+        let (p, _, pid, _) = pair();
+        for n in [1u8, 2] {
+            p.create_session(&[n; 32], pid, "c", 5, 1000, None).unwrap();
+        }
+        // The user's change has checked "h1"; the reset commits first.
+        let reset = p.change_password(pid, None, "reset", 9, None).unwrap();
+        assert_eq!(reset.unwrap().ended.len(), 2);
+        let late = p.change_password(pid, Some("h1"), "mine", 9, Some(&[1; 32]));
+        assert_eq!(late.unwrap(), None);
+        assert_eq!(p.user(pid).unwrap().unwrap().password_hash, "reset");
+
+        p.create_session(&[1; 32], pid, "c", 5, 1000, None).unwrap();
+        p.create_session(&[2; 32], pid, "c", 5, 1000, None).unwrap();
+        let done = p
+            .change_password(pid, Some("reset"), "mine", 11, Some(&[1; 32]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.ended, vec![vec![2u8; 32]]);
+        assert!(live(&p, 1) && !live(&p, 2));
+        let sent = &p.export_identities().unwrap().users[0];
+        assert_eq!(sent.password_hash, "mine");
+        assert_eq!(sent.sessions_epoch, Some(done.sessions_epoch));
+        assert_eq!(sent.password_changed, 11);
+
+        p.update_user(pid, None, Some(true), None).unwrap();
+        let off = p.change_password(pid, Some("mine"), "again", 12, None);
+        assert_eq!(off.unwrap(), None, "disabled meanwhile");
+        assert_eq!(p.change_password(999, None, "x", 1, None).unwrap(), None);
     }
 
     /// REQ: CLU-003 — a hold never saves a session from somebody else's change, an unknown

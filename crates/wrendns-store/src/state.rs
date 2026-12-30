@@ -922,6 +922,8 @@ impl State {
         })
     }
 
+    /// Stores a password hash and nothing else. A change by a person goes through
+    /// [`Self::change_password`], which also ends the user's sign-ins.
     pub fn set_password(&self, id: i64, password_hash: &str, now: u64) -> Result<bool> {
         self.with(|c| {
             c.execute(
