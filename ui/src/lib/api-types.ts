@@ -1758,8 +1758,9 @@ export interface paths {
          * @description API-918. Every certificate that was issued for the name and hasn't ended is revoked, also when the
          *     companion was removed since. The primary asks the authority at once and then every hour until it
          *     accepts; the state is in `GET /api/v1/certificates`. Many phones and TVs don't check for revoked
-         *     certificates. With `dryRun` nothing is changed. A signed-in administrator at home only: never a
-         *     token, an agent or the remote connection.
+         *     certificates. With `dryRun` nothing is changed. A signed-in administrator at home only, with the
+         *     rules of a change of a grant: a sign-in of the last 10 minutes and, on another node than the primary,
+         *     the password. Never a token, an agent or the remote connection.
          */
         post: operations["revoke_companion_certificate"];
         delete?: never;
@@ -6513,6 +6514,8 @@ export interface paths {
         head?: never;
         /**
          * REQ: API-917 - *Ask me first*, *New key*, what the companion may read, and that the findings have been seen.
+         *     REQ: API-918 - and whether it has the right to a certificate (`certificate.allowed`): giving it needs
+         *     `seen: true` while a finding is unseen.
          * @description Only what is in the body changes. `reads` is the whole list: a read that isn't in it ends at once, and
          *     the companion's names go on. The companion learns of both from its next answer.
          */
@@ -12944,9 +12947,9 @@ export interface components {
             notBefore: string;
             warn: boolean;
         };
-        /** @description REQ: API-918 - one companion's name with a valid certificate. */
+        /** @description REQ: API-918 - one companion's name: its certificate, or why it has none yet. */
         CompanionCertificateName: {
-            /** @description Why a revocation isn't done yet, in a sentence. */
+            /** @description Why it waits or failed, or why a revocation isn't done yet, in a sentence for an administrator. */
             detail?: string | null;
             /** @description The grant that has the name; absent when the companion was removed. */
             grant?: string | null;
@@ -12954,10 +12957,12 @@ export interface components {
             name: string;
             /**
              * Format: int64
-             * @description When the last of its certificates ends (Unix seconds).
+             * @description When the last of its certificates ends (Unix seconds); absent when it has none.
              */
-            notAfter: number;
-            /** @description `valid`, `being_revoked` or `revoked`. */
+            notAfter?: number | null;
+            /** @description Why it waits or failed, in one of the words of a companion's `reason` (`dns`, `failed`, …). */
+            reason?: string | null;
+            /** @description `valid`, `being_revoked` or `revoked`; without a certificate `waiting`, `ordering` or `failed`. */
             state: string;
         };
         /** @description REQ: API-918 - what the certificates card shows about the companions. */
@@ -12969,7 +12974,10 @@ export interface components {
              * @description The most of them in 7 days.
              */
             maxOrders: number;
-            /** @description Every name with a valid certificate. */
+            /**
+             * @description Every name with a valid certificate, and every companion's name whose certificate waits or
+             *     failed.
+             */
             names: components["schemas"]["CompanionCertificateName"][];
             /**
              * Format: int32
@@ -27823,7 +27831,10 @@ export interface operations {
                 /** @description Check and report without changing anything. */
                 dryRun?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -27842,7 +27853,7 @@ export interface operations {
                     "application/json": components["schemas"]["CertificateRevocation"];
                 };
             };
-            /** @description Only an administrator who is signed in at home; never a token or an agent. */
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). Never a token or an agent. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -27871,6 +27882,15 @@ export interface operations {
             };
             /** @description Certificates for companions can't be handled by this node or the primary. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -39180,7 +39200,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `name_taken`; or `conflict`: the ID is in use, and `replace` or `sameApp` isn't set. */
+            /** @description `name_taken`; `conflict`: the ID is in use, and `replace` or `sameApp` isn't set; or `upgrade_required` with `certificate.allowed`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -39207,7 +39227,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description This cluster has no regular primary now. Nothing was made. */
+            /** @description This cluster has no regular primary now, or `certificate.allowed` can't be handled by this node. Nothing was made. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -39957,7 +39977,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            /** @description The certificate can't be given: a finding is unseen (send `seen: true`), or a member runs a version without certificates for companions (`upgrade_required`). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -39966,7 +39986,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            /** @description The certificate can't be handled by this node. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;

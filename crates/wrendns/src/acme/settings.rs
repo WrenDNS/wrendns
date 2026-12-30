@@ -123,6 +123,34 @@ fn impact(cfg: &Config, d: &CertificateConfig) -> String {
     )
 }
 
+/// 409 `upgrade_required`, naming the member, for the first entry, and for `_companions` when it
+/// appears or changes (dry runs too).
+fn gate(src: &Sources, after: &Config) -> Result<(), Problem> {
+    let served = src.config.load_full();
+    // REQ: API-918 - while the hold keeps only `_companions` out, the served configuration lacks it
+    // though `after` has it: compare with the build kept before the strip, so that an unchanged held
+    // entry is not taken for a new one and the cluster's own entries stay changeable.
+    let before = match src.unheld.load_full() {
+        Some(unheld)
+            if crate::upgrade_gate::HOLD
+                .held_features()
+                .contains(&Feature::CompanionCertificates) =>
+        {
+            let mut before = (*served).clone();
+            before.certificate.retain(|c| !c.is_companions());
+            (before.certificate).extend(wrendns_config::certificate::companions(&unheld).cloned());
+            std::sync::Arc::new(before)
+        }
+        _ => served,
+    };
+    crate::upgrade_gate::enforce_certificates(src.cluster.as_deref(), &before, after).map_err(
+        |why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then repeat the write. DNS is unaffected.")
+        },
+    )
+}
+
 /// Plans a `PUT` or `DELETE` of an entry.
 pub(crate) fn plan(
     src: &Sources,
@@ -170,11 +198,7 @@ pub(crate) fn plan(
     let merged = crate::managed::merge(&file, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
     // REQ: DSC-908, CLU-010 - the first entry waits for every member's build to know the table.
-    crate::upgrade_gate::enforce_certificates(src.cluster.as_deref(), &src.config.load(), &merged)
-        .map_err(|why| {
-            Problem::new(Code::UpgradeRequired, why)
-                .hint("Upgrade the member named, then repeat the write. DNS is unaffected.")
-        })?;
+    gate(src, &merged)?;
     let mut warnings = Vec::new();
     if let Some(d) = &saved
         && let Some(c) = d.challenge(&merged, "x")

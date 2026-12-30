@@ -175,14 +175,15 @@ pub(crate) async fn clear_certificate_count(
 /// API-918. Every certificate that was issued for the name and hasn't ended is revoked, also when the
 /// companion was removed since. The primary asks the authority at once and then every hour until it
 /// accepts; the state is in `GET /api/v1/certificates`. Many phones and TVs don't check for revoked
-/// certificates. With `dryRun` nothing is changed. A signed-in administrator at home only: never a
-/// token, an agent or the remote connection.
+/// certificates. With `dryRun` nothing is changed. A signed-in administrator at home only, with the
+/// rules of a change of a grant: a sign-in of the last 10 minutes and, on another node than the primary,
+/// the password. Never a token, an agent or the remote connection.
 #[utoipa::path(post, path = "/api/v1/certificates/_companions/revoke", tag = "config",
     params(PlainDryRun),
     request_body = CertificateRevoke,
     responses(
         (status = 200, body = CertificateRevocation, description = "Marked to be revoked (or, with dryRun, what would be)."),
-        (status = 403, body = Problem, description = "Only an administrator who is signed in at home; never a token or an agent."),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). Never a token or an agent."),
         (status = 404, body = Problem, description = "No certificate was issued for this name."),
         (status = 409, body = Problem, description = "This cluster has no node that may order, or `upgrade_required`."),
         (status = 503, body = Problem, description = "Certificates for companions can't be handled by this node or the primary."),
@@ -195,6 +196,10 @@ pub(crate) async fn revoke_companion_certificate(
     Json(revoke): Json<CertificateRevoke>,
 ) -> Result<Json<CertificateRevocation>, Problem> {
     let admin = admin_at_home(&ext)?;
+    auth.identity_writable()?;
+    let (a, who) = (Arc::clone(&auth), admin.clone());
+    crate::auth::routes::blocking(move || a.recent_sign_in(&who, crate::auth::routes::now()))
+        .await?;
     let action = CertificateAction::Revoke {
         name: revoke.name,
         dry_run: query.dry_run.unwrap_or(false),

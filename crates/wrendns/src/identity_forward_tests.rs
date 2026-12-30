@@ -43,13 +43,14 @@ pub(crate) fn user(h: &Harness, name: &str) -> Option<User> {
 }
 
 pub(crate) fn sign_in(h: &Harness, name: &str) -> Session {
+    signed_in_at(h, name, crate::pipeline::unix_now())
+}
+
+/// [`sign_in`] with the time of the sign-in.
+pub(crate) fn signed_in_at(h: &Harness, name: &str, at: u64) -> Session {
     let s = h
         .auth
-        .start_session(
-            &user(h, name).unwrap(),
-            "127.0.0.1".parse().unwrap(),
-            crate::pipeline::unix_now(),
-        )
+        .start_session(&user(h, name).unwrap(), "127.0.0.1".parse().unwrap(), at)
         .unwrap();
     Session {
         cookie: s.cookie,

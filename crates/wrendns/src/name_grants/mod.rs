@@ -249,13 +249,13 @@ fn fingerprint(key: &str) -> String {
         })
 }
 
-/// One grant as an administrator sees it. `live`: what the primary heard; `None` on another node.
 /// REQ: API-918 - the answer of every part about a companion's certificate that this build doesn't
 /// handle yet. Nothing is changed.
 pub(crate) fn certificates_not_built() -> Problem {
     Problem::unavailable("certificates for companions aren't handled by this node yet")
 }
 
+/// One grant as an administrator sees it. `live`: what the primary heard; `None` on another node.
 fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameGrantInfo {
     let heard = live.map(|l| l.heard.at).filter(|t| *t != 0);
     let silent_for = live.map(|l| l.heard.quiet_for(now));

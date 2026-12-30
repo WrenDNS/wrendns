@@ -500,6 +500,19 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::ListsRefresh(w) => return apply_lists_refresh(src, local, peer, via, w).await,
         Write::SnmpTest(w) => return apply_snmp_test(src, local, peer, via, w).await,
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
+        // REQ: API-918, CLU-003 - a revocation goes on as the administrator's own request, which the
+        // primary checks itself. A member's word for who asked is not enough.
+        Write::Certificate(w)
+            if matches!(w.action, wrendns_api::CertificateAction::Revoke { .. }) =>
+        {
+            return Answer::Err(
+                Problem::new(
+                    Code::Forbidden,
+                    "certificates are revoked by an administrator on the primary",
+                )
+                .into(),
+            );
+        }
         Write::Certificate(mut w) => {
             w.by = format!("{} via {via}", w.by);
             w.remote = Some(format!("node {peer}"));
@@ -951,9 +964,25 @@ fn settings_kinds_understood(
     cluster: &Cluster,
     primary: &str,
     kind: ManagedKind,
+    name: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<(), Problem> {
     let is_put = body.is_some();
+    // REQ: API-918, CLU-010 - the entry `_companions` goes only to a cluster that knows it: an older
+    // primary would take it for a location's certificate.
+    if kind == ManagedKind::Certificate
+        && is_put
+        && name.trim() == wrendns_config::certificate::COMPANIONS
+    {
+        crate::upgrade_gate::enforce(
+            Some(cluster),
+            wrendns_cluster::gate::Feature::CompanionCertificates,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then make this change again.")
+        })?;
+    }
     // REQ: CLD-904 (T36.10b step b5, ADR-1115) - a `delegated` provider goes only to a primary that
     // announces the kind: an older one fails the body as an unknown variant.
     if kind == ManagedKind::DnsProvider
@@ -1095,7 +1124,7 @@ pub(crate) async fn managed(
     custom_role_understood(&cluster, w.role_name.as_deref())?;
     if let Some(p) = &primary {
         markers_understood(&cluster, p, kind, w.body.as_ref())?;
-        settings_kinds_understood(&cluster, p, kind, w.body.as_ref())?;
+        settings_kinds_understood(&cluster, p, kind, &w.name, w.body.as_ref())?;
     }
     match_kinds_understood(&cluster, kind, w.body.as_ref())?;
     let mut c: ConfigChange = send(&cluster, primary, w.into()).await?;
@@ -1211,17 +1240,6 @@ pub(crate) async fn certificate_op(
             Problem::new(Code::UpgradeRequired, why)
                 .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
         })?;
-    // REQ: API-918, CLU-010 - an older primary can't read a revocation.
-    if matches!(op.action, wrendns_api::CertificateAction::Revoke { .. }) {
-        crate::upgrade_gate::enforce(
-            Some(&cluster),
-            wrendns_cluster::gate::Feature::CompanionCertificates,
-        )
-        .map_err(|why| {
-            Problem::new(Code::UpgradeRequired, why)
-                .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
-        })?;
-    }
     send(&cluster, primary, Write::Certificate(op)).await
 }
 

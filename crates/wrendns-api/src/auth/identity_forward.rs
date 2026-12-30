@@ -613,6 +613,8 @@ pub enum IdentityRoute {
     SignInProvider,
     /// REQ: API-917 (ADR-1237 point 4) — an administrator's change to the names that companions set.
     NameGrant,
+    /// REQ: API-918 — an administrator's change about a companion's certificate, or its revocation.
+    CompanionCertificate,
     /// REQ: API-917 — a paired companion's public key for its own names, with its token, which goes along
     /// like an API token.
     CompanionNameKey,
@@ -677,9 +679,12 @@ pub fn identity_route(method: &Method, path: &str) -> Option<IdentityRoute> {
                 "window" | "match" | "approve" | "refuse" | "confirm",
             ]
             | ["name-grants", "window", "clear"]
-            | ["name-grants", _, "address" | "certificate"],
+            | ["name-grants", _, "address"],
         )
         | ("PATCH" | "DELETE", ["name-grants", _]) => Some(IdentityRoute::NameGrant),
+        ("POST", ["name-grants", _, "certificate"] | ["certificates", "_companions", "revoke"]) => {
+            Some(IdentityRoute::CompanionCertificate)
+        }
         _ => None,
     };
     hit.filter(|_| p.iter().all(|s| !s.is_empty()))

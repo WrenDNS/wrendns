@@ -262,12 +262,39 @@ pub(crate) fn strip_held(blob: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
+/// REQ: API-918, CLU-010 - the kind that carries the `certificate` row `_companions` while the start-up
+/// hold keeps it out: a build that knows `[[certificate]]` but not certificates for companions would
+/// take the row, when it is promoted, for a location's certificate and ignore everything made in the
+/// UI. It skips the kind it does not know; a replica that knows it puts the row back ([`fold_pins`]).
+pub(crate) const CERTIFICATE_HELD: &str = "certificate_held";
+
+/// REQ: API-918 - `blob` with the row `_companions` moved to [`CERTIFICATE_HELD`].
+pub(crate) fn hold_companions(blob: &[u8]) -> Vec<u8> {
+    let Ok(mut doc) = serde_json::from_slice::<Doc>(blob) else {
+        return blob.to_vec();
+    };
+    for e in &mut doc.entries {
+        if e.kind == crate::managed::CERTIFICATE
+            && e.name == wrendns_config::certificate::COMPANIONS
+        {
+            CERTIFICATE_HELD.clone_into(&mut e.kind);
+        }
+    }
+    doc.entries
+        .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
+    serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
+}
+
 /// REQ: DSC-908 (ADR-1104 point 5) - puts each `location_pin` entry back on its device's `client`
 /// entry and drops the pin entries: the rows a promoted replica adopts are the operator's, pins
-/// included. A pin whose device is not among the entries is dropped.
+/// included. A pin whose device is not among the entries is dropped. REQ: API-918 - and the row that
+/// [`hold_companions`] moved is a `certificate` row again.
 pub(crate) fn fold_pins(entries: Vec<Entry>) -> Vec<Entry> {
     let (pins, mut rest): (Vec<Entry>, Vec<Entry>) =
         entries.into_iter().partition(|e| e.kind == LOCATION_PIN);
+    for e in rest.iter_mut().filter(|e| e.kind == CERTIFICATE_HELD) {
+        crate::managed::CERTIFICATE.clone_into(&mut e.kind);
+    }
     for p in pins {
         let Some(pin) = p.body.get("location").cloned() else {
             continue;
@@ -483,6 +510,7 @@ pub(crate) fn parse_shared(bytes: &[u8]) -> Result<Option<Vec<Entry>>, String> {
                 SHARED_KINDS.contains(&e.kind.as_str())
                     || e.kind == LOCATION_PIN
                     || e.kind == OWNER_HELD
+                    || e.kind == CERTIFICATE_HELD
             })
             .collect(),
     ))
@@ -995,6 +1023,34 @@ mod tests {
     /// `location` rows, carries each pin as a `location_pin` entry instead of a field of the
     /// `client` row, and a build without those kinds reads every device from it; a promoted
     /// replica folds the pins back onto the devices.
+    // REQ: API-918, CLU-010 - a build without certificates for companions never sees the row as a
+    // `certificate`, and one that knows it gets it back at a promotion.
+    #[test]
+    fn api_918_a_held_companions_row_travels_in_its_own_kind() {
+        let rows: Vec<(String, String, String)> = ["_companions", "cluster"]
+            .iter()
+            .map(|n| {
+                (
+                    crate::managed::CERTIFICATE.to_owned(),
+                    (*n).to_owned(),
+                    format!(r#"{{"name":"{n}"}}"#),
+                )
+            })
+            .collect();
+        let held = parse_shared(&hold_companions(&encode(&rows)))
+            .unwrap()
+            .unwrap();
+        let as_certificate: Vec<&str> = (held.iter())
+            .filter(|e| e.kind == crate::managed::CERTIFICATE)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(as_certificate, ["cluster"]);
+        assert!(!SHARED_KINDS.contains(&CERTIFICATE_HELD));
+        let back = fold_pins(held);
+        assert!(back.iter().all(|e| e.kind == crate::managed::CERTIFICATE));
+        assert_eq!(back.len(), 2);
+    }
+
     #[test]
     fn dsc_908_strip_held_moves_pins_to_their_own_kind_and_keeps_the_rows() {
         let rows = vec![

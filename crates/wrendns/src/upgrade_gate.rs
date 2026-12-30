@@ -407,20 +407,26 @@ pub(crate) fn uses_companion_certificates(cfg: &wrendns_config::Config) -> bool 
 }
 
 /// REQ: CLD-903, CLU-010 (T36.10d) - the gate for the first certificate, as above. REQ: API-918 - and
-/// for the entry `_companions` whenever it appears or changes, whatever other entries there are.
+/// for the entry `_companions` whenever it appears or changes, whatever other entries there are. Both are
+/// judged every time, so a hold that follows a refusal covers both.
 pub(crate) fn enforce_certificates(
     cluster: Option<&Cluster>,
     before: &wrendns_config::Config,
     after: &wrendns_config::Config,
 ) -> Result<(), String> {
+    let mut refused = Vec::new();
     if uses_certificates(after) && !uses_certificates(before) {
-        enforce(cluster, Feature::Certificates)?;
+        refused.extend(enforce(cluster, Feature::Certificates).err());
     }
     let entry = wrendns_config::certificate::companions(after);
     if entry.is_some() && entry != wrendns_config::certificate::companions(before) {
-        enforce(cluster, Feature::CompanionCertificates)?;
+        refused.extend(enforce(cluster, Feature::CompanionCertificates).err());
     }
-    Ok(())
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
@@ -790,6 +796,8 @@ pub(crate) struct Hold {
     active: AtomicBool,
     /// The features held out, as bits (see [`bit`]); meaningful while `active`.
     features: AtomicU16,
+    /// REQ: API-918 - the features that stay held after the release reload that runs now.
+    keep: AtomicU16,
     /// A release reload is running: it builds the configuration with the entries, and the hold
     /// stays on (the blob stays stripped) until that reload has applied them.
     releasing: AtomicBool,
@@ -807,6 +815,7 @@ impl Hold {
         Self {
             active: AtomicBool::new(false),
             features: AtomicU16::new(0),
+            keep: AtomicU16::new(0),
             releasing: AtomicBool::new(false),
             reload_failed: AtomicBool::new(false),
             lost: Mutex::new(None),
@@ -888,6 +897,7 @@ impl Hold {
         *self.lost() = None;
         self.reload_failed.store(false, Ordering::Relaxed);
         self.releasing.store(false, Ordering::Relaxed);
+        self.keep.store(0, Ordering::Relaxed);
         self.features.store(
             features.iter().fold(0, |b, f| b | bit(*f)),
             Ordering::Relaxed,
@@ -897,22 +907,26 @@ impl Hold {
 
     /// Puts the hold back after a release whose reload did not apply the entries.
     pub(crate) fn resume(&self) {
+        self.keep.store(0, Ordering::Relaxed);
         self.releasing.store(false, Ordering::Relaxed);
         self.reload_failed.store(true, Ordering::Relaxed);
         self.active.store(true, Ordering::Relaxed);
     }
 
-    /// Ends the hold once the release reload has applied the entries.
+    /// Ends the hold once the release reload has applied the entries. After a release of a part, it
+    /// goes on for the rest.
     pub(crate) fn finish(&self) {
+        let keep = self.keep.swap(0, Ordering::Relaxed);
+        self.features.store(keep, Ordering::Relaxed);
+        self.active.store(keep != 0, Ordering::Relaxed);
         self.releasing.store(false, Ordering::Relaxed);
         self.reload_failed.store(false, Ordering::Relaxed);
-        self.active.store(false, Ordering::Relaxed);
-        self.features.store(0, Ordering::Relaxed);
     }
 
     /// Tests only: ends the hold of the process.
     #[cfg(test)]
     pub(crate) fn clear(&self) {
+        self.keep.store(0, Ordering::Relaxed);
         self.finish();
         *self.lost() = None;
     }
@@ -920,8 +934,13 @@ impl Hold {
     /// For every later configuration the node builds while the hold stands (a release reload
     /// builds with the entries).
     pub(crate) fn apply(&self, cfg: &mut wrendns_config::Config) {
-        if self.active() && !self.releasing.load(Ordering::Relaxed) {
-            for f in self.held_features() {
+        if !self.active() {
+            return;
+        }
+        let releasing = self.releasing.load(Ordering::Relaxed);
+        let keep = self.keep.load(Ordering::Relaxed);
+        for f in self.held_features() {
+            if !releasing || keep & bit(f) != 0 {
                 strip(cfg, f);
             }
         }
@@ -961,12 +980,22 @@ impl Hold {
             self.finish();
             return false;
         }
-        if self.judge_held(cluster).is_ok() {
-            self.releasing.store(true, Ordering::Relaxed);
-            self.reload_failed.store(false, Ordering::Relaxed);
-            return true;
-        }
-        false
+        // REQ: API-918 - `_companions` alone never keeps the cluster's own entries out (design
+        // section 1): when only it is refused, the others are applied and it stays held.
+        let refused: Vec<Feature> = (self.held_features().into_iter())
+            .filter(|f| judge(cluster, *f).is_err())
+            .collect();
+        let keep = match refused.as_slice() {
+            [] => 0,
+            [Feature::CompanionCertificates] if self.held_features().len() > 1 => {
+                bit(Feature::CompanionCertificates)
+            }
+            _ => return false,
+        };
+        self.keep.store(keep, Ordering::Relaxed);
+        self.releasing.store(true, Ordering::Relaxed);
+        self.reload_failed.store(false, Ordering::Relaxed);
+        true
     }
 }
 
@@ -1123,6 +1152,7 @@ async fn release_loop_inner(
             let (tx, rx) = tokio::sync::oneshot::channel();
             let applied = sources.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false);
             if applied {
+                // REQ: API-918 - the loop goes on when a part stays held.
                 HOLD.finish();
                 wait = next_wait(wait, true);
             } else {

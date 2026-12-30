@@ -1957,6 +1957,13 @@ impl Primary {
                     let mut held = b;
                     if crate::upgrade_gate::HOLD.active() {
                         held = crate::node_managed::strip_held(&held);
+                        // REQ: API-918, CLU-010 - nor the rows with `_companions`.
+                        if crate::upgrade_gate::HOLD
+                            .held_features()
+                            .contains(&Feature::CompanionCertificates)
+                        {
+                            held = crate::node_managed::hold_companions(&held);
+                        }
                     }
                     if !ids_known {
                         held = crate::node_managed::strip_ids(&held, &shared_ids);

@@ -1704,11 +1704,12 @@ pub struct CompanionCertificates {
     pub orders: u32,
     /// The most of them in 7 days.
     pub max_orders: u32,
-    /// Every name with a valid certificate.
+    /// Every name with a valid certificate, and every companion's name whose certificate waits or
+    /// failed.
     pub names: Vec<CompanionCertificateName>,
 }
 
-/// REQ: API-918 - one companion's name with a valid certificate.
+/// REQ: API-918 - one companion's name: its certificate, or why it has none yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionCertificateName {
@@ -1717,11 +1718,15 @@ pub struct CompanionCertificateName {
     /// The grant that has the name; absent when the companion was removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
-    /// When the last of its certificates ends (Unix seconds).
-    pub not_after: i64,
-    /// `valid`, `being_revoked` or `revoked`.
+    /// When the last of its certificates ends (Unix seconds); absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+    /// `valid`, `being_revoked` or `revoked`; without a certificate `waiting`, `ordering` or `failed`.
     pub state: String,
-    /// Why a revocation isn't done yet, in a sentence.
+    /// Why it waits or failed, in one of the words of a companion's `reason` (`dns`, `failed`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Why it waits or failed, or why a revocation isn't done yet, in a sentence for an administrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }

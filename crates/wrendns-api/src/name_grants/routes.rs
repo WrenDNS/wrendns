@@ -792,9 +792,9 @@ pub(crate) async fn match_name_code(
         (status = 422, body = Problem, description = "`address_refused`."),
         (status = 403, body = Problem, description = "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`)."),
         (status = 404, body = Problem, description = "No open request has this code."),
-        (status = 409, body = Problem, description = "`name_taken`; or `conflict`: the ID is in use, and `replace` or `sameApp` isn't set."),
+        (status = 409, body = Problem, description = "`name_taken`; `conflict`: the ID is in use, and `replace` or `sameApp` isn't set; or `upgrade_required` with `certificate.allowed`."),
         (status = 429, body = Problem, description = "Too many wrong codes."),
-        (status = 503, body = Problem, description = "This cluster has no regular primary now. Nothing was made.")))]
+        (status = 503, body = Problem, description = "This cluster has no regular primary now, or `certificate.allowed` can't be handled by this node. Nothing was made.")))]
 pub(crate) async fn approve_name_grant(
     State(st): St,
     ext: Extensions,
@@ -823,6 +823,8 @@ pub(crate) async fn refuse_name_request(
 }
 
 /// REQ: API-917 - *Ask me first*, *New key*, what the companion may read, and that the findings have been seen.
+/// REQ: API-918 - and whether it has the right to a certificate (`certificate.allowed`): giving it needs
+/// `seen: true` while a finding is unseen.
 ///
 /// Only what is in the body changes. `reads` is the whole list: a read that isn't in it ends at once, and
 /// the companion's names go on. The companion learns of both from its next answer.
@@ -833,7 +835,9 @@ pub(crate) async fn refuse_name_request(
         (status = 200, body = NameGrantInfo, description = "The companion as it is now."),
         (status = 400, body = Problem, description = "An unknown read."),
         (status = 403, body = Problem, description = "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`)."),
-        (status = 404, body = Problem, description = "No such grant.")))]
+        (status = 404, body = Problem, description = "No such grant."),
+        (status = 409, body = Problem, description = "The certificate can't be given: a finding is unseen (send `seen: true`), or a member runs a version without certificates for companions (`upgrade_required`)."),
+        (status = 503, body = Problem, description = "The certificate can't be handled by this node. Nothing was changed.")))]
 pub(crate) async fn patch_name_grant(
     State(st): St,
     Path(id): Path<String>,
