@@ -15,19 +15,18 @@
 //!   orders on a new primary too ([`orders`]).
 //! - **Serving.** Each member takes the stored pair over for the listeners that name it
 //!   ([`store::install`]); open connections and queries go on.
+//! - **Companions** that an admin allowed a certificate get theirs after the cluster's own entries
+//!   ([`companions`]).
 //! - **After a restore** nothing is ordered until an admin says so ([`restored`]).
 //!
 //! It runs on a thread of its own, `wrendns-acme`, which exists only while an entry or a listener needs
 //! it. A failure is a health reason only: the certificate in use stays in use.
 
-// REQ: API-918 - a companion's request: the calls and the worker for companions use it.
-#[cfg_attr(not(test), allow(dead_code))]
+mod companions;
 pub(crate) mod csr;
 #[cfg(test)]
 pub(crate) mod fake_ca;
 pub(crate) mod ops;
-// REQ: API-918 - what only an order for a companion uses waits for the worker for companions.
-#[cfg_attr(not(test), allow(dead_code))]
 mod order;
 pub(crate) mod orders;
 pub(crate) mod restored;
@@ -271,6 +270,11 @@ fn moment(f: &Facts, (from, to): (i64, i64)) -> i64 {
 }
 
 impl Worker {
+    /// Lets the worker look now.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
+    }
+
     fn track(&self, src: &Sources, e: &CertificateConfig) -> Track {
         let settings = serde_json::to_string(e).unwrap_or_default();
         let mut g = lock(&self.tracks);
@@ -322,6 +326,11 @@ impl Worker {
         }
         if issuer(src).is_ok() {
             store::forget_ended(src, &src.config.load_full(), now).await;
+            // REQ: API-918 (design `companion-certificates`, section 3) - one companion, and then the
+            // cluster's own entries are looked at again.
+            if companions::turn(src, now).await {
+                self.wake();
+            }
         }
     }
 
@@ -419,6 +428,11 @@ impl Worker {
         let name = e.name.as_str();
         store::room(src, name)?;
         let account = account(src, ca).await?;
+        if !e.staging
+            && let Some(a) = src.auth.get()
+        {
+            crate::name_grants::issued::note_account(a.state(), account.id());
+        }
         orders::count(src, e, clock.now())?;
         let place = |d: &str| e.challenge(cfg, d);
         let order = order::Order {
@@ -594,6 +608,11 @@ async fn account(src: &Arc<Sources>, ca: &Ca) -> Result<instant_acme::Account, S
     order::account(&ca.directory, &key).await
 }
 
+/// REQ: API-918 - whether an account key is stored: a node that was rebuilt gets another account.
+pub(crate) fn has_account(src: &Sources) -> bool {
+    src.secrets.exists(store::ACCOUNT)
+}
+
 /// The authority's window for `f`. None is no fault: the certificate's own dates then decide.
 async fn window(src: &Arc<Sources>, ca: &Ca, f: &Facts) -> Option<(i64, i64)> {
     let account = account(src, ca).await.ok()?;
@@ -607,6 +626,7 @@ fn any(src: &Sources) -> bool {
     !cfg.certificate.is_empty()
         || cfg.listen.iter().any(|l| l.certificate.is_some())
         || !store::stored(src).is_empty()
+        || companions::any(src)
 }
 
 /// The worker's thread: a current-thread runtime of its own, at background priority.

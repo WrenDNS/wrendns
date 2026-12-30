@@ -261,8 +261,11 @@ pub(crate) fn list(src: &Sources) -> CertificateList {
     };
     let own = src.config.load();
     CertificateList {
-        // REQ: API-918 - the card's part about the companions is the primary's to fill.
-        companions: None,
+        // REQ: API-918 - the card's part about the companions is the primary's to fill. It is there with the
+        // entry, and also without it while a certificate was issued.
+        companions: (wrendns_config::certificate::companions(&cfg).is_some()
+            || crate::name_grants::certificate::View::of(src).any())
+        .then(Default::default),
         items: cfg
             .certificate
             .iter()
