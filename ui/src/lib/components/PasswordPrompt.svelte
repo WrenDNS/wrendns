@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // REQ: CLU-003, API-015 (ADR-045, owner decision 2026-12-29) — a change that gives admin rights, made on a
+  // REQ: CLU-003, API-015 (ADR-045, owner decision 2026-12-29) — a change that gives rights, made on a
   // node that isn't the primary, needs the user's password. The API client asks through this dialog and
   // sends the change again; the form behind it keeps its input.
   import { flushSync } from 'svelte';
@@ -50,7 +50,7 @@
       <h2 id="password-prompt-title">Confirm with your password</h2>
       <p data-testid="password-prompt-what"><strong>{what}</strong></p>
       <p class="muted small">
-        This change gives admin rights or concerns how people sign in, and you are on a node that isn't the primary.
+        This change gives rights to somebody or concerns how people sign in, and you are on a node that isn't the primary.
         The primary checks your password before it makes the change.
       </p>
       {#if problem}
