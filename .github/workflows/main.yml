@@ -111,6 +111,7 @@ jobs:
                   "crates/wrendns-policy/src/local.rs",
                   "Cargo.lock",
                   "bench/dhcp_flood.py",
+                  "bench/flood_verdict.py",
                   "deploy/dhcp/**",
                   ".github/workflows/_dhcp.yml",
               ],
@@ -332,6 +333,7 @@ jobs:
           "$RUNNER_TEMP/zizmor-venv/bin/zizmor" --offline --no-progress --config .github/zizmor.yml .github/workflows
       # REQ: OPS-004 (ADR-1073) — pr-ok fails on a failed, cancelled or unknown job result and on bad input.
       - run: python3 scripts/test_pr_ok.py
+      - run: python3 scripts/test_flood_verdict.py
       # REQ: DOC-006 — no tracked file, built site page or generated doc names anything on the
       # maintainers' private denylist. The list is the repository secret PRIVACY_DENYLIST. On the
       # maintainers' own repository (a push, or a pull request from a branch of it) the list is

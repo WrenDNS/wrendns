@@ -7,7 +7,7 @@ packets) against a running WrenDNS node with `[dhcp] enabled = true`, while meas
 `cache-hot` throughput and p50/p99 latency with `dnsperf` in alternating quiet and flood windows.
 
 Verifies that DNS never depends on DHCP (CLU-004): zero DNS packet loss, zero SERVFAIL, and DNS
-p50/p99 stay within tolerance under the DHCP flood.
+p50/p99 stay within tolerance under the DHCP flood. flood_verdict.py states the rule.
 
 Usage:
   python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --rounds 4 --duration 10
@@ -40,6 +40,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import bench  # noqa: E402
 import corpus  # noqa: E402
+import flood_verdict  # noqa: E402
 
 DHCP_MAGIC = bytes([99, 130, 83, 99])
 
@@ -370,6 +371,7 @@ def run_10k_names_ab(args: argparse.Namespace, hot: pathlib.Path) -> int:
                 )
             rss = bench.proc_stats(server.pid)
             return {
+                "runs": runs,
                 "leases": leases,
                 "p50_us": statistics.median(r["latency_us"]["p50"] for r in runs),
                 "p99_us": statistics.median(r["latency_us"]["p99"] for r in runs),
@@ -382,43 +384,33 @@ def run_10k_names_ab(args: argparse.Namespace, hot: pathlib.Path) -> int:
             bench.stop(stub, "stub upstream")
             tmp.cleanup()
 
+    def measure(n: int) -> dict:
+        # The repeat takes the cases in the other order, so a drift of the machine does not add up.
+        cases = [("0leases", 0), ("10kleases", 10_000)]
+        got = {leases: measure_case(label, leases) for label, leases in (cases if n == 1 else cases[::-1])}
+        base, tenk = got[0], got[10_000]
+        attempt = {"ref": base.pop("runs"), "subject": tenk.pop("runs")}
+        summary = {"mode": "dhcp-10k-names", "comparison": n, "zero_leases": base, "tenk_leases": tenk}
+        print(json.dumps(summary, indent=2))
+        for r, (q, t) in enumerate(zip(attempt["ref"], attempt["subject"]), 1):
+            print(
+                f"comparison {n} round {r}: 0 leases p50={q['latency_us']['p50']}us p99={q['latency_us']['p99']}us, "
+                f"10k leases p50={t['latency_us']['p50']}us p99={t['latency_us']['p99']}us",
+                file=sys.stderr,
+            )
+        return attempt
+
     try:
-        base = measure_case("0leases", 0)
-        tenk = measure_case("10kleases", 10_000)
+        verdict = flood_verdict.judge(
+            measure,
+            {"ref": "0 leases"},
+            args.max_regression,
+            args.min_abs_us,
+            lambda line: print(line, file=sys.stderr, flush=True),
+        )
     finally:
         shim_tmp.cleanup()
-    p50_delta_us = round(tenk["p50_us"] - base["p50_us"], 1)
-    p99_delta_us = round(tenk["p99_us"] - base["p99_us"], 1)
-    p50_delta_pct = round((p50_delta_us / base["p50_us"] * 100.0) if base["p50_us"] > 0 else 0.0, 2)
-    p99_delta_pct = round((p99_delta_us / base["p99_us"] * 100.0) if base["p99_us"] > 0 else 0.0, 2)
-    summary = {
-        "mode": "dhcp-10k-names",
-        "zero_leases": base,
-        "tenk_leases": tenk,
-        "p50_delta_us": p50_delta_us,
-        "p50_delta_pct": p50_delta_pct,
-        "p99_delta_us": p99_delta_us,
-        "p99_delta_pct": p99_delta_pct,
-    }
-    print(json.dumps(summary, indent=2))
-    p50_ok = p50_delta_pct <= args.max_regression or p50_delta_us <= args.min_abs_us
-    p99_ok = p99_delta_pct <= args.max_regression or p99_delta_us <= args.min_abs_us
-    ok = (
-        base["max_loss_pct"] == 0.0
-        and tenk["max_loss_pct"] == 0.0
-        and base["servfails"] == 0
-        and tenk["servfails"] == 0
-        and p50_ok
-        and p99_ok
-    )
-    if not ok:
-        print(
-            f"FAIL: DNS regressed with 10,000 named DHCP leases (p50={p50_delta_us:+.1f}us/{p50_delta_pct:+.2f}%, "
-            f"p99={p99_delta_us:+.1f}us/{p99_delta_pct:+.2f}%)",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+    return 0 if verdict["ok"] else 1
 
 
 def run_cluster_flood(args: argparse.Namespace) -> int:
@@ -716,7 +708,7 @@ def main() -> int:
         "--max-regression",
         type=float,
         default=15.0,
-        help="maximum allowed p50/p99 percentage rise under flood (default 15%%)",
+        help="p50/p99 percentage rise above which a comparison is slow (default 15%%); see flood_verdict.py",
     )
     ap.add_argument(
         "--min-abs-us",
@@ -811,24 +803,17 @@ def main() -> int:
             time.sleep(args.settle)
         dns_target = ("127.0.0.1", bench.DNS_PORT)
 
-    quiet_runs: list[dict] = []
-    flood_runs: list[dict] = []
-    control_runs: list[dict] = []
+    attempts: list[dict] = []
     sink = socket.socket(socket.AF_INET6 if args.v6 else socket.AF_INET, socket.SOCK_DGRAM)
     sink.bind(("::1" if args.v6 else "127.0.0.1", 0))
     print(f"processor: {cpu_model()}, kernel {os.uname().release}", file=sys.stderr)
     if server:
         print(f"DHCP threads: {dhcp_policies(server.pid)}", file=sys.stderr)
-    try:
-        # Warm DNS cache.
-        bench.measure(
-            dns_target,
-            str(hot),
-            3,
-            threads=args.dns_threads,
-            clients=args.clients,
-            outstanding=args.outstanding,
-        )
+
+    def measure(n: int) -> dict:
+        quiet_runs: list[dict] = []
+        flood_runs: list[dict] = []
+        control_runs: list[dict] = []
         for rnd in range(args.rounds):
             # `control` sends the same packets to a socket that nobody reads. What it does to DNS is
             # the machine's doing; only what `flood` does beyond that is the node's.
@@ -852,12 +837,32 @@ def main() -> int:
                 else:
                     control_runs.append(res)
                 print(
-                    f"round {rnd + 1} {mode:7s}: qps={res['qps']:,.0f} loss={res['loss_pct']}% "
+                    f"comparison {n} round {rnd + 1} {mode:7s}: qps={res['qps']:,.0f} loss={res['loss_pct']}% "
                     f"p50={res['latency_us']['p50']}us p99={res['latency_us']['p99']}us "
                     f"dhcp_pps={res['dhcp_pps']:,.0f} "
                     + " ".join(f"{k}={v:,.0f}" for k, v in res["sched"].items()),
                     file=sys.stderr,
                 )
+        attempts.append({"ref": quiet_runs, "subject": flood_runs, "control": control_runs})
+        return attempts[-1]
+
+    try:
+        # Warm DNS cache.
+        bench.measure(
+            dns_target,
+            str(hot),
+            3,
+            threads=args.dns_threads,
+            clients=args.clients,
+            outstanding=args.outstanding,
+        )
+        verdict = flood_verdict.judge(
+            measure,
+            {"ref": "quiet"},
+            args.max_regression,
+            args.min_abs_us,
+            lambda line: print(line, file=sys.stderr, flush=True),
+        )
         rss = bench.proc_stats(server.pid) if server else None
         if server and args.v6:
             check_v6_heard()
@@ -867,6 +872,8 @@ def main() -> int:
         if tmp is not None:
             tmp.cleanup()
 
+    # The summary numbers are those of the first comparison, which every run makes.
+    quiet_runs, flood_runs, control_runs = (attempts[0][k] for k in ("ref", "subject", "control"))
     q_p50 = statistics.median(r["latency_us"]["p50"] for r in quiet_runs)
     f_p50 = statistics.median(r["latency_us"]["p50"] for r in flood_runs)
     q_p99 = statistics.median(r["latency_us"]["p99"] for r in quiet_runs)
@@ -921,6 +928,8 @@ def main() -> int:
         "quiet_runs": quiet_runs,
         "flood_runs": flood_runs,
         "control_runs": control_runs,
+        "verdict": {"ok": verdict["ok"], "rule": verdict["rule"]},
+        "repeat": attempts[1] if len(attempts) > 1 else None,
     }
 
     out = pathlib.Path(args.out)
@@ -930,18 +939,11 @@ def main() -> int:
     print(json.dumps(summary["summary"], indent=2))
     print(f"wrote {path}", file=sys.stderr)
 
-    p50_ok = p50_delta <= args.max_regression or p50_delta_us <= args.min_abs_us
-    p99_ok = p99_delta <= args.max_regression or p99_delta_us <= args.min_abs_us
-    ok = max_loss == 0.0 and servfails == 0 and p50_ok and p99_ok
-    if not ok:
+    if not verdict["ok"]:
         print(
-            f"FAIL: DNS regressed under DHCP flood (loss={max_loss}%, servfails={servfails}, "
-            f"p50_delta={p50_delta_us:+.1f}us/{p50_delta:+.2f}%, "
-            f"p99_delta={p99_delta_us:+.1f}us/{p99_delta:+.2f}%, "
-            f"max={args.max_regression}% or {args.min_abs_us}us)\n"
-            f"The same packets to a socket that nobody reads gave p99={c_p99}us. Near the flood's "
-            f"{f_p99}us, the machine is slow under packets; near the quiet {q_p99}us, the node is. "
-            "dns_wait_ms above is how long the DNS workers waited for a core.",
+            f"FAIL: DNS regressed under DHCP flood ({verdict['rule']}). The control is the same packets "
+            "to a socket that nobody reads: if it is slow too, suspect the machine. dns_wait_ms above "
+            "is how long the DNS workers waited for a core.",
             file=sys.stderr,
         )
         return 1

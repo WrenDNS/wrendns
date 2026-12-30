@@ -86,6 +86,8 @@ Same-host tail latency isn't trustworthy (the client's scheduling shows up in it
 
 dnsperf runs here on one core, so it sleeps between queries (`-O qps-threshold-wait=1`). By default its sending thread spins, which keeps its receiving thread off that core: the latency it then reports is its own waiting. Compared with packet timestamps on the same run, the spinning client reported a p99 of 1.9 to 2.6 ms where the node's was about 0.1 ms: more than the effect this check looks for, so a good node could fail. With the sleeping client a good node passes every time, and one whose DHCP thread runs at normal priority fails every time (flood p99 about 0.7 ms against 0.15). Results from before this change are not comparable.
 
+**The verdict** (`bench/flood_verdict.py`; the v4 and DHCPv6 floods and `--check-10k-names`). For p50 and p99, the number is the median over the rounds of the difference inside one round (flood minus quiet, or 10,000 names minus none). It is slow when it is above both `--max-regression` (25 % in CI, of the median quiet value) and `--min-abs-us` (25 µs). A slow comparison runs once more, and the rounds of both are judged together. A lost answer or a `SERVFAIL` fails at once. The control windows are printed beside the numbers and do not decide. CI shares its machines, so a slowdown near the limit is not always caught: in a replay of recorded CI rounds with a delay added to the flood windows, +30 µs failed in about 87 % of trials, +40 µs in 94 % and +60 µs in 97 %.
+
 ```sh
 make bench-dhcp-flood
 ```
