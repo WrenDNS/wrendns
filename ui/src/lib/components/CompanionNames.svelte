@@ -9,6 +9,7 @@
   import { ago, dateTime } from '../format';
   import { poll } from '../poll';
   import { session, signedIn } from '../session.svelte';
+  import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
   import NameApproval from './NameApproval.svelte';
@@ -16,6 +17,7 @@
 
   let { onLink }: { onLink: (d: LinkDraft) => void } = $props();
 
+  const words = $derived(uiData.companionNames);
   type Grant = S['NameGrantInfo'];
   let list = $state<S['NameGrantList'] | null>(null);
   let win = $state<S['NameGrantWindow'] | null>(null);
@@ -92,7 +94,7 @@
       done = '';
       try {
         await f();
-        done = said;
+        if (said) done = said;
         await load();
       } finally {
         busy = false;
@@ -101,12 +103,51 @@
 
   const open = () => act(async () => (win = await api.nameWindow({}, keep)));
   const patch = (g: Grant, body: Partial<S['NameGrantPatch']>, said: string) => act(() => api.patchNames(g.id, body, keep), said);
-  const setRead = (g: Grant, id: string, on: boolean) =>
-    patch(
-      g,
-      { reads: on ? [...(g.reads ?? []), id] : (g.reads ?? []).filter((r) => r !== id) },
-      `${g.displayName} ${on ? 'may read this now' : 'may not read this any more'}.`,
+  /** What can be changed of a companion with a box. */
+  const settings = (g: Grant): { id: string; label: string; on: boolean; set: (on: boolean) => Partial<S['NameGrantPatch']> }[] => {
+    const now = g.reads ?? [];
+    return [
+      ...READS.map((r) => ({
+        id: `read-${r.id}`,
+        label: `Read ${r.label}`,
+        on: now.includes(r.id),
+        set: (on: boolean) => ({ reads: on ? [...now, r.id] : now.filter((x) => x !== r.id) }),
+      })),
+      { id: 'ask-first', label: 'Ask me first when its address changes', on: g.askFirst, set: (askFirst) => ({ askFirst }) },
+    ];
+  };
+  type Notice = { id: string; title: string; text?: string; do?: [string, () => unknown][] };
+  /** What an administrator has to know of a companion, and can do about it. */
+  const noticesOf = (g: Grant): Notice[] => {
+    const out: Notice[] = [];
+    const w = g.waiting;
+    if (w) {
+      out.push({
+        id: 'waiting',
+        title: 'A new address waits for you:',
+        text: `${w.addresses.join(', ')}${w.mac ? `, MAC ${w.mac}` : ''}, since ${ago(unix(w.at))}. ${words.waiting ?? ''}`,
+        do: [
+          ['Accept the new address', () => decide(g, true)],
+          ['Refuse it', () => decide(g, false)],
+        ],
+      });
+    }
+    if (g.conflict) out.push({ id: 'conflict', title: 'Two copies use the same key:', text: `${g.conflict.first} and ${g.conflict.other}. ${words.conflict ?? ''}` });
+    const seen: Notice['do'] = [['I have seen this', () => patch(g, { seen: true }, 'Marked as seen.')]];
+    (g.findings ?? []).forEach((f, i, all) =>
+      out.push({ id: `finding-${i}`, title: `${findingName(f.kind)} (${dateTime(unix(f.at))}):`, text: f.text, do: i === all.length - 1 ? seen : [] }),
     );
+    if (g.ends) out.push({ id: 'ends', title: 'Its names end', text: `${dateTime(unix(g.ends))} if it stays silent.` });
+    return out;
+  };
+  const factsOf = (g: Grant) => [
+    ['Names', g.names.join(', ')],
+    ['Address', (g.records?.addresses.join(', ') || 'none') + (g.mac ? ` (MAC ${g.mac})` : '')],
+    ['Last heard', g.lastHeard ? ago(unix(g.lastHeard)) : 'not known here'],
+    ['Reads', READS.filter((r) => g.reads?.includes(r.id)).map((r) => r.short).join(', ') || 'nothing'],
+    ['Approved', `${dateTime(unix(g.approved))} by ${g.approvedBy}`],
+    ['Key', g.key + (g.newKeyWanted ? ' (a new one is asked for with its next call)' : '')],
+  ];
   const decide = (g: Grant, accept: boolean) =>
     act(() => api.decideNameAddress(g.id, { addresses: g.waiting?.addresses ?? [], accept }, keep), accept ? 'The new address is answered.' : 'The old address stays.');
   const confirm = (ids: string[]) => act(() => api.confirmNames(ids, keep), ids.length === 1 ? 'Confirmed.' : `${ids.length} companions are confirmed.`);
@@ -118,20 +159,19 @@
 
   function approved(g: Grant, link: LinkDraft | null) {
     done = `${g.displayName} is approved. It sets its names with its next call.`;
-    void load();
     if (link) onLink(link);
   }
 
   const unix = (s?: string | null) => (s ? Date.parse(s) / 1000 : 0);
-  const held = $derived((list?.grants ?? []).filter((g) => g.onHold));
+  const held = $derived((list?.grants ?? []).filter((g) => g.onHold).map((g) => g.id));
   const grants = $derived([...(list?.grants ?? [])].sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)) || a.displayName.localeCompare(b.displayName)));
 </script>
 
 {#snippet askRemove(id: string, name: string)}
-  <div class="notice warn small" role="alert" data-testid={`names-remove-ask-${id}`}>
+  <div class="notice warn small" role="alert" data-testid="names-remove-ask">
     <p>Take the names away from <strong><bdi>{name}</bdi></strong>? They stop answering at once, and it has to be approved again.</p>
     <div class="row">
-      <button class="danger small" disabled={busy} onclick={() => remove(id)} data-testid={`names-remove-go-${id}`}>Remove</button>
+      <button class="danger small" disabled={busy} onclick={() => remove(id)} data-testid="names-remove-go">Remove</button>
       <button class="small" disabled={busy} onclick={() => (removing = null)}>Keep</button>
     </div>
   </div>
@@ -144,13 +184,9 @@
       <button class="primary small" disabled={busy || !list || !!list.blocked} onclick={open} data-testid="names-open">Approve a companion</button>
     {/if}
   </div>
-  <p class="muted small">
-    An app with an address of its own can set its DNS name itself, and set it again when its address changes. You approve it once with a code. It needs no
-    API token.
-  </p>
-  <ErrorNote error={loadError ?? error} />
-  <p class="sr-only" role="status">{done}</p>
-  {#if done}<div class="notice ok small" data-testid="names-done">{done}</div>{/if}
+  <p class="muted small">{words.intro}</p>
+  {#if !win || loadError}<ErrorNote error={loadError ?? error} />{/if}
+  <div role="status">{#if done}<div class="notice ok small" data-testid="names-done">{done}</div>{/if}</div>
 
   {#if again}
     <form class="notice warn" onsubmit={signInAgain} data-testid="names-reauth">
@@ -160,53 +196,35 @@
         <button class="primary" disabled={busy || !password} data-testid="names-reauth-go">Sign in again and go on</button>
         <button type="button" onclick={() => ((again = null), (password = totp = ''))}>Cancel</button>
       </div>
-      <p class="muted small">Do you sign in with single sign-on? Sign out, sign in again, and try once more.</p>
+      <p class="muted small">{words.sso}</p>
     </form>
   {/if}
 
-  {#if list?.blocked === 'no_zone'}
-    <div class="notice warn small" data-testid="names-no-zone">
-      The names go into your home's domain, and none is set. <a href="#/local-dns">Set the domain for device names</a> first, for example
-      <code>home.example.net</code>.
+  {#if list?.blocked}
+    <div class="notice warn small" data-testid="names-blocked">
+      <strong>No companion can be approved now:</strong> {list.blockedDetail}.
+      {#if list.blocked === 'no_zone'}<a href="#/local-dns">Set the domain for device names</a>{/if}
     </div>
-  {:else if list?.blocked}
-    <div class="notice warn small" data-testid="names-blocked">No companion can be approved now: {list.blockedDetail ?? list.blocked}.</div>
   {/if}
   {#if list && !list.window && list.blocked !== 'no_zone'}
-    <p class="muted small">The primary doesn't answer, so when each companion was heard last isn't known here.</p>
+    <p class="muted small">{words.noPrimary}</p>
   {/if}
 
   {#if win}
-    <NameApproval window={win} {keep} {guard} onApproved={approved} onChanged={(w) => ((reads += 1), (win = w?.open ? w : null), void load())} />
+    <NameApproval window={win} {keep} {busy} {error} {act} onApproved={approved} onChanged={(w) => (win = w.open ? w : null)} />
   {/if}
 
   {#if held.length}
     <div class="notice warn" data-testid="names-held">
       <strong>Confirm the companions of the backup.</strong>
-      <p class="small">
-        WrenDNS was restored. One that you removed after the backup was made can be among them. Their names are answered, and they can change and read nothing
-        until you confirm them. Remove those that you don't want.
-      </p>
-      <ul class="plain small">
-        {#each held as g (g.id)}
-          <li class="row">
-            <span><bdi>{g.displayName}</bdi> <span class="mono muted">{g.names[0] ?? g.label}</span></span>
-            <button class="small" disabled={busy} onclick={() => confirm([g.id])} aria-label={`Confirm ${g.displayName}`} data-testid={`names-confirm-${g.id}`}>Confirm</button>
-            <button class="link small" disabled={busy} onclick={() => (removing = g.id)} aria-label={`Remove ${g.displayName}`}>Remove</button>
-            {#if removing === g.id}{@render askRemove(g.id, g.displayName)}{/if}
-          </li>
-        {/each}
-      </ul>
-      {#if held.length > 1}
-        <button disabled={busy} onclick={() => confirm(held.map((g) => g.id))} data-testid="names-confirm-all">Confirm all {held.length}</button>
-      {/if}
+      <p class="small">{words.held}</p>
+      <button class="small" disabled={busy} onclick={() => confirm(held)} data-testid="names-confirm-all">Confirm all {held.length}</button>
     </div>
   {/if}
 
   {#each list?.unreadable ?? [] as id (id)}
     <div class="notice bad small" data-testid={`names-unreadable-${id}`}>
-      What is stored of the companion <code>{id}</code> can't be read. Its last names are still answered, and it can't change them. Remove it and approve it
-      again.
+      <strong>The companion <code>{id}</code> can't be read.</strong> {words.unreadable}
       <button class="small" disabled={busy} onclick={() => (removing = id)} aria-label={`Remove ${id}`}>Remove</button>
       {#if removing === id}{@render askRemove(id, id)}{/if}
     </div>
@@ -224,99 +242,58 @@
           <div class="row">
             <strong><bdi>{g.displayName}</bdi></strong>
             <span class="muted small mono">({g.id})</span>
-            <span class="badge {s.tone}" data-testid={`names-state-${g.id}`}>{s.word}</span>
+            <span class="badge {s.tone}" data-testid="names-state">{s.word}</span>
           </div>
-          <p class="small muted">{s.text}</p>
+          <p class="small muted">{words.states?.[s.key]}</p>
 
-          {#if g.waiting}
-            <div class="notice warn small" data-testid={`names-waiting-${g.id}`}>
-              <strong>A new address waits for you:</strong>
-              <code>{g.waiting.addresses.join(', ')}</code>{#if g.waiting.mac}, MAC <code>{g.waiting.mac}</code>{/if}, since {ago(unix(g.waiting.at))}. The old
-              one is answered until you accept it.
+          {#each noticesOf(g) as n (n.id)}
+            <div class="notice warn small" data-testid={`names-${n.id}`}>
+              <strong>{n.title}</strong> {n.text}
               <div class="row">
-                <button class="small" disabled={busy} onclick={() => decide(g, true)} data-testid={`names-accept-${g.id}`}>Accept the new address</button>
-                <button class="small" disabled={busy} onclick={() => decide(g, false)} data-testid={`names-reject-${g.id}`}>Refuse it</button>
+                {#each n.do ?? [] as [label, f] (label)}<button class="small" disabled={busy} onclick={f}>{label}</button>{/each}
               </div>
             </div>
-          {/if}
-          {#if g.conflict}
-            <div class="notice warn small" data-testid={`names-conflict-${g.id}`}>
-              <strong>Two copies use the same key:</strong> at <code>{g.conflict.first}</code> and <code>{g.conflict.other}</code>. The names stay with the
-              first. Give each copy its own data volume. If you don't know the second one, remove the companion and approve it again.
-            </div>
-          {/if}
-          {#if g.findings?.length}
-            <div class="notice warn small" data-testid={`names-findings-${g.id}`}>
-              <ul>
-                {#each g.findings as f (`${f.kind}${f.at}`)}
-                  <li><strong>{findingName(f.kind)}</strong> ({dateTime(unix(f.at))}): {f.text}.</li>
-                {/each}
-              </ul>
-              <button class="small" disabled={busy} onclick={() => patch(g, { seen: true }, 'Marked as seen.')} data-testid={`names-seen-${g.id}`}>I have seen this</button>
-            </div>
-          {/if}
-          {#if g.ends}<p class="notice warn small">Its names end {dateTime(unix(g.ends))} if it stays silent.</p>{/if}
+          {/each}
 
-          <dl class="facts small">
-            <dt>Names</dt>
-            <dd class="mono">{#each g.names as n (n)}<div>{n}</div>{:else}<span class="muted">none: no domain is set</span>{/each}</dd>
-            <dt>Address</dt>
-            <dd class="mono">{g.records?.addresses.join(', ') || 'none'}{#if g.mac}{' '}<span class="muted">(MAC {g.mac})</span>{/if}</dd>
-            <dt>Last heard</dt>
-            <dd data-testid={`names-heard-${g.id}`}>{g.lastHeard ? ago(unix(g.lastHeard)) : 'not known here'}</dd>
-            <dt>Approved</dt>
-            <dd>{dateTime(unix(g.approved))} by {g.approvedBy}</dd>
-            <dt>Reads</dt>
-            <dd data-testid={`names-reads-${g.id}`}>{READS.filter((r) => g.reads?.includes(r.id)).map((r) => r.short).join(', ') || 'nothing'}</dd>
-            <dt>Key</dt>
-            <dd class="mono">{g.key}{#if g.newKeyWanted}{' '}<span class="muted">(a new one is asked for with its next call)</span>{/if}</dd>
+          <dl class="sys small" data-testid="names-facts">
+            {#each factsOf(g) as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
           </dl>
 
           <details class="small">
-            <summary data-testid={`names-may-${g.id}`}>What <bdi>{g.displayName}</bdi> may do</summary>
+            <summary data-testid="names-may">What <bdi>{g.displayName}</bdi> may do</summary>
             <fieldset class="boxes" disabled={busy}>
-              {#each READS as r (r.id)}
+              {#each settings(g) as r (r.id)}
                 <label>
                   <input
                     type="checkbox"
-                    checked={g.reads?.includes(r.id) ?? false}
+                    checked={r.on}
                     onchange={(e) => {
                       const on = e.currentTarget.checked;
                       // The box shows what is stored: it changes when the change was made.
                       e.currentTarget.checked = !on;
-                      void setRead(g, r.id, on);
+                      void patch(g, r.set(on), 'Saved.');
                     }}
-                    data-testid={`names-read-${g.id}-${r.id}`}
+                    data-testid={`names-${r.id}`}
                   />
-                  Read: {r.label}
+                  <span>{r.label}</span>
                 </label>
               {/each}
-              <label>
-                <input
-                  type="checkbox"
-                  checked={g.askFirst}
-                  onchange={(e) => {
-                    const on = e.currentTarget.checked;
-                    e.currentTarget.checked = !on;
-                    void patch(g, { askFirst: on }, on ? 'A new address waits for you from now on.' : 'A new address counts at once from now on.');
-                  }}
-                  data-testid={`names-ask-first-${g.id}`}
-                />
-                Ask me first when its address changes
-              </label>
             </fieldset>
           </details>
           <div class="row">
+            {#if g.onHold}
+              <button class="small" disabled={busy} onclick={() => confirm([g.id])} aria-label={`Confirm ${g.displayName}`} data-testid="names-confirm">Confirm</button>
+            {/if}
             <button
               class="small"
               disabled={busy || g.newKeyWanted}
-              onclick={() => patch(g, { newKey: true }, `${g.displayName} makes a new key with its next call.`)}
+              onclick={() => patch(g, { newKey: true }, 'It makes a new key with its next call.')}
               aria-label={`New key for ${g.displayName}`}
-              data-testid={`names-new-key-${g.id}`}>New key</button
+              data-testid="names-new-key">New key</button
             >
-            <button class="small" disabled={busy} onclick={() => (removing = g.id)} aria-label={`Remove the names of ${g.displayName}`} data-testid={`names-remove-${g.id}`}>Remove</button>
+            <button class="small" disabled={busy} onclick={() => (removing = g.id)} aria-label={`Remove the names of ${g.displayName}`} data-testid="names-remove">Remove</button>
           </div>
-          {#if removing === g.id && !g.onHold}{@render askRemove(g.id, g.displayName)}{/if}
+          {#if removing === g.id}{@render askRemove(g.id, g.displayName)}{/if}
         </li>
       {/each}
     </ul>
@@ -339,22 +316,5 @@
     padding-top: var(--space-3);
     border-top: 1px solid var(--border);
     overflow-wrap: anywhere;
-  }
-  .grant p {
-    margin: 0;
-  }
-  .facts {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: var(--space-1) var(--space-3);
-    margin: 0;
-  }
-  .facts dd {
-    margin: 0;
-  }
-  .boxes {
-    display: grid;
-    gap: var(--space-1);
-    border: 0;
   }
 </style>

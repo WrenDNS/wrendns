@@ -40,12 +40,9 @@ export function identityChange(method: string, path: string, body: unknown, who?
   }
   // REQ: API-917 (ADR-1237 point 4) — what lets a companion ask, or gives it something.
   if (p[0] === 'name-grants' && (method === 'POST' || method === 'PATCH')) {
-    if (last === 'window' && p.length === 2) return 'Let a companion ask for its DNS names for 10 minutes';
-    if (last === 'match') return 'Look at the companion that shows this code';
-    if (last === 'approve') return `Let the companion set the name${quoted((body as { label?: string }).label)}`;
-    if (last === 'confirm') return 'Confirm companions that came back with a backup';
-    if (p[2] === 'address') return `Decide about the new address of the companion${quoted(last)}`;
-    if (method === 'PATCH' && p.length === 2) return `Change what the companion${quoted(last)} may do`;
+    if (/^(window|match|approve)$/.test(last) && p.length === 2) return 'Approve a companion that sets its own DNS names';
+    if (last === 'confirm') return 'Confirm the companions of the backup';
+    if (p[2] === 'address' || (method === 'PATCH' && p.length === 2)) return `Change what the companion${quoted(last)} may do`;
   }
   return null;
 }

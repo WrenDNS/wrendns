@@ -3,56 +3,30 @@
 // companions set themselves. Pure, so they are tested without a page.
 import type { S } from './api';
 
-/** A typed code as WrenDNS compares it, or `null` when it can't be one: any case, spaces and hyphens. */
-export function cleanCode(typed: string): string | null {
-  const c = typed
-    .toUpperCase()
-    .replace(/[\s\u2010-\u2015-]/g, '')
-    .replace(/O/g, '0')
-    .replace(/[IL]/g, '1');
-  return /^[0-9A-HJKMNP-TV-Z]{8}$/.test(c) ? `${c.slice(0, 4)}-${c.slice(4)}` : null;
-}
-
 /** `m:ss` for the countdown. */
 export const minutes = (secs: number) => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`;
 
-/** What a companion may be allowed to read, in words. */
-export const READS: { id: string; short: string; label: string; what: string }[] = [
-  {
-    id: 'devices',
-    short: 'devices of its clients',
-    label: "The devices behind its own clients' addresses",
-    what: 'It sends the address of a TV or phone and gets that device’s name, MAC and CMDB ID. It never gets a list of your devices.',
-  },
-  {
-    id: 'home_assistant',
-    short: 'Home Assistant',
-    label: 'Where your Home Assistant is',
-    what: 'It gets the name and address of your Home Assistant. It gets no other integration and no password.',
-  },
+/** What a companion may be allowed to read, in words. What each means is in `ui-data.json`. */
+export const READS: { id: string; short: string; label: string }[] = [
+  { id: 'devices', short: 'devices of its clients', label: "the devices behind its own clients' addresses" },
+  { id: 'home_assistant', short: 'Home Assistant', label: 'where your Home Assistant is' },
 ];
 
 type Grant = S['NameGrantInfo'];
 
-/** The state of a companion as a short word with its tone, and a sentence. The word says it all: the colour only repeats it. */
-export function stateOf(g: Grant): { word: string; tone: '' | 'ok' | 'warn' | 'bad'; text: string } {
-  if (g.onHold) return { word: 'Confirm', tone: 'warn', text: 'It came back with a backup. Its names are answered, and it can’t change them until you confirm it.' };
-  switch (g.state) {
-    case 'unused':
-      return { word: 'Approved', tone: '', text: 'It hasn’t set its names yet. It does so with its next call.' };
-    case 'signed_off':
-      return { word: 'Signed off', tone: '', text: 'It took its names back itself. They stay reserved for it.' };
-    case 'silent':
-      return { word: 'Not answered', tone: 'bad', text: 'It has been silent for 7 days, so its names aren’t answered. They stay reserved for it.' };
-    case 'address_lost':
-      return { word: 'Not answered', tone: 'bad', text: 'It is silent, and another device has its address now.' };
-    case 'name_taken':
-      return { word: 'Not answered', tone: 'bad', text: 'Something else in your network has one of its names now.' };
-    default:
-      return g.quiet
-        ? { word: 'Silent', tone: 'warn', text: 'Its names are answered, but it hasn’t called for more than an hour.' }
-        : { word: 'Answered', tone: 'ok', text: 'Its names are answered on every node.' };
-  }
+const WORDS: Record<string, [string, '' | 'ok' | 'warn' | 'bad']> = {
+  on_hold: ['Confirm', 'warn'],
+  unused: ['Approved', ''],
+  signed_off: ['Signed off', ''],
+  quiet: ['Silent', 'warn'],
+  active: ['Answered', 'ok'],
+};
+
+/** The state of a companion: its key for the explanation, a short word, and a tone that only repeats the word. */
+export function stateOf(g: Grant): { key: string; word: string; tone: string } {
+  const key = g.onHold ? 'on_hold' : g.state === 'active' && g.quiet ? 'quiet' : g.state;
+  const [word, tone] = WORDS[key] ?? ['Not answered', 'bad'];
+  return { key, word, tone };
 }
 
 /** Whether something of the companion waits for the administrator. */

@@ -8,6 +8,7 @@
   import { tick } from 'svelte';
   import { api, type S } from '../api';
   import type { LinkDraft } from '../companion-names';
+  import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
@@ -561,10 +562,7 @@
       {adding ? 'Close form' : 'Add companion'}
     </button>
   </div>
-  <p class="muted small">
-    Registered companions appear in the navigation and open under their own trusted HTTPS hostname. An app that is no companion can be
-    added as a link. DNS never waits on either.
-  </p>
+  <p class="muted small">{uiData.companionNames.registered}</p>
   <ErrorNote {error} />
   {#if origins && window.location.protocol === 'https:' && (!origins.consoleOrigins.some((o) => o.origin === window.location.origin) || !origins.consoleOrigins.some((o) => o.resolves))}
     <div class="notice warn small" role="region" data-testid="companion-origins-warn">
@@ -749,14 +747,10 @@
     <div class="notice" tabindex="-1" bind:this={addForm} data-testid="companion-add-form">
       {#if fromApproval}
         <p class="small" data-testid="companion-from-approval">
-          <strong>The companion is approved. This is its menu entry.</strong> Check the address first: WrenDNS doesn't know the app's port. Then review and
-          confirm the entry, or close the form if you don't want it.
+          <strong>The companion is approved. This is its menu entry.</strong> {uiData.companionNames.fromApproval}
         </p>
       {/if}
-      <p class="small">
-        Enter the companion's HTTPS address and IP address, run <strong>Discover</strong> to read its manifest and certificate,
-        then review and confirm the cluster-wide guarded change.
-      </p>
+      <p class="small">{uiData.companionNames.register}</p>
       <div class="row">
         <label class="small">
           Upstream URL
@@ -858,7 +852,7 @@
           <!-- Shown only while the id is `cmdb`: once the id changes, the save sends the default scopes, not the CMDB ones. -->
           {#if cmdbPreset && id.trim() === 'cmdb'}
             <span class="small muted" data-testid="companion-preset-note">
-              CMDB preset: id <code>cmdb</code>, section Devices, icon cmdb, and the four CMDB scopes (observe, write-back, export, alerts). No product ID: the CMDB needs no licence.
+              {uiData.companionNames.cmdbPreset}
             </span>
           {/if}
         </div>

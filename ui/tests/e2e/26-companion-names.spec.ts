@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { cleanCode, minutes } from '../../src/lib/companion-names';
+import { minutes, needsYou, stateOf } from '../../src/lib/companion-names';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
 
@@ -87,7 +87,10 @@ class Node {
       return route.fulfill({ json: this.window() });
     }
     if (path === '/match' || path === '/approve') {
-      if (body?.code !== CODE) return no(404, 'not_found', 'no companion that waits shows this code', { hint: "Read the code again in the companion's own log." });
+      // As the server reads it: any case, spaces, and with or without the hyphen.
+      const code = String(body?.code).replace(/[\s-]/g, '').toUpperCase();
+      if (code.length !== 8) return no(400, 'invalid_parameter', 'a code has 8 letters and digits, like K7QD-9MXA', { field: 'code' });
+      if (code !== CODE.replace('-', '')) return no(404, 'not_found', 'no companion that waits shows this code', { hint: "Read the code again in the companion's own log." });
     }
     if (path === '/match') {
       const label = body?.label ?? 'films';
@@ -160,6 +163,7 @@ async function stand(over: Partial<Node> = {}): Promise<Node> {
   return n;
 }
 const card = () => page.getByTestId('names-card');
+const row = (id: string) => card().getByTestId(`names-row-${id}`);
 
 /** Opens the window and types the code as a person would. */
 async function look(typed = ' k7qd 9mxa ') {
@@ -194,10 +198,16 @@ test.beforeAll(async ({ browser }) => {
 test.afterEach(() => page.unrouteAll({ behavior: 'wait' }));
 test.afterAll(() => ctx?.close());
 
-test('api_917 a typed code is read kindly, and the countdown in minutes', () => {
-  for (const typed of ['K7QD-9MXA', 'k7qd9mxa', ' k7qd 9mxa ', 'K7QD–9MXA']) expect(cleanCode(typed), typed).toBe(CODE);
-  expect(cleanCode('oil0-0000')).toBe('0110-0000');
-  for (const bad of ['', 'K7QD-9MX', 'K7QD-9MXAA', 'K7QD-9MXU', 'hello wo']) expect(cleanCode(bad), bad).toBeNull();
+test('api_917 the words for a state, and the countdown in minutes', () => {
+  const word = (over: Json) => stateOf(grant(over) as never).word;
+  expect([word({}), word({ quiet: true }), word({ onHold: true, state: 'silent' }), word({ state: 'silent' }), word({ state: 'a_later_one' })]).toEqual([
+    'Answered',
+    'Silent',
+    'Confirm',
+    'Not answered',
+    'Not answered',
+  ]);
+  expect([needsYou(grant() as never), needsYou(grant({ onHold: true }) as never), needsYou(grant({ findings: [] }) as never)]).toEqual([false, true, false]);
   expect([minutes(600), minutes(65), minutes(9)]).toEqual(['10:00', '1:05', '0:09']);
 });
 
@@ -205,7 +215,7 @@ test('api_917 the real server: without a domain the page leads to it; with one t
   const headers = { 'x-csrf-token': csrf };
   const settings = '/api/v1/local-settings/default';
   await page.goto('/#/settings?tab=companions');
-  await expect(card().getByTestId('names-no-zone').getByRole('link')).toHaveAttribute('href', '#/local-dns');
+  await expect(card().getByTestId('names-blocked').getByRole('link')).toHaveAttribute('href', '#/local-dns');
   await expect(card().getByTestId('names-open')).toBeDisabled();
   expect((await page.request.put(settings, { headers, data: { device_domain: 'home.example.net' } })).status()).toBeLessThan(300);
   try {
@@ -225,8 +235,7 @@ test('api_917 the real server: without a domain the page leads to it; with one t
 test('api_917 approve: the code, the preview as text only, both reads ticked, and the names', async () => {
   const n = await stand();
   await look('hello');
-  await expect(card().getByTestId('names-code-bad')).toBeVisible();
-  expect(n.sent.filter((s) => s.path === '/match')).toHaveLength(0);
+  await expect(card().getByTestId('names-window').getByRole('alert')).toContainText('a code has 8 letters and digits');
   await card().getByTestId('names-code').fill('0000 0000');
   await page.keyboard.press('Enter');
   await expect(card().getByTestId('names-window').getByRole('alert')).toContainText('no companion that waits shows this code');
@@ -240,8 +249,8 @@ test('api_917 approve: the code, the preview as text only, both reads ticked, an
   const win = card().getByTestId('names-window');
   await expect(win).toContainText("WrenDNS can't check who this is");
   await expect(win).toContainText('Compare them with the ones beside the code');
-  await expect(card().getByTestId('names-address')).toHaveText('192.0.2.80');
-  await expect(card().getByTestId('names-mac')).toContainText('stated by the companion');
+  await expect(card().getByTestId('names-facts')).toContainText('192.0.2.80');
+  await expect(card().getByTestId('names-facts')).toContainText('02:00:5e:10:00:01 (stated by the companion');
   await expect(card().getByTestId('names-exact').getByRole('listitem')).toHaveCount(3);
   await expect(card().getByTestId('names-read-devices')).toBeChecked();
   await expect(card().getByTestId('names-read-home_assistant')).toBeChecked();
@@ -258,8 +267,8 @@ test('api_917 approve: the code, the preview as text only, both reads ticked, an
   await expect(card().getByTestId('names-exact')).toContainText('cinema.home.example.net');
   await card().getByTestId('names-approve').click();
   await expect(card().getByTestId('names-done')).toContainText('is approved');
-  expect(n.sent.at(-1)?.body).toEqual({ code: CODE, label: 'cinema', replace: false, sameApp: false, reads: ['devices', 'home_assistant'] });
-  await expect(card().getByTestId('names-state-films-app')).toHaveText('Approved');
+  expect(n.sent.at(-1)?.body).toEqual({ code: 'k7qd9mxa', label: 'cinema', replace: false, sameApp: false, reads: ['devices', 'home_assistant'] });
+  await expect(row('films-app').getByTestId('names-state')).toHaveText('Approved');
   await expect(page.getByTestId('companion-add-form')).toHaveCount(0);
 });
 
@@ -268,17 +277,17 @@ test('api_917 an unticked read is not given, and can be given and taken later', 
   await look();
   await card().getByTestId('names-read-home_assistant').uncheck();
   await card().getByTestId('names-approve').click();
-  await expect(card().getByTestId('names-reads-films-app')).toHaveText('devices of its clients');
+  await expect(row('films-app').getByTestId('names-facts')).toContainText('devices of its clients');
   expect(n.sent.at(-1)?.body?.reads).toEqual(['devices']);
-  await card().getByTestId('names-may-films-app').click();
-  await expect(card().getByTestId('names-read-films-app-devices')).toBeChecked();
-  const ha = card().getByTestId('names-read-films-app-home_assistant');
+  await row('films-app').getByTestId('names-may').click();
+  await expect(row('films-app').getByTestId('names-read-devices')).toBeChecked();
+  const ha = row('films-app').getByTestId('names-read-home_assistant');
   await expect(ha).not.toBeChecked();
   await ha.click();
   await expect(ha).toBeChecked();
   expect(n.sent.at(-1)?.body).toEqual({ reads: ['devices', 'home_assistant'] });
-  await card().getByTestId('names-read-films-app-devices').click();
-  await expect(card().getByTestId('names-read-films-app-devices')).not.toBeChecked();
+  await row('films-app').getByTestId('names-read-devices').click();
+  await expect(row('films-app').getByTestId('names-read-devices')).not.toBeChecked();
   expect(n.sent.at(-1)?.body).toEqual({ reads: ['home_assistant'] });
 });
 
@@ -287,14 +296,14 @@ test('api_917 a replaced companion and a registered one have to be confirmed', a
   await look();
   const approve = card().getByTestId('names-approve');
   await expect(approve).toBeDisabled();
-  await expect(card().getByTestId('names-read-devices')).toHaveCount(0);
+  await expect(card().getByTestId('names-window').getByTestId('names-read-devices')).toHaveCount(0);
   await expect(card().getByTestId('names-as-link'), 'it has an entry').toHaveCount(0);
   await card().getByTestId('names-replace').check();
   await expect(approve).toBeDisabled();
   await card().getByTestId('names-same-app').check();
   await approve.click();
   await expect(card().getByTestId('names-done')).toBeVisible();
-  expect(n.sent.at(-1)?.body).toEqual({ code: CODE, label: 'films', replace: true, sameApp: true });
+  expect(n.sent.at(-1)?.body).toEqual({ code: ' k7qd 9mxa ', label: 'films', replace: true, sameApp: true });
 });
 
 test('api_917 the menu entry goes on as a guarded change of its own', async () => {
@@ -321,7 +330,7 @@ test('api_917 full: clear the requests, or take only one device; refuse one', as
   await expect(card().getByTestId('names-full')).toContainText('Full.');
   await card().getByTestId('names-clear').click();
   await expect(card().getByTestId('names-full')).toHaveCount(0);
-  await card().getByTestId('names-only').check();
+  await card().getByTestId('names-only').click();
   await card().getByTestId('names-only-address').fill('192.0.2.80');
   await card().getByTestId('names-only-go').click();
   await expect(card().getByTestId('names-only-set')).toContainText('192.0.2.80');
@@ -346,39 +355,39 @@ test('api_917 the list: what needs you is first, and each decision', async () =>
     unreadable: ['broken'],
   });
   await expect(card().locator('[data-testid^="names-row-"]').first()).toHaveAttribute('data-testid', 'names-row-music');
-  await expect(card().getByTestId('names-state-a-quiet')).toHaveText('Silent');
-  await expect(card().getByTestId('names-state-lost')).toHaveText('Not answered');
-  await expect(card().getByTestId('names-heard-music')).toContainText('ago');
+  await expect(row('a-quiet').getByTestId('names-state')).toHaveText('Silent');
+  await expect(row('lost').getByTestId('names-state')).toHaveText('Not answered');
+  await expect(row('music').getByTestId('names-facts')).toContainText('ago');
 
-  await card().getByTestId('names-accept-music').click();
-  await expect(card().getByTestId('names-waiting-music')).toHaveCount(0);
+  await row('music').getByRole('button', { name: 'Accept the new address' }).click();
+  await expect(row('music').getByTestId('names-waiting')).toHaveCount(0);
   expect(n.sent.at(-1)?.body).toEqual({ addresses: ['192.0.2.90'], accept: true });
-  await card().getByTestId('names-seen-music').click();
-  await expect(card().getByTestId('names-findings-music')).toHaveCount(0);
-  await card().getByTestId('names-may-music').click();
-  await card().getByTestId('names-ask-first-music').click();
-  await expect(card().getByTestId('names-ask-first-music')).not.toBeChecked();
-  await card().getByTestId('names-new-key-music').click();
-  await expect(card().getByTestId('names-new-key-music')).toBeDisabled();
-  await card().getByTestId('names-confirm-old-one').click();
+  await row('music').getByRole('button', { name: 'I have seen this' }).click();
+  await expect(row('music').getByTestId('names-finding-0')).toHaveCount(0);
+  await row('music').getByTestId('names-may').click();
+  await row('music').getByTestId('names-ask-first').click();
+  await expect(row('music').getByTestId('names-ask-first')).not.toBeChecked();
+  await row('music').getByTestId('names-new-key').click();
+  await expect(row('music').getByTestId('names-new-key')).toBeDisabled();
+  await row('old-one').getByTestId('names-confirm').click();
   await expect(card().getByTestId('names-held')).toHaveCount(0);
 
   // Two clicks, and one that keeps it.
-  await card().getByTestId('names-remove-music').click();
-  await card().getByTestId('names-remove-ask-music').getByRole('button', { name: 'Keep' }).click();
+  await row('music').getByTestId('names-remove').click();
+  await row('music').getByTestId('names-remove-ask').getByRole('button', { name: 'Keep' }).click();
   expect(n.sent.filter((s) => s.method === 'DELETE')).toHaveLength(0);
-  await card().getByTestId('names-remove-music').click();
-  await card().getByTestId('names-remove-go-music').click();
+  await row('music').getByTestId('names-remove').click();
+  await row('music').getByTestId('names-remove-go').click();
   await expect(card().getByTestId('names-row-music')).toHaveCount(0);
   await card().getByTestId('names-unreadable-broken').getByRole('button', { name: 'Remove broken' }).click();
-  await card().getByTestId('names-remove-go-broken').click();
+  await card().getByTestId('names-unreadable-broken').getByTestId('names-remove-go').click();
   await expect(card().getByTestId('names-unreadable-broken')).toHaveCount(0);
 });
 
 test('api_917 on a replica the password is asked once, a wrong one asks again, and it is not kept in the browser', async () => {
   const n = await stand({ replica: true, grants: [grant()] });
   await card().getByTestId('names-open').click();
-  await expect(page.getByTestId('password-prompt-what')).toHaveText('Let a companion ask for its DNS names for 10 minutes');
+  await expect(page.getByTestId('password-prompt-what')).toHaveText('Approve a companion that sets its own DNS names');
   await page.getByTestId('password-prompt-input').fill('not it');
   await page.getByTestId('password-prompt-ok').click();
   await expect(page.getByTestId('password-prompt-error')).toContainText('The password is wrong');
@@ -392,8 +401,8 @@ test('api_917 on a replica the password is asked once, a wrong one asks again, a
   await card().getByTestId('names-approve').click();
   await expect(card().getByTestId('names-done')).toBeVisible();
   // Taking away needs none, so none is sent.
-  await card().getByTestId('names-remove-films-app').click();
-  await card().getByTestId('names-remove-go-films-app').click();
+  await row('films-app').getByTestId('names-remove').click();
+  await row('films-app').getByTestId('names-remove-go').click();
   await expect(card().getByTestId('names-empty')).toBeVisible();
   expect(n.sent.map((s) => [s.path, s.password])).toEqual([
     ['/window', undefined],
