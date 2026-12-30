@@ -7,7 +7,7 @@
   // stay inside the ADR-1020 bundle budget.
   import { tick } from 'svelte';
   import { api, type S } from '../api';
-  import type { LinkDraft } from '../companion-names';
+  import { nameCheckOf, type LinkDraft } from '../companion-names';
   import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
@@ -15,7 +15,18 @@
 
   // REQ: API-917 (ADR-1237 point 5) — a menu entry for a companion that was just approved: the form of a new link,
   // filled in. The entry still takes the preview and the confirmation of every companion.
-  let { draftLink = null, onDraftTaken = undefined }: { draftLink?: LinkDraft | null; onDraftTaken?: () => void } = $props();
+  let {
+    draftLink = null,
+    onDraftTaken = undefined,
+    nameCheck = null,
+    onNameCheckDone = undefined,
+  }: {
+    draftLink?: LinkDraft | null;
+    onDraftTaken?: () => void;
+    /** REQ: API-918 - the entry that is to be checked by the approved name, as the companion's page asks. */
+    nameCheck?: { id: string; host: string } | null;
+    onNameCheckDone?: () => void;
+  } = $props();
   let addForm = $state<HTMLElement>();
 
   let list = $state<S['CompanionsList'] | null>(null);
@@ -69,6 +80,28 @@
   // REQ: DSC-918 (T31.24) — the CMDB preset: the registry entry `cmdb` in section Devices with its four scopes.
   let cmdbPreset = $state(false);
   const CMDB_SCOPES = ['companion:self', 'cmdb:observe', 'cmdb:writeback', 'ops:cmdb_export', 'cmdb:alert'];
+  let fromPort = $state(false);
+  // REQ: API-918 - the grants say which entries wait for their certificate.
+  let grants = $state<S['NameGrantInfo'][]>([]);
+  let checkBox = $state<HTMLElement>();
+  const checked = $derived(nameCheck ? list?.companions.find((x) => x.id === nameCheck.id) : undefined);
+  const checkState = $derived(checked && nameCheck ? nameCheckOf(checked, nameCheck.host) : null);
+  // The list is read again, so the change starts from what the nodes hold now.
+  $effect(() => {
+    if (!nameCheck) return;
+    void refreshList().then(() => tick()).then(() => checkBox?.focus());
+  });
+  const byNameValue = $derived({
+    companion: (list?.companions ?? []).map((x) => {
+      const item = toConfigItem(x);
+      return x.id === checked?.id ? { ...item, tls_pin: [...item.tls_pin, 'webpki'] } : item;
+    }),
+  });
+  const certOf = (id: string) => grants.find((g) => g.id === id)?.certificate;
+  const awaitsCert = (c: S['CompanionEntry']) => {
+    const cert = certOf(c.id);
+    return !!cert?.allowed && !cert.fetched && c.enabled !== false && c.state !== 'available' && (c.tlsPin ?? ['webpki']).every((p) => p === 'webpki');
+  };
   // REQ: API-906 (T31.21) — the cluster's licence state, read with the cloud status, for the licence lines.
   let cloud = $state<S['CloudStatus'] | null>(null);
   // Loading and failed are tracked apart: a failed read shows "could not read", never "reading…" forever.
@@ -84,6 +117,13 @@
   const words = (t: string) => t.split(/[\s,]+/).filter(Boolean);
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
   const gained = (a: string[], b: string[]) => a.some((x) => !b.includes(x));
+
+  // The old pin goes when the chain was fetched and the entry works.
+  const oldPin = $derived.by(() => {
+    if (!editing || editing.state !== 'available' || !certOf(editing.id)?.fetched) return false;
+    const pins = words(ed.pin);
+    return pins.includes('webpki') && pins.length > 1;
+  });
 
   // The list is read again first, so the form starts from what the nodes hold now, not from a page
   // that has sat open.
@@ -213,6 +253,11 @@
   }
 
   async function refreshList() {
+    // REQ: API-918 - admins only; without it the list says what the entries do.
+    void api
+      .nameGrants()
+      .then((r) => (grants = r.grants))
+      .catch(() => (grants = []));
     try {
       const res = await api.companions();
       list = res;
@@ -492,6 +537,7 @@
     // The companion sets its DNS name itself.
     recordMode = 'own';
     fromApproval = true;
+    fromPort = !!d.port;
     onDraftTaken?.();
     void tick().then(() => {
       addForm?.scrollIntoView({ block: 'start' });
@@ -564,6 +610,30 @@
   </div>
   <p class="muted small">{uiData.companionNames.registered}</p>
   <ErrorNote {error} />
+  {#if nameCheck && checked}
+    <div class="notice" tabindex="-1" bind:this={checkBox} data-testid="companion-name-check">
+      <strong>Check {checked.label} by its name, <code>{nameCheck.host}</code></strong>
+      {#if checkState === 'offer'}
+        <p class="small">{uiData.companionNames.cert?.byName}</p>
+        <GuardedChange
+          id="companions"
+          label="Change companion"
+          startLabel="Review change"
+          value={byNameValue}
+          onDone={() => {
+            onNameCheckDone?.();
+            load();
+          }}
+        />
+        <p class="small muted">{uiData.companionNames.cert?.file} <code>tls_pin = {JSON.stringify([...(checked.tlsPin ?? []), 'webpki'])}</code></p>
+      {:else}
+        <p class="small" data-testid="companion-name-check-state">
+          {checkState === 'done' ? 'It is checked by its name already.' : checkState === 'full' ? uiData.companionNames.cert?.pinsFull : uiData.companionNames.cert?.otherAddress}
+        </p>
+      {/if}
+      <div class="row"><button class="small" onclick={() => onNameCheckDone?.()} data-testid="companion-name-check-close">Close</button></div>
+    </div>
+  {/if}
   {#if origins && window.location.protocol === 'https:' && (!origins.consoleOrigins.some((o) => o.origin === window.location.origin) || !origins.consoleOrigins.some((o) => o.resolves))}
     <div class="notice warn small" role="region" data-testid="companion-origins-warn">
       {#if !origins.consoleOrigins.some((o) => o.origin === window.location.origin)}
@@ -691,6 +761,7 @@
         <label class="small">Upstream {@render mark('upstream')}<input bind:value={ed.upstream} /></label>
         <label class="small">Address(es) {@render mark('address')}<input bind:value={ed.addr} data-testid="companion-edit-address" /></label>
         <label class="small">TLS pin {@render mark('tls_pin')}<input bind:value={ed.pin} /></label>
+        {#if oldPin}<button class="small" onclick={() => (ed.pin = 'webpki')} data-testid="companion-remove-old-pin">Remove the old pin</button>{/if}
         <label class="small">
           DNS record {@render mark('record')}
           <select bind:value={ed.record}><option>managed</option><option>own</option></select>
@@ -747,7 +818,7 @@
     <div class="notice" tabindex="-1" bind:this={addForm} data-testid="companion-add-form">
       {#if fromApproval}
         <p class="small" data-testid="companion-from-approval">
-          <strong>The companion is approved. This is its menu entry.</strong> {uiData.companionNames.fromApproval}
+          <strong>The companion is approved. This is its menu entry.</strong> {fromPort ? uiData.companionNames.cert?.fromApprovalPort : uiData.companionNames.fromApproval}
         </p>
       {/if}
       <p class="small">{uiData.companionNames.register}</p>
@@ -923,8 +994,13 @@
                 {/if}
               </td>
               <td class="small">
-                <span class="badge">{c.enabled === false ? 'disabled' : c.state}</span>
-                {#if c.reason}<div class="muted">{why(c.reason)}</div>{/if}
+                {#if awaitsCert(c)}
+                  <span class="badge warn" data-testid={`companion-awaits-cert-${c.id}`}>waits for its certificate</span>
+                  <div class="muted">{uiData.companionNames.cert?.waitsCert}</div>
+                {:else}
+                  <span class="badge">{c.enabled === false ? 'disabled' : c.state}</span>
+                  {#if c.reason}<div class="muted">{why(c.reason)}</div>{/if}
+                {/if}
                 {#if origins?.tokenMissing?.[c.id]?.length}
                   <!-- REQ: API-906 (issue #558) — a member that was asked and doesn't hold the current token. -->
                   <div class="notice warn small" data-testid={`companion-token-missing-${c.id}`}>
