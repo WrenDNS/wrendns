@@ -2076,10 +2076,9 @@ fn rotate_for_removed(src: &Sources, just: Option<&str>) -> bool {
     ) else {
         return false;
     };
+    // Also without a companion: one that is paired later must find the earlier removals on record, or a
+    // removal that is owed then would pass for an old one.
     let cfg = src.config.load_full();
-    if cfg.companion.is_empty() {
-        return true;
-    }
     let policies = token_policies(&cfg);
     let removed = cluster.identity.removed();
     match auth.rotate_companion_tokens_for_removed(&policies, &removed, just, now_secs()) {

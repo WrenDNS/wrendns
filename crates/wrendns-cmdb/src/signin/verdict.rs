@@ -13,7 +13,7 @@
 //! - After a rotated token that the companion pulled itself there are at most [`PATIENCE_SECS`] for the
 //!   members to learn it. Patience never holds back a majority of `companion_removed`.
 //! - A refusal carries no member's name. One that came over an address that several members list
-//!   counts only while no member accepts the token.
+//!   counts only while no member accepts the token, and lapses with the member's silence.
 //! - A companion that needs a new pairing may ask again with the same token, one round every
 //!   [`RECHECK_SECS`] and up to [`RECHECK_JITTER_SECS`] more: a strict majority that accepts it, in
 //!   answers that name their node, ends the state.
@@ -64,6 +64,11 @@ struct Word {
 #[derive(Debug, Default)]
 pub struct Verdicts {
     said: BTreeMap<String, Word>,
+    /// The members that refused the token themselves and have not accepted it since. Silence takes nobody
+    /// out: no sign-out can be polled from such a member, and the rule for a silent one starts only
+    /// later. A member blamed for a refusal over a shared address is never here: it may not have
+    /// refused anything, and behind that address it may never get to give an answer of its own.
+    refusing: BTreeSet<String>,
     /// When a round without an answer was last counted.
     counted_at: i64,
     patience_until: i64,
@@ -83,6 +88,15 @@ impl Verdicts {
             missed: 0,
         };
         self.said.insert(node.to_owned(), word);
+        match said {
+            Said::Accepts => {
+                self.refusing.remove(node);
+            }
+            Said::Refuses | Said::Removed => {
+                self.refusing.insert(node.to_owned());
+            }
+            Said::RefusedBySome => {}
+        }
         self.told &= self.unsettled();
     }
 
@@ -100,7 +114,8 @@ impl Verdicts {
     }
 
     /// Every member was asked. One that gave no answer in this round and the one before it counts as
-    /// neither from now on; rounds less than [`ROUND_SECS`] apart count as one.
+    /// neither from now on; rounds less than [`ROUND_SECS`] apart count as one. A refusing one goes on
+    /// getting no sign-ins ([`Self::refusing`]).
     pub fn end_round(&mut self, now: i64) {
         if now - self.counted_at < ROUND_SECS {
             return;
@@ -126,19 +141,31 @@ impl Verdicts {
         };
     }
 
+    /// The same token counts again after a pairing was needed: the words so far are void, and who
+    /// refused it still has to accept it.
+    pub fn same_token_again(&mut self) {
+        *self = Self {
+            refusing: std::mem::take(&mut self.refusing),
+            ..Self::default()
+        };
+    }
+
     /// Forgets the members that are gone.
     pub fn keep(&mut self, members: &BTreeSet<String>) {
         self.said.retain(|n, _| members.contains(n));
+        self.refusing.retain(|n| members.contains(n));
     }
 
-    /// The members that gave no other answer than a refusal, by themselves or over a shared address:
-    /// their sign-outs can't be polled, so they take no new sign-ins.
+    /// The members whose sign-outs can't be polled because of a refusal, so they take no new sign-ins:
+    /// those that refused the token themselves until they accept it, and those that only got a refusal
+    /// over a shared address for as long as that word stands ([`Self::end_round`]).
     pub fn refusing(&self) -> BTreeSet<String> {
-        self.said
+        let some = self
+            .said
             .iter()
-            .filter(|(_, w)| w.said != Said::Accepts)
-            .map(|(n, _)| n.clone())
-            .collect()
+            .filter(|(_, w)| w.said == Said::RefusedBySome)
+            .map(|(n, _)| n);
+        self.refusing.iter().chain(some).cloned().collect()
     }
 
     pub fn judge(&self, now: i64) -> Judgement {
