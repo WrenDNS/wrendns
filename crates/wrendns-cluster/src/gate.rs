@@ -242,6 +242,10 @@ features! {
     /// replica forwards to the primary. An older primary does not know the call: while any member
     /// lacks this, the replica keeps the 409 that says to make the change on the primary.
     IdentityForward: "identity_forward", "identity changes from any node";
+    /// REQ: API-906, CLU-003, CLU-010 (ADR-1234) — a companion's pairing bundle made on a replica, and
+    /// a companion's pull of its rotated token there: both go to the primary as an identity change. A
+    /// primary with `identity_forward` alone refuses these two routes, so they wait for this.
+    CompanionTokens: "companion_tokens", "companion tokens from any node";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -428,6 +432,7 @@ mod tests {
                 "cloud_sync".to_owned(),
                 "companion_blocks".to_owned(),
                 "identity_forward".to_owned(),
+                "companion_tokens".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

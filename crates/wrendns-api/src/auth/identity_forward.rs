@@ -11,8 +11,8 @@
 //!   caller: the username, how they signed in, when (the session's own creation time on this node),
 //!   the state of the account that the session lives under ([`session_stamp`]), and the client
 //!   address. A token caller's bearer token goes along so the primary checks it itself (tokens are
-//!   replicated). Agent tokens, companion tokens, wall displays, HTTP Basic, hosted sign-ins and
-//!   relayed requests are never forwarded. A path that names a user by ID carries that user's name
+//!   replicated). Agent tokens, wall displays, HTTP Basic, hosted sign-ins and relayed requests are
+//!   never forwarded, and a companion's token only with the pull of its own rotated token. A path that names a user by ID carries that user's name
 //!   too: user IDs differ between nodes.
 //! - **Primary.** [`serve_forwarded`] accepts only the identity routes, translates a user ID, and
 //!   replays the request through its own API router with a [`Forwarded`] marker (a request
@@ -348,7 +348,7 @@ impl ForwardError {
     pub fn problem(&self) -> Problem {
         match self {
             Self::NotApplied(why) => Problem::unavailable(format!(
-                "the cluster's primary keeps users, passwords, two-factor settings, and tokens, and it didn't take this change: {why}; nothing was changed"
+                "the cluster's primary keeps users, passwords, two-factor settings, and tokens (companions' too), and it didn't take this change: {why}; nothing was changed"
             ))
             .hint("Retry when the primary is back; DNS keeps working meanwhile. The Cluster page shows the primary."),
             Self::Unknown(why) => Problem::new(
@@ -357,7 +357,7 @@ impl ForwardError {
                     "this change was sent to the cluster's primary, but no answer came back: {why}. It may have been applied"
                 ),
             )
-            .hint("Look at the list, or at the audit log on the primary, before you try again. If a new token is there, revoke it: its value can't be shown again. If you changed your password, try the new one first."),
+            .hint("Look at the list, or at the audit log on the primary, before you try again. If a new token is there, revoke it: its value can't be shown again. For a companion's pairing bundle, make a new one: the token before it may have stopped working. If you changed your password, try the new one first."),
         }
     }
 
@@ -372,9 +372,9 @@ impl ForwardError {
 
 /// The cluster side of forwarding, set by the node when it runs in a cluster.
 pub trait IdentityForwarder: Send + Sync {
-    /// Whether every member announces `identity_forward`; while one does not, the replica keeps
+    /// Whether every member knows how to forward `route`; while one does not, the replica keeps
     /// the 409 that says to make the change on the primary.
-    fn enabled(&self) -> bool;
+    fn enabled(&self, route: IdentityRoute) -> bool;
     /// Sends the call to the primary and returns its answer, or what is known without one.
     fn forward(
         &self,
@@ -577,6 +577,11 @@ pub enum IdentityRoute {
     /// Hosted sign-in administration: only from a session made on the local network, over a
     /// connection from there (which the entry node alone can tell).
     HostedAdmin,
+    /// REQ: API-906 (ADR-1234) — an administrator's new companion token, with its pairing bundle.
+    CompanionToken,
+    /// REQ: API-906 (ADR-1234) — a companion's pull of its rotated token, with the old one, which
+    /// goes along like an API token.
+    CompanionPull,
 }
 
 /// REQ: CLU-003 — the identity routes a replica forwards. Every handler that calls
@@ -620,6 +625,8 @@ pub fn identity_route(method: &Method, path: &str) -> Option<IdentityRoute> {
                 "begin" | "finish",
             ],
         ) => Some(IdentityRoute::HostedAdmin),
+        ("POST", ["companions", _, "token"]) => Some(IdentityRoute::CompanionToken),
+        ("POST", ["companions", "self", "token", "rotated"]) => Some(IdentityRoute::CompanionPull),
         _ => None,
     };
     hit.filter(|_| p.iter().all(|s| !s.is_empty()))
@@ -667,7 +674,7 @@ impl utoipa::Modify for ForwardedAnswers {
                 (Method::PATCH, item.patch.as_mut()),
                 (Method::DELETE, item.delete.as_mut()),
             ] {
-                let Some(op) = op.filter(|_| identity_route(&method, path).is_some()) else {
+                let (Some(op), Some(route)) = (op, identity_route(&method, path)) else {
                     continue;
                 };
                 password_parameter(op, &method, path);
@@ -689,6 +696,10 @@ impl utoipa::Modify for ForwardedAnswers {
                         "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
                     ),
                 ] {
+                    // Nobody asks a companion for a password.
+                    if status == "403" && route == IdentityRoute::CompanionPull {
+                        continue;
+                    }
                     op.responses
                         .responses
                         .entry(status.to_owned())
@@ -823,12 +834,25 @@ impl Auth {
     }
 }
 
+/// How the only token that may come with `route` begins.
+fn token_prefix(route: IdentityRoute) -> &'static str {
+    if route == IdentityRoute::CompanionPull {
+        "wdt_"
+    } else {
+        "tt_"
+    }
+}
+
 /// The kind of caller, its token, and its session's hash.
 type SignedIn = (CallerKind, Option<Zeroizing<String>>, Option<Vec<u8>>);
 
 /// How a caller that may be forwarded signed in: a session (its hash), or a WrenDNS API token (its
 /// value, which the primary checks itself). `None` for HTTP Basic and anything else.
-fn how_signed_in(principal: &Principal, headers: &axum::http::HeaderMap) -> Option<SignedIn> {
+fn how_signed_in(
+    principal: &Principal,
+    headers: &axum::http::HeaderMap,
+    route: IdentityRoute,
+) -> Option<SignedIn> {
     match &principal.via {
         Via::Session { id_hash, .. } => Some((CallerKind::Session, None, Some(id_hash.clone()))),
         Via::Token { .. } => headers
@@ -836,7 +860,7 @@ fn how_signed_in(principal: &Principal, headers: &axum::http::HeaderMap) -> Opti
             .and_then(|v| v.to_str().ok())
             .and_then(|a| a.strip_prefix("Bearer "))
             .map(|t| Zeroizing::new(t.trim().to_owned()))
-            .filter(|t| t.starts_with("tt_"))
+            .filter(|t| t.starts_with(token_prefix(route)))
             .map(|t| (CallerKind::Token, Some(t), None)),
         Via::Basic => None,
     }
@@ -912,7 +936,12 @@ fn sends_on(
 ) -> Option<Result<Way, Problem>> {
     let route = identity_route(req.method(), req.uri().path())?;
     auth.identity_primary()?;
-    let fwd = auth.identity_forwarder().filter(|f| f.enabled())?;
+    let fwd = auth.identity_forwarder().filter(|f| f.enabled(route))?;
+    if route == IdentityRoute::CompanionPull {
+        // Any other caller, and a companion whose token isn't rotated, gets the handler's refusal.
+        let c = principal.companion.as_ref()?;
+        return c.rotated_pull_only.then_some(Ok((route, fwd)));
+    }
     // The hosted routes answer an agent themselves (`agent_not_allowed`).
     if principal.agent.is_some() && route != IdentityRoute::HostedAdmin {
         return Some(Err(refused_agent()));
@@ -940,6 +969,7 @@ fn sends_on(
 }
 
 /// What the entry node knows of the caller and the target when it forwards.
+#[derive(Default)]
 struct Looked {
     /// The session's sign-in time (0: no such session).
     auth_time: u64,
@@ -971,19 +1001,29 @@ pub(crate) async fn maybe_forward(
         Some(Ok(v)) => v,
     };
     let headers = req.headers();
-    let Some((kind, bearer, id_hash)) = how_signed_in(principal, headers) else {
+    let Some((kind, bearer, id_hash)) = how_signed_in(principal, headers, route) else {
         return Err(Box::new(req));
     };
-    let password =
-        match refused_here(principal, req.method(), &path).and_then(|()| sent_password(headers)) {
-            Ok(p) => p,
-            Err(p) => return Ok(p.into_response()),
-        };
+    // A companion is no user: it has no role floor, no account here and no password.
+    let companion = route == IdentityRoute::CompanionPull;
+    let allowed = if companion {
+        Ok(None)
+    } else {
+        refused_here(principal, req.method(), &path).and_then(|()| sent_password(headers))
+    };
+    let password = match allowed {
+        Ok(p) => p,
+        Err(p) => return Ok(p.into_response()),
+    };
     let names_user = route == IdentityRoute::NamesUser;
     let target = names_user.then(|| path.split('/').nth(4).unwrap_or_default().to_owned());
-    let looked = match look_up(auth, principal.user_id, id_hash.clone(), target).await {
-        Ok(v) => v,
-        Err(p) => return Ok(p.into_response()),
+    let looked = if companion {
+        Looked::default()
+    } else {
+        match look_up(auth, principal.user_id, id_hash.clone(), target).await {
+            Ok(v) => v,
+            Err(p) => return Ok(p.into_response()),
+        }
     };
     if names_user && looked.target_user.is_none() {
         return Err(Box::new(req)); // an unknown user: the handler answers 404 or 409 here
@@ -1322,6 +1362,7 @@ async fn primary_user_path(
 /// The request to replay: the caller's headers, and a session stand-in or the forwarded token.
 fn replay_request(
     call: ForwardedCall,
+    route: IdentityRoute,
     method: &Method,
     uri: &str,
 ) -> Result<(Request<Body>, Option<ForwardedSession>), Problem> {
@@ -1352,7 +1393,7 @@ fn replay_request(
             })
         }
         CallerKind::Token => {
-            let Some(t) = bearer.filter(|t| t.starts_with("tt_")) else {
+            let Some(t) = bearer.filter(|t| t.starts_with(token_prefix(route))) else {
                 return Err(Problem::new(Code::Unauthorized, "no token was forwarded"));
             };
             let mut line = Zeroizing::new(Vec::with_capacity(t.len() + 7));
@@ -1534,7 +1575,7 @@ async fn replay(
         Some(q) => format!("{path}?{q}"),
         None => path,
     };
-    let (mut req, session) = replay_request(call, &method, &uri)?;
+    let (mut req, session) = replay_request(call, route, &method, &uri)?;
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::new(ip, 0)));
     if https {

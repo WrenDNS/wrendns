@@ -777,6 +777,10 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::companion_keys::handle_keys_rpc(&src);
             }
+            if kind == crate::companion_tokens::KIND {
+                // REQ: API-906, CLU-003 (ADR-1234) — a replica's question about a companion token.
+                return crate::companion_tokens::handle(src, cluster, peer, body).await;
+            }
             if kind == crate::assistant::cluster_ledger::KIND_LEDGER {
                 // REQ: AGT-904, CLU-004 (T59.2(b)) — primary ledger mutations (`reserve`,
                 // `settle`, `release`, allowance report). Full members only.
@@ -959,11 +963,7 @@ pub(crate) fn rpc_handler(
                 if ephemeral {
                     return Err("an ephemeral member can't remove cluster members".into());
                 }
-                let res = crate::node_removal::handle(Arc::clone(&src), cluster, peer, body).await;
-                if res.is_ok() {
-                    crate::companion_keys::on_member_removed(&src);
-                }
-                return res;
+                return crate::node_removal::handle(src, cluster, peer, body).await;
             }
             if kind == crate::devices::KIND {
                 // REQ: CLU-002 (ADR-125) — the device names this node's routers and mDNS know.
@@ -3586,26 +3586,21 @@ impl Backend for Federated {
         w: wrendns_api::NodeRemoveWrite,
     ) -> BoxFuture<Result<wrendns_api::model::NodeRemoval, Problem>> {
         let cluster = Arc::clone(&self.cluster);
-        let dry_run = w.dry_run;
-        let local = Arc::clone(&self.local);
         if cluster.is_primary() {
+            let dry_run = w.dry_run;
+            let local = Arc::clone(&self.local);
             let sources = self.sources.clone();
             return Box::pin(async move {
                 let res = crate::node_removal::remove(sources, cluster, w).await?;
                 if !dry_run && res.removed {
-                    local.companion_member_removed();
+                    local.companion_member_removed(&res.node_id);
                 }
                 Ok(res)
             });
         }
+        // The primary also gives the companions new tokens (`node_removal::handle`).
         let primary = cluster.reachable_primary();
-        Box::pin(async move {
-            let res = crate::node_removal::send(cluster, primary, w).await?;
-            if !dry_run && res.removed {
-                local.companion_member_removed();
-            }
-            Ok(res)
-        })
+        Box::pin(crate::node_removal::send(cluster, primary, w))
     }
     // REQ: OBS-010 (T9.6) — alerts are evaluated here (the primary) or nowhere: this node's.
     fn alerts_status(&self) -> wrendns_api::model::AlertsStatus {
@@ -4995,8 +4990,11 @@ impl Backend for Federated {
     fn companion_registry_id(&self) -> Option<(String, String)> {
         self.local.companion_registry_id()
     }
-    fn companion_member_removed(&self) {
-        self.local.companion_member_removed();
+    fn companion_member_removed(&self, node: &str) {
+        self.local.companion_member_removed(node);
+    }
+    fn companion_tokens_kept_here(&self) -> Result<(), Problem> {
+        self.local.companion_tokens_kept_here()
     }
     fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
         self.local.companion_host_allowed(host, https, relayed)
@@ -5650,6 +5648,7 @@ mod bounded_tests {
             crate::kubernetes::KIND,
             crate::simulate::KIND,
             crate::companion_keys::KIND_KEYS,
+            crate::companion_tokens::KIND,
             crate::secrets::sync::KIND_FETCH,
             crate::cmdb::replication::KIND_FETCH,
             crate::assistant::cluster_ledger::KIND_USAGE,

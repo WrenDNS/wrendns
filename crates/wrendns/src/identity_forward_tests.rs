@@ -25,15 +25,15 @@ use crate::secrets_api_tests::{GATE, Pair, pair, pair_both_features};
 const PASSWORD: &str = "correct horse battery";
 const NEW_PASSWORD: &str = "a brand new password";
 
-struct Session {
+pub(crate) struct Session {
     cookie: String,
     csrf: String,
 }
 
-struct Two {
-    nodes: Pair,
-    primary: Harness,
-    replica: Harness,
+pub(crate) struct Two {
+    pub(crate) nodes: Pair,
+    pub(crate) primary: Harness,
+    pub(crate) replica: Harness,
     /// The admin's sign-in on the replica.
     root: Session,
 }
@@ -42,7 +42,7 @@ fn user(h: &Harness, name: &str) -> Option<User> {
     h.auth.state().user_by_name(name).unwrap()
 }
 
-fn sign_in(h: &Harness, name: &str) -> Session {
+pub(crate) fn sign_in(h: &Harness, name: &str) -> Session {
     let s = h
         .auth
         .start_session(
@@ -76,7 +76,7 @@ fn session_request(s: &Session, method: &str, uri: &str, body: &Value) -> Reques
         .unwrap()
 }
 
-async fn as_session(
+pub(crate) async fn as_session(
     h: &Harness,
     s: &Session,
     method: &str,
@@ -87,7 +87,7 @@ async fn as_session(
     (st, serde_json::from_str(&t).unwrap_or(Value::String(t)))
 }
 
-async fn as_token(
+pub(crate) async fn as_token(
     h: &Harness,
     token: &str,
     method: &str,
@@ -102,13 +102,18 @@ async fn as_token(
 }
 
 impl Two {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         Self::on(pair("1.2.0", "1.2.0").await, true, Duration::from_secs(20))
     }
 
     fn on(nodes: Pair, serve: bool, deadline: Duration) -> Self {
-        let primary = harness_in("", Some(Arc::clone(&nodes.primary)));
-        let replica = harness_in("", Some(Arc::clone(&nodes.replica)));
+        Self::with(nodes, "", serve, deadline)
+    }
+
+    /// [`Self::on`], both nodes with `extra` in their configuration.
+    pub(crate) fn with(nodes: Pair, extra: &str, serve: bool, deadline: Duration) -> Self {
+        let primary = harness_in(extra, Some(Arc::clone(&nodes.primary)));
+        let replica = harness_in(extra, Some(Arc::clone(&nodes.replica)));
         if serve {
             crate::http::serve_peers(&primary.src);
         }
@@ -121,6 +126,9 @@ impl Two {
             deadline,
             ..ClusterForwarder::new(Arc::clone(&nodes.replica))
         })));
+        a.set_companion_asker(Some(Arc::new(crate::companion_tokens::ClusterAsker(
+            Arc::clone(&nodes.replica),
+        ))));
         let mut t = Self {
             nodes,
             primary,
@@ -136,17 +144,17 @@ impl Two {
     }
 
     /// What the identity sync does.
-    fn sync(&self) {
+    pub(crate) fn sync(&self) {
         let ids = self.primary.auth.state().export_identities().unwrap();
         self.replica.auth.state().import_identities(&ids).unwrap();
     }
 
     /// The admin's request to the replica.
-    async fn ask(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    pub(crate) async fn ask(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
         as_session(&self.replica, &self.root, method, uri, body).await
     }
 
-    async fn ok(&self, method: &str, uri: &str, body: Value) -> Value {
+    pub(crate) async fn ok(&self, method: &str, uri: &str, body: Value) -> Value {
         let (s, v) = self.ask(method, uri, body).await;
         assert!(s.is_success(), "{method} {uri}: {s} {v}");
         v
@@ -168,7 +176,7 @@ impl Two {
             .is_success()
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         let _ = self.nodes.stop.send(true);
     }
 }

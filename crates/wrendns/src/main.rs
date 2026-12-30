@@ -52,7 +52,10 @@ mod companion_blocks_tests;
 mod companion_keys;
 #[cfg(test)]
 mod companion_origins_tests;
+#[cfg(test)]
+mod companion_pairing_tests;
 mod companion_proxy;
+mod companion_tokens;
 mod companions;
 #[cfg(test)]
 mod companions_tests;

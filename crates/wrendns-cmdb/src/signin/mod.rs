@@ -20,7 +20,8 @@
 //!   first good answer clears it.
 //! - **The token.** A `token_rotated` answer pulls the new token once in all (single flight);
 //!   `token_already_pulled` reads the token again before it stops the calls, and a transient
-//!   failure of the pull stops nothing.
+//!   failure of the pull stops nothing. A refused token is judged by all members ([`verdict`]); the
+//!   member that refuses it takes no new sign-ins, whatever the others say.
 //! - **Agents.** A node token is checked with the node's introspection (it answers only for a
 //!   token whose only scope is `companion:cmdb:<role>`, ADR-1121 point 12), cached 60 seconds.
 //!   Only a token of the node's shape is sent, a few at once, and refused tokens are cached apart.
@@ -34,6 +35,7 @@ pub mod node;
 pub mod routes;
 pub mod ticket;
 pub mod tls;
+pub mod verdict;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -47,8 +49,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use self::keys::{Bundle, COMPANION_ID, KeySet, KeysAnswer, Member};
-use self::node::{CallError, NodeClient, code_of};
+use self::node::{Answer, CallError, NodeClient, code_of, refuses_token};
 use self::ticket::{Code, Current, Ended, Expect, PreSession, Refused, State};
+use self::verdict::{Judgement, RECHECK_JITTER_SECS, RECHECK_SECS, ROUND_SECS, Said, Verdicts};
 use crate::store::Db;
 
 /// The file under the data directory that holds the pairing and the last good key set.
@@ -202,11 +205,23 @@ struct Inner {
     keys_at: i64,
     kid_refresh_at: i64,
     pre_seq: u64,
-    /// The token was refused for good (`token_invalid`, `companion_removed`, a pulled rotation):
-    /// no call to the node can succeed until a new pairing bundle.
+    /// The token was refused for good (by the members' count, or a rotation pulled elsewhere): no
+    /// call to the node can succeed until a new pairing bundle.
     pairing_needed: bool,
+    /// When the same token is tried again while a pairing is needed; `None`: never (the companion was
+    /// removed, or somebody else pulled its rotated token).
+    recheck_at: Option<i64>,
+    /// What each member says of the token.
+    verdicts: Verdicts,
     /// Last cluster member that answered as primary (used first by `node_post_primary`).
     last_primary: Option<String>,
+}
+
+impl Inner {
+    /// The ticket checks refuse the members that refuse the token.
+    fn follow_refusing(&mut self) {
+        self.state.refusing = self.verdicts.refusing();
+    }
 }
 
 /// The sign-in.
@@ -222,6 +237,9 @@ pub struct Signin {
     /// the task that pulls it: a caller that stops waiting does not release it early.
     rotation: Arc<tokio::sync::Mutex<()>>,
     introspect_slots: tokio::sync::Semaphore,
+    /// When all members were last asked about the token; held while they are, so that nobody judges
+    /// by the words of some of them.
+    round: tokio::sync::Mutex<i64>,
 }
 
 impl std::fmt::Debug for Signin {
@@ -554,6 +572,7 @@ impl Signin {
             inner: Mutex::new(inner),
             rotation: Arc::new(tokio::sync::Mutex::new(())),
             introspect_slots: tokio::sync::Semaphore::new(INTROSPECT_CONCURRENCY),
+            round: tokio::sync::Mutex::new(0),
         }
     }
 
@@ -601,11 +620,14 @@ impl Signin {
     }
 
     fn members(&self) -> Vec<Member> {
-        self.keyset
+        let members = self
+            .keyset
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .members
-            .clone()
+            .clone();
+        self.client.know(&members);
+        members
     }
 
     fn persist(&self) {
@@ -615,6 +637,160 @@ impl Signin {
     /// Whether the companion needs a new pairing bundle.
     pub fn pairing_needed(&self) -> bool {
         self.inner().pairing_needed
+    }
+
+    /// Whether some member refuses the companion token while the others keep it going.
+    pub fn token_refused(&self) -> bool {
+        let g = self.inner();
+        let standing = !g.verdicts.refusing().is_empty();
+        !g.pairing_needed && (standing || g.verdicts.judge(now_secs()) != Judgement::Fine)
+    }
+
+    /// Records what `node` said of the token `used`; a word on a token that is no longer the one in use
+    /// counts for nothing.
+    fn note(&self, node: &str, used: &str, said: Said) {
+        if self.token().as_str() != used {
+            return;
+        }
+        let mut g = self.inner();
+        g.verdicts.note(node, said);
+        g.follow_refusing();
+    }
+
+    /// Runs `calls`, one to each member, as a round of [`Verdicts`]. The caller holds `round`.
+    async fn in_round<F: std::future::Future>(&self, calls: impl IntoIterator<Item = F>, now: i64) {
+        self.inner().verdicts.begin_round();
+        let _ = tokio::time::timeout(REFRESH_TIMEOUT, futures_join(calls)).await;
+        let mut g = self.inner();
+        g.verdicts.end_round(now);
+        g.follow_refusing();
+    }
+
+    /// Judges the refusals that stand, by the words of all members: asks them first, unless that was
+    /// done within the last minute.
+    async fn judge_token(&self, now: i64) {
+        let settled = |g: &Inner| g.pairing_needed || !(g.verdicts.open || g.verdicts.unsettled());
+        if settled(&self.inner()) {
+            return;
+        }
+        let mut last = self.round.lock().await;
+        // Somebody else's round may have settled it while this one waited.
+        if settled(&self.inner()) {
+            return;
+        }
+        if now - *last >= ROUND_SECS {
+            let members = self.members();
+            let calls = members.iter().map(|m| {
+                tokio::time::timeout(
+                    REFRESH_MEMBER_TIMEOUT,
+                    self.token_call(m, "GET", KEYS_PATH, None, CALL_TIMEOUT),
+                )
+            });
+            self.in_round(calls, now).await;
+            *last = now;
+        }
+        let mut g = self.inner();
+        g.verdicts.open = false;
+        let judged = g.verdicts.judge(now);
+        let first = !std::mem::replace(&mut g.verdicts.told, true);
+        let refusing = g.verdicts.refusing();
+        drop(g);
+        match judged {
+            Judgement::Refused if first => {
+                tracing::warn!(nodes = ?refusing, "a node refuses the companion token; the calls go on while more nodes accept it, or a new token is on its way");
+            }
+            Judgement::Fine | Judgement::Refused => {}
+            Judgement::PairingNeeded => {
+                self.stop_calls("the nodes refuse the companion token", Some(now));
+            }
+            Judgement::Removed => self.stop_calls("the nodes say the companion was removed", None),
+        }
+    }
+
+    /// REQ: DSC-918, API-906 (contract v1 section 6.2, ADR-1234) - while a pairing is needed: one round
+    /// with the same token when it is due. A strict majority of the members that accept it, each in an
+    /// answer that names it, ends the state. A strict majority that says `token_rotated`, each at an
+    /// address of its own, lets the usual single pull run. Nothing else is called.
+    pub async fn recheck(&self, now: i64) {
+        let due = |g: &Inner| g.pairing_needed && g.recheck_at.is_some_and(|at| at <= now);
+        if !due(&self.inner()) {
+            return;
+        }
+        let _round = self.round.lock().await;
+        let (members, used) = (self.members(), self.token());
+        let calls = members.iter().map(|m| {
+            let call = self
+                .client
+                .ask(m, &used, "GET", KEYS_PATH, None, CALL_TIMEOUT);
+            tokio::time::timeout(REFRESH_MEMBER_TIMEOUT, call)
+        });
+        let (mut said, mut rotated) = (Vec::new(), Vec::new());
+        for (m, r) in members.iter().zip(futures_join(calls).await) {
+            let Ok(Ok(a)) = r else { continue };
+            if a.status.is_success() {
+                said.push((m, Said::Accepts));
+            } else if a.own && a.status.as_u16() == 401 && code_of(&a.body) == "token_rotated" {
+                rotated.push(m);
+            } else if let Some(s) = said_of(&a).filter(|s| *s != Said::Accepts) {
+                said.push((m, s));
+            }
+        }
+        let count = |want| said.iter().filter(|(_, s)| *s == want).count();
+        let most = members.len() / 2 + 1;
+        let pull = {
+            let mut g = self.inner();
+            // A call that was on its way when the pairing became needed can have made the state final
+            // during this round: then nothing that the round found counts.
+            if g.recheck_at.is_none() {
+                return;
+            }
+            g.recheck_at = Some(next_recheck(now));
+            rotated.len() >= most
+        };
+        if pull {
+            self.pull_again(&rotated, &used).await;
+            return;
+        }
+        let mut g = self.inner();
+        if g.recheck_at.is_none() {
+            return;
+        }
+        if count(Said::Accepts) >= most && self.token().as_str() == used.as_str() {
+            g.pairing_needed = false;
+            g.recheck_at = None;
+            g.keys_at = 0; // the keys and members may be old
+            g.verdicts.same_token_again();
+            for (m, s) in &said {
+                g.verdicts.note(&m.node, *s);
+            }
+            g.follow_refusing();
+            tracing::info!("the nodes accept the companion token again: no new pairing is needed");
+        } else if count(Said::Removed) >= most {
+            g.recheck_at = None;
+        }
+    }
+
+    /// The pull of the rotated token while a pairing is needed, at the first of `members` that hands it
+    /// out. `token_already_pulled` makes the state final ([`Self::fresh_token`]).
+    async fn pull_again(&self, members: &[&Member], used: &str) {
+        for m in members {
+            match self.fresh_token(m, used).await {
+                Ok(_) => {
+                    let mut g = self.inner();
+                    g.pairing_needed = false;
+                    g.recheck_at = None;
+                    g.keys_at = 0;
+                    drop(g);
+                    tracing::info!(
+                        "the companion token was rotated and pulled: no new pairing is needed"
+                    );
+                    return;
+                }
+                // Nothing was handed out: another member may do it.
+                Err(CallError::Status(503, _)) => {}
+                Err(_) => return,
+            }
+        }
     }
 
     /// The live session of a cookie value.
@@ -813,8 +989,11 @@ impl Signin {
                 }
             });
             // Past 3 s the members still out are not waited for; what came in is kept.
-            let _ = tokio::time::timeout(REFRESH_TIMEOUT, futures_join(calls)).await;
+            let mut round = self.round.lock().await;
+            self.in_round(calls, now).await;
+            *round = now; // every member was asked just now
         }
+        self.judge_token(now).await;
         let mut answers = got.into_inner().unwrap_or_else(PoisonError::into_inner);
         answers.sort_by(|a, b| a.0.cmp(&b.0));
         let changed = self
@@ -824,13 +1003,61 @@ impl Signin {
             .merge(&answers);
         if changed {
             self.persist();
+            let names = self
+                .keyset
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .member_names();
+            let mut g = self.inner();
+            g.verdicts.keep(&names);
+            g.follow_refusing();
         }
         changed
     }
 
     /// One call to a member with the companion token as it is now, with the token reactions of
     /// section 7.14.5: `token_rotated` gets the new token (pulled once in all, [`Self::fresh_token`])
-    /// and retries once; `token_invalid` and `companion_removed` stop all calls until a new bundle.
+    /// and retries once. What the answer says of the token is recorded; the caller has it judged
+    /// ([`Self::judge_token`]) when it is done.
+    async fn token_call(
+        &self,
+        m: &Member,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<Answer, CallError> {
+        // Asked at each call, so that a loop over the members stops too. (The later try and its pull
+        // don't come this way.)
+        if self.pairing_needed() {
+            return Err(CallError::Transport(
+                "the companion needs a new pairing bundle (wrendns-cmdb pair)".into(),
+            ));
+        }
+        let mut used = self.token();
+        let mut r = self
+            .client
+            .ask(m, &used, method, path, body.clone(), timeout)
+            .await;
+        if let Ok(a) = &r
+            && a.status.as_u16() == 401
+            && code_of(&a.body) == "token_rotated"
+        {
+            used = self.fresh_token(m, &used).await?;
+            r = self.client.ask(m, &used, method, path, body, timeout).await;
+        }
+        let said = match &r {
+            Ok(a) => said_of(a),
+            Err(CallError::RefusedBySome(..)) => Some(Said::RefusedBySome),
+            Err(_) => None,
+        };
+        if let Some(said) = said {
+            self.note(&m.node, &used, said);
+        }
+        r
+    }
+
+    /// [`Self::token_call`] for an answer that counts only when it is a good one.
     async fn call_member(
         &self,
         m: &Member,
@@ -838,30 +1065,11 @@ impl Signin {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<bytes::Bytes, CallError> {
-        let used = self.token();
-        let (status, b) = self
-            .client
-            .call(m, &used, method, path, body.clone(), CALL_TIMEOUT)
-            .await?;
-        if status.is_success() {
-            return Ok(b);
+        let a = self.token_call(m, method, path, body, CALL_TIMEOUT).await?;
+        if a.status.is_success() {
+            return Ok(a.body);
         }
-        let (mut status, mut code) = (status.as_u16(), code_of(&b));
-        if status == 401 && code == "token_rotated" {
-            let fresh = self.fresh_token(m, &used).await?;
-            let (s3, b3) = self
-                .client
-                .call(m, &fresh, method, path, body, CALL_TIMEOUT)
-                .await?;
-            if s3.is_success() {
-                return Ok(b3);
-            }
-            (status, code) = (s3.as_u16(), code_of(&b3));
-        }
-        if status == 401 && matches!(code.as_str(), "token_invalid" | "companion_removed") {
-            self.stop_calls("the node refused the companion token");
-        }
-        Err(CallError::Status(status, code))
+        Err(CallError::Status(a.status.as_u16(), code_of(&a.body)))
     }
 
     /// The token to use after `used` drew `token_rotated`. Pulled once in all: under the rotation
@@ -912,20 +1120,31 @@ impl Signin {
             .await
             .map_err(|_| CallError::Transport("the token pull stopped".into()))?;
         match r {
-            Ok(t) => Ok(t),
+            Ok(t) => {
+                // The other members may still have to learn of it (section 6.2).
+                let mut g = self.inner();
+                g.verdicts.new_token(true, now_secs());
+                g.state.refusing.clear();
+                Ok(t)
+            }
             Err(CallError::Status(409, c)) if c == "token_already_pulled" => {
                 if let Some(t) = self.reread_token(used) {
                     return Ok(t);
                 }
                 self.stop_calls(
                     "the companion token was rotated and the new one was pulled elsewhere",
+                    None,
                 );
                 Err(CallError::Status(409, c))
             }
-            Err(CallError::Status(401, c))
-                if matches!(c.as_str(), "token_invalid" | "companion_removed") =>
-            {
-                self.stop_calls("the node refused the companion token");
+            Err(CallError::Status(401, c)) if refuses_token(401, &c) => {
+                let removed = c == "companion_removed";
+                let said = if removed {
+                    Said::Removed
+                } else {
+                    Said::Refuses
+                };
+                self.note(&m.node, used, said);
                 Err(CallError::Status(401, c))
             }
             Err(e) => {
@@ -952,13 +1171,22 @@ impl Signin {
             .unwrap_or_else(PoisonError::into_inner)
             .token
             .clone_from(&t);
+        // Another instance pulled it: the members may still have to learn of it, as after an own pull.
+        let mut g = self.inner();
+        g.verdicts.new_token(true, now_secs());
+        g.state.refusing.clear();
         Some(t)
     }
 
-    fn stop_calls(&self, why: &str) {
+    /// `recheck`: now, when the same token may be tried again later ([`Self::recheck`]). A state that is
+    /// final stays so, whatever another call that was on its way found.
+    fn stop_calls(&self, why: &str, recheck: Option<i64>) {
         let mut g = self.inner();
         if !g.pairing_needed {
             tracing::warn!("{why}: the companion needs a new pairing bundle (wrendns-cmdb pair)");
+            g.recheck_at = recheck.map(next_recheck);
+        } else if recheck.is_none() {
+            g.recheck_at = None;
         }
         g.pairing_needed = true;
     }
@@ -976,14 +1204,23 @@ impl Signin {
     /// with the companion's own paired token as it is at this call, to the paired node only (its
     /// listed addresses and TLS pins; `only`: just the one of them the operator named). A
     /// `token_rotated` answer pulls the new token (single flight, [`Self::fresh_token`]) and
-    /// retries once; `token_invalid` and `companion_removed` stop all calls until a new bundle.
-    /// The answer comes back raw (status and body), so the pull reads its own codes. A member
-    /// that answers 503 (it doesn't run the CMDB, #384) is passed over for the next one; the
-    /// 503 comes back only when no member answers otherwise.
+    /// retries once. The answer comes back raw (status and body), so the pull reads its own codes. A
+    /// member that answers 503 (it doesn't run the CMDB, #384) or refuses the token is passed over for
+    /// the next one; its answer comes back only when no member answers otherwise.
     pub async fn node_get(
         &self,
         only: Option<&str>,
         path: &str,
+    ) -> Result<(http::StatusCode, bytes::Bytes), CallError> {
+        self.node_call(only, "GET", path, None).await
+    }
+
+    async fn node_call(
+        &self,
+        only: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
     ) -> Result<(http::StatusCode, bytes::Bytes), CallError> {
         if self.pairing_needed() {
             return Err(CallError::Transport(
@@ -995,6 +1232,7 @@ impl Signin {
         // 503 (`not_here`). Ask the next member, and give back a 503 only if none answers
         // otherwise.
         let mut unavailable: Option<(http::StatusCode, bytes::Bytes)> = None;
+        let mut refused: Option<(http::StatusCode, bytes::Bytes)> = None;
         for mut m in self.members() {
             if let Some(o) = only {
                 m.api.retain(|a| node::same_origin(a, url_origin(o)));
@@ -1002,94 +1240,36 @@ impl Signin {
                     continue;
                 }
             }
-            let used = self.token();
-            let (s, b) = match self
-                .client
-                .call(&m, &used, "GET", path, None, PULL_TIMEOUT)
+            match self
+                .token_call(&m, method, path, body.clone(), PULL_TIMEOUT)
                 .await
             {
-                Ok(r) => r,
-                Err(e) => {
-                    last = e;
-                    continue;
+                Ok(a) if refuses_token(a.status.as_u16(), &code_of(&a.body)) => {
+                    refused = Some((a.status, a.body));
                 }
-            };
-            let (s, b) = if s.as_u16() == 401 && code_of(&b) == "token_rotated" {
-                let fresh = self.fresh_token(&m, &used).await?;
-                self.client
-                    .call(&m, &fresh, "GET", path, None, PULL_TIMEOUT)
-                    .await?
-            } else {
-                (s, b)
-            };
-            if s.as_u16() == 401
-                && matches!(code_of(&b).as_str(), "token_invalid" | "companion_removed")
-            {
-                self.stop_calls("the node refused the companion token");
+                Ok(a) if a.status == http::StatusCode::SERVICE_UNAVAILABLE => {
+                    unavailable = Some((a.status, a.body));
+                }
+                Ok(a) => {
+                    self.judge_token(now_secs()).await;
+                    return Ok((a.status, a.body));
+                }
+                Err(e) => last = e,
             }
-            if s == http::StatusCode::SERVICE_UNAVAILABLE {
-                unavailable = Some((s, b));
-                continue;
-            }
-            return Ok((s, b));
         }
-        unavailable.ok_or(last)
+        self.judge_token(now_secs()).await;
+        unavailable.or(refused).ok_or(last)
     }
 
     /// REQ: DSC-919 (T31.12) - a PUT for companion write-back (`PUT /api/v1/clients/{id}/cmdb-hint`)
-    /// using the companion's own paired token, with token rotation and 503 failover.
+    /// using the companion's own paired token, with token rotation and failover as [`Self::node_get`].
     pub async fn node_put(
         &self,
         only: Option<&str>,
         path: &str,
         body: Vec<u8>,
     ) -> Result<(http::StatusCode, bytes::Bytes), CallError> {
-        if self.pairing_needed() {
-            return Err(CallError::Transport(
-                "the companion needs a new pairing bundle (wrendns-cmdb pair)".into(),
-            ));
-        }
-        let mut last = CallError::Transport("the pairing lists no node address".into());
-        let mut unavailable: Option<(http::StatusCode, bytes::Bytes)> = None;
-        for mut m in self.members() {
-            if let Some(o) = only {
-                m.api.retain(|a| node::same_origin(a, url_origin(o)));
-                if m.api.is_empty() {
-                    continue;
-                }
-            }
-            let used = self.token();
-            let (s, b) = match self
-                .client
-                .call(&m, &used, "PUT", path, Some(body.clone()), PULL_TIMEOUT)
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    last = e;
-                    continue;
-                }
-            };
-            let (s, b) = if s.as_u16() == 401 && code_of(&b) == "token_rotated" {
-                let fresh = self.fresh_token(&m, &used).await?;
-                self.client
-                    .call(&m, &fresh, "PUT", path, Some(body.clone()), PULL_TIMEOUT)
-                    .await?
-            } else {
-                (s, b)
-            };
-            if s.as_u16() == 401
-                && matches!(code_of(&b).as_str(), "token_invalid" | "companion_removed")
-            {
-                self.stop_calls("the node refused the companion token");
-            }
-            if s == http::StatusCode::SERVICE_UNAVAILABLE {
-                unavailable = Some((s, b));
-                continue;
-            }
-            return Ok((s, b));
-        }
-        unavailable.ok_or(last)
+        self.node_call(only, "PUT", path, Some(body)).await
     }
 
     /// REQ: DSC-926 (T31.15) - POST to the cluster primary (`POST /api/v1/alerts/companion`)
@@ -1125,41 +1305,24 @@ impl Signin {
         let mut last = CallError::Transport("the pairing lists no node address".into());
         let mut last_421: Option<(http::StatusCode, bytes::Bytes, Option<u64>, String)> = None;
         let mut unavailable: Option<(http::StatusCode, bytes::Bytes, Option<u64>, String)> = None;
+        let mut refused: Option<(http::StatusCode, bytes::Bytes, Option<u64>, String)> = None;
         let mut i = 0;
         while i < members.len() {
             let m = members[i].clone();
             i += 1;
-            let used = self.token();
             let (s, b, retry_after) = match self
-                .client
-                .call_with_retry_after(&m, &used, "POST", path, Some(body.clone()), PULL_TIMEOUT)
+                .token_call(&m, "POST", path, Some(body.clone()), PULL_TIMEOUT)
                 .await
             {
-                Ok(r) => r,
+                Ok(a) => (a.status, a.body, a.retry_after),
                 Err(e) => {
                     last = e;
                     continue;
                 }
             };
-            let (s, b, retry_after) = if s.as_u16() == 401 && code_of(&b) == "token_rotated" {
-                let fresh = self.fresh_token(&m, &used).await?;
-                self.client
-                    .call_with_retry_after(
-                        &m,
-                        &fresh,
-                        "POST",
-                        path,
-                        Some(body.clone()),
-                        PULL_TIMEOUT,
-                    )
-                    .await?
-            } else {
-                (s, b, retry_after)
-            };
-            if s.as_u16() == 401
-                && matches!(code_of(&b).as_str(), "token_invalid" | "companion_removed")
-            {
-                self.stop_calls("the node refused the companion token");
+            if refuses_token(s.as_u16(), &code_of(&b)) {
+                refused = Some((s, b, retry_after, m.node));
+                continue;
             }
             if s.as_u16() == 421 {
                 if let Some(hint_origin) = extract_origin_hint(&b)
@@ -1178,9 +1341,11 @@ impl Signin {
                 continue;
             }
             self.inner().last_primary = Some(m.node.clone());
+            self.judge_token(now_secs()).await;
             return Ok((s, b, retry_after, m.node));
         }
-        last_421.or(unavailable).ok_or(last)
+        self.judge_token(now_secs()).await;
+        last_421.or(unavailable).or(refused).ok_or(last)
     }
 
     /// `POST handoff {ticket}` (section 7.14.4): the checks, then a new session or an update of
@@ -1396,6 +1561,8 @@ impl Signin {
                 .filter(|s| s.expires_at > now)
                 .map(|s| s.node.clone())
                 .chain(g.state.failing.iter().cloned())
+                // One that refuses the token is asked until it takes it again, or all do as it does.
+                .chain(g.state.refusing.iter().cloned())
                 .collect()
         };
         if nodes.is_empty() {
@@ -1409,11 +1576,17 @@ impl Signin {
                 let mut g = self.inner();
                 g.sessions.retain(|_, s| s.node != node);
                 g.state.failing.remove(&node);
+                g.state.refusing.remove(&node);
                 g.poll.remove(&node);
                 continue;
             };
-            let ok = self.poll_member(m, now).await;
+            // While a pairing is needed nothing is called: the 15 minutes run on.
+            let ok = !self.pairing_needed() && self.poll_member(m, now).await;
             let mut g = self.inner();
+            // The 15 minutes are for a member with sessions; one that is asked only because it refused
+            // the token takes no sign-ins anyway.
+            let live = |s: &Session| s.node == node && s.expires_at > now;
+            let holds_sessions = g.sessions.values().any(live);
             let p = g.poll.entry(node.clone()).or_default();
             if ok {
                 p.last_ok = now;
@@ -1423,12 +1596,16 @@ impl Signin {
                 if g.state.failing.remove(&node) {
                     tracing::info!(node = %node, "the node answers the sign-out poll again: its sign-ins are accepted again");
                 }
-            } else if !g.state.failing.contains(&node) && now - quiet_since >= FAILING_SECS {
+            } else if holds_sessions
+                && !g.state.failing.contains(&node)
+                && now - quiet_since >= FAILING_SECS
+            {
                 g.state.failing.insert(node.clone());
                 tracing::warn!(node = %node, "the node has not answered the sign-out poll for 15 minutes: its sessions end and its sign-ins are refused until it answers");
                 g.sessions.retain(|_, s| s.node != node);
             }
         }
+        self.judge_token(now).await;
     }
 
     async fn poll_member(&self, m: &Member, now: i64) -> bool {
@@ -1522,6 +1699,9 @@ impl Signin {
         if token.len() > MAX_TOKEN || !node_token_shape(token) {
             return Ok(None);
         }
+        if self.pairing_needed() {
+            return Err(Unchecked::NodeUnreachable);
+        }
         let h = hash(token);
         if let Some(c) = self.cached(&h, now) {
             return Ok(c);
@@ -1588,6 +1768,7 @@ impl Signin {
                 Err(_) => {}
             }
         }
+        self.judge_token(now).await;
         if let Ok(p) = &result {
             let mut g = self.inner();
             match p {
@@ -1620,6 +1801,7 @@ impl Signin {
                 self.refresh_keys(now).await;
             }
             self.poll_once(now).await;
+            self.recheck(now).await;
             self.inner().state.expire(now);
             tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
         }
@@ -1636,8 +1818,15 @@ impl Signin {
             "members": ks.members.iter().map(|m| m.node.clone()).collect::<Vec<_>>(),
             "keys": ks.keys.values().map(Vec::len).sum::<usize>(),
             "sessions": g.sessions.values().filter(|s| s.expires_at > now).count(),
+            "refusing": g.state.refusing.iter().cloned().collect::<Vec<_>>(),
             "failing": g.state.failing.iter().cloned().collect::<Vec<_>>(),
         })
+    }
+
+    /// For tests: what a member last said of the token.
+    #[cfg(test)]
+    pub(crate) fn said(&self, node: &str) -> Option<Said> {
+        self.inner().verdicts.last_word(node)
     }
 
     /// For tests: the remembered `ended` entries and failing members.
@@ -1645,6 +1834,30 @@ impl Signin {
     pub(crate) fn with_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         f(&mut self.inner().state)
     }
+}
+
+/// What an answer says of the companion token; `None`: nothing, or it isn't certain whose it is. (A
+/// refusal over a shared address never gets here: [`CallError::RefusedBySome`].)
+fn said_of(a: &Answer) -> Option<Said> {
+    let code = code_of(&a.body);
+    match (a.status.as_u16(), code.as_str()) {
+        (401, "token_invalid") => Some(Said::Refuses),
+        (401, "companion_removed") => Some(Said::Removed),
+        (200..300, _) | (403, "companion_token_refused") | (401, "companion_disabled") => {
+            a.own.then_some(Said::Accepts)
+        }
+        _ => None,
+    }
+}
+
+/// When the token is tried again while a pairing is needed.
+fn next_recheck(now: i64) -> i64 {
+    use ring::rand::SecureRandom as _;
+    let mut b = [0u8; 2];
+    // Without random numbers: the longest wait.
+    let r = ring::rand::SystemRandom::new().fill(&mut b);
+    let part = r.map_or(i64::from(u16::MAX), |()| i64::from(u16::from_be_bytes(b)));
+    now + RECHECK_SECS + part * RECHECK_JITTER_SECS / i64::from(u16::MAX)
 }
 
 /// Runs the futures concurrently and collects their outputs in order.

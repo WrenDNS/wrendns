@@ -160,6 +160,14 @@ pub(crate) async fn handle(
         },
     )
     .await;
+    // REQ: API-906 (§8.5) — only for a member that is gone: a dry run or a refusal leaves the
+    // companions' tokens as they are.
+    if let Ok(res) = &r
+        && !dry
+        && res.removed
+    {
+        crate::companion_keys::on_member_removed(&src, &res.node_id);
+    }
     if let (Ok(res), false, Some(auth)) = (&r, dry, src.auth.get()) {
         let actor = wrendns_api::auth::Actor {
             name: who,

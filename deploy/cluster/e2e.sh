@@ -19,6 +19,7 @@
 # replica's shipped rows, and one on the primary lists the stopped replica as missing; (T14.7,
 # OBS-033): a forwarded change is a marker on both nodes with one sequence, a note made on the
 # replica is in the primary's read, and the stopped replica is listed as missing there.
+# (API-906, ADR-1234): a companion paired through the replica works on both nodes;
 # (OPS-011, ADR-172): a cluster support package from the primary holds both nodes' parts, redacted on their
 # own nodes, and refuses keepMap.
 # Usage: deploy/cluster/e2e.sh [path/to/wrendns]   (default: target/debug/wrendns)
@@ -159,6 +160,16 @@ PY
   mv "$E/k8s.json.tmp" "$E/k8s.json"
 }
 k8s_pods web:127.0.9.1 api:127.0.9.2
+# REQ: API-906 — a companion, in the shared configuration; its own web address is never needed here.
+cat >> "$E/p.toml" <<EOF
+[[companion]]
+id = "e2e-hub"
+label = "Hub"
+upstream = "https://hub.e2e.test"
+address = ["192.0.2.40"]
+record = "own"
+pages = [{ id = "home", label = "Overview", path = "/" }]
+EOF
 # The replica ships its query log to the primary (CLU-007).
 cat >> "$E/r.toml" <<EOF
 [telemetry]
@@ -426,6 +437,27 @@ code=$(mkuser dave admin -H "$(proof "$ADMIN_PW")")
 [ "$code" = 201 ] || fail "making an admin with the proof failed ($code: $(cat "$E/user.json"))"
 grep -q 'identity.forwarded' <<<"$(get '/api/v1/audit')" || fail "the primary's audit log doesn't record the forwarded change"
 echo "ok (made on the primary, back on the replica; an admin needs the caller's proof)"
+
+# REQ: API-906, CLU-003 (ADR-1234, issue #558) - a pairing bundle made through the replica: its credential
+# works on both nodes, before the identity sync and after it. The companion's address answers nothing.
+echo "== a companion paired through the replica (API-906)"
+code=$(curl -s -o "$E/pair.json" -w '%{http_code}' -b "$E/rjar" -X POST -H "x-csrf-token: $CSRF" \
+  "$RAPI/api/v1/companions/e2e-hub/token")
+[ "$code" = 200 ] || fail "pairing through the replica failed ($code: $(field 'd.get("detail")' <"$E/pair.json"))"
+( umask 077; field '"Authorization: Bearer " + d["token"]' <"$E/pair.json" >"$E/hub-auth" )
+[ "$(field 'len(d["members"])' <"$E/pair.json")" = 2 ] || fail "the bundle doesn't name both nodes"
+rm -f "$E/pair.json"
+hub() { curl -s -o "$E/hub.json" -w '%{http_code}' -H "@$E/hub-auth" "$1/api/v1/companions/self/keys"; }
+missing() { curl -sf -b "$E/rjar" "$RAPI/api/v1/companions/origins" | field 'd.get("tokenMissing", {}).get("e2e-hub", [])'; }
+for u in "$RAPI" "$API"; do
+  code=$(hub "$u"); [ "$code" = 200 ] || fail "the new pairing doesn't work on $u ($code: $(cat "$E/hub.json"))"
+done
+for _ in $(seq 60); do [ "$(missing)" = "[]" ] && break; sleep 0.5; done
+[ "$(missing)" = "[]" ] || fail "the pairing didn't reach both nodes ($(missing))"
+for u in "$RAPI" "$API"; do
+  code=$(hub "$u"); [ "$code" = 200 ] || fail "the pairing doesn't work on $u after the sync ($code: $(cat "$E/hub.json"))"
+done
+echo "ok (made on the primary; works on both nodes)"
 
 echo "== write forwarding (CLU-002)"
 code=$(curl -s -o "$E/fwd.json" -w '%{http_code}' -b "$E/rjar" -X PUT -H "x-csrf-token: $CSRF" \

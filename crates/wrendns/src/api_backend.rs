@@ -6226,8 +6226,12 @@ impl Backend for ApiBackend {
         Some((crate::companion_keys::node_name_of(&self.src), id))
     }
 
-    fn companion_member_removed(&self) {
-        crate::companion_keys::on_member_removed(&self.src);
+    fn companion_member_removed(&self, node: &str) {
+        crate::companion_keys::on_member_removed(&self.src, node);
+    }
+
+    fn companion_tokens_kept_here(&self) -> Result<(), Problem> {
+        crate::companion_keys::tokens_kept_here(&self.src)
     }
 
     fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {

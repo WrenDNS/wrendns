@@ -52,6 +52,13 @@ pub(crate) fn rule(method: &Method, path: &str) -> Option<Rule> {
             Rule::Free("the caller's own second factor, only while there is none")
         }
         ("POST", ["displays"]) => Rule::Free("a wall display only reads"),
+        // REQ: API-906 (ADR-1234) — what such a token may call is fixed by `companion_allows`.
+        ("POST", ["companions", _, "token"]) => Rule::Free(
+            "a companion token never has more than the operator role, on the few routes and scopes that an administrator gave the companion when registering it",
+        ),
+        ("POST", ["companions", "self", "token", "rotated"]) => {
+            Rule::Free("the companion's own token, which the primary checks by its value")
+        }
         (
             "DELETE",
             ["users" | "roles" | "tokens" | "displays", _]

@@ -23,7 +23,7 @@ struct Loop {
 }
 
 impl IdentityForwarder for Loop {
-    fn enabled(&self) -> bool {
+    fn enabled(&self, _: IdentityRoute) -> bool {
         self.gate.load(Ordering::SeqCst)
     }
     fn forward(
@@ -605,8 +605,9 @@ async fn clu_003_other_ways_to_sign_in_are_not_forwarded() {
 /// REQ: CLU-003 — every handler that calls `identity_writable` is forwarded, or refused here on
 /// purpose: a new one fails this test until somebody decides.
 #[test]
+#[allow(clippy::too_many_lines)] // the lists of routes
 fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
-    use IdentityRoute::{HostedAdmin, NamesUser, Plain};
+    use IdentityRoute::{CompanionPull, CompanionToken, HostedAdmin, NamesUser, Plain};
     let forwarded = [
         ("POST", "/api/v1/displays", Plain),
         ("DELETE", "/api/v1/displays/abc", Plain),
@@ -658,6 +659,14 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
             HostedAdmin,
         ),
     ];
+    let companion = [
+        ("POST", "/api/v1/companions/xdr/token", CompanionToken),
+        (
+            "POST",
+            "/api/v1/companions/self/token/rotated",
+            CompanionPull,
+        ),
+    ];
     // The caller's own factors need a hosted sign-in, which is checked with this node's records and
     // role limit; a pending request is kept only by the node that the sign-in came through.
     let refused = [
@@ -675,8 +684,11 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         ("PUT", "/api/v1/cloud/hosted/settings"),
         ("DELETE", "/api/v1/cloud/hosted/pending/s"),
         ("DELETE", "/api/v1/users//"),
+        ("POST", "/api/v1/companions/keys/rotate"),
+        ("POST", "/api/v1/companions/xdr/ticket"),
+        ("POST", "/api/v1/companions//token"),
     ];
-    for (m, p, kind) in forwarded.iter().chain(&hosted) {
+    for (m, p, kind) in forwarded.iter().chain(&hosted).chain(&companion) {
         assert_eq!(
             identity_route(&m.parse().unwrap(), p),
             Some(*kind),
@@ -687,7 +699,7 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         assert!(identity_route(&m.parse().unwrap(), p).is_none(), "{m} {p}");
     }
     // REQ: CLU-003 (owner decision 2026-12-29) — and each has a rule for the password step.
-    for (m, p, _) in forwarded.iter().chain(&hosted) {
+    for (m, p, _) in forwarded.iter().chain(&hosted).chain(&companion) {
         let rule = auth::admin_power::rule(&m.parse().unwrap(), p);
         assert!(rule.is_some(), "{m} {p}: can it give admin power?");
     }
@@ -697,6 +709,8 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         forwarded.len(),
         "a new identity handler: decide, then list it here"
     );
+    // The pull has its own refusal, a 503: a companion tries again.
+    assert_eq!(gated(include_str!("../companions_api.rs")), 1);
     assert_eq!(
         gated(include_str!("../hosted_api.rs")),
         hosted.len() + refused.len(),

@@ -161,12 +161,12 @@ fn dsc_918_ticket_vectors() {
 }
 
 /// A signing key of the fake node.
-struct NodeKey {
+pub(crate) struct NodeKey {
     pair: Ed25519KeyPair,
-    jwk: Jwk,
+    pub(crate) jwk: Jwk,
 }
 
-fn node_key(node: &str) -> NodeKey {
+pub(crate) fn node_key(node: &str) -> NodeKey {
     let rng = ring::rand::SystemRandom::new();
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
@@ -208,7 +208,7 @@ fn auth(cred: &str) -> String {
 }
 
 /// A ticket for the CMDB companion, signed by `k`, with `edit` applied to the claims.
-fn sign(k: &NodeKey, nonce: &str, now: i64, edit: impl FnOnce(&mut Value)) -> String {
+pub(crate) fn sign(k: &NodeKey, nonce: &str, now: i64, edit: impl FnOnce(&mut Value)) -> String {
     let header = json!({"alg": "EdDSA", "typ": ticket::TYP, "kid": k.jwk.kid});
     let mut claims = json!({
         "iss": ISSUER, "aud": "wrendns-companion:cmdb", "node": k.jwk.node, "via": "lan",

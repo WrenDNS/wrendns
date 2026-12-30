@@ -57,7 +57,7 @@ test.beforeAll(async ({ browser }) => {
   page = await ctx.newPage();
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error' && !/status of (40[0134]|409|422|429|503) \(/.test(m.text())) {
+    if (m.type() === 'error' && !/status of (40[0134]|409|422|429|50[34]) \(/.test(m.text())) {
       problems.push(`console: ${m.text()} ${m.location().url}`);
     }
   });
@@ -1068,6 +1068,92 @@ test('api_906 t31_21 t31_24 licence lines with their help topic, and the CMDB pr
   } finally {
     await page.unroute('**/api/v1/companions');
     await page.unroute('**/api/v1/cloud/status');
+  }
+});
+
+// REQ: API-906 (issue #558) — the Companions card on a node that isn't the primary (its answers simulated):
+// a failed pairing shows the error and no bundle, not even the one from before; and a node without the
+// companion's current token is named.
+test('api_906 pairing bundle: an error never comes with a bundle, and nodes without the token are named', async () => {
+  const hub = {
+    id: 'hub-pair',
+    label: 'Hub pairing',
+    icon: 'inventory',
+    section: 'Companions',
+    pages: [{ id: 'home', label: 'Overview', path: '/' }],
+    origin: 'https://hub.home.example.net',
+    open: 'tab',
+    state: 'degraded',
+    reason: 'pairing_needed',
+    paired: false,
+    enabled: true,
+  };
+  const bundle = {
+    schema: 'wrendns.companion.pairing/1',
+    contract: 1,
+    companion_id: 'hub-pair',
+    label: 'Hub pairing',
+    issuer: 'wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw',
+    token: 'wdt_made_by_the_primary',
+    upstream: 'https://hub.home.example.net',
+    members: [],
+    jwks: { keys: [] },
+    frame_origins: [],
+    launch_origins: [],
+    shells: [],
+    created_at: '2026-12-30T10:00:00Z',
+  };
+  const problem = (status: number, code: string, detail: string) => ({
+    status,
+    contentType: 'application/problem+json',
+    body: JSON.stringify({ type: 'about:blank', title: code, status, code, detail }),
+  });
+  let answer: Parameters<import('@playwright/test').Route['fulfill']>[0] = {
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify(bundle),
+  };
+  let tokenMissing: Record<string, string[]> = { 'hub-pair': ['node-b'] };
+  await page.route('**/api/v1/companions', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeDomain: 'home.example.net', companions: [hub] }) }),
+  );
+  await page.route('**/api/v1/companions/origins', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ publicUrlSet: true, consoleOrigins: [], frameOrigins: {}, tokenMissing }),
+    }),
+  );
+  await page.route('**/api/v1/companions/hub-pair/token', (route) => route.fulfill(answer));
+  try {
+    await page.goto('/#/settings?tab=companions');
+    await page.reload();
+    const card = page.getByTestId('companions-card');
+    const shown = card.getByTestId('companion-pairing-bundle');
+    const pair = card.getByTestId('companion-token-hub-pair');
+    const missing = card.getByTestId('companion-token-missing-hub-pair');
+    await expect(missing).toContainText('node-b does not have', { timeout: 15_000 });
+    tokenMissing = {};
+    await pair.click();
+    await expect(shown).toContainText('wdt_made_by_the_primary');
+    // The card looks again once the nodes have had time to take the token.
+    await expect(missing).toHaveCount(0, { timeout: 15_000 });
+
+    for (const [status, code, detail] of [
+      [503, 'unavailable', "it didn't take this change; nothing was changed"],
+      [504, 'outcome_unknown', 'no answer came back. It may have been applied'],
+      [409, 'conflict', 'tokens are managed on the primary'],
+    ] as const) {
+      answer = problem(status, code, detail);
+      await pair.click();
+      await expect(card).toContainText(detail);
+      await expect(shown).toHaveCount(0);
+      await expect(card).not.toContainText('wdt_made_by_the_primary');
+    }
+  } finally {
+    await page.unroute('**/api/v1/companions');
+    await page.unroute('**/api/v1/companions/origins');
+    await page.unroute('**/api/v1/companions/hub-pair/token');
   }
 });
 

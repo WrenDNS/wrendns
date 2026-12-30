@@ -113,6 +113,9 @@ pub const REASON_TLS_EXPIRING: &str = "tls_certificate_expires_soon";
 pub const REASON_SIGNIN_NO_HTTPS: &str = "signin_off_no_https";
 /// REQ: DSC-918 (#397) - the health reason when the companion needs a fresh pairing bundle.
 pub const REASON_PAIRING_NEEDED: &str = "pairing_needed";
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - the health reason while a node refuses the
+/// companion token and enough others accept it.
+pub const REASON_TOKEN_REFUSED: &str = "token_refused";
 /// REQ: DSC-921 (T31.12; design section 5.8) - the health reason when the review queue is full.
 pub const REASON_REVIEW_FULL: &str = "review_queue_full";
 
@@ -151,10 +154,11 @@ fn https_reasons(app: &App, now: i64) -> Vec<&'static str> {
 /// people now (an ended certificate, then no sign-in), then what stops the pull (the node refuses
 /// the import, then no node token), then what waits (a failing import), then what warns (a
 /// certificate that ends soon, or a full review queue).
-const SEVERITY: [&str; 9] = [
+const SEVERITY: [&str; 10] = [
     REASON_TLS_EXPIRED,
     REASON_SIGNIN_NO_HTTPS,
     REASON_PAIRING_NEEDED,
+    REASON_TOKEN_REFUSED,
     REASON_IMPORT_REFUSED,
     REASON_PULL_NOT_PAIRED,
     REASON_NODE_TOKEN,
@@ -205,6 +209,9 @@ async fn health(State(app): State<App>) -> Response {
     let mut reasons = https_reasons(&app, now);
     if app.signin.as_ref().is_some_and(|s| s.pairing_needed()) {
         reasons.push(REASON_PAIRING_NEEDED);
+    }
+    if app.signin.as_ref().is_some_and(|s| s.token_refused()) {
+        reasons.push(REASON_TOKEN_REFUSED);
     }
     if let Some((state, _)) = wait {
         reasons.push(if state == "refused" {
