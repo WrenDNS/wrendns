@@ -3531,6 +3531,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
             "content": {
@@ -3542,7 +3552,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3670,6 +3680,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
             "content": {
@@ -3681,7 +3701,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3742,6 +3762,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
             "content": {
@@ -3753,7 +3783,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3794,6 +3824,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Conflicts with the current state: problem+json says what to change.",
             "content": {
@@ -3805,7 +3845,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7082,6 +7122,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -7136,7 +7185,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7210,7 +7259,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7293,7 +7342,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7329,6 +7378,15 @@
             "in": "path",
             "description": "Portal-minted subject ID (`sub`)",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -7386,7 +7444,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7434,6 +7492,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7471,7 +7538,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7507,6 +7574,15 @@
             "in": "path",
             "description": "Portal-minted subject ID (`sub`)",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -7547,7 +7623,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7583,6 +7659,15 @@
             "in": "path",
             "description": "Portal-minted subject ID (`sub`)",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -7643,7 +7728,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7679,6 +7764,15 @@
             "in": "path",
             "description": "Portal-minted subject ID (`sub`)",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -7726,7 +7820,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12698,7 +12792,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12774,7 +12868,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21975,6 +22069,17 @@
         "summary": "Create a custom RBAC role.",
         "description": "Creates a named set of `<kind>:<verb>` permissions (at most 64 custom roles). Requires the\nbuilt-in `admin` role on the local network and primary node, waits until every cluster member\nannounces `custom_roles`, and is refused for agent tokens.",
         "operationId": "create_role",
+        "parameters": [
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -22027,7 +22132,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22144,7 +22249,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22178,6 +22283,15 @@
             "in": "path",
             "description": "Custom role slug",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -22245,7 +22359,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25783,6 +25897,17 @@
         "summary": "Create an API token.",
         "description": "For scripts, dashboards, and agents: send as `Authorization: Bearer <token>`. `scope`\n`read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role.\nThe token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "create_token",
+        "parameters": [
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -25825,7 +25950,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25870,6 +25995,16 @@
           "204": {
             "description": "Revoked."
           },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not found.",
             "content": {
@@ -25891,7 +26026,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27252,6 +27387,17 @@
         "summary": "Add a user (admin).",
         "description": "`role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "create_user",
+        "parameters": [
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -27273,6 +27419,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Conflicts with the current state: problem+json says what to change.",
             "content": {
@@ -27284,7 +27440,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27330,6 +27486,16 @@
           "204": {
             "description": "Deleted."
           },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not found.",
             "content": {
@@ -27351,7 +27517,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27389,6 +27555,15 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights or takes over an admin's account: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -27408,6 +27583,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UserInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this caller; or, on a replica, `password_required`: send the change again with your password in `X-Wrendns-Password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -27433,7 +27618,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27573,7 +27758,7 @@
             }
           },
           "503": {
-            "description": "On a replica: the primary can't be reached, or didn't take the change. Nothing was changed.",
+            "description": "On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -35949,6 +36134,7 @@
           "unsupported_scope",
           "unavailable",
           "outcome_unknown",
+          "password_required",
           "internal",
           "unauthorized",
           "totp_required",

@@ -21,6 +21,10 @@ pub enum Code {
     /// REQ: CLU-003 (ADR-045 amended 2026-12-19) — a change was sent to the primary and no answer
     /// came back: it may have been applied. Look before trying again.
     OutcomeUnknown,
+    /// REQ: CLU-003 (ADR-045, owner decision 2026-12-29) — a change made on another node than the
+    /// primary hands out or takes over admin power: send it again with the caller's password in
+    /// `X-Wrendns-Password`. The reason is `missing` or `wrong`.
+    PasswordRequired,
     /// A server-side failure; retrying may help.
     Internal,
     /// Not signed in, or the credentials are wrong.
@@ -383,6 +387,7 @@ impl Code {
             Self::UnsupportedScope => "https://wrendns.com/problems/unsupported_scope",
             Self::Unavailable => "https://wrendns.com/problems/unavailable",
             Self::OutcomeUnknown => "https://wrendns.com/problems/outcome_unknown",
+            Self::PasswordRequired => "https://wrendns.com/problems/password_required",
             Self::Internal => "https://wrendns.com/problems/internal",
             Self::Unauthorized => "https://wrendns.com/problems/unauthorized",
             Self::TotpRequired => "https://wrendns.com/problems/totp_required",
@@ -533,6 +538,7 @@ impl Code {
             Self::UnsupportedScope => "Unsupported scope",
             Self::Unavailable => "Temporarily unavailable",
             Self::OutcomeUnknown => "The change may have been applied",
+            Self::PasswordRequired => "Your password is needed",
             Self::Internal => "Internal error",
             Self::Unauthorized => "Authentication required",
             Self::TotpRequired | Self::NoSecondFactor => "Second factor required",
@@ -734,6 +740,7 @@ impl Code {
             | Self::NoSecondFactor
             | Self::CompanionTokenRefused
             | Self::NotYourProposal
+            | Self::PasswordRequired
             | Self::ReauthRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged

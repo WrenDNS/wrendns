@@ -24,11 +24,19 @@ pub(crate) const KIND: &str = wrendns_cluster::wire::IDENTITY_KIND;
 /// that was never sent) mean for certain that nothing was changed.
 const NOT_RUN: &str = "not run: ";
 
+/// REQ: CLU-003, CLU-004 — how many identity calls this node has on the way at once. They share the
+/// orders lane of the primary's stream (32 places) with the forwarded configuration writes; this
+/// leaves those most of it, whoever sends identity changes in a loop.
+pub(crate) const AT_ONCE: usize = 8;
+/// How long a call waits for one of those places.
+const PLACE_WAIT: Duration = Duration::from_secs(2);
+
 /// Sends a replica's identity changes to the cluster's primary.
 pub(crate) struct ClusterForwarder {
     pub(crate) cluster: Arc<Cluster>,
     /// How long to wait for the primary's answer ([`IDENTITY_DEADLINE`]).
     pub(crate) deadline: Duration,
+    pub(crate) places: Arc<tokio::sync::Semaphore>,
 }
 
 impl ClusterForwarder {
@@ -36,6 +44,7 @@ impl ClusterForwarder {
         Self {
             cluster,
             deadline: IDENTITY_DEADLINE,
+            places: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
         }
     }
 }
@@ -52,7 +61,15 @@ impl IdentityForwarder for ClusterForwarder {
         call: ForwardedCall,
     ) -> Pin<Box<dyn Future<Output = Result<ForwardedAnswer, ForwardError>> + Send + 'static>> {
         let (cluster, deadline) = (Arc::clone(&self.cluster), self.deadline);
-        Box::pin(async move { send(&cluster, call, deadline).await })
+        let places = Arc::clone(&self.places);
+        Box::pin(async move {
+            let Ok(Ok(_place)) = tokio::time::timeout(PLACE_WAIT, places.acquire()).await else {
+                return Err(ForwardError::NotApplied(
+                    "this node is sending it other changes already".to_owned(),
+                ));
+            };
+            send(&cluster, call, deadline).await
+        })
     }
 }
 

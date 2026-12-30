@@ -245,10 +245,14 @@ async fn clu_003_two_factor_enrolment_runs_on_the_primary() {
     assert!(s.is_success(), "{s} {v}");
     let secret = base32_decode(v["secretBase32"].as_str().unwrap());
     let now = auth_now();
-    let code = (0..1_000_000u32)
-        .map(|c| format!("{c:06}"))
-        .find(|c| auth::crypto::totp_step(&secret, c, now).is_some())
-        .unwrap();
+    // RFC 6238 with the 30-second step and 6 digits; `totp_step` below checks it.
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let mac = ring::hmac::sign(&key, &(now / 30).to_be_bytes());
+    let mac = mac.as_ref();
+    let at = usize::from(mac[19] & 15);
+    let n = u32::from_be_bytes(mac[at..at + 4].try_into().unwrap()) & 0x7fff_ffff;
+    let code = format!("{:06}", n % 1_000_000);
+    assert!(auth::crypto::totp_step(&secret, &code, now).is_some());
     let (s, _, v) = send(
         &replica,
         replica.signed_in(
@@ -425,6 +429,7 @@ async fn clu_003_the_primary_replays_only_identity_routes() {
             reason: None,
             client: None,
             host: None,
+            primary: String::new(),
             caller: Caller {
                 kind: CallerKind::Token,
                 username: "root".into(),
@@ -435,11 +440,14 @@ async fn clu_003_the_primary_replays_only_identity_routes() {
                 host_class: String::new(),
                 made_on_lan: true,
                 https: false,
+                lan: true,
+                sent_at: 0,
                 client_ip: ip,
                 target_user: None,
             },
         },
         bearer: Some(zeroize::Zeroizing::new(replica.bearer.clone())),
+        password: None,
         body: zeroize::Zeroizing::default(),
     };
     let ip = Some(IpAddr::from([192, 0, 2, 1]));
@@ -449,6 +457,145 @@ async fn clu_003_the_primary_replays_only_identity_routes() {
     let call = call("PUT", "/api/v1/config/records/x", ip);
     let a = serve_forwarded(primary.router.clone(), &primary.auth, call, "pi-1").await;
     assert_eq!(a.status, 403);
+    // REQ: CLU-002 — both refusals are on record, and name nobody as checked.
+    let a = audit_text(&primary).await;
+    assert_eq!(a.matches("root (not verified) via pi-1").count(), 2, "{a}");
+    assert!(a.contains("/api/v1/config/records/x"), "{a}");
+}
+
+/// REQ: CLU-003, CLU-002 — a primary that is demoted after it took the call changes nothing, and
+/// does not send the call on to the next primary.
+#[tokio::test]
+async fn clu_003_a_primary_demoted_on_the_way_changes_nothing() {
+    let (primary, replica, _) = pair();
+    let to = |router: Router, auth: &Arc<auth::Auth>| {
+        Arc::new(Loop {
+            primary: router,
+            auth: Arc::clone(auth),
+            fail: std::sync::Mutex::new(None),
+            gate: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+        })
+    };
+    let onward = to(replica.router.clone(), &replica.auth);
+    primary
+        .auth
+        .set_identity_forwarder(Some(Arc::clone(&onward) as Arc<dyn IdentityForwarder>));
+    // Between the forwarder's own check and the handler.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (auth, n) = (Arc::clone(&primary.auth), Arc::clone(&calls));
+    let router = primary.router.clone().layer(axum::middleware::from_fn(
+        move |req: Request<Body>, next: axum::middleware::Next| {
+            auth.set_identity_primary(Some("pi-c".into()));
+            n.fetch_add(1, Ordering::SeqCst);
+            next.run(req)
+        },
+    ));
+    replica
+        .auth
+        .set_identity_forwarder(Some(to(router, &primary.auth)));
+    let (s, _, v) = send(
+        &replica,
+        replica.signed_in(
+            "POST",
+            "/api/v1/users",
+            serde_json::json!({"username": "ana", "password": "another long password", "role": "viewer"}),
+        ),
+    )
+    .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["hint"].as_str().unwrap().contains("pi-c"), "{v}");
+    assert_eq!(onward.calls.load(Ordering::SeqCst), 0, "not sent on");
+    assert!(user_named(&primary, "ana").is_none() && user_named(&replica, "ana").is_none());
+}
+
+/// REQ: CLU-003, AGT-007 — a call that the node makes to itself (an MCP tool, the assistant) is not
+/// sent on for an identity route: it gets the 409, whoever it acts for.
+#[tokio::test]
+async fn clu_003_a_call_the_node_makes_to_itself_is_not_forwarded() {
+    let (_primary, replica, fwd) = pair();
+    let mut req = replica.signed_in(
+        "POST",
+        "/api/v1/tokens",
+        serde_json::json!({"name": "ci", "scope": "read"}),
+    );
+    req.extensions_mut()
+        .insert(auth::routes::OnBehalfOf(IpAddr::from([127, 0, 0, 1])));
+    let (s, _, v) = send(&replica, req).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(fwd.calls.load(Ordering::SeqCst), 0);
+    // And neither the tools nor the proposals name a path that changes an identity.
+    for src in [
+        include_str!("../mcp.rs"),
+        include_str!("../assistant_api.rs"),
+    ] {
+        for path in ["users", "tokens", "displays", "auth/", "cloud/hosted/"] {
+            assert!(!src.contains(&format!("\"/api/v1/{path}")), "{path}");
+        }
+    }
+}
+
+/// REQ: CLU-003, API-004, API-016 — hosted and relayed sign-ins, a relayed request and HTTP Basic
+/// are never sent on from the entry node.
+#[tokio::test]
+async fn clu_003_other_ways_to_sign_in_are_not_forwarded() {
+    let (_primary, replica, fwd) = pair();
+    let st = replica.auth.state();
+    let body = || serde_json::json!({"name": "ci", "scope": "read"});
+    let root = user_named(&replica, "root").unwrap();
+    st.upsert_hosted_subject(
+        "sub-1",
+        "https://i.example",
+        "admin",
+        None,
+        false,
+        "root",
+        1,
+    )
+    .unwrap();
+    for (origin, kind) in [("lan", "hosted_oidc"), ("relayed", "password")] {
+        let hash = auth::crypto::secret_hash(origin);
+        st.create_session_with_meta(
+            &hash,
+            root.id,
+            "csrf",
+            auth_now(),
+            auth_now() + 600,
+            None,
+            wrendns_store::state::hosted::SessionMeta {
+                origin,
+                auth_kind: kind,
+                host_class: "direct",
+                node_factor_verified: true,
+                made_on_lan: origin == "lan",
+                hosted_subject: (kind == "hosted_oidc").then_some("sub-1"),
+            },
+        )
+        .unwrap();
+        let cookie = format!("{}={origin}", auth::routes::COOKIE);
+        let req = with_session(&cookie, "csrf", "POST", "/api/v1/tokens", body());
+        let (s, _, v) = send(&replica, req).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{origin} {kind}: {v}");
+    }
+    let mut relayed = replica.signed_in("POST", "/api/v1/tokens", body());
+    relayed.extensions_mut().insert(auth::ThroughTunnel);
+    let (s, _, _) = send(&replica, relayed).await;
+    assert!(s.is_client_error(), "{s}");
+    st.update_user(root.id, None, None, Some(true)).unwrap();
+    let who = ["root", "correct horse battery"].join(":");
+    let basic = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, who);
+    let req = Request::post("/api/v1/roles")
+        .header("authorization", format!("Basic {basic}"))
+        .extension(auth::routes::TlsConnection)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"name":"auditor","description":"","permissions":["records:read"]}"#,
+        ))
+        .unwrap();
+    let (s, _, v) = send(&replica, req).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(fwd.calls.load(Ordering::SeqCst), 0);
 }
 
 /// REQ: CLU-003 — every handler that calls `identity_writable` is forwarded, or refused here on
@@ -534,6 +681,11 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
     }
     for (m, p) in refused.iter().chain(&others) {
         assert!(identity_route(&m.parse().unwrap(), p).is_none(), "{m} {p}");
+    }
+    // REQ: CLU-003 (owner decision 2026-12-29) — and each has a rule for the password step.
+    for (m, p, _) in forwarded.iter().chain(&hosted) {
+        let rule = auth::admin_power::rule(&m.parse().unwrap(), p);
+        assert!(rule.is_some(), "{m} {p}: can it give admin power?");
     }
     let gated = |src: &str| src.matches("auth.identity_writable()?").count();
     assert_eq!(

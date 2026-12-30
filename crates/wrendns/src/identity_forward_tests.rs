@@ -12,6 +12,9 @@ use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use wrendns_api::auth;
+use wrendns_api::auth::identity_forward::{
+    CallMeta, Caller, CallerKind, ForwardedCall, serve_forwarded, session_stamp,
+};
 use wrendns_store::state::User;
 
 use crate::credential_tests::{Harness, harness_in};
@@ -53,14 +56,8 @@ fn sign_in(h: &Harness, name: &str) -> Session {
     }
 }
 
-async fn as_session(
-    h: &Harness,
-    s: &Session,
-    method: &str,
-    uri: &str,
-    body: Value,
-) -> (StatusCode, Value) {
-    let req = Request::builder()
+fn session_request(s: &Session, method: &str, uri: &str, body: &Value) -> Request<Body> {
+    Request::builder()
         .method(method)
         .uri(uri)
         .header("cookie", format!("{}={}", auth::routes::COOKIE, s.cookie))
@@ -75,8 +72,17 @@ async fn as_session(
         } else {
             Body::from(body.to_string())
         })
-        .unwrap();
-    let (st, _, t) = h.send(req).await;
+        .unwrap()
+}
+
+async fn as_session(
+    h: &Harness,
+    s: &Session,
+    method: &str,
+    uri: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let (st, _, t) = h.send(session_request(s, method, uri, &body)).await;
     (st, serde_json::from_str(&t).unwrap_or(Value::String(t)))
 }
 
@@ -111,8 +117,8 @@ impl Two {
             .unwrap();
         a.set_identity_primary(Some("https://attic.example".into()));
         a.set_identity_forwarder(Some(Arc::new(ClusterForwarder {
-            cluster: Arc::clone(&nodes.replica),
             deadline,
+            ..ClusterForwarder::new(Arc::clone(&nodes.replica))
         })));
         let mut t = Self {
             nodes,
@@ -296,10 +302,15 @@ fn unbase32(s: &str) -> Vec<u8> {
 fn code(secret_base32: &str) -> String {
     let secret = unbase32(secret_base32);
     let now = crate::pipeline::unix_now();
-    (0..1_000_000u32)
-        .map(|c| format!("{c:06}"))
-        .find(|c| auth::crypto::totp_step(&secret, c, now).is_some())
-        .unwrap()
+    // RFC 6238 with the 30-second step and 6 digits; `totp_step` below checks it.
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let mac = ring::hmac::sign(&key, &(now / 30).to_be_bytes());
+    let mac = mac.as_ref();
+    let at = usize::from(mac[19] & 15);
+    let n = u32::from_be_bytes(mac[at..at + 4].try_into().unwrap()) & 0x7fff_ffff;
+    let code = format!("{:06}", n % 1_000_000);
+    assert!(auth::crypto::totp_step(&secret, &code, now).is_some());
+    code
 }
 
 /// REQ: CLU-003, API-004 — two-factor sign-in: set up, turned on and turned off on the primary.
@@ -428,10 +439,7 @@ async fn clu_003_a_session_the_primary_has_ended_is_refused() {
             json!({"name": "x", "scope": "read"}),
         )
         .await;
-        assert!(
-            s == StatusCode::UNAUTHORIZED || s == StatusCode::FORBIDDEN,
-            "disabled {disabled}: {s} {v}"
-        );
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "disabled {disabled}: {v}");
     }
     assert_eq!(t.primary.auth.state().tokens_for(aid).unwrap().len(), 0);
     assert_eq!(tokens(), before);
@@ -676,5 +684,450 @@ async fn clu_003_a_primary_that_does_not_answer_is_an_unknown_outcome() {
     st.delete_user_sessions(id, None).unwrap();
     t.sync();
     assert!(!t.live(&t.root).await);
+    t.stop();
+}
+
+/// REQ: CLU-003, API-003, API-004 — what the replica can refuse itself costs no call to the
+/// primary, and reads exactly as the primary's refusal: a role below the floor, a custom role, a
+/// token that may only read, and a token where a session is needed. A role that has only just
+/// changed on the primary counts here as soon as the sync brings it.
+#[tokio::test]
+async fn clu_003_a_caller_without_the_rights_is_refused_without_a_call() {
+    let t = Two::new().await;
+    let st = t.primary.auth.state();
+    st.create_role("auditor", "", &["records:read".to_owned()], 1)
+        .unwrap();
+    t.add_user("vera");
+    t.add_user("cara");
+    let id = |name: &str| user(&t.primary, name).unwrap().id;
+    st.update_user(id("cara"), Some("auditor"), None, None)
+        .unwrap();
+    let (token_id, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    st.create_token(
+        &token_id,
+        id("root"),
+        "r",
+        &auth::crypto::secret_hash(&secret),
+        "read",
+        None,
+        1,
+    )
+    .unwrap();
+    t.sync();
+    let new_user = json!({"username": "eve", "password": "another long password", "role": "admin"});
+    let role = json!({"name": "x", "description": "", "permissions": ["records:read"]});
+    for name in ["vera", "cara"] {
+        let (r, p) = (sign_in(&t.replica, name), sign_in(&t.primary, name));
+        for (uri, body) in [("/api/v1/users", &new_user), ("/api/v1/roles", &role)] {
+            let here = as_session(&t.replica, &r, "POST", uri, body.clone()).await;
+            let there = as_session(&t.primary, &p, "POST", uri, body.clone()).await;
+            assert_eq!(here.0, StatusCode::FORBIDDEN);
+            assert_eq!(here, there, "{name} {uri}");
+        }
+    }
+    let read = ["tt", &token_id, &secret].join("_");
+    let read_token = json!({"name": "x", "scope": "read"});
+    let hall = json!({"name": "hall"});
+    for (token, uri, body) in [
+        (&read, "/api/v1/roles", &role),
+        (&read, "/api/v1/users", &new_user),
+        (&t.primary.bearer, "/api/v1/users", &new_user),
+        (&t.primary.bearer, "/api/v1/tokens", &read_token),
+        (&t.primary.bearer, "/api/v1/displays", &hall),
+    ] {
+        let here = as_token(&t.replica, token, "POST", uri, body.clone()).await;
+        let there = as_token(&t.primary, token, "POST", uri, body.clone()).await;
+        assert_eq!(here.0, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(here, there, "{uri}");
+    }
+    assert!(!t.primary.audit_text().contains("identity.forwarded"));
+    assert!(!t.replica.audit_text().contains("identity.forward"));
+
+    st.update_user(id("vera"), Some("admin"), None, None)
+        .unwrap();
+    let vera = sign_in(&t.replica, "vera");
+    let ask = || as_session(&t.replica, &vera, "POST", "/api/v1/roles", role.clone());
+    assert_eq!(ask().await.0, StatusCode::FORBIDDEN);
+    t.sync();
+    let (s, v) = ask().await;
+    assert!(s.is_success(), "{s} {v}");
+    t.stop();
+}
+
+/// REQ: CLU-003, CLU-004 — a flood of identity changes holds only its own places: a call over the
+/// limit is refused here, never sent, and the orders lane keeps room for other writes.
+#[tokio::test]
+async fn clu_003_identity_calls_leave_room_for_other_writes() {
+    use crate::identity_forward::AT_ONCE;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let nodes = pair("1.2.0", "1.2.0").await;
+    let took = Arc::new(AtomicUsize::new(0));
+    let n = Arc::clone(&took);
+    nodes.primary.set_rpc_handler(Arc::new(move |_, kind, _| {
+        if kind != crate::identity_forward::KIND {
+            return Box::pin(async { Ok(b"ok".to_vec()) });
+        }
+        n.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }));
+    let t = Arc::new(Two::on(nodes, false, Duration::from_secs(6)));
+    let mut asks = tokio::task::JoinSet::new();
+    for _ in 0..AT_ONCE + 4 {
+        let t = Arc::clone(&t);
+        asks.spawn(async move {
+            let body = json!({"name": "ci", "scope": "read"});
+            t.ask("POST", "/api/v1/tokens", body).await.0
+        });
+    }
+    while took.load(Ordering::SeqCst) < AT_ONCE {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let replica = &t.nodes.replica;
+    let primary = replica.reachable_primary().unwrap();
+    let wait = Duration::from_secs(2);
+    let other = replica
+        .call(&primary, crate::forward::KIND, Vec::new(), wait)
+        .await;
+    assert_eq!(other.unwrap(), b"ok");
+    let answers = asks.join_all().await;
+    let count = |s: StatusCode| answers.iter().filter(|a| **a == s).count();
+    assert_eq!(count(StatusCode::GATEWAY_TIMEOUT), AT_ONCE);
+    assert_eq!(count(StatusCode::SERVICE_UNAVAILABLE), 4);
+    assert_eq!(took.load(Ordering::SeqCst), AT_ONCE);
+    t.stop();
+}
+
+/// REQ: CLU-003, CLU-009 — only a full member's call is run: a witness, a resolver pod and an
+/// unknown node are refused before it is read, and told that it did not run.
+#[tokio::test]
+async fn clu_003_a_witness_or_a_resolver_pod_cannot_forward() {
+    let t = Two::new().await;
+    let cluster = &t.nodes.primary;
+    let member = t.nodes.replica.identity.meta.node_id.clone();
+    let full = cluster.identity.registry();
+    let local: wrendns_api::Shared = Arc::new(crate::api_backend::ApiBackend {
+        src: Arc::clone(&t.primary.src),
+    });
+    for (witness, ephemeral, peer) in [
+        (true, false, member.as_str()),
+        (false, true, member.as_str()),
+        (false, false, "nobody"),
+    ] {
+        let mut nodes = full.clone();
+        for n in nodes.iter_mut().filter(|n| n.node_id == member) {
+            n.witness = witness;
+            n.ephemeral = ephemeral;
+        }
+        cluster.identity.save_registry(&nodes).unwrap();
+        let e = crate::identity_forward::handle(
+            Arc::clone(&t.primary.src),
+            Arc::clone(&local),
+            Arc::clone(cluster),
+            peer.to_owned(),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.starts_with("not run: only a full member"), "{e}");
+    }
+    cluster.identity.save_registry(&full).unwrap();
+    t.stop();
+}
+
+/// REQ: CLU-003, CLD-902, API-004 — hosted administration needs a request from the local network by
+/// both nodes' judgement. Behind a listed proxy the client is the one the proxy names; what a
+/// proxy that isn't listed says counts for nothing.
+#[tokio::test]
+async fn clu_003_both_nodes_judge_the_local_network_behind_a_proxy() {
+    let nodes = pair("1.2.0", "1.2.0").await;
+    let mut t = Two::on(nodes, true, Duration::from_secs(20));
+    let listed: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    // The proxy at 127.0.0.1, listed or not, and what it says of the client.
+    for (n, (proxies, xff, ok, client)) in [
+        (vec![(listed, 32)], "127.0.0.9", true, "127.0.0.9"),
+        (vec![(listed, 32)], "203.0.113.7", false, "203.0.113.7"),
+        (Vec::new(), "203.0.113.7", true, "127.0.0.1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t.replica = crate::credential_tests::harness_with(
+            "",
+            Some(Arc::clone(&t.nodes.replica)),
+            vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+            auth::Settings {
+                trusted_proxies: proxies,
+                ..auth::Settings::default()
+            },
+        );
+        let node = &t.replica.auth;
+        node.set_identity_primary(Some("https://attic.example".into()));
+        let fwd = ClusterForwarder::new(Arc::clone(&t.nodes.replica));
+        node.set_identity_forwarder(Some(Arc::new(fwd)));
+        t.sync();
+        t.root = sign_in(&t.replica, "root");
+        let uri = format!("/api/v1/cloud/hosted/subjects/sub-{n}");
+        let body = json!({"role": "viewer", "issuer": "https://issuer.example"});
+        let mut req = session_request(&t.root, "PUT", &uri, &body);
+        req.headers_mut()
+            .insert("x-forwarded-for", xff.parse().unwrap());
+        let (s, _, v) = t.replica.send(req).await;
+        assert_eq!(s.is_success(), ok, "{n}: {s} {v}");
+        let st = t.primary.auth.state();
+        let made = st.hosted_subject(&format!("sub-{n}")).unwrap();
+        assert_eq!(made.is_some(), ok);
+        if ok {
+            let log = t.replica.auth.state().audit_page(None, 5, None, None);
+            let log = log.unwrap();
+            let sent = log.iter().find(|r| r.action == "identity.forward");
+            assert_eq!(sent.unwrap().remote.as_deref(), Some(client), "{n}");
+        }
+    }
+    t.stop();
+}
+
+/// A call as a replica could make it up: `caller` is its word only.
+fn made_up(
+    t: &Two,
+    method: &str,
+    path: &str,
+    body: &Value,
+    kind: CallerKind,
+    lan: bool,
+) -> ForwardedCall {
+    let now = crate::pipeline::unix_now();
+    let session = kind == CallerKind::Session;
+    ForwardedCall {
+        meta: CallMeta {
+            method: method.into(),
+            path: path.into(),
+            content_type: Some("application/json".into()),
+            reason: None,
+            client: None,
+            host: None,
+            primary: String::new(),
+            caller: Caller {
+                kind,
+                username: if session { "root" } else { "mallory" }.into(),
+                auth_time: now,
+                session_stamp: session_stamp(&user(&t.primary, "root").unwrap()),
+                origin: "lan".into(),
+                auth_kind: "password".into(),
+                host_class: "direct".into(),
+                made_on_lan: true,
+                https: false,
+                lan,
+                sent_at: now,
+                client_ip: Some("127.0.0.1".parse().unwrap()),
+                target_user: None,
+            },
+        },
+        bearer: (!session).then(|| zeroize::Zeroizing::new(t.primary.bearer.clone())),
+        password: None,
+        body: zeroize::Zeroizing::new(body.to_string().into_bytes()),
+    }
+}
+
+async fn run_made_up(t: &Two, call: ForwardedCall) -> u16 {
+    let app = t.primary.app.clone();
+    serve_forwarded(app, &t.primary.auth, call, "pi")
+        .await
+        .status
+}
+
+/// REQ: CLU-003, CLU-002 — a forwarded token is recorded under the user that the primary found it
+/// to belong to, whatever name came with it; and the primary needs the entry node's word, too, that
+/// a request came from the local network.
+#[tokio::test]
+async fn clu_003_the_primary_checks_the_name_and_the_network_it_is_told() {
+    let t = Two::new().await;
+    let gone = "/api/v1/roles/none";
+    let call = made_up(&t, "DELETE", gone, &Value::Null, CallerKind::Token, true);
+    assert_eq!(run_made_up(&t, call).await, 404);
+    let log = t.primary.auth.state().audit_page(None, 5, None, None);
+    let e = &log.unwrap()[0];
+    assert_eq!(e.action, "identity.forwarded");
+    assert!(e.actor.contains("root"), "{e:?}");
+    assert!(!e.actor.contains("mallory"), "{e:?}");
+    let body = json!({"role": "viewer", "issuer": "https://issuer.example"});
+    let uri = "/api/v1/cloud/hosted/subjects/sub-1";
+    for (lan, status) in [(false, 403), (true, 200)] {
+        let call = made_up(&t, "PUT", uri, &body, CallerKind::Session, lan);
+        assert_eq!(run_made_up(&t, call).await, status, "lan {lan}");
+    }
+    t.stop();
+}
+
+/// A session's request to the replica that carries the caller's password.
+async fn confirmed(
+    t: &Two,
+    s: &Session,
+    typed: &str,
+    method: &str,
+    uri: &str,
+    body: &Value,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut req = session_request(s, method, uri, body);
+    let typed = base64::engine::general_purpose::STANDARD.encode(typed);
+    req.headers_mut()
+        .insert("x-wrendns-password", typed.parse().unwrap());
+    let (st, h, t) = t.replica.send(req).await;
+    (st, h, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+}
+
+/// The changes that give admin rights or take over an admin's account, by the replica's user IDs.
+fn admin_power_cases(t: &Two) -> Vec<(&'static str, String, Value)> {
+    let user_uri = |n: &str| format!("/api/v1/users/{}", user(&t.replica, n).unwrap().id);
+    let boss = "/api/v1/cloud/hosted/subjects/boss";
+    let two = "/api/v1/cloud/hosted/subjects/two";
+    let tokens = || "/api/v1/tokens".to_owned();
+    vec![
+        (
+            "POST",
+            "/api/v1/users".to_owned(),
+            json!({"username": "eve", "password": "another long password", "role": "admin"}),
+        ),
+        ("PATCH", user_uri("ana"), json!({"role": "admin"})),
+        (
+            "PATCH",
+            user_uri("ben"),
+            json!({"password": "another long password"}),
+        ),
+        ("PATCH", user_uri("ben"), json!({"resetTotp": true})),
+        ("PATCH", user_uri("off"), json!({"disabled": false})),
+        ("POST", tokens(), json!({"name": "a", "scope": "admin"})),
+        (
+            "POST",
+            tokens(),
+            json!({"name": "b", "scope": "admin", "backupRead": true}),
+        ),
+        (
+            "PUT",
+            two.into(),
+            json!({"role": "admin", "issuer": "https://i.example"}),
+        ),
+        ("POST", format!("{boss}/totp/setup"), Value::Null),
+    ]
+}
+
+/// REQ: CLU-003, API-003 (ADR-045, owner decision 2026-12-29) — every kind of change that gives
+/// admin rights or takes over an admin's account, made on a replica, needs the caller's password:
+/// without it and with a wrong one nothing changes, with the right one it is done, and the primary
+/// records that the password was checked, never the password. A replica that makes up the call and
+/// leaves the question out gets the same refusal.
+#[tokio::test]
+async fn clu_003_admin_power_from_a_replica_needs_the_password() {
+    let t = Two::new().await;
+    let st = t.primary.auth.state();
+    for (name, role, off) in [
+        ("ana", "viewer", false),
+        ("ben", "admin", false),
+        ("off", "admin", true),
+    ] {
+        t.add_user(name);
+        let id = user(&t.primary, name).unwrap().id;
+        st.update_user(id, Some(role), Some(off), None).unwrap();
+        st.set_totp(id, Some(&[1; 20]), true, 1).unwrap();
+    }
+    st.upsert_hosted_subject("boss", "https://i.example", "admin", None, false, "root", 1)
+        .unwrap();
+    t.sync();
+    let state = || serde_json::to_string(&st.export_identities().unwrap()).unwrap();
+    let cases = admin_power_cases(&t);
+    for (method, uri, body) in &cases {
+        let what = format!("{method} {uri} {body}");
+        let before = state();
+        let (s, v) = t.ask(method, uri, body.clone()).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{what}: {v}");
+        assert_eq!(v["code"], "password_required", "{what}: {v}");
+        assert_eq!(v["reason"], "missing", "{what}: {v}");
+        let (s, _, v) = confirmed(&t, &t.root, "not it", method, uri, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{what}: {v}");
+        assert_eq!(v["reason"], "wrong", "{what}: {v}");
+        // The replica's own word, without a question to anybody.
+        let mut call = made_up(&t, method, uri, body, CallerKind::Session, true);
+        let id = uri.strip_prefix("/api/v1/users/").map(str::parse);
+        if let Some(id) = id {
+            let u = t.replica.auth.state().user(id.unwrap()).unwrap();
+            call.meta.caller.target_user = u.map(|u| u.username);
+        }
+        assert_eq!(run_made_up(&t, call).await, 403, "{what}");
+        assert_eq!(state(), before, "{what}: nothing changed");
+
+        let (s, _, v) = confirmed(&t, &t.root, PASSWORD, method, uri, body).await;
+        assert!(s.is_success(), "{what}: {s} {v}");
+        assert_ne!(state(), before, "{what}: done");
+    }
+    let log = t.primary.audit_text();
+    assert_eq!(log.matches("passwordChecked").count(), cases.len(), "{log}");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(PASSWORD);
+    for h in [&t.primary, &t.replica] {
+        let log = h.audit_text();
+        for secret in [PASSWORD, "not it", &encoded] {
+            assert!(!log.contains(secret), "{log}");
+        }
+    }
+    // On the primary itself nothing is asked.
+    let root = sign_in(&t.primary, "root");
+    let body = json!({"name": "c", "scope": "admin"});
+    let (s, v) = as_session(&t.primary, &root, "POST", "/api/v1/tokens", body).await;
+    assert!(s.is_success(), "{v}");
+    t.stop();
+}
+
+/// REQ: CLU-003, API-003 — wrong passwords count for the primary's sign-in lockout, which then
+/// refuses the right one too and says for how long. Changes that need no password go on.
+#[tokio::test]
+async fn clu_003_the_password_step_locks_out() {
+    let t = Two::new().await;
+    let body = json!({"name": "a", "scope": "admin"});
+    let uri = "/api/v1/tokens";
+    let mut locked = None;
+    for _ in 0..30 {
+        let (s, h, v) = confirmed(&t, &t.root, "not it", "POST", uri, &body).await;
+        if s == StatusCode::TOO_MANY_REQUESTS {
+            locked = Some((h, v));
+            break;
+        }
+        assert_eq!(v["reason"], "wrong", "{s} {v}");
+    }
+    let (h, v) = locked.expect("a lockout");
+    assert!(h.contains_key("retry-after"), "{v}");
+    let (s, _, _) = confirmed(&t, &t.root, PASSWORD, "POST", uri, &body).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    t.ok("POST", uri, json!({"name": "r", "scope": "read"}))
+        .await;
+    t.stop();
+}
+
+/// REQ: CLU-003, API-016 — an account without a password can't answer: it is sent to the primary,
+/// by name. An admin's token, which the primary checks itself, needs no password.
+#[tokio::test]
+async fn clu_003_who_is_not_asked_for_a_password() {
+    let t = Two::new().await;
+    let st = t.primary.auth.state();
+    // As an account made by a sign-in provider: what is stored is no password hash.
+    t.add_user("sam");
+    let sso = user(&t.primary, "sam").unwrap();
+    st.update_user(sso.id, Some("admin"), None, None).unwrap();
+    st.set_password(sso.id, "!", 1).unwrap();
+    t.sync();
+    let sam = sign_in(&t.replica, "sam");
+    let (uri, body) = ("/api/v1/tokens", json!({"name": "a", "scope": "admin"}));
+    let (s, v) = as_session(&t.replica, &sam, "POST", uri, body.clone()).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["hint"].as_str().unwrap().contains("attic.example"), "{v}");
+    let (s, _, v) = confirmed(&t, &sam, "anything", "POST", uri, &body).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(st.tokens_for(sso.id).unwrap().len(), 0);
+
+    // Beyond an operator's rights, by an admin's token.
+    let all = auth::roles::PermissionSet::preset(auth::Role::Admin).to_wire_strings();
+    let role = json!({"name": "wide", "description": "", "permissions": all});
+    let (s, v) = t.ask("POST", "/api/v1/roles", role.clone()).await;
+    assert_eq!(v["code"], "password_required", "{s} {v}");
+    let token = t.primary.bearer.clone();
+    let (s, v) = as_token(&t.replica, &token, "POST", "/api/v1/roles", role).await;
+    assert_ne!(v["code"], "password_required", "{s} {v}");
     t.stop();
 }

@@ -6,6 +6,7 @@
 //! with single-use recovery codes; login lockout; roles `viewer` < `operator` < `admin`.
 //! First run: no default password, a one-time setup token creates the first admin.
 
+pub(crate) mod admin_power;
 pub mod agent;
 pub mod companion;
 pub mod crypto;

@@ -533,6 +533,8 @@ async fn dsc_915_withdraw_needs_the_entry_off_and_an_owned_record() {
 /// same node writes nothing, reads no router for it and says why once it is not the primary.
 #[tokio::test]
 async fn dsc_915_only_the_primary_writes() {
+    // The start-up hold is one per process: a test that sets it would answer `blocked` here.
+    let _turn = crate::secrets_api_tests::GATE.lock().await;
     let (cluster, _dir) = lone_primary("api");
     let text = format!(
         "{}\n[discovery]\nnode = \"another-node\"\n",
