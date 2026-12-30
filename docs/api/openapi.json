@@ -55806,6 +55806,13 @@
             ],
             "description": "What the node's data calls the device at `callsFrom`."
           },
+          "deviceName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node's data calls the device at the first of `addresses`, for such a companion."
+          },
           "mac": {
             "type": [
               "string",

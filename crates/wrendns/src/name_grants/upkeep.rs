@@ -244,10 +244,7 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
                     }
                     // A second address that the router learns of only now.
                     // It is written at once: the next look reads the row, and compares with it.
-                    if let Some(p) = r.pair.as_mut().filter(|p| p.to_mac.is_none()) {
-                        p.to_mac = tables.mac_of(p.to);
-                        due |= p.to_mac.is_some();
-                    }
+                    due |= separate::learn(&mut r, &tables, now);
                     newer.push((id, r));
                 }
             }

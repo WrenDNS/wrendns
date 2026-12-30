@@ -19884,6 +19884,8 @@ export interface components {
             callsFromBefore?: string | null;
             /** @description What the node's data calls the device at `callsFrom`. */
             callsFromDeviceName?: string | null;
+            /** @description What the node's data calls the device at the first of `addresses`, for such a companion. */
+            deviceName?: string | null;
             mac?: string | null;
         };
         /** @description The time in which companions may ask. */

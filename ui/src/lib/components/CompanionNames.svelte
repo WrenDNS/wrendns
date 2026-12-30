@@ -122,9 +122,10 @@
     const from = w.callsFrom !== w.callsFromBefore;
     const at = to !== w.addressBefore;
     const who = w.callsFromDeviceName ? ` (${w.callsFromDeviceName})` : '';
+    const there = w.deviceName ? ` (${w.deviceName})` : '';
     return {
       title: from && at ? 'Both of its addresses changed:' : from ? 'It calls from another address:' : at ? 'It is reached at another address:' : 'Check the address where it is reached:',
-      text: `calls from ${w.callsFrom}${who}${from ? `, not ${w.callsFromBefore}` : ' as before'}; reached at ${to}${at ? `, not ${w.addressBefore}` : ' as before'}`,
+      text: `calls from ${w.callsFrom}${who}${from ? `, not ${w.callsFromBefore}` : ' as before'}; reached at ${to}${there}${at ? `, not ${w.addressBefore}` : ' as before'}`,
     };
   };
   type Notice = { id: string; title: string; text?: string; do?: [string, () => unknown][] };

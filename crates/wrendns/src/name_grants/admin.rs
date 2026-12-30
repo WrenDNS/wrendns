@@ -575,7 +575,11 @@ fn named(src: &Sources, mut g: NameGrantInfo) -> NameGrantInfo {
     if let Some(w) = &mut g.waiting
         && let Some(ip) = w.calls_from.as_deref().and_then(|a| a.parse().ok())
     {
-        w.calls_from_device_name = device_at(src, &rules::Tables::of(src), ip, None);
+        let tables = rules::Tables::of(src);
+        w.calls_from_device_name = device_at(src, &tables, ip, None);
+        w.device_name = (w.addresses.first())
+            .and_then(|a| a.parse().ok())
+            .and_then(|ip| device_at(src, &tables, ip, None));
     }
     g
 }

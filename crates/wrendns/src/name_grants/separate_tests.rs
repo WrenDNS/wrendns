@@ -420,8 +420,32 @@ async fn api_917_the_mac_of_a_second_address_is_kept_when_it_is_learned() {
     upkeep::pass(&h.src, crate::pipeline::unix_now())
         .await
         .unwrap();
-    let pair = row(&h, "films-app").unwrap().pair.unwrap();
-    assert_eq!(pair.to_mac.as_deref(), Some(MAC));
+    let r = row(&h, "films-app").unwrap();
+    assert_eq!(r.pair.unwrap().to_mac.as_deref(), Some(MAC));
+    // No call proves that this device is the companion's, so an administrator is told.
+    assert_eq!(r.findings.len(), 1);
+    assert_eq!(r.findings[0].kind, "new_machine");
+    assert!(r.findings[0].text.contains(MAC), "{}", r.findings[0].text);
+}
+
+/// The machine that the calls come from has the second address, too: nothing to ask.
+#[tokio::test]
+async fn api_917_the_calling_machines_second_address_raises_nothing() {
+    let (h, _root, _app) = set_up("").await;
+    let mut r = row(&h, "films-app").unwrap();
+    r.seen = 1;
+    r.lease_mac = Some(MAC.into());
+    store::save(h.auth.state(), &[("films-app".into(), r)], &[], 1, "t").unwrap();
+    h.src
+        .pipeline
+        .router_leases
+        .store(Arc::new(lease(AT, MAC, "box")));
+    upkeep::pass(&h.src, crate::pipeline::unix_now())
+        .await
+        .unwrap();
+    let r = row(&h, "films-app").unwrap();
+    assert_eq!(r.pair.unwrap().to_mac.as_deref(), Some(MAC));
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
 }
 
 /// A new key by companion token is bound to the same two addresses.

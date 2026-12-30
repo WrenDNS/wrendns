@@ -228,6 +228,30 @@ pub(crate) fn taken_over(r: &Row, tables: &Tables) -> Option<String> {
     moved_on(tables, p.to, p.to_mac.as_deref())
 }
 
+/// REQ: API-917 (rule 6) - keeps the MAC of the address where the companion is reached, when the router learns of
+/// it only after the approval. No call proves that it is the companion's, so an administrator is told, unless
+/// it is the machine that the calls come from. Whether the row changed.
+pub(crate) fn learn(r: &mut Row, tables: &Tables, now: u64) -> bool {
+    let Some(p) = r.pair.as_mut().filter(|p| p.to_mac.is_none()) else {
+        return false;
+    };
+    let Some(mac) = tables.mac_of(p.to) else {
+        return false;
+    };
+    let to = p.to;
+    p.to_mac = Some(mac.clone());
+    if r.lease_mac.as_deref() != Some(mac.as_str()) {
+        r.find(
+            "new_machine",
+            now,
+            format!(
+                "the router shows a device ({mac}) at {to}, where the companion is reached, for the first time. If that isn't the companion's machine, remove the companion"
+            ),
+        );
+    }
+    true
+}
+
 /// Stops the records, because `by` has the address where the companion is reached.
 pub(crate) fn stop_taken(r: &mut Row, by: &str, now: u64) {
     r.stopped = Some(Stopped::AddressLost);

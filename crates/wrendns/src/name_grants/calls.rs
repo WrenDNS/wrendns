@@ -735,14 +735,12 @@ async fn set_records(
         );
     }
     next.mac.clone_from(&stated_mac);
-    if let Some(p) = &mut next.pair {
-        // Never another one than before: that would have waited above.
-        p.to_mac = p.to_mac.take().or_else(|| around.tables.mac_of(p.to));
-    }
     next.lease_mac = around
         .tables
         .mac_of(source)
         .or_else(|| next.lease_mac.take().filter(|_| !moved));
+    // Never another MAC than before: that would have waited above.
+    separate::learn(&mut next, &around.tables, now);
     next.set = Some(want.clone());
     next.stopped = None;
     next.waiting = None;
