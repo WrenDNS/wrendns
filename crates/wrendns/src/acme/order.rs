@@ -8,6 +8,8 @@
 //!   audit). The name servers of the zone are asked for it, never this node's own data, before the
 //!   authority is told to look. It is removed whatever the outcome. When the provider's entry allows
 //!   no more writes for now, the order waits ([`PACE`]) and goes on.
+//! - **Only the issuer** ([`super::issuer`]) writes a proof, tells the authority to look, sends the
+//!   request and takes a proof away: a node that lost its lease on the way stops where it is.
 //! - **Nothing here stores or installs anything:** the caller judges the chain first.
 
 use std::collections::BTreeMap;
@@ -228,6 +230,8 @@ impl Order<'_> {
             if a.status == AuthorizationStatus::Valid {
                 continue;
             }
+            // Writing and waiting took minutes: another node may order by now.
+            super::issuer(self.src)?;
             let mut c = a
                 .challenge(ChallengeType::Dns01)
                 .ok_or("Let's Encrypt offered no proof by DNS")?;
@@ -241,6 +245,7 @@ impl Order<'_> {
             Ok(_) => return Err(self.refusal(order).await),
             Err(e) => return Err(words(&e)),
         }
+        super::issuer(self.src)?;
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
             .map_err(|_| "the certificate's key could not be made")?;
         let mut params = CertificateParams::new(self.names.to_vec())
@@ -316,7 +321,11 @@ impl Order<'_> {
         };
         let (cfg, h, auth) = self.provider(place)?;
         let r = self
-            .paced(end, || engine().ensure(&auth, &cfg, &h, &self.who, &want))
+            .paced(end, || async {
+                // Looked at again after each wait: only the node that orders writes.
+                super::issuer(self.src).map_err(EngineError::Refused)?;
+                engine().ensure(&auth, &cfg, &h, &self.who, &want).await
+            })
             .await;
         match r {
             Ok(Outcome::DryRun(_)) => Err(format!(
@@ -329,7 +338,9 @@ impl Order<'_> {
     }
 
     /// Takes a proof away. A failure is in the provider's own health and audit entry; the next order
-    /// for the name replaces what stayed.
+    /// for the name replaces what stayed. A node that no longer orders leaves it: the authority gives
+    /// one account the same order again, so the new issuer's proof can be this very value, and its
+    /// clean-up takes it away.
     async fn remove(&self, place: &Challenge, end: tokio::time::Instant) {
         let Ok((cfg, h, auth)) = self.provider(place) else {
             return;
@@ -337,16 +348,22 @@ impl Order<'_> {
         for wait in [0, 5, 60] {
             tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { wait })).await;
             let r = self
-                .paced(end, || {
-                    engine().delete(&auth, &cfg, &h, &self.who, &place.record, RecordType::Txt)
+                .paced(end, || async {
+                    super::issuer(self.src).map_err(EngineError::Refused)?;
+                    engine()
+                        .delete(&auth, &cfg, &h, &self.who, &place.record, RecordType::Txt)
+                        .await
                 })
                 .await;
             match r {
                 Ok(_) => return,
                 Err(e) => {
                     tracing::warn!(record = %place.record, "a certificate's proof could not be taken away: {e}");
-                    // The limit frees no place in time: asking again would not help.
-                    if matches!(e, EngineError::Limited { .. } | EngineError::Backoff(_)) {
+                    // The limit frees no place in time, or this node orders no more: asking again
+                    // would not help.
+                    if matches!(e, EngineError::Limited { .. } | EngineError::Backoff(_))
+                        || super::issuer(self.src).is_err()
+                    {
                         return;
                     }
                 }

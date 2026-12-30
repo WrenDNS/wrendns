@@ -664,6 +664,60 @@ async fn cld_903_a_change_during_the_order_keeps_its_result_out() {
     );
 }
 
+/// A primary that is replaced while its order runs stops there: it writes no other proof, does not
+/// tell the authority that one is ready, and takes nothing away, because what stands at the name can
+/// be the new primary's.
+#[tokio::test]
+async fn cld_903_a_node_that_lost_its_role_stops_and_deletes_no_proof() {
+    use wrendns_cluster::node::Role as Node;
+    // Demoted after `writes` of the two proofs.
+    for writes in [1, 2] {
+        let (cluster, _dir) = lone_primary("api");
+        let slug = format!("lost{writes}");
+        let h = harness_in(&toml(&slug, LIVE), Some(Arc::clone(&cluster)));
+        store_secret(&h).await;
+        let r = rig_on(&slug, h).await;
+        r.change(|c| {
+            c.certificate[0].name = wrendns_config::SafeString::new("cluster").unwrap();
+            c.certificate[0].names = ["a.example.net", "b.example.net"]
+                .map(|n| wrendns_config::SafeString::new(n).unwrap())
+                .to_vec();
+        });
+        r.fake.set_latency(Duration::from_millis(100));
+        tokio::join!(r.at(0), async {
+            while r.fake.writes() < writes {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            cluster
+                .set_role(Node::Replica, cluster.role().1 + 1)
+                .unwrap();
+        });
+        let ops: Vec<_> = (r.fake.calls().iter())
+            .filter(|c| c.op != "list")
+            .map(|c| c.op)
+            .collect();
+        assert_eq!(ops, vec!["ensure"; writes], "{writes}");
+        let there = |n: &str| {
+            r.fake
+                .get(&format!("_acme-challenge.{n}.example.net"), RecordType::Txt)
+                .is_some()
+        };
+        assert_eq!((there("a"), there("b")), (true, writes == 2));
+        r.ca.set(|k| assert_eq!(k.told, 0, "{writes}"));
+        assert!(!r.h.src.secrets.exists("cert.cluster.chain"));
+        let log = r.h.audit_text();
+        assert!(log.contains("only the cluster's primary"), "{log}");
+        // The primary again: the next order replaces what stayed, and takes it away.
+        cluster
+            .set_role(Node::Primary, cluster.role().1 + 1)
+            .unwrap();
+        r.fake.set_latency(Duration::ZERO);
+        r.at(DAY + HOUR).await;
+        assert!(r.h.src.secrets.exists("cert.cluster.chain"), "{writes}");
+        assert!(!there("a") && !there("b"));
+    }
+}
+
 /// What a member does with the stored pair: a file only it can read while a listener names the entry,
 /// nothing of half a renewal, and no file once no listener does.
 #[tokio::test]

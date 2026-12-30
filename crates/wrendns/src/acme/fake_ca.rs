@@ -57,6 +57,8 @@ pub(super) struct Knobs {
     pub(super) no_backdate: bool,
     /// How many orders were asked for, refused ones included.
     pub(super) asked: usize,
+    /// How often it was told that a proof is ready.
+    pub(super) told: usize,
     /// The zone's name servers don't show the proof (the authority would see the same).
     pub(super) hidden: bool,
     /// Names whose proof is a CNAME: where it leads.
@@ -456,6 +458,7 @@ impl FakeCa {
             B64.encode(ring::digest::digest(&ring::digest::SHA256, jwk.as_bytes()))
         };
         let mut g = self.knobs();
+        g.knobs.told += 1;
         let a = g.authz[n].clone();
         let want = B64.encode(ring::digest::digest(
             &ring::digest::SHA256,
