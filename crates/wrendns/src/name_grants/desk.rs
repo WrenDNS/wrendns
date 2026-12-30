@@ -36,6 +36,10 @@ const MAX_COPIES: usize = 4;
 /// Changes of a grant in a minute and in an hour.
 const PER_MINUTE: usize = 6;
 const PER_HOUR: usize = 60;
+/// REQ: API-917 (ADR-1237 point 17) - the different addresses that a companion may ask about in an hour. Enough
+/// for 32 clients with an IPv4 and an IPv6 address each, asked as often as it likes. A copy of the list
+/// of a /24 takes 4 hours, and that of a /16 more than a month.
+pub(crate) const LOOKS_PER_HOUR: usize = 64;
 
 pub(crate) fn rfc3339(unix: u64) -> String {
     format_us(unix.saturating_mul(1_000_000))
@@ -273,6 +277,8 @@ pub(crate) struct Live {
     same: [Option<u64>; 2],
     /// The MAC that the router or the DHCP server gave for the address when the companion called last.
     pub(crate) lease_mac: Option<String>,
+    /// The addresses that it asked about in the last hour, known or not, and when last.
+    looks: HashMap<IpAddr, u64>,
 }
 
 impl Live {
@@ -296,6 +302,31 @@ impl Live {
             return Err(too_many("at most 60 changes an hour", wait(PER_HOUR, 3600)));
         }
         self.changes.push(now);
+        Ok(())
+    }
+
+    /// REQ: API-917 (ADR-1237 point 17) - takes the places of the addresses that weren't asked about in the last
+    /// hour. When there are too few, none is taken and nothing may be told.
+    pub(crate) fn may_look(&mut self, at: &[IpAddr], now: u64) -> Result<(), Problem> {
+        self.looks.retain(|_, t| now.saturating_sub(*t) < 3600);
+        let new = at.iter().filter(|a| !self.looks.contains_key(a)).count();
+        let over = (self.looks.len() + new).saturating_sub(LOOKS_PER_HOUR);
+        if over > 0 {
+            // Those that are asked about again now don't make room.
+            let mut old: Vec<u64> = self
+                .looks
+                .iter()
+                .filter(|(a, _)| !at.contains(a))
+                .map(|(_, t)| *t)
+                .collect();
+            old.sort_unstable();
+            let last = old.get(over - 1).copied().unwrap_or(now);
+            return Err(too_many(
+                "at most 64 different addresses an hour",
+                (last + 3600).saturating_sub(now),
+            ));
+        }
+        self.looks.extend(at.iter().map(|a| (*a, now)));
         Ok(())
     }
 

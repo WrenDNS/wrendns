@@ -942,10 +942,10 @@ An `id` that is in IANA's service name registry, or longer than 15 characters, h
 ### 17.2 The Approval
 
 1. Make an Ed25519 key pair at the first start. Keep the private key in the data volume in a file with mode `0600`: never in an environment variable, an image, a log or a page.
-2. `POST /api/v1/name-grants/requests` with `publicKey`, `id`, `label`, `displayName`, `address`, `mac` (lowercase; left out when unknown, and behind a container bridge) and `commit = SHA-256("wrendns-names-commit/1" ‖ nonce_c)`, where `nonce_c` is 32 random octets. The answer has `requestId`, `nonceN`, `issuer` and `expires`. `404` means that nobody approves a companion now: show *Open "Approve a companion" in WrenDNS*, and ask again after 5 seconds.
+2. `POST /api/v1/name-grants/requests` with `publicKey`, `id`, `label`, `displayName`, `address`, `mac` (lowercase; left out when unknown, and behind a container bridge), `commit = SHA-256("wrendns-names-commit/1" ‖ nonce_c)`, where `nonce_c` is 32 random octets, and optionally `reads`, a list of what it would like to read ([17.5](#175-reads-optional)). The answer has `requestId`, `nonceN`, `issuer` and `expires`. `404` means that nobody approves a companion now: show *Open "Approve a companion" in WrenDNS*, and ask again after 5 seconds.
 3. `POST /api/v1/name-grants/requests/{requestId}/reveal` with `nonceC`.
 4. Compute the code and show it as `K7QD-9MXA` with the address and the MAC, **in the companion's log** and in its page. The log is the place to trust, and the companion's guide MUST say so. Stop showing it when the request ends.
-5. `GET /api/v1/name-grants/requests/{requestId}`, signed, every 5 seconds: `state` is `waiting`, `approved` (with `names` and `members`) or `refused`. `404`: the request has ended, begin again.
+5. `GET /api/v1/name-grants/requests/{requestId}`, signed, every 5 seconds: `state` is `waiting`, `approved` (with `names`, `members` and the `reads` that were given) or `refused`. `404`: the request has ended, begin again.
 
 **The code** is the first 40 bits of
 `SHA-256("wrendns-names-code/1" ‖ P(issuer) ‖ P(node_spki) ‖ P(public key) ‖ P(id) ‖ P(label) ‖ P(address) ‖ P(nonce_c) ‖ P(nonce_n))`
@@ -968,7 +968,7 @@ X-Wrendns-Name-Grant: id=films-app;address=192.0.2.80;mac=02:00:5e:10:00:01;coun
 | `POST /api/v1/name-grants/{id}/key` | A new key: `{"publicKey", "proof"}`, signed with the old one. `proof` is the new key's signature over `"wrendns-names-key/1" ‖ P(issuer) ‖ P(id) ‖ P(the new key as sent) ‖ P(counter)`, with the counter of this call. The old key ends with the first call that uses the new one; a new key that isn't used within an hour lapses. |
 | `DELETE /api/v1/name-grants/{id}` | Gives the names up. |
 
-Each answers `{"state", "names", "records", "unconfirmed"?, "newKeyWanted"?, "members"}`.
+Each answers `{"state", "names", "records", "unconfirmed"?, "newKeyWanted"?, "members", "reads"?}`.
 
 ### 17.4 Duties
 
@@ -980,6 +980,21 @@ Each answers `{"state", "names", "records", "unconfirmed"?, "newKeyWanted"?, "me
 6. `409 name_grant_in_use`: another copy with the same key was there first. Show it to the administrator. `409 name_grant_on_hold`: WrenDNS was restored from a backup, and an administrator has to confirm the companion.
 7. Sign off when the companion is removed for good, not at a restart.
 
-### 17.5 A Paired Companion
+### 17.5 Reads (Optional)
 
-A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones.
+A companion MAY ask for two narrow reads in its request: `"reads": ["devices", "home_assistant"]`. The administrator sees a box for each and can untick it, and can take a read away or give one later. A node ignores a value that it doesn't know. `reads` in the answer to every call of 17.3 and in the result of the request is what the companion has now; without the field it has none. The approval's code doesn't cover `reads`, so a companion goes by the answers, never by what it asked for.
+
+| Call | Answer |
+|---|---|
+| `POST /api/v1/name-grants/{id}/devices` with `{"addresses": ["192.0.2.31", ..]}` | `{"devices": [{"address", "name"?, "mac"?, "cmdbId"?}]}` |
+| `GET /api/v1/name-grants/{id}/home-assistant` | `{"homeAssistant": [{"name", "url"}]}` |
+
+1. Both are signed as in 17.3. They are answered only to a call from an address that the companion's records have: set the records first (`422 address_refused` with the reason `not_registered`).
+2. `403 name_read_not_granted`: the companion doesn't have this read. It MUST go on without it, and SHOULD ask again only when `reads` has it. Its names are not touched.
+3. **`devices`:** 1 to 32 single private addresses of the companion's **own clients**. A companion MUST NOT send addresses that it hasn't been called from or doesn't serve. There is no list of all devices, no range and no wildcard. An address that isn't in the answer is unknown, or nothing may be told of it; the node doesn't say which. At most 64 different addresses in any hour, known or not (`429` with `Retry-After`, and nothing is answered); an address that was asked about in the last hour costs nothing. `name` is a keyed hash at query-log privacy level 1, and at level 2 and above the list is empty. `cmdbId` is there only when the CMDB runs on the node that answers.
+4. **`home_assistant`:** the Home Assistant entries of WrenDNS, with scheme, host and port of each. No credential and no other integration. The list is empty when there is none.
+5. A companion SHOULD keep what it got no longer than it needs it, and MUST delete it when the read or the names are taken away.
+
+### 17.6 A Paired Companion
+
+A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones. It gets no read with it: an administrator gives one in WrenDNS. When it sends another public key later, the reads of the old key end, and the change is told to the administrators.

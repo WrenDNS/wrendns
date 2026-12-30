@@ -6,6 +6,7 @@
 //! - [`desk`]: the approval window, the open requests and the limits, in the primary's memory.
 //! - [`store`]: the grants, as rows that travel beside the configuration.
 //! - [`calls`] and [`admin`]: what a companion and an administrator do, on the primary only.
+//! - [`reads`]: the two narrow reads that an administrator may give a companion.
 //! - [`cluster`]: how another node passes a companion's call on.
 //! - [`upkeep`]: silence, a lost address, and the end of a grant.
 //!
@@ -16,6 +17,7 @@ pub(crate) mod admin;
 pub(crate) mod calls;
 pub(crate) mod cluster;
 pub(crate) mod desk;
+pub(crate) mod reads;
 pub(crate) mod rules;
 pub(crate) mod store;
 pub(crate) mod upkeep;
@@ -29,7 +31,7 @@ use std::sync::Arc;
 use wrendns_api::auth::{Actor, Auth};
 use wrendns_api::name_grants::model::{
     NameGrantConflict, NameGrantFinding, NameGrantInfo, NameGrantRecords, NameGrantService,
-    NameGrantWaiting,
+    NameGrantWaiting, known_reads,
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::Config;
@@ -286,5 +288,6 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
             })
             .collect(),
         companion: cfg.companion.iter().any(|c| c.id.as_str() == id),
+        reads: known_reads(&r.reads),
     }
 }

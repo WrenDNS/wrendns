@@ -1,4 +1,24 @@
 {
+  "answers": {
+    "devices": {
+      "devices": [
+        {
+          "address": "192.0.2.31",
+          "cmdbId": "dev_00000000000000000000000000000031",
+          "mac": "02:00:5e:10:00:31",
+          "name": "Living room TV"
+        }
+      ]
+    },
+    "homeAssistant": {
+      "homeAssistant": [
+        {
+          "name": "home",
+          "url": "http://homeassistant.home.example.net:8123"
+        }
+      ]
+    }
+  },
   "calls": [
     {
       "body": "{\"addresses\":[\"192.0.2.80\"],\"tcp\":{\"ports\":[443],\"txt\":[\"path=/\"]}}",
@@ -13,6 +33,20 @@
       "messageHex": "7772656e646e732d6e616d65732d63616c6c2f310000000644454c455445000000252f6170692f76312f6e616d652d6772616e74732f66696c6d732d6170702f7265636f72647300000020e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855000000227772656e646e733a7265673a414141414141414141414141414141414141414141410000000966696c6d732d6170700000000a3139322e302e322e3830000000000000000d313736373130303030303030310000001641414543417751464267634943516f4c4441304f4477",
       "method": "DELETE",
       "path": "/api/v1/name-grants/films-app/records"
+    },
+    {
+      "body": "{\"addresses\":[\"192.0.2.31\",\"192.0.2.99\"]}",
+      "header": "id=films-app;address=192.0.2.80;mac=02:00:5e:10:00:01;counter=1767100000003;instance=AAECAwQFBgcICQoLDA0ODw;sig=uQJJTnrNYsZVzR34AJ2lgXo7tR1ucoozROtKVt_qJND9FyWFMpIIqUmh90Og0gpA7U26mTrkjuhEFdiyxC9zDQ",
+      "messageHex": "7772656e646e732d6e616d65732d63616c6c2f3100000004504f5354000000252f6170692f76312f6e616d652d6772616e74732f66696c6d732d6170702f64657669636573000000207557d12708221b3da4ba67effcc1701c9df37f032ace2ae9a155a798ba89a7e5000000227772656e646e733a7265673a414141414141414141414141414141414141414141410000000966696c6d732d6170700000000a3139322e302e322e38300000001130323a30303a35653a31303a30303a30310000000d313736373130303030303030330000001641414543417751464267634943516f4c4441304f4477",
+      "method": "POST",
+      "path": "/api/v1/name-grants/films-app/devices"
+    },
+    {
+      "body": "",
+      "header": "id=films-app;address=192.0.2.80;mac=02:00:5e:10:00:01;counter=1767100000004;instance=AAECAwQFBgcICQoLDA0ODw;sig=A-CS8jjrBCkipGkfBuniCds0Dp_sZ1vAnH2mjy9Wu655F0cMPXdE7dhBD1pCwWkHuOGNd_pTP0h0AcXgOyTBBw",
+      "messageHex": "7772656e646e732d6e616d65732d63616c6c2f31000000034745540000002c2f6170692f76312f6e616d652d6772616e74732f66696c6d732d6170702f686f6d652d617373697374616e7400000020e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855000000227772656e646e733a7265673a414141414141414141414141414141414141414141410000000966696c6d732d6170700000000a3139322e302e322e38300000001130323a30303a35653a31303a30303a30310000000d313736373130303030303030340000001641414543417751464267634943516f4c4441304f4477",
+      "method": "GET",
+      "path": "/api/v1/name-grants/films-app/home-assistant"
     }
   ],
   "code": {
@@ -38,5 +72,18 @@
   },
   "note": "Test vectors for docs/companions/contract-v1.md section 17. The seeds are for tests only. Octets are base64url without padding, unless a name says hex.",
   "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+  "request": {
+    "address": "192.0.2.80",
+    "commit": "dUXQvYeng4ds2LqBnXszYbVzLXBN7LWT1QKeKy83GJg",
+    "displayName": "Films",
+    "id": "films-app",
+    "label": "films",
+    "mac": "02:00:5e:10:00:01",
+    "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "reads": [
+      "devices",
+      "home_assistant"
+    ]
+  },
   "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
 }

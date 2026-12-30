@@ -1925,6 +1925,16 @@ await test('Section 17: the commit, the code, the signed calls and the new key m
     assert.equal(sign(null, message, privateKey(v.seed)).toString('base64url'), h.sig);
   }
 
+  // The request names the reads that it wants; the answers have these fields and no others.
+  assert.equal(v.request.commit, v.commit.commit);
+  assert.deepEqual(v.request.reads, ['devices', 'home_assistant']);
+  assert.ok(v.calls.some((x) => x.method === 'POST' && x.path.endsWith('/devices') && JSON.parse(x.body).addresses.length === 2));
+  assert.ok(v.calls.some((x) => x.method === 'GET' && x.path.endsWith('/home-assistant') && x.body === ''));
+  // The second address of the call isn't in the answer: unknown, or nothing may be told of it.
+  assert.equal(v.answers.devices.devices.length, 1);
+  assert.deepEqual(Object.keys(v.answers.devices.devices[0]).sort(), ['address', 'cmdbId', 'mac', 'name']);
+  assert.deepEqual(Object.keys(v.answers.homeAssistant.homeAssistant[0]).sort(), ['name', 'url']);
+
   const k = v.newKey;
   const message = text('wrendns-names-key/1', [v.issuer, 'films-app', k.publicKey, k.counter]);
   assert.equal(message.toString('hex'), k.messageHex);

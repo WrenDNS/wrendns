@@ -65,6 +65,8 @@ struct App {
     counter: u64,
     instance: String,
     issuer: String,
+    /// What it asks to read.
+    reads: Value,
 }
 
 impl App {
@@ -77,6 +79,7 @@ impl App {
             counter: ms(),
             instance: format!("instance-{seed:03}-0001"),
             issuer: String::new(),
+            reads: json!([]),
         }
     }
 
@@ -142,7 +145,7 @@ impl App {
         json!({
             "publicKey": self.public(), "id": self.id, "label": "films",
             "displayName": "Films", "address": self.address, "mac": self.mac,
-            "commit": proof::text(&proof::commit(nonce)),
+            "commit": proof::text(&proof::commit(nonce)), "reads": self.reads,
         })
     }
 
@@ -703,11 +706,21 @@ async fn api_917_a_key_is_changed_by_both_keys() {
     let r = row(&h, "films-app").unwrap();
     assert_eq!(r.key, new.public());
     assert_eq!(r.findings[0].kind, "key_changed");
+    let now = crate::pipeline::unix_now();
     assert!(
-        upkeep::notices(&h.src, crate::pipeline::unix_now())
+        upkeep::notices(&h.src, now)
             .iter()
-            .any(|(_, _, t)| t.contains("new key"))
+            .any(|(c, _, t)| *c == upkeep::KEY_CHANGED && t.contains("new key"))
     );
+    // REQ: API-917 (ADR-1237 point 18) - told without a rule, also when the finding was marked as seen.
+    ok(&h, &root, "PATCH", uri, json!({ "seen": true })).await;
+    let told = crate::alerts::recent_companion_keys(&h.auth, now);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].1.contains("films-app") && told[0].1.contains(HERE),
+        "{told:?}"
+    );
+    assert!(crate::alerts::recent_companion_keys(&h.auth, now + 2 * 3600).is_empty());
 
     // From another address and another start: no.
     let mut thief = App::new(3);
@@ -943,6 +956,266 @@ async fn api_917_an_id_in_use_has_to_be_confirmed() {
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
+// ---- the reads
+
+const DEVICES: &str = "/api/v1/name-grants/films-app/devices";
+const HA: &str = "/api/v1/name-grants/films-app/home-assistant";
+const TV: &str = "10.20.0.31";
+const TV_MAC: &str = "02:00:5e:10:00:31";
+const HOUSE: &str = r#"
+[[client]]
+name = "Living room TV"
+match = ["02:00:5e:10:00:31"]
+[[router]]
+name = "house"
+type = "home_assistant"
+url = "http://someone@10.20.0.9:8123/x"
+api_key_file = "/nonexistent/ha-key"
+[[router]]
+name = "gw"
+type = "opnsense"
+url = "https://10.20.0.1"
+api_key_file = "/nonexistent/k"
+api_secret_file = "/nonexistent/s"
+"#;
+
+/// Approves `app` with the reads `given`, and lets it set its records.
+async fn reader(h: &Harness, root: &Session, app: &mut App, given: Value) -> Value {
+    ok(h, root, "POST", "/api/v1/name-grants/window", json!({})).await;
+    app.reads = json!(["devices", "home_assistant", "a_later_one"]);
+    let (request, code) = app.code(h).await;
+    let m = json!({ "code": code });
+    let v = ok(h, root, "POST", "/api/v1/name-grants/match", m).await;
+    assert_eq!(v["reads"], json!(["devices", "home_assistant"]), "{v}");
+    let mut a = json!({ "code": code, "label": "films", "replace": true });
+    if !given.is_null() {
+        a["reads"] = given;
+    }
+    let v = ok(h, root, "POST", "/api/v1/name-grants/approve", a).await;
+    let result = format!("/api/v1/name-grants/requests/{request}");
+    let (_, told) = app.call(h, "GET", &result, &Value::Null).await;
+    assert_eq!(told.get("reads"), v.get("reads"), "{told}");
+    let (s, set) = app.put(h).await;
+    assert_eq!(s, StatusCode::OK, "{set}");
+    assert_eq!(set.get("reads"), v.get("reads"), "{set}");
+    v
+}
+
+/// REQ: API-917 (ADR-1237 point 17) - each read is given apart, by the administrator only, and can be taken away; the
+/// names go on without it.
+#[tokio::test]
+async fn api_917_a_read_is_given_and_taken_apart_from_the_names() {
+    let (h, root) = node(HOUSE).await;
+    let mut app = App::new(1);
+    let refused = |v: &(StatusCode, Value)| {
+        assert_eq!(
+            (v.0, v.1["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("name_read_not_granted")),
+            "{}",
+            v.1
+        );
+    };
+    // An approval that names no read gives none.
+    let v = reader(&h, &root, &mut app, Value::Null).await;
+    assert!(v.get("reads").is_none(), "{v}");
+    let tv = json!({ "addresses": [TV] });
+    refused(&app.call(&h, "POST", DEVICES, &tv).await);
+    refused(&app.call(&h, "GET", HA, &Value::Null).await);
+
+    let uri = "/api/v1/name-grants/films-app";
+    let v = ok(
+        &h,
+        &root,
+        "PATCH",
+        uri,
+        json!({ "reads": ["home_assistant"] }),
+    )
+    .await;
+    assert_eq!(v["reads"], json!(["home_assistant"]));
+    refused(&app.call(&h, "POST", DEVICES, &tv).await);
+    let (s, v) = app.call(&h, "GET", HA, &Value::Null).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Neither the router beside it, nor a user or a credential.
+    assert_eq!(
+        v,
+        json!({ "homeAssistant": [{ "name": "house", "url": "http://10.20.0.9:8123" }] })
+    );
+    let (s, v) = as_session(&h, &root, "PATCH", uri, json!({ "reads": ["queries"] })).await;
+    assert_eq!(
+        (s, v["field"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("reads"))
+    );
+    ok(&h, &root, "PATCH", uri, json!({ "reads": [] })).await;
+    refused(&app.call(&h, "GET", HA, &Value::Null).await);
+    assert!(answers(&h, HOST, HERE), "the names go on");
+
+    // A new approval gives what was ticked for it, whatever the old grant had.
+    ok(
+        &h,
+        &root,
+        "PATCH",
+        uri,
+        json!({ "reads": ["home_assistant"] }),
+    )
+    .await;
+    let mut again = App::new(2);
+    reader(&h, &root, &mut again, json!(["devices"])).await;
+    refused(&again.call(&h, "GET", HA, &Value::Null).await);
+    let log = h.audit_text();
+    assert!(log.contains("name_grant.reads"), "{log}");
+    assert!(!log.contains(TV), "a lookup isn't recorded: {log}");
+    // What the companion didn't ask for can't be ticked.
+    app.reads = json!(["devices"]);
+    ok(&h, &root, "POST", "/api/v1/name-grants/window", json!({})).await;
+    let (_, code) = app.code(&h).await;
+    let a = json!({ "code": code, "label": "films", "replace": true, "reads": ["home_assistant"] });
+    let (s, v) = as_session(&h, &root, "POST", "/api/v1/name-grants/approve", a).await;
+    assert_eq!(
+        (s, v["field"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("reads"))
+    );
+}
+
+/// REQ: API-917, ADR-102 (ADR-1237 point 17) - the devices of single addresses, never a list; the privacy level counts.
+#[tokio::test]
+async fn api_917_the_devices_behind_named_addresses() {
+    let (h, root) = node(HOUSE).await;
+    let cfg = h.src.config.load_full();
+    let router = Arc::clone(&h.src.pipeline.current().router);
+    let (router, policy) = crate::server::build_dynamic(&cfg, Some(router)).unwrap();
+    h.src.pipeline.reload(router, policy);
+    let mut all = lease(TV, TV_MAC, "tv-lan");
+    all.extend(lease("10.20.0.32", OTHER_MAC, "phone"));
+    h.src.pipeline.router_leases.store(Arc::new(all));
+    let mut app = App::new(1);
+    reader(&h, &root, &mut app, json!(["devices"])).await;
+    // An address of nobody, and one that isn't the home's, are left out the same way.
+    let ask = json!({ "addresses": [TV, "10.20.0.32", "10.20.0.99", "203.0.113.7", "127.0.0.1"] });
+    let (s, v) = app.call(&h, "POST", DEVICES, &ask).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v,
+        json!({ "devices": [
+            { "address": TV, "name": "Living room TV", "mac": TV_MAC },
+            { "address": "10.20.0.32", "name": "phone", "mac": OTHER_MAC },
+        ] })
+    );
+
+    // With the CMDB on this node, its ID too.
+    let dir = tempfile::tempdir().unwrap();
+    crate::cmdb::device_ids::seed(dir.path(), "dev_tv", Some("nic_tv"), TV_MAC);
+    let db = dir.path().join(wrendns_store::cmdb::FILE_NAME);
+    h.src.cmdb.seed_test_ci(&db, "dev_x", "device", None, None);
+    let tv = json!({ "addresses": [TV, "10.20.0.32"] });
+    let (_, v) = app.call(&h, "POST", DEVICES, &tv).await;
+    assert_eq!(v["devices"][0]["cmdbId"], "dev_tv", "{v}");
+    assert!(v["devices"][1].get("cmdbId").is_none(), "{v}");
+
+    for (level, name) in [(1, true), (2, false)] {
+        let mut cfg = (*h.src.config.load_full()).clone();
+        cfg.telemetry.qlog.privacy_level = level;
+        h.src.config.store(Arc::new(cfg));
+        let (s, v) = app.call(&h, "POST", DEVICES, &tv).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert!(!v.to_string().contains("Living"), "{level}: {v}");
+        assert_eq!(v["devices"][0]["name"].is_string(), name, "{level}: {v}");
+        assert_eq!(v["devices"].as_array().unwrap().is_empty(), !name, "{v}");
+    }
+
+    // 64 different ones an hour, over all calls.
+    let more = |from: u8| -> Value {
+        let a: Vec<String> = (from..from + 30).map(|i| format!("10.20.1.{i}")).collect();
+        json!({ "addresses": a })
+    };
+    assert_eq!(
+        app.call(&h, "POST", DEVICES, &more(1)).await.0,
+        StatusCode::OK
+    );
+    let (s, v) = app.call(&h, "POST", DEVICES, &more(101)).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(app.call(&h, "POST", DEVICES, &tv).await.0, StatusCode::OK);
+}
+
+/// REQ: API-917 (threats 1 and 9) - a copied key on another machine reads nothing before it has moved the names, which
+/// is told; and a grant of a backup reads nothing before an administrator has confirmed it.
+#[tokio::test]
+async fn api_917_a_read_needs_the_registered_address_and_no_hold() {
+    let (h, root) = node(HOUSE).await;
+    let mut app = App::new(1);
+    let v = reader(&h, &root, &mut app, json!(["devices", "home_assistant"])).await;
+    assert_eq!(v["reads"], json!(["devices", "home_assistant"]));
+    ok(
+        &h,
+        &root,
+        "PATCH",
+        "/api/v1/name-grants/films-app",
+        json!({ "askFirst": true }),
+    )
+    .await;
+    app.address = THERE.parse().unwrap();
+    for _ in 0..2 {
+        let (s, v) = app.call(&h, "GET", HA, &Value::Null).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+        assert_eq!(v["reason"], "not_registered", "{v}");
+        // Its new address waits for the administrator, so it still reads nothing.
+        let (_, v) = app.put(&h).await;
+        assert_eq!(v["state"], "waiting_for_admin", "{v}");
+        app.counter += 61_000;
+    }
+    app.address = HERE.parse().unwrap();
+    assert_eq!(
+        app.call(&h, "GET", HA, &Value::Null).await.0,
+        StatusCode::OK
+    );
+
+    let db = h.dir_path().join("state.db");
+    assert_eq!(
+        store::mark_restored(&db, crate::pipeline::unix_now()),
+        Ok(1)
+    );
+    h.src.name_grants.reset();
+    let (s, v) = app.call(&h, "GET", HA, &Value::Null).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("name_grant_on_hold"))
+    );
+    ok(
+        &h,
+        &root,
+        "POST",
+        "/api/v1/name-grants/confirm",
+        json!({ "ids": ["films-app"] }),
+    )
+    .await;
+    assert_eq!(
+        app.call(&h, "GET", HA, &Value::Null).await.0,
+        StatusCode::OK
+    );
+}
+
+/// REQ: API-917, CLU-010 (ADR-1237 point 17) - a row that a build without reads wrote again gives none, and one with
+/// a read of a later build still keeps its names here.
+#[test]
+fn api_917_a_row_without_reads_gives_none() {
+    let text = |reads: Value| {
+        let mut r = json!({
+            "key": "k", "issuer": "i", "label": "films", "name": "Films", "created": 1, "by": "root",
+        });
+        if !reads.is_null() {
+            r["reads"] = reads;
+        }
+        r
+    };
+    let old: Row = serde_json::from_value(text(Value::Null)).unwrap();
+    assert!(!old.may_read("devices") && !old.may_read("home_assistant"));
+    let new: Row = serde_json::from_value(text(json!(["devices", "a_later_one"]))).unwrap();
+    assert!(new.may_read("devices"));
+    assert!(
+        new.body().contains("a_later_one"),
+        "kept for a build that knows it"
+    );
+}
+
 // ---- two nodes
 
 async fn two(replica_features: Option<Vec<String>>) -> Two {
@@ -1020,6 +1293,23 @@ async fn api_917_everything_works_from_a_replica() {
     crate::node_managed::overlay_blob(&mut cfg, &blob);
     t.replica.src.config.store(Arc::new(cfg));
     assert!(answers(&t.replica, HOST, HERE));
+
+    // REQ: API-917 (ADR-1237 point 17) - a read goes the same way, and giving one needs the password.
+    let grant = "/api/v1/name-grants/films-app";
+    let give = json!({ "reads": ["devices"] });
+    let (s, v) = t.ask("PATCH", grant, give.clone()).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("password_required"))
+    );
+    let (s, v) = confirmed(&t, "PATCH", grant, &give).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let tv = lease(TV, TV_MAC, "tv");
+    t.primary.src.pipeline.router_leases.store(Arc::new(tv));
+    let ask = json!({ "addresses": [TV] });
+    let (s, v) = app.call(&t.replica, "POST", DEVICES, &ask).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["devices"][0]["name"], "tv", "{v}");
 
     // The same call at the other node: it is spent.
     app.counter -= 1;
@@ -1176,4 +1466,17 @@ async fn api_917_a_paired_companion_needs_no_code() {
     let before = row(&h, "films-app").unwrap();
     pair().await.unwrap();
     assert_eq!(row(&h, "films-app").unwrap(), before);
+    // With another key: told like any change of the key, and without the reads that an administrator gave.
+    let mut r = before;
+    r.reads = vec!["devices".to_owned()];
+    store::save(h.auth.state(), &[("films-app".into(), r)], &[], 1, "t").unwrap();
+    let key = App::new(2).public();
+    crate::name_grants::admin::pair(&h.src, "films-app".into(), key)
+        .await
+        .unwrap();
+    let r = row(&h, "films-app").unwrap();
+    assert_eq!(r.findings[0].kind, "key_changed");
+    assert!(r.reads.is_empty());
+    let told = crate::alerts::recent_companion_keys(&h.auth, crate::pipeline::unix_now());
+    assert_eq!(told.len(), 1, "{told:?}");
 }

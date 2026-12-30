@@ -7,6 +7,25 @@ use utoipa::ToSchema;
 use super::proof::SignedHeader;
 use std::net::IpAddr;
 
+/// REQ: API-917 (ADR-1237 point 17) - what a companion may be allowed to read, each apart: `devices` (the
+/// name, MAC and CMDB ID of addresses that it names) and `home_assistant` (the names and addresses of
+/// the configured Home Assistant entries).
+pub const READS: [&str; 2] = ["devices", "home_assistant"];
+
+/// Those of `asked` that this node knows, each once, in the order of [`READS`]. A companion may ask for one
+/// that came later.
+#[must_use]
+pub fn known_reads(asked: &[String]) -> Vec<String> {
+    READS
+        .iter()
+        .filter(|r| asked.iter().any(|a| a == *r))
+        .map(|r| (*r).to_owned())
+        .collect()
+}
+
+/// The most addresses in one call of the read `devices`.
+pub const MAX_DEVICES: usize = 32;
+
 // ---- the companion's side
 
 /// `POST /api/v1/name-grants/requests`: a companion asks for its names.
@@ -33,6 +52,11 @@ pub struct NameGrantAsk {
     pub mac: Option<String>,
     /// SHA-256 of `wrendns-names-commit/1` and the companion's nonce, base64url.
     pub commit: String,
+    /// What it would like to read: `devices`, `home_assistant`. The administrator decides about each. A
+    /// value that the node doesn't know is ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["devices", "home_assistant"]))]
+    pub reads: Vec<String>,
 }
 
 /// The node's half of the code.
@@ -89,6 +113,9 @@ pub struct NameGrantResult {
     /// With `approved`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<NameGrantMember>,
+    /// With `approved`: the reads that the administrator gave.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
 }
 
 /// A service of the companion.
@@ -147,6 +174,67 @@ pub struct NameGrantAnswer {
     pub new_key_wanted: bool,
     /// The members of the cluster now.
     pub members: Vec<NameGrantMember>,
+    /// What the companion may read now. An administrator can take a read away, or give one, at any time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+}
+
+/// `POST /api/v1/name-grants/{id}/devices`: which devices have these addresses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantDevicesAsk {
+    /// 1 to 32 addresses of the companion's own clients. No network, range or wildcard.
+    #[schema(example = json!(["192.0.2.31"]))]
+    pub addresses: Vec<String>,
+}
+
+/// One device, as far as the node knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantDevice {
+    /// The address that was asked for, in its shortest form.
+    #[schema(example = "192.0.2.31")]
+    pub address: String,
+    /// Its name; at query-log privacy level 1 a keyed hash, as everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Living room TV")]
+    pub name: Option<String>,
+    /// Lowercase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "02:00:5e:10:00:31")]
+    pub mac: Option<String>,
+    /// The device's ID in the CMDB; left out when the CMDB is off or runs somewhere else than on the
+    /// node that answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmdb_id: Option<String>,
+}
+
+/// The answer to `POST /api/v1/name-grants/{id}/devices`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantDevices {
+    /// The devices that are known. An address that isn't here is unknown, or nothing may be told of it: the
+    /// two are not told apart.
+    pub devices: Vec<NameGrantDevice>,
+}
+
+/// One Home Assistant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantHomeAssistant {
+    /// The entry's name in WrenDNS.
+    #[schema(example = "home")]
+    pub name: String,
+    /// Its scheme, host and port, and nothing else.
+    #[schema(example = "http://homeassistant.home.example.net:8123")]
+    pub url: String,
+}
+
+/// The answer to `GET /api/v1/name-grants/{id}/home-assistant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantHomeAssistants {
+    pub home_assistant: Vec<NameGrantHomeAssistant>,
 }
 
 /// `POST /api/v1/name-grants/{id}/key`, signed with the old key.
@@ -218,6 +306,14 @@ pub enum CompanionOp {
         id: String,
         call: SignedCall,
     },
+    Devices {
+        id: String,
+        call: SignedCall,
+    },
+    HomeAssistant {
+        id: String,
+        call: SignedCall,
+    },
 }
 
 impl CompanionOp {
@@ -229,7 +325,9 @@ impl CompanionOp {
             | Self::Records { call, .. }
             | Self::SignOff { call, .. }
             | Self::GiveUp { call, .. }
-            | Self::NewKey { call, .. } => Some(call),
+            | Self::NewKey { call, .. }
+            | Self::Devices { call, .. }
+            | Self::HomeAssistant { call, .. } => Some(call),
         }
     }
 }
@@ -250,6 +348,8 @@ pub enum CompanionReply {
     Revealed(NameGrantRevealed),
     Result(NameGrantResult),
     Answer(NameGrantAnswer),
+    Devices(NameGrantDevices),
+    HomeAssistant(NameGrantHomeAssistants),
 }
 
 // ---- the administrator's side
@@ -338,6 +438,9 @@ pub struct NameGrantApprove {
     /// The registered companion with this ID is the same app (`companion` in the preview).
     #[serde(default)]
     pub same_app: bool,
+    /// The reads that the administrator gives, of those in the preview. Left out: none.
+    #[serde(default)]
+    pub reads: Vec<String>,
 }
 
 macro_rules! no_code_in_debug {
@@ -405,6 +508,9 @@ pub struct NameGrantPreview {
     /// While there is one, the approval is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub obstacles: Vec<NameGrantObstacle>,
+    /// What the companion would like to read. Nothing of it is given unless the approval names it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
     /// When the request ends (RFC 3339).
     pub expires: String,
 }
@@ -426,6 +532,8 @@ pub struct NameGrantPatch {
     pub new_key: Option<bool>,
     /// The findings have been seen.
     pub seen: Option<bool>,
+    /// Everything that the companion may read from now on: `devices`, `home_assistant`, or none.
+    pub reads: Option<Vec<String>>,
 }
 
 /// `POST /api/v1/name-grants/{id}/address`: the address that waits.
@@ -524,6 +632,9 @@ pub struct NameGrantInfo {
     pub findings: Vec<NameGrantFinding>,
     /// A `[[companion]]` entry has the same ID.
     pub companion: bool,
+    /// What it may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
 }
 
 /// What an administrator wants, on the primary.

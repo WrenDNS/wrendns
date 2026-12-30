@@ -3334,6 +3334,7 @@ async fn fallback(
         name_grants::routes::ask_for_names, name_grants::routes::reveal_nonce,
         name_grants::routes::request_result, name_grants::routes::put_own_records,
         name_grants::routes::sign_off, name_grants::routes::new_name_key,
+        name_grants::routes::read_devices, name_grants::routes::read_home_assistant,
         name_grants::routes::list_name_grants, name_grants::routes::open_name_window,
         name_grants::routes::close_name_window, name_grants::routes::clear_name_requests,
         name_grants::routes::match_name_code, name_grants::routes::approve_name_grant,
@@ -3401,7 +3402,8 @@ async fn fallback(
         companions_api::CompanionPassStepUpAnswer, companions_api::CompanionBlockInput,
         companions_api::CompanionBlockEntry, companions_api::CompanionBlocksList,
         companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry,
-        name_grants::model::NameGrantAsk, name_grants::model::NameGrantAsked, name_grants::model::NameGrantReveal, name_grants::model::NameGrantRevealed, name_grants::model::NameGrantMember, name_grants::model::NameGrantResult, name_grants::model::NameGrantService, name_grants::model::NameGrantRecords, name_grants::model::NameGrantAnswer, name_grants::model::NameGrantNewKey, name_grants::model::NameGrantPairedKey, name_grants::model::NameGrantPaired, name_grants::model::NameGrantList, name_grants::model::NameGrantWindow, name_grants::model::NameGrantOpen, name_grants::model::NameGrantMatch, name_grants::model::NameGrantApprove, name_grants::model::NameGrantObstacle, name_grants::model::NameGrantPreview, name_grants::model::NameGrantRefuse, name_grants::model::NameGrantPatch, name_grants::model::NameGrantAddress, name_grants::model::NameGrantConfirm, name_grants::model::NameGrantFinding, name_grants::model::NameGrantWaiting, name_grants::model::NameGrantConflict, name_grants::model::NameGrantInfo
+        name_grants::model::NameGrantAsk, name_grants::model::NameGrantAsked, name_grants::model::NameGrantReveal, name_grants::model::NameGrantRevealed, name_grants::model::NameGrantMember, name_grants::model::NameGrantResult, name_grants::model::NameGrantService, name_grants::model::NameGrantRecords, name_grants::model::NameGrantAnswer, name_grants::model::NameGrantNewKey, name_grants::model::NameGrantPairedKey, name_grants::model::NameGrantPaired, name_grants::model::NameGrantList, name_grants::model::NameGrantWindow, name_grants::model::NameGrantOpen, name_grants::model::NameGrantMatch, name_grants::model::NameGrantApprove, name_grants::model::NameGrantObstacle, name_grants::model::NameGrantPreview, name_grants::model::NameGrantRefuse, name_grants::model::NameGrantPatch, name_grants::model::NameGrantAddress, name_grants::model::NameGrantConfirm, name_grants::model::NameGrantFinding, name_grants::model::NameGrantWaiting, name_grants::model::NameGrantConflict, name_grants::model::NameGrantInfo,
+        name_grants::model::NameGrantDevicesAsk, name_grants::model::NameGrantDevice, name_grants::model::NameGrantDevices, name_grants::model::NameGrantHomeAssistant, name_grants::model::NameGrantHomeAssistants
     )),
     modifiers(&Security, &AssistantProposable, &ForwardedAnswers),
     security(("session" = []), ("bearer" = []), ("basic" = [])),

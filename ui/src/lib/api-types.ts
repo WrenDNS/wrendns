@@ -6179,7 +6179,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * REQ: API-917 - give the companion that shows this code the right to set its own names, and nothing else.
+         * REQ: API-917 - give the companion that shows this code the right to set its own names, and the reads in
+         *     `reads`, of those that it asked for. Without `reads` it reads nothing.
          * @description The names are reserved from here on; the companion sets the records itself with its first call. On
          *     another node than the primary the administrator's password is needed.
          */
@@ -6381,8 +6382,9 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * REQ: API-917 - *Ask me first*, *New key*, and that the findings have been seen.
-         * @description Only what is in the body changes. The companion learns that a new key is wanted from its next answer.
+         * REQ: API-917 - *Ask me first*, *New key*, what the companion may read, and that the findings have been seen.
+         * @description Only what is in the body changes. `reads` is the whole list: a read that isn't in it ends at once, and
+         *     the companion's names go on. The companion learns of both from its next answer.
          */
         patch: operations["patch_name_grant"];
         trace?: never;
@@ -6402,6 +6404,50 @@ export interface paths {
          *     never taken by mistake.
          */
         post: operations["decide_name_address"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-917, ADR-102 (ADR-1237 point 17) - the devices with these addresses: name, MAC and CMDB ID.
+         * @description For a companion with the read `devices`, and only from the address that its records have: set the
+         *     records first. Ask for the companion's own clients only, by single private addresses. One that is
+         *     unknown, or of which nothing may be told, is left out of the answer. At most 32 addresses in a call,
+         *     and 64 different ones in an hour; the same address again costs nothing.
+         */
+        post: operations["read_devices"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/home-assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-917 (ADR-1237 point 17) - the configured Home Assistant entries: name and address, nothing else.
+         * @description For a companion with the read `home_assistant`, and only from the address that its records have. No
+         *     other integration is told, and no credential, nor the name of one.
+         */
+        get: operations["read_home_assistant"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -12535,7 +12581,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
         /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
         CompanionAlertReply: {
             accepted: boolean;
@@ -19204,6 +19250,8 @@ export interface components {
             names: string[];
             /** @description An administrator asks for a new key (`POST …/key`). */
             newKeyWanted?: boolean;
+            /** @description What the companion may read now. An administrator can take a read away, or give one, at any time. */
+            reads?: string[];
             records?: components["schemas"]["NameGrantRecords"] | null;
             /**
              * @description `active`; `waiting_for_admin` (the new address waits for an administrator, the old records stay);
@@ -19222,6 +19270,8 @@ export interface components {
              * @example films
              */
             label: string;
+            /** @description The reads that the administrator gives, of those in the preview. Left out: none. */
+            reads?: string[];
             /** @description The grant that has this ID now ends (`replaces` in the preview). */
             replace?: boolean;
             /** @description The registered companion with this ID is the same app (`companion` in the preview). */
@@ -19256,6 +19306,15 @@ export interface components {
             mac?: string | null;
             /** @description The companion's Ed25519 public key: 32 octets, base64url without padding. */
             publicKey: string;
+            /**
+             * @description What it would like to read: `devices`, `home_assistant`. The administrator decides about each. A
+             *     value that the node doesn't know is ignored.
+             * @example [
+             *       "devices",
+             *       "home_assistant"
+             *     ]
+             */
+            reads?: string[];
         };
         /** @description The node's half of the code. */
         NameGrantAsked: {
@@ -19283,6 +19342,47 @@ export interface components {
             other: string;
             since: string;
         };
+        /** @description One device, as far as the node knows it. */
+        NameGrantDevice: {
+            /**
+             * @description The address that was asked for, in its shortest form.
+             * @example 192.0.2.31
+             */
+            address: string;
+            /**
+             * @description The device's ID in the CMDB; left out when the CMDB is off or runs somewhere else than on the
+             *     node that answers.
+             */
+            cmdbId?: string | null;
+            /**
+             * @description Lowercase.
+             * @example 02:00:5e:10:00:31
+             */
+            mac?: string | null;
+            /**
+             * @description Its name; at query-log privacy level 1 a keyed hash, as everywhere.
+             * @example Living room TV
+             */
+            name?: string | null;
+        };
+        /** @description The answer to `POST /api/v1/name-grants/{id}/devices`. */
+        NameGrantDevices: {
+            /**
+             * @description The devices that are known. An address that isn't here is unknown, or nothing may be told of it: the
+             *     two are not told apart.
+             */
+            devices: components["schemas"]["NameGrantDevice"][];
+        };
+        /** @description `POST /api/v1/name-grants/{id}/devices`: which devices have these addresses. */
+        NameGrantDevicesAsk: {
+            /**
+             * @description 1 to 32 addresses of the companion's own clients. No network, range or wildcard.
+             * @example [
+             *       "192.0.2.31"
+             *     ]
+             */
+            addresses: string[];
+        };
         /** @description Something that an administrator should look at. */
         NameGrantFinding: {
             /** @description RFC 3339. */
@@ -19293,6 +19393,23 @@ export interface components {
              */
             kind: string;
             text: string;
+        };
+        /** @description One Home Assistant. */
+        NameGrantHomeAssistant: {
+            /**
+             * @description The entry's name in WrenDNS.
+             * @example home
+             */
+            name: string;
+            /**
+             * @description Its scheme, host and port, and nothing else.
+             * @example http://homeassistant.home.example.net:8123
+             */
+            url: string;
+        };
+        /** @description The answer to `GET /api/v1/name-grants/{id}/home-assistant`. */
+        NameGrantHomeAssistants: {
+            homeAssistant: components["schemas"]["NameGrantHomeAssistant"][];
         };
         /** @description One grant. */
         NameGrantInfo: {
@@ -19326,6 +19443,8 @@ export interface components {
             onHold: boolean;
             /** @description It has not called for more than an hour. */
             quiet: boolean;
+            /** @description What it may read. */
+            reads?: string[];
             records?: components["schemas"]["NameGrantRecords"] | null;
             /**
              * @description `active`; `unused` (approved, and nothing set yet); `signed_off`; `silent` (7 days without a call,
@@ -19424,6 +19543,11 @@ export interface components {
              */
             newKey: boolean | null;
             /**
+             * @description Everything that the companion may read from now on: `devices`, `home_assistant`, or none.
+             * @default null
+             */
+            reads: string[] | null;
+            /**
              * @description The findings have been seen.
              * @default null
              */
@@ -19463,6 +19587,8 @@ export interface components {
             node: string;
             /** @description While there is one, the approval is refused. */
             obstacles?: components["schemas"]["NameGrantObstacle"][];
+            /** @description What the companion would like to read. Nothing of it is given unless the approval names it. */
+            reads?: string[];
             /** @description A grant has this ID now, and would end. */
             replaces: boolean;
             requestId: string;
@@ -19499,6 +19625,8 @@ export interface components {
             members?: components["schemas"]["NameGrantMember"][];
             /** @description With `approved`: the names that are the companion's now, the host first. */
             names?: string[];
+            /** @description With `approved`: the reads that the administrator gave. */
+            reads?: string[];
             /** @description `waiting`, `approved` or `refused`. */
             state: string;
         };
@@ -38184,7 +38312,7 @@ export interface operations {
                     "application/json": components["schemas"]["NameGrantInfo"];
                 };
             };
-            /** @description The label can't be used. */
+            /** @description The label can't be used, or a read that the companion didn't ask for. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -38950,6 +39078,15 @@ export interface operations {
                     "application/json": components["schemas"]["NameGrantInfo"];
                 };
             };
+            /** @description An unknown read. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -39060,6 +39197,170 @@ export interface operations {
             };
             /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_devices: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantDevicesAsk"];
+            };
+        };
+        responses: {
+            /** @description The devices that are known. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantDevices"];
+                };
+            };
+            /** @description No address, more than 32, or something that is no single address. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_read_not_granted`: the companion doesn't have this read. Its names go on. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`; with the reason `not_registered` the companion's records don't have this address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 64 different addresses in an hour. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_home_assistant: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An empty list when none is configured. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantHomeAssistants"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_read_not_granted`: the companion doesn't have this read. Its names go on. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`; with the reason `not_registered` the companion's records don't have this address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

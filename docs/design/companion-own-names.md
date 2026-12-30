@@ -43,6 +43,7 @@ The later onboarding can hand out a name grant in the same approval, with the sa
    - the display name and id, with "WrenDNS cannot check who this is";
    - **the address and MAC, with "Compare them with the ones beside the code",** the device name and vendor when the inventory knows them, and the node that took the request;
    - the exact names: `films.home.example.net`, `_films._tcp` and `_films._udp`. The admin confirms or changes the label;
+   - a box for each read that the companion asked for, ticked: **the devices behind its clients' addresses** and **where Home Assistant is** (section 3a);
    - a box, not ticked: **Also add it to the menu as a link** (decision 5).
 6. **The companion asks for the result** with signed calls until the request ends. The answer has the final names and the members' addresses and key hashes. There is no secret in it.
 
@@ -99,6 +100,20 @@ From the approval on the names are reserved: no device gets them, and the record
 
 A container behind Docker's bridge is seen with its host's address. It has to state that one, from its own setting.
 
+## 3a. Two reads, each allowed apart
+
+*(Owner decision, 2026-12-30. ADR-1237 point 17.)* An approval shall replace the companion's API token completely. The first user reads two things with its token, so a companion may name two reads in its request, and the admin allows each with a box that is ticked at first. Later the admin can take one away or give one.
+
+| Read | It sends | It gets |
+|---|---|---|
+| `devices` | 1 to 32 single addresses of its own clients | for those that are known: name, MAC, CMDB ID |
+| `home_assistant` | nothing | name and address of the Home Assistant entries |
+
+- **Never a list.** No range and no wildcard, and at most 64 different addresses in any hour. An address that isn't in the answer is unknown, or nothing may be told of it.
+- **Only from the registered address,** and not while the grant is on hold.
+- **Not without the box.** 403 `name_read_not_granted`; the names go on.
+- The rest of WrenDNS stays closed: no query log, no list of devices, no other integration, no credential.
+
 ## 4. A new address, and one device
 
 **On every node at once.** The companion calls any member. The node compares the source address with the stated one and passes the signed call on to the primary, which checks the signature and the rules itself and saves the set. The primary's publisher looks every 500 ms and the members take the new version from it. The target is 5 seconds on every connected node, and with the TTL of 60 seconds a client follows within about a minute. The old address is gone in the same step. The gateway isn't asked.
@@ -144,7 +159,7 @@ A container behind Docker's bridge is seen with its host's address. It has to st
 - **In the companion:** the private key is in its data volume, in a file that only its user can read (0600). Never in an environment variable, the image, a log or a web page.
 - **Changed:** `POST …/key` sends a new public key, signed by the old key and by the new one, and only from the registered address or by the instance that is registered. The old key stays valid until the first call with the new one. A new key that isn't used within 1 hour lapses, and the old one stays. Every change raises an alert, because a thief would do the same. An admin can ask for it with *New key*, which the companion learns from the answer to its next call.
 - **Taken away:** by an admin, by a replacement, or by the companion. It counts on the primary at once. No replica can use an ended grant to write, since the primary checks each call itself. The companion gets 401 `name_grant_removed`, deletes the key and shows "not approved".
-- **It reads nothing.** The signature is accepted on the routes of its own grant only.
+- **It reads only what the admin allowed** (section 3a). The signature is accepted on the routes of its own grant only.
 - **Audit:** window opened, request, wrong code, approved, refused, records changed (old and new), signed off, silent, conflict, key changed, confirmed after a restore, removed.
 - **Older members:** the feature `companion_names`. The window opens only when every member announces it. No older member gets a grant or its records.
 
@@ -181,7 +196,7 @@ A Docker host can't reach its own macvlan containers by default. When a node run
 
 | # | Threat | Answer |
 |---|---|---|
-| 1 | **A stolen key** | It can point three names at the thief's own address, and nothing else: no read, no other name or address. That does lead the companion's users to the thief. So a new address with a new MAC raises a finding, a changed key raises an alert, and with an HTTPS certificate for the name the browser warns. The real companion's next call shows two instances. Removal ends it on the primary at once. |
+| 1 | **A stolen key** | It can point three names at the thief's own address: no other name or address. With the read `devices` it can also ask who has up to 64 addresses an hour, and with `home_assistant` where that is, but only after it has moved the names to its own address, which is told. No list of devices, no other read, no credential. That does lead the companion's users to the thief. So a new address with a new MAC raises a finding, a changed key raises an alert, and with an HTTPS certificate for the name the browser warns. The real companion's next call shows two instances. Removal ends it on the primary at once. |
 | 2 | **A fake companion asks for an approval** | Requests are taken only in the admin's window. The admin types the code from *their* companion's log and compares address and MAC; the fake one's code isn't there. A page that only looks real is why the log is the place to trust. The damage is that of threat 1. |
 | 3 | **Somebody between companion and node** | The certificate's key and the address are both part of the code, so the codes differ. Later calls are signed and go only to a known certificate. |
 | 4 | **The companion's host is taken over** | The attacker has the key and the address, and is the companion for WrenDNS. The limits of section 3 hold: no other name, no node's address, no WrenDNS service. The admin removes the grant on any node. |

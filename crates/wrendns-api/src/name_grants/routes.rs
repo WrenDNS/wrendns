@@ -23,9 +23,10 @@ use axum::{Json, Router};
 use super::model::{
     AdminCaller, AdminOp, AdminReply, CompanionCall, CompanionOp, CompanionReply, NameGrantAddress,
     NameGrantAnswer, NameGrantApprove, NameGrantAsk, NameGrantAsked, NameGrantConfirm,
-    NameGrantInfo, NameGrantList, NameGrantMatch, NameGrantOpen, NameGrantPaired,
-    NameGrantPairedKey, NameGrantPatch, NameGrantPreview, NameGrantRefuse, NameGrantResult,
-    NameGrantReveal, NameGrantRevealed, NameGrantWindow, SignedCall,
+    NameGrantDevices, NameGrantHomeAssistants, NameGrantInfo, NameGrantList, NameGrantMatch,
+    NameGrantOpen, NameGrantPaired, NameGrantPairedKey, NameGrantPatch, NameGrantPreview,
+    NameGrantRefuse, NameGrantResult, NameGrantReveal, NameGrantRevealed, NameGrantWindow,
+    SignedCall,
 };
 use super::proof::{HEADER, SignedHeader};
 use crate::Shared;
@@ -371,6 +372,80 @@ pub(crate) async fn new_name_key(
     answer(ask_backend(&backend, source, CompanionOp::NewKey { id, call }).await?)
 }
 
+/// REQ: API-917, ADR-102 (ADR-1237 point 17) - the devices with these addresses: name, MAC and CMDB ID.
+///
+/// For a companion with the read `devices`, and only from the address that its records have: set the
+/// records first. Ask for the companion's own clients only, by single private addresses. One that is
+/// unknown, or of which nothing may be told, is left out of the answer. At most 32 addresses in a call,
+/// and 64 different ones in an hour; the same address again costs nothing.
+#[utoipa::path(post, path = "/api/v1/name-grants/{id}/devices", tag = "config", security(()),
+    params(
+        ("id" = String, Path, description = "The companion's ID."),
+        ("X-Wrendns-Name-Grant" = String, Header, description = "The companion's signature.")),
+    request_body = super::model::NameGrantDevicesAsk,
+    responses(
+        (status = 200, body = NameGrantDevices, description = "The devices that are known."),
+        (status = 400, body = Problem, description = "No address, more than 32, or something that is no single address."),
+        (status = 401, body = Problem, description = "`name_grant_removed`, or the signature is wrong."),
+        (status = 403, body = Problem, description = "`name_read_not_granted`: the companion doesn't have this read. Its names go on."),
+        (status = 409, body = Problem, description = "As for the records."),
+        (status = 422, body = Problem, description = "`address_refused`; with the reason `not_registered` the companion's records don't have this address."),
+        (status = 429, body = Problem, description = "More than 64 different addresses in an hour."),
+        (status = 503, body = Problem, description = "No primary.")))]
+pub(crate) async fn read_devices(
+    State((backend, auth)): St,
+    Path(id): Path<String>,
+    uri: Uri,
+    ext: Extensions,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<NameGrantDevices>, Problem> {
+    let arrived = Arrived {
+        auth: &auth,
+        ext: &ext,
+        headers: &headers,
+    };
+    let (source, call) = arrived.signed("POST", &uri, &body)?;
+    match ask_backend(&backend, source, CompanionOp::Devices { id, call }).await? {
+        CompanionReply::Devices(d) => Ok(Json(d)),
+        _ => Err(mixed_up()),
+    }
+}
+
+/// REQ: API-917 (ADR-1237 point 17) - the configured Home Assistant entries: name and address, nothing else.
+///
+/// For a companion with the read `home_assistant`, and only from the address that its records have. No
+/// other integration is told, and no credential, nor the name of one.
+#[utoipa::path(get, path = "/api/v1/name-grants/{id}/home-assistant", tag = "config", security(()),
+    params(
+        ("id" = String, Path, description = "The companion's ID."),
+        ("X-Wrendns-Name-Grant" = String, Header, description = "The companion's signature.")),
+    responses(
+        (status = 200, body = NameGrantHomeAssistants, description = "An empty list when none is configured."),
+        (status = 401, body = Problem, description = "`name_grant_removed`, or the signature is wrong."),
+        (status = 403, body = Problem, description = "`name_read_not_granted`: the companion doesn't have this read. Its names go on."),
+        (status = 409, body = Problem, description = "As for the records."),
+        (status = 422, body = Problem, description = "`address_refused`; with the reason `not_registered` the companion's records don't have this address."),
+        (status = 503, body = Problem, description = "No primary.")))]
+pub(crate) async fn read_home_assistant(
+    State((backend, auth)): St,
+    Path(id): Path<String>,
+    uri: Uri,
+    ext: Extensions,
+    headers: HeaderMap,
+) -> Result<Json<NameGrantHomeAssistants>, Problem> {
+    let arrived = Arrived {
+        auth: &auth,
+        ext: &ext,
+        headers: &headers,
+    };
+    let (source, call) = arrived.signed("GET", &uri, &Bytes::new())?;
+    match ask_backend(&backend, source, CompanionOp::HomeAssistant { id, call }).await? {
+        CompanionReply::HomeAssistant(l) => Ok(Json(l)),
+        _ => Err(mixed_up()),
+    }
+}
+
 /// The companion's routes, which need no sign-in.
 pub(crate) fn companion_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
@@ -388,6 +463,11 @@ pub(crate) fn companion_routes(backend: Shared, auth: Arc<Auth>) -> Router {
             put(put_own_records).delete(sign_off),
         )
         .route("/api/v1/name-grants/{id}/key", post(new_name_key))
+        .route("/api/v1/name-grants/{id}/devices", post(read_devices))
+        .route(
+            "/api/v1/name-grants/{id}/home-assistant",
+            get(read_home_assistant),
+        )
         // Nobody is signed in: a large body isn't even read. [`MAX_BODY`] is what counts below this.
         .layer(axum::extract::DefaultBodyLimit::max(8 * MAX_BODY))
         .with_state((backend, auth))
@@ -579,7 +659,8 @@ pub(crate) async fn match_name_code(
     }
 }
 
-/// REQ: API-917 - give the companion that shows this code the right to set its own names, and nothing else.
+/// REQ: API-917 - give the companion that shows this code the right to set its own names, and the reads in
+/// `reads`, of those that it asked for. Without `reads` it reads nothing.
 ///
 /// The names are reserved from here on; the companion sets the records itself with its first call. On
 /// another node than the primary the administrator's password is needed.
@@ -587,7 +668,7 @@ pub(crate) async fn match_name_code(
     request_body = NameGrantApprove,
     responses(
         (status = 200, body = NameGrantInfo),
-        (status = 400, body = Problem, description = "The label can't be used."),
+        (status = 400, body = Problem, description = "The label can't be used, or a read that the companion didn't ask for."),
         (status = 422, body = Problem, description = "`address_refused`."),
         (status = 403, body = Problem, description = "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`)."),
         (status = 404, body = Problem, description = "No open request has this code."),
@@ -621,14 +702,16 @@ pub(crate) async fn refuse_name_request(
     window_of(run(st, &ext, &headers, false, AdminOp::Refuse(r)).await?)
 }
 
-/// REQ: API-917 - *Ask me first*, *New key*, and that the findings have been seen.
+/// REQ: API-917 - *Ask me first*, *New key*, what the companion may read, and that the findings have been seen.
 ///
-/// Only what is in the body changes. The companion learns that a new key is wanted from its next answer.
+/// Only what is in the body changes. `reads` is the whole list: a read that isn't in it ends at once, and
+/// the companion's names go on. The companion learns of both from its next answer.
 #[utoipa::path(patch, path = "/api/v1/name-grants/{id}", tag = "config",
     params(("id" = String, Path, description = "The companion's ID.")),
     request_body = NameGrantPatch,
     responses(
         (status = 200, body = NameGrantInfo),
+        (status = 400, body = Problem, description = "An unknown read."),
         (status = 403, body = Problem),
         (status = 404, body = Problem, description = "No such grant.")))]
 pub(crate) async fn patch_name_grant(

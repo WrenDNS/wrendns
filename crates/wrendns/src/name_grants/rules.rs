@@ -177,6 +177,19 @@ fn same_64(a: IpAddr, b: IpAddr) -> bool {
     }
 }
 
+/// Whether `ip` is an address of the home: a private one, or a global IPv6 address in a /64 that one of
+/// `interfaces` is in. Neither loopback nor link-local is.
+pub(crate) fn at_home(ip: IpAddr, interfaces: &[OnInterface]) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => {
+            (v6.segments()[0] & 0xfe00) == 0xfc00
+                || ((v6.segments()[0] & 0xe000) == 0x2000
+                    && interfaces.iter().any(|(own, _)| same_64(*own, ip)))
+        }
+    }
+}
+
 /// REQ: API-917 (section 3) - why no companion may have `ip`. That the call comes from it is checked
 /// before. `mac` is what the companion says; without one a router can't contradict it.
 pub(crate) fn check_address(ip: IpAddr, mac: Option<&str>, a: &Around) -> Result<(), Problem> {
@@ -185,15 +198,7 @@ pub(crate) fn check_address(ip: IpAddr, mac: Option<&str>, a: &Around) -> Result
     let refuse = |why: &str, reason: &str| {
         Err(Problem::new(Code::AddressRefused, format!("{ip}: {why}")).reason(reason))
     };
-    let at_home = match ip {
-        IpAddr::V4(v4) => v4.is_private(),
-        IpAddr::V6(v6) => {
-            (v6.segments()[0] & 0xfe00) == 0xfc00
-                || ((v6.segments()[0] & 0xe000) == 0x2000
-                    && a.interfaces.iter().any(|(own, _)| same_64(*own, ip)))
-        }
-    };
-    if !at_home {
+    if !at_home(ip, &a.interfaces) {
         return refuse("isn't an address of the home's network", "not_local");
     }
     if a.routers.contains(&ip) {

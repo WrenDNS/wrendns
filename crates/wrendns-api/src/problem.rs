@@ -298,6 +298,9 @@ pub enum Code {
     NameGrantInUse,
     /// REQ: API-917 — the grant came back with a backup and waits for an admin; its records stay.
     NameGrantOnHold,
+    /// REQ: API-917 — the companion doesn't have this read: an admin didn't give it, or took it away. The
+    /// grant itself goes on.
+    NameReadNotGranted,
     /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an interactive browser session
     /// (API tokens, HTTP Basic, and wall displays are refused).
     SessionNotInteractive,
@@ -511,6 +514,7 @@ impl Code {
             Self::NameCounterOld => "https://wrendns.com/problems/name_counter_old",
             Self::NameGrantInUse => "https://wrendns.com/problems/name_grant_in_use",
             Self::NameGrantOnHold => "https://wrendns.com/problems/name_grant_on_hold",
+            Self::NameReadNotGranted => "https://wrendns.com/problems/name_read_not_granted",
             Self::SessionNotInteractive => "https://wrendns.com/problems/session_not_interactive",
             Self::BelowMinRole => "https://wrendns.com/problems/below_min_role",
             Self::StepUpFailed => "https://wrendns.com/problems/step_up_failed",
@@ -661,6 +665,7 @@ impl Code {
             Self::NameCounterOld => "The counter is too old",
             Self::NameGrantInUse => "Another copy uses these names",
             Self::NameGrantOnHold => "The names wait for an administrator",
+            Self::NameReadNotGranted => "The companion may not read this",
             Self::SessionNotInteractive => "Interactive browser session required",
             Self::BelowMinRole => "Role below companion minimum",
             Self::StepUpFailed => "Step-up verification failed",
@@ -761,6 +766,7 @@ impl Code {
             | Self::StepUpFailed
             | Self::NoSecondFactor
             | Self::CompanionTokenRefused
+            | Self::NameReadNotGranted
             | Self::NotYourProposal
             | Self::PasswordRequired
             | Self::ReauthRequired => StatusCode::FORBIDDEN,

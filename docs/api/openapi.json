@@ -19048,7 +19048,7 @@
         "tags": [
           "config"
         ],
-        "summary": "REQ: API-917 - give the companion that shows this code the right to set its own names, and nothing else.",
+        "summary": "REQ: API-917 - give the companion that shows this code the right to set its own names, and the reads in\n`reads`, of those that it asked for. Without `reads` it reads nothing.",
         "description": "The names are reserved from here on; the companion sets the records itself with its first call. On\nanother node than the primary the administrator's password is needed.",
         "operationId": "approve_name_grant",
         "parameters": [
@@ -19083,7 +19083,7 @@
             }
           },
           "400": {
-            "description": "The label can't be used.",
+            "description": "The label can't be used, or a read that the companion didn't ask for.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19996,8 +19996,8 @@
         "tags": [
           "config"
         ],
-        "summary": "REQ: API-917 - *Ask me first*, *New key*, and that the findings have been seen.",
-        "description": "Only what is in the body changes. The companion learns that a new key is wanted from its next answer.",
+        "summary": "REQ: API-917 - *Ask me first*, *New key*, what the companion may read, and that the findings have been seen.",
+        "description": "Only what is in the body changes. `reads` is the whole list: a read that isn't in it ends at once, and\nthe companion's names go on. The companion learns of both from its next answer.",
         "operationId": "patch_name_grant",
         "parameters": [
           {
@@ -20035,6 +20035,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NameGrantInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -20189,6 +20199,226 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/name-grants/{id}/devices": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917, ADR-102 (ADR-1237 point 17) - the devices with these addresses: name, MAC and CMDB ID.",
+        "description": "For a companion with the read `devices`, and only from the address that its records have: set the\nrecords first. Ask for the companion's own clients only, by single private addresses. One that is\nunknown, or of which nothing may be told, is left out of the answer. At most 32 addresses in a call,\nand 64 different ones in an hour; the same address again costs nothing.",
+        "operationId": "read_devices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantDevicesAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The devices that are known.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantDevices"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No address, more than 32, or something that is no single address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`, or the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`name_read_not_granted`: the companion doesn't have this read. Its names go on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`; with the reason `not_registered` the companion's records don't have this address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 64 different addresses in an hour.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/name-grants/{id}/home-assistant": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-917 (ADR-1237 point 17) - the configured Home Assistant entries: name and address, nothing else.",
+        "description": "For a companion with the read `home_assistant`, and only from the address that its records have. No\nother integration is told, and no credential, nor the name of one.",
+        "operationId": "read_home_assistant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An empty list when none is configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantHomeAssistants"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`, or the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`name_read_not_granted`: the companion doesn't have this read. Its names go on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`; with the reason `not_registered` the companion's records don't have this address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
       }
     },
     "/api/v1/name-grants/{id}/key": {
@@ -37873,6 +38103,7 @@
           "name_counter_old",
           "name_grant_in_use",
           "name_grant_on_hold",
+          "name_read_not_granted",
           "session_not_interactive",
           "below_min_role",
           "step_up_failed",
@@ -53931,6 +54162,13 @@
             "type": "boolean",
             "description": "An administrator asks for a new key (`POST …/key`)."
           },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the companion may read now. An administrator can take a read away, or give one, at any time."
+          },
           "records": {
             "oneOf": [
               {
@@ -53971,6 +54209,13 @@
             "type": "string",
             "description": "The host label that the administrator confirmed.",
             "example": "films"
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The reads that the administrator gives, of those in the preview. Left out: none."
           },
           "replace": {
             "type": "boolean",
@@ -54029,6 +54274,17 @@
           "publicKey": {
             "type": "string",
             "description": "The companion's Ed25519 public key: 32 octets, base64url without padding."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it would like to read: `devices`, `home_assistant`. The administrator decides about each. A\nvalue that the node doesn't know is ignored.",
+            "example": [
+              "devices",
+              "home_assistant"
+            ]
           }
         }
       },
@@ -54099,6 +54355,79 @@
           }
         }
       },
+      "NameGrantDevice": {
+        "type": "object",
+        "description": "One device, as far as the node knows it.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address that was asked for, in its shortest form.",
+            "example": "192.0.2.31"
+          },
+          "cmdbId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The device's ID in the CMDB; left out when the CMDB is off or runs somewhere else than on the\nnode that answers."
+          },
+          "mac": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lowercase.",
+            "example": "02:00:5e:10:00:31"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name; at query-log privacy level 1 a keyed hash, as everywhere.",
+            "example": "Living room TV"
+          }
+        }
+      },
+      "NameGrantDevices": {
+        "type": "object",
+        "description": "The answer to `POST /api/v1/name-grants/{id}/devices`.",
+        "required": [
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantDevice"
+            },
+            "description": "The devices that are known. An address that isn't here is unknown, or nothing may be told of it: the\ntwo are not told apart."
+          }
+        }
+      },
+      "NameGrantDevicesAsk": {
+        "type": "object",
+        "description": "`POST /api/v1/name-grants/{id}/devices`: which devices have these addresses.",
+        "required": [
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "1 to 32 addresses of the companion's own clients. No network, range or wildcard.",
+            "example": [
+              "192.0.2.31"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "NameGrantFinding": {
         "type": "object",
         "description": "Something that an administrator should look at.",
@@ -54118,6 +54447,41 @@
           },
           "text": {
             "type": "string"
+          }
+        }
+      },
+      "NameGrantHomeAssistant": {
+        "type": "object",
+        "description": "One Home Assistant.",
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The entry's name in WrenDNS.",
+            "example": "home"
+          },
+          "url": {
+            "type": "string",
+            "description": "Its scheme, host and port, and nothing else.",
+            "example": "http://homeassistant.home.example.net:8123"
+          }
+        }
+      },
+      "NameGrantHomeAssistants": {
+        "type": "object",
+        "description": "The answer to `GET /api/v1/name-grants/{id}/home-assistant`.",
+        "required": [
+          "homeAssistant"
+        ],
+        "properties": {
+          "homeAssistant": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameGrantHomeAssistant"
+            }
           }
         }
       },
@@ -54227,6 +54591,13 @@
           "quiet": {
             "type": "boolean",
             "description": "It has not called for more than an hour."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it may read."
           },
           "records": {
             "oneOf": [
@@ -54481,6 +54852,17 @@
             "description": "*New key*: the companion is asked for a new key with the answer to its next call.",
             "default": null
           },
+          "reads": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Everything that the companion may read from now on: `devices`, `home_assistant`, or none.",
+            "default": null
+          },
           "seen": {
             "type": [
               "boolean",
@@ -54581,6 +54963,13 @@
             },
             "description": "While there is one, the approval is refused."
           },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the companion would like to read. Nothing of it is given unless the approval names it."
+          },
           "replaces": {
             "type": "boolean",
             "description": "A grant has this ID now, and would end."
@@ -54667,6 +55056,13 @@
               "type": "string"
             },
             "description": "With `approved`: the names that are the companion's now, the host first."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With `approved`: the reads that the administrator gave."
           },
           "state": {
             "type": "string",

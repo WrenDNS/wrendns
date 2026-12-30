@@ -4,6 +4,10 @@
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{Value, json};
 
+use super::super::model::{
+    NameGrantAsk, NameGrantDevice, NameGrantDevices, NameGrantHomeAssistant,
+    NameGrantHomeAssistants, READS,
+};
 use super::*;
 
 const VECTORS: &str = concat!(
@@ -53,14 +57,25 @@ fn made() -> Value {
     let key = public(&old);
     let body = r#"{"addresses":["192.0.2.80"],"tcp":{"ports":[443],"txt":["path=/"]}}"#;
     let path = "/api/v1/name-grants/films-app/records";
-    let mut h = header(1_767_100_000_000);
-    let message = h.message("PUT", path, body.as_bytes(), ISSUER);
-    h.signature = text(old.sign(&message).as_ref());
+    let call = |method: &str, path: &str, body: &str, h: SignedHeader| {
+        let message = h.message(method, path, body.as_bytes(), ISSUER);
+        let mac = h.mac.map_or_else(String::new, |m| format!("mac={m};"));
+        json!({
+            "method": method,
+            "path": path,
+            "body": body,
+            "messageHex": hex(&message),
+            "header": format!(
+                "id={};address={ADDRESS};{mac}counter={};instance={};sig={}",
+                h.id, h.counter, h.instance, text(old.sign(&message).as_ref())
+            ),
+        })
+    };
     let bare = SignedHeader {
         mac: None,
         ..header(1_767_100_000_001)
     };
-    let bare_message = bare.message("DELETE", path, b"", ISSUER);
+    let asked = r#"{"addresses":["192.0.2.31","192.0.2.99"]}"#;
     let new_public = text(&public(&new));
     let new_message = new_key_message(ISSUER, "films-app", &new_public, 1_767_100_000_002);
     json!({
@@ -79,27 +94,38 @@ fn made() -> Value {
             "code": code(&parts(&key, &nonces)),
         },
         "calls": [
-            {
-                "method": "PUT",
-                "path": path,
-                "body": body,
-                "messageHex": hex(&message),
-                "header": format!(
-                    "id={};address={ADDRESS};mac={};counter={};instance={};sig={}",
-                    h.id, h.mac.as_deref().unwrap(), h.counter, h.instance, h.signature
-                ),
-            },
-            {
-                "method": "DELETE",
-                "path": path,
-                "body": "",
-                "messageHex": hex(&bare_message),
-                "header": format!(
-                    "id={};address={ADDRESS};counter={};instance={};sig={}",
-                    bare.id, bare.counter, bare.instance, text(old.sign(&bare_message).as_ref())
-                ),
-            },
+            call("PUT", path, body, header(1_767_100_000_000)),
+            call("DELETE", path, "", bare),
+            call("POST", "/api/v1/name-grants/films-app/devices", asked, header(1_767_100_000_003)),
+            call("GET", "/api/v1/name-grants/films-app/home-assistant", "", header(1_767_100_000_004)),
         ],
+        // What is sent and answered, in the node's own types.
+        "request": NameGrantAsk {
+            public_key: text(&key),
+            id: "films-app".into(),
+            label: "films".into(),
+            display_name: "Films".into(),
+            address: ADDRESS.into(),
+            mac: header(0).mac,
+            commit: text(&commit(&nonces[0])),
+            reads: READS.map(str::to_owned).into(),
+        },
+        "answers": {
+            "devices": NameGrantDevices {
+                devices: vec![NameGrantDevice {
+                    address: "192.0.2.31".into(),
+                    name: Some("Living room TV".into()),
+                    mac: Some("02:00:5e:10:00:31".into()),
+                    cmdb_id: Some("dev_00000000000000000000000000000031".into()),
+                }],
+            },
+            "homeAssistant": NameGrantHomeAssistants {
+                home_assistant: vec![NameGrantHomeAssistant {
+                    name: "home".into(),
+                    url: "http://homeassistant.home.example.net:8123".into(),
+                }],
+            },
+        },
         "newKey": {
             "seed": text(&[2; 32]),
             "publicKey": new_public,

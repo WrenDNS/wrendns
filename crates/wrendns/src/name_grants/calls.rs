@@ -9,13 +9,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use wrendns_api::name_grants::model::{
     CompanionCall, CompanionOp, CompanionReply, NameGrantAnswer, NameGrantAsk, NameGrantAsked,
-    NameGrantNewKey, NameGrantRecords, NameGrantResult, NameGrantRevealed, SignedCall,
+    NameGrantNewKey, NameGrantRecords, NameGrantResult, NameGrantRevealed, SignedCall, known_reads,
 };
 use wrendns_api::name_grants::{RESERVED_IDS, proof};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::name_grant::{self, DEFAULT_TTL, RecordSet, Service};
 
 use super::desk::{Outcome, Request, Taken, rfc3339};
+use super::reads;
 use super::rules::{self, Around, Asker, OnInterface};
 use super::store::{self, Heard, NextKey, Row, Set, Stopped, Waiting};
 use super::{Change, auth_of, commit, companion_actor, decides_here, on_state, shown_records};
@@ -115,6 +116,10 @@ pub(crate) async fn run(
         CompanionOp::SignOff { id, call } => sign_off(src, &id, &call, source).await,
         CompanionOp::GiveUp { id, call } => give_up(src, &id, &call, source).await,
         CompanionOp::NewKey { id, call } => new_key(src, &id, &call, source).await,
+        CompanionOp::Devices { id, call } => reads::devices(src, &by, &id, &call, source).await,
+        CompanionOp::HomeAssistant { id, call } => {
+            reads::home_assistant(src, &id, &call, source).await
+        }
     }
 }
 
@@ -162,19 +167,20 @@ fn check_ask(ask: &NameGrantAsk) -> Result<(), Problem> {
 async fn take_request(
     src: &Arc<Sources>,
     by: TakenBy,
-    ask: NameGrantAsk,
+    mut ask: NameGrantAsk,
     source: IpAddr,
 ) -> Result<CompanionReply, Problem> {
     let now = wrendns_verdict::unix_now();
     src.name_grants.takes(source, now)?;
     check_ask(&ask)?;
+    ask.reads = known_reads(&ask.reads);
     let cfg = src.config.load_full();
     let hosts = HostsIndex::read_blocking(&cfg).await;
     let zones = ZoneIndex::read_blocking(&cfg).await;
     let around = Around::of(src, &by.interfaces, &hosts, &zones);
     rules::check_address(source, ask.mac.as_deref(), &around)?;
     let issuer = issuer(src)?;
-    let detail = json!({ "displayName": ask.display_name, "label": ask.label, "mac": ask.mac, "node": by.node });
+    let detail = json!({ "displayName": ask.display_name, "label": ask.label, "mac": ask.mac, "node": by.node, "reads": ask.reads });
     let id = ask.id.clone();
     let taken = Taken {
         node: by.node,
@@ -215,6 +221,7 @@ fn result(src: &Arc<Sources>, id: &str, call: &SignedCall) -> Result<CompanionRe
         state: "waiting".to_owned(),
         names: Vec::new(),
         members: Vec::new(),
+        reads: Vec::new(),
     };
     match r.outcome {
         Outcome::Waiting => {}
@@ -230,6 +237,7 @@ fn result(src: &Arc<Sources>, id: &str, call: &SignedCall) -> Result<CompanionRe
             "approved".clone_into(&mut out.state);
             out.names = names_of(src, &r.ask.id, &row);
             out.members = src.name_grants.told_members();
+            out.reads = known_reads(&row.reads);
         }
     }
     Ok(CompanionReply::Result(out))
@@ -281,15 +289,15 @@ fn signer(r: &Row, call: &SignedCall, now: u64) -> Result<Signer, Problem> {
 }
 
 /// A call that is this companion's, new, and from the start that may set its names.
-struct Admitted {
-    row: Row,
+pub(super) struct Admitted {
+    pub(super) row: Row,
     /// The row has to be stored whatever the call asks for: a new key came into use, or two copies run.
-    dirty: bool,
+    pub(super) dirty: bool,
 }
 
 /// Everything that is checked before what a call wants. The caller holds [`super::desk::Desk::turn`].
 #[allow(clippy::too_many_lines)] // one check after the other, in the order of the design
-async fn admit(
+pub(super) async fn admit(
     src: &Arc<Sources>,
     id: &str,
     call: &SignedCall,
@@ -399,7 +407,7 @@ async fn admit(
     Ok(Admitted { row, dirty })
 }
 
-fn on_hold() -> Problem {
+pub(super) fn on_hold() -> Problem {
     Problem::new(
         Code::NameGrantOnHold,
         "WrenDNS was restored from a backup: an administrator confirms this companion before it changes anything",
@@ -422,6 +430,7 @@ fn answer(
         unconfirmed,
         new_key_wanted: r.want_key,
         members: src.name_grants.told_members(),
+        reads: known_reads(&r.reads),
     })
 }
 
@@ -458,7 +467,12 @@ fn parse_set(id: &str, body: &str) -> Result<RecordSet, Problem> {
     }
 }
 
-async fn save(src: &Arc<Sources>, id: &str, row: Row, records: Vec<String>) -> Result<(), Problem> {
+pub(super) async fn save(
+    src: &Arc<Sources>,
+    id: &str,
+    row: Row,
+    records: Vec<String>,
+) -> Result<(), Problem> {
     let change = Change {
         puts: vec![(id.to_owned(), row)],
         records,

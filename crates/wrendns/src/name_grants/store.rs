@@ -173,9 +173,18 @@ pub(crate) struct Row {
     pub(crate) ended: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) findings: Vec<Finding>,
+    /// REQ: API-917 (ADR-1237 point 17) - what the companion may read. Only what stands here: a row without
+    /// it, also one that a build without reads wrote again, gives none. Texts, because a row whose word
+    /// an older build didn't know would not read there, and its names would be free.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reads: Vec<String>,
 }
 
 impl Row {
+    pub(crate) fn may_read(&self, what: &str) -> bool {
+        self.reads.iter().any(|r| r == what)
+    }
+
     /// What is answered now.
     pub(crate) fn answered(&self) -> Option<&Set> {
         self.set.as_ref().filter(|_| self.stopped.is_none())

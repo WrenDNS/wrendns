@@ -11,7 +11,7 @@ use serde_json::json;
 use wrendns_api::name_grants::model::{
     AdminCaller, AdminOp, AdminReply, NameGrantAddress, NameGrantApprove, NameGrantConfirm,
     NameGrantInfo, NameGrantList, NameGrantObstacle, NameGrantOpen, NameGrantPaired,
-    NameGrantPatch, NameGrantPreview,
+    NameGrantPatch, NameGrantPreview, READS, known_reads,
 };
 use wrendns_api::name_grants::proof;
 use wrendns_api::problem::{Code, Problem};
@@ -270,6 +270,7 @@ async fn preview(
         managed_record_ends: managed,
         existing_records: found.existing,
         obstacles: found.obstacles,
+        reads: r.ask.reads.clone(),
         expires: rfc3339(r.expires),
     })
 }
@@ -324,6 +325,15 @@ fn new_row(
         want_key: false,
         ended: Vec::new(),
         findings: Vec::new(),
+        reads: Vec::new(),
+    }
+}
+
+/// REQ: API-917 (ADR-1237 point 17) - the reads in `given`, when all are among `of`.
+fn reads_of(given: &[String], of: &[String], why: &str) -> Result<Vec<String>, Problem> {
+    match given.iter().find(|g| !of.contains(g)) {
+        Some(g) => Err(Problem::invalid(format!("the read `{g}`: {why}")).field("reads")),
+        None => Ok(known_reads(given)),
     }
 }
 
@@ -380,6 +390,7 @@ async fn approve(
         return Err(refused);
     }
     let id = r.ask.id.clone();
+    let reads = reads_of(&a.reads, &p.reads, "the companion didn't ask for it")?;
     if p.replaces && !a.replace {
         return Err(Problem::new(
             Code::Conflict,
@@ -408,6 +419,8 @@ async fn approve(
         now,
     );
     row.counter = r.counter;
+    // Only what was ticked for this request: a grant that it replaces leaves none.
+    row.reads.clone_from(&reads);
     put_new(src, &id, row, old, &by.actor.name).await?;
     // The reservation stands. Now the entry gives up its record, so that only one sets the address.
     if p.managed_record_ends
@@ -434,6 +447,7 @@ async fn approve(
             "node": r.node,
             "replaces": p.replaces,
             "managedRecordEnds": p.managed_record_ends,
+            "reads": reads,
         }),
     );
     shown(src, &id).await
@@ -491,14 +505,34 @@ async fn patch(
     if p.seen == Some(true) {
         row.findings.clear();
     }
+    if let Some(given) = &p.reads {
+        let known = READS.map(str::to_owned);
+        row.reads = reads_of(given, &known, "there is no such read")?;
+    }
     if row != before {
+        let (from, to) = (before.reads.clone(), row.reads.clone());
+        let more = Row {
+            reads: before.reads.clone(),
+            ..row.clone()
+        } != before;
         put_row(src, &id, row, &by.actor.name).await?;
-        auth_of(src)?.record(
-            &by.actor,
-            "name_grant.update",
-            &id,
-            &json!({ "askFirst": p.ask_first, "newKey": p.new_key, "seen": p.seen }),
-        );
+        let auth = auth_of(src)?;
+        if from != to {
+            auth.record(
+                &by.actor,
+                "name_grant.reads",
+                &id,
+                &json!({ "from": from, "to": to }),
+            );
+        }
+        if more {
+            auth.record(
+                &by.actor,
+                "name_grant.update",
+                &id,
+                &json!({ "askFirst": p.ask_first, "newKey": p.new_key, "seen": p.seen }),
+            );
+        }
     }
     shown(src, &id).await
 }
@@ -703,6 +737,16 @@ pub(crate) async fn pair(
         );
         // No request came before, whose counter would say what is old: calls from before now are.
         row.counter = now.saturating_sub(300).saturating_mul(1000);
+        // No administrator looked at the new key: it gets none of the reads that the old one had, and a
+        // thief with the token would do the same, so the change is told.
+        if old.is_some() {
+            row.find(
+                "key_changed",
+                now,
+                "the companion got a new key with its companion token".to_owned(),
+            );
+        }
+        let key = super::fingerprint(&row.key);
         put_new(src, &id, row, old, &who).await?;
         auth_of(src)?.record(
             &wrendns_api::auth::Actor::system("companion scope names:own"),
@@ -710,6 +754,14 @@ pub(crate) async fn pair(
             &id,
             &json!({ "names": name_grant::names(&id, &label, &zone), "replaces": old.is_some() }),
         );
+        if old.is_some() {
+            auth_of(src)?.record(
+                &wrendns_api::auth::Actor::system("companion scope names:own"),
+                "name_grant.key_changed",
+                &id,
+                &json!({ "key": key, "by": "token" }),
+            );
+        }
     }
     Ok(NameGrantPaired {
         issuer: old.filter(|_| same).map_or(issuer, |o| o.issuer.clone()),

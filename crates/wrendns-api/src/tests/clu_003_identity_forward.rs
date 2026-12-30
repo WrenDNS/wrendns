@@ -720,6 +720,8 @@ fn clu_003_every_identity_handler_is_forwarded_or_refused_on_purpose() {
         ("PUT", "/api/v1/name-grants/films/records"),
         ("DELETE", "/api/v1/name-grants/films/records"),
         ("POST", "/api/v1/name-grants/films/key"),
+        ("POST", "/api/v1/name-grants/films/devices"),
+        ("GET", "/api/v1/name-grants/films/home-assistant"),
     ];
     for (m, p, kind) in forwarded
         .iter()

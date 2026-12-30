@@ -18,6 +18,7 @@ fn asking(nonce: [u8; 32]) -> NameGrantAsk {
         address: String::new(),
         mac: None,
         commit: proof::text(&proof::commit(&nonce)),
+        reads: Vec::new(),
     }
 }
 
@@ -225,4 +226,28 @@ fn api_917_changes_are_limited() {
     l.may_repeat(false, NOW).unwrap();
     assert!(l.may_repeat(true, NOW + 59).is_err());
     l.may_repeat(true, NOW + 60).unwrap();
+}
+
+/// REQ: API-917 (ADR-1237 point 17) - 64 different addresses an hour, all or none; the same again costs nothing.
+#[test]
+fn api_917_lookups_of_new_addresses_are_limited() {
+    let mut l = Live::default();
+    let many = |from: u8, n: u8| -> Vec<IpAddr> { (from..from + n).map(ip).collect() };
+    l.may_look(&many(0, 32), NOW).unwrap();
+    l.may_look(&many(32, 31), NOW + 100).unwrap();
+    // A place is left, and two are asked for.
+    let p = l.may_look(&many(63, 2), NOW + 200).unwrap_err();
+    assert_eq!((p.code, p.retry_after), (Code::RateLimited, Some(3400)));
+    l.may_look(&many(63, 1), NOW + 200).unwrap();
+    // As often as it likes, and asked again they stay the companion's own.
+    for t in 1..50 {
+        l.may_look(&many(0, 32), NOW + 200 + t * 60).unwrap();
+    }
+    let p = l.may_look(&many(100, 1), NOW + 3300).unwrap_err();
+    assert_eq!(
+        p.retry_after,
+        Some(400),
+        "when those of the second call end"
+    );
+    l.may_look(&many(100, 31), NOW + 3700).unwrap();
 }
