@@ -167,6 +167,9 @@ pub struct State {
     pub tenants: BTreeMap<String, String>,
     pub ended: Vec<Ended>,
     pub failing: BTreeSet<String>,
+    /// The members that refuse the companion token (contract v1 section 6.2): their sign-outs can't be
+    /// polled, so they take no new sign-ins.
+    pub refusing: BTreeSet<String>,
 }
 
 impl State {
@@ -568,7 +571,7 @@ pub fn verify(
     if state.ended.iter().any(|x| x.sid == c.sid && x.at >= c.iat) {
         return Err(refuse(Code::SessionEnded));
     }
-    if state.failing.contains(&c.node) {
+    if state.failing.contains(&c.node) || state.refusing.contains(&c.node) {
         return Err(refuse(Code::PollFailing));
     }
     Ok(Verified {

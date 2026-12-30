@@ -5,8 +5,13 @@
 //! and `POST .../self/token/rotated`. Each call goes to one member, over its pins, trying its
 //! `api` addresses in the listed order (the last one that worked first, while it is still
 //! listed), with a short timeout and a bounded answer.
+//!
+//! REQ: API-906 (contract v1 section 6.1, issue 559) - an address can lead to another member than the
+//! one that lists it (a name on the cluster's shared address). An answer that names its node is taken
+//! only when that is the member called; otherwise the next address is tried. A refusal of the token
+//! names nobody, so over an address that several members list it is no member's own.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -32,6 +37,9 @@ pub enum CallError {
     Transport(String),
     /// An answer with this status and code.
     Status(u16, String),
+    /// The token was refused with this status and code, but only over addresses that other members
+    /// list too: it isn't known by which member.
+    RefusedBySome(u16, String),
 }
 
 impl std::fmt::Display for CallError {
@@ -39,6 +47,9 @@ impl std::fmt::Display for CallError {
         match self {
             Self::Transport(m) => write!(f, "no answer: {m}"),
             Self::Status(s, c) => write!(f, "answered {s} ({c})"),
+            Self::RefusedBySome(s, c) => {
+                write!(f, "answered {s} ({c}) at an address that members share")
+            }
         }
     }
 }
@@ -48,6 +59,25 @@ impl std::fmt::Display for CallError {
 pub struct NodeClient {
     extra_ca: Vec<CertificateDer<'static>>,
     last_ok: Mutex<HashMap<String, String>>,
+    /// The addresses that more than one member lists.
+    shared: Mutex<HashSet<String>>,
+}
+
+/// Whether the answer to a GET of `path` names the member that gave it.
+fn names_its_node(path: &str) -> bool {
+    matches!(
+        path.split('?').next(),
+        Some(
+            "/api/v1/companions/self"
+                | "/api/v1/companions/self/keys"
+                | "/api/v1/companions/self/ended-sessions"
+        )
+    )
+}
+
+/// Whether an answer says that the member doesn't take the token.
+pub fn refuses_token(status: u16, code: &str) -> bool {
+    status == 401 && matches!(code, "token_invalid" | "companion_removed")
 }
 
 struct Target {
@@ -102,7 +132,51 @@ impl NodeClient {
         Self {
             extra_ca,
             last_ok: Mutex::new(HashMap::new()),
+            shared: Mutex::default(),
         }
+    }
+
+    /// The members as they are now: which of their addresses more than one of them lists.
+    pub fn know(&self, members: &[Member]) {
+        let mut once = HashSet::new();
+        let mut shared = HashSet::new();
+        for m in members {
+            for a in m.api.iter().collect::<HashSet<_>>() {
+                if !once.insert(a) {
+                    shared.insert(a.clone());
+                }
+            }
+        }
+        *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = shared;
+    }
+
+    /// `Err`: an answer that isn't `member`'s, or a refusal that may not be.
+    fn of_member(
+        &self,
+        member: &Member,
+        addr: &str,
+        path: &str,
+        status: StatusCode,
+        body: &[u8],
+    ) -> Result<(), CallError> {
+        #[derive(serde::Deserialize)]
+        struct Named {
+            node: String,
+        }
+        if status.is_success() && names_its_node(path) {
+            let who = serde_json::from_slice::<Named>(body).map(|n| n.node);
+            if who.as_deref().ok() != Some(member.node.as_str()) {
+                return Err(CallError::Transport(format!(
+                    "another node answered at {addr}"
+                )));
+            }
+        }
+        let code = code_of(body);
+        let shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if refuses_token(status.as_u16(), &code) && shared.contains(addr) {
+            return Err(CallError::RefusedBySome(status.as_u16(), code));
+        }
+        Ok(())
     }
 
     /// One call to `member`: the status and the body. `timeout` is for each address.
@@ -161,12 +235,18 @@ impl NodeClient {
             .await
             {
                 Ok(Ok(r)) => {
+                    if let Err(e) = self.of_member(member, addr, path, r.0, &r.1) {
+                        last = e;
+                        continue;
+                    }
                     self.last_ok
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(member.node.clone(), addr.clone());
                     return Ok(r);
                 }
+                // A refusal says more than an address that doesn't answer.
+                Ok(Err(_)) | Err(_) if matches!(last, CallError::RefusedBySome(..)) => {}
                 Ok(Err(e)) => last = e,
                 Err(_) => last = CallError::Transport("timed out".into()),
             }

@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-918, API-906 (contract v1 sections 6.1 and 6.2, owner decision 2026-12-30; ADR-1234) - a
+//! refused companion token is judged by all members, and the companion checks which member answered.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use http::{HeaderMap, StatusCode};
+use serde_json::{Value, json};
+
+use crate::signin::keys::{Jwk, Member};
+use crate::signin::{Signin, now_secs};
+use crate::tests_11b::serve;
+use crate::tests_11b_signin::{
+    NodeKey, companion_cred, member_at, node_key, rotated_cred, sign, signin_with,
+};
+
+/// One cluster node: its name, and what it says to the companion's token.
+struct Node {
+    name: String,
+    /// The code of its 401 (or `down`: a 503); `None`: it takes the token.
+    refuses: Option<&'static str>,
+    keys: Vec<Jwk>,
+    members: Vec<Member>,
+    ended: Vec<Value>,
+    calls: usize,
+}
+
+type Shared = Arc<Mutex<Node>>;
+
+fn refusal(s: &Shared, h: &HeaderMap) -> Option<Response> {
+    let mut n = s.lock().unwrap();
+    n.calls += 1;
+    let bearer = h["authorization"].to_str().unwrap();
+    let code = match n.refuses? {
+        "down" => return Some(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+        // The new token is known; the old one is to be pulled for.
+        "token_rotated" if bearer.ends_with(&rotated_cred()) => return None,
+        code => code,
+    };
+    let body = axum::Json(json!({"code": code}));
+    Some((StatusCode::UNAUTHORIZED, body).into_response())
+}
+
+async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
+    async fn keys(State(s): State<Shared>, h: HeaderMap) -> Response {
+        if let Some(r) = refusal(&s, &h) {
+            return r;
+        }
+        let n = s.lock().unwrap();
+        axum::Json(
+            json!({"schema": "wrendns.companion.keys/1", "node": n.name, "keys": n.keys,
+            "members": n.members}),
+        )
+        .into_response()
+    }
+    async fn ended(State(s): State<Shared>, h: HeaderMap) -> Response {
+        if let Some(r) = refusal(&s, &h) {
+            return r;
+        }
+        let n = s.lock().unwrap();
+        axum::Json(json!({"node": n.name, "cursor": n.name, "more": false, "ended": n.ended}))
+            .into_response()
+    }
+    async fn feed(State(s): State<Shared>, h: HeaderMap) -> Response {
+        refusal(&s, &h).unwrap_or_else(|| s.lock().unwrap().name.clone().into_response())
+    }
+    async fn pull() -> Response {
+        axum::Json(json!({"token": rotated_cred()})).into_response()
+    }
+    let s = Arc::new(Mutex::new(Node {
+        name: name.into(),
+        refuses: None,
+        keys: vec![key.jwk.clone()],
+        members: Vec::new(),
+        ended: Vec::new(),
+        calls: 0,
+    }));
+    let app = Router::new()
+        .route("/api/v1/companions/self/keys", get(keys))
+        .route("/api/v1/companions/self/ended-sessions", get(ended))
+        .route("/api/v1/companions/self/token/rotated", post(pull))
+        .route("/feed", get(feed))
+        .with_state(s.clone());
+    (serve(app).await, s)
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    signin: Arc<Signin>,
+    nodes: Vec<Shared>,
+    keys: Vec<NodeKey>,
+}
+
+/// A cluster of `count` nodes, each at an address of its own, and a companion paired with it. With
+/// `shared` the first node's address comes first in every member's list.
+async fn rig(count: usize, shared: bool) -> Rig {
+    let names = ["node-a", "node-b", "node-c"];
+    let keys: Vec<NodeKey> = names[..count].iter().map(|n| node_key(n)).collect();
+    let (mut nodes, mut addrs) = (Vec::new(), Vec::new());
+    for (name, key) in names.iter().zip(&keys) {
+        let (addr, n) = node(name, key).await;
+        nodes.push(n);
+        addrs.push(addr);
+    }
+    let members: Vec<Member> = names
+        .iter()
+        .zip(&addrs)
+        .enumerate()
+        .map(|(i, (n, a))| match (shared, i) {
+            (true, 1..) => member_at(n, &[addrs[0], *a]),
+            _ => member_at(n, &[*a]),
+        })
+        .collect();
+    for n in &nodes {
+        n.lock().unwrap().members.clone_from(&members);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let jwks = keys.iter().map(|k| k.jwk.clone()).collect();
+    Rig {
+        signin: signin_with(dir.path(), members, jwks),
+        _dir: dir,
+        nodes,
+        keys,
+    }
+}
+
+impl Rig {
+    fn say(&self, node: usize, refuses: Option<&'static str>) {
+        self.nodes[node].lock().unwrap().refuses = refuses;
+    }
+
+    /// A sign-in with a ticket of `node`: the refusal's code.
+    async fn sign_in(&self, node: usize, now: i64) -> Result<(), &'static str> {
+        let req = serde_json::from_value(json!({"purpose": "signin", "mode": "frame"})).unwrap();
+        let pre = self.signin.pre_session(&req, None, None, "test", now);
+        let (nonce, binding, _) = pre.map_err(|e| e.code)?;
+        let sid = format!("{:0>22}", node + 1);
+        let ticket = sign(&self.keys[node], &nonce, now, |c| c["sid"] = json!(sid));
+        let done = self.signin.handoff(&ticket, Some(&binding), None, now);
+        done.await.map(|_| ()).map_err(|e| e.code)
+    }
+}
+
+const INVALID: Option<&str> = Some("token_invalid");
+
+/// REQ: DSC-918, API-906 - one of three nodes refuses the token: the companion goes on, `degraded`, and
+/// takes no new sign-in from that node until it accepts the token again. Two of three end the pairing.
+#[tokio::test]
+async fn dsc_918_one_refusal_of_three_goes_on_and_two_stop() {
+    let r = rig(3, false).await;
+    let now = now_secs();
+    r.sign_in(0, now).await.unwrap();
+    r.say(0, INVALID);
+    r.signin.poll_once(now).await;
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    assert_eq!(r.sign_in(0, now).await, Err("poll_failing"));
+    r.sign_in(1, now).await.unwrap();
+    let status = r.signin.status(now);
+    assert_eq!(status["sessions"], 2, "running sessions go on");
+    assert_eq!(status["refusing"], json!(["node-a"]));
+    // Its sessions end by the rule for a node that doesn't answer the poll.
+    r.signin.poll_once(now + 15 * 60).await;
+    assert_eq!(r.signin.status(now)["sessions"], 1);
+
+    r.say(0, None);
+    r.signin.poll_once(now + 16 * 60).await;
+    assert!(!r.signin.token_refused());
+    r.sign_in(0, now).await.unwrap();
+
+    r.say(0, INVALID);
+    r.say(2, INVALID);
+    r.signin.refresh_keys(now + 3600).await;
+    assert!(r.signin.pairing_needed());
+}
+
+/// REQ: DSC-918, API-906 - a tie counts as refused, and a node that doesn't answer as neither.
+#[tokio::test]
+async fn dsc_918_a_tie_needs_a_new_pairing() {
+    for (count, others) in [(2, None), (3, Some("down"))] {
+        let r = rig(count, false).await;
+        r.say(1, INVALID);
+        if count == 3 {
+            r.say(2, others);
+        }
+        r.signin.refresh_keys(now_secs()).await;
+        assert!(r.signin.pairing_needed(), "{count} nodes");
+    }
+}
+
+/// REQ: DSC-918, DSC-920, API-906 - a feed pull that the first node refuses goes to the next one, after
+/// every node was asked about the token; and a disabled companion is no reason to pair again.
+#[tokio::test]
+async fn dsc_918_a_pull_passes_over_a_node_that_refuses_the_token() {
+    let r = rig(3, false).await;
+    r.say(0, INVALID);
+    let (s, body) = r.signin.node_get(None, "/feed").await.unwrap();
+    assert_eq!((s, &body[..]), (StatusCode::OK, &b"node-b"[..]));
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    assert_eq!(r.nodes[2].lock().unwrap().calls, 1, "asked");
+
+    let r = rig(2, false).await;
+    r.say(0, Some("companion_disabled"));
+    r.say(1, Some("companion_disabled"));
+    r.signin.refresh_keys(now_secs()).await;
+    assert!(!r.signin.pairing_needed() && !r.signin.token_refused());
+    r.say(0, Some("companion_removed"));
+    r.say(1, Some("companion_removed"));
+    r.signin.refresh_keys(now_secs()).await;
+    assert!(r.signin.pairing_needed());
+}
+
+/// REQ: DSC-918, API-906 - after a rotated token that the companion pulled itself, refusals wait ten
+/// minutes; without a pull they don't.
+#[tokio::test]
+async fn dsc_918_patience_after_the_companions_own_pull() {
+    let r = rig(2, false).await;
+    let now = now_secs();
+    r.say(0, Some("token_rotated"));
+    r.signin.refresh_keys(now).await;
+    r.say(0, INVALID);
+    r.say(1, INVALID);
+    r.signin.refresh_keys(now + 1).await;
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    r.signin.refresh_keys(now + 500).await;
+    assert!(!r.signin.pairing_needed());
+    r.signin.refresh_keys(now + 700).await;
+    assert!(r.signin.pairing_needed());
+    assert_ne!(companion_cred(), rotated_cred());
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.1) - an address that leads to another member: its answer
+/// is not taken for the member called (keys, sign-outs), and the member's next address is tried. Its
+/// refusal is not blamed on the member called either.
+#[tokio::test]
+async fn dsc_918_the_companion_checks_which_member_answered() {
+    let r = rig(3, true).await;
+    let now = now_secs();
+    let fresh = node_key("node-b");
+    r.nodes[1].lock().unwrap().keys = vec![fresh.jwk.clone()];
+    assert!(r.signin.refresh_keys(now).await, "node-b's own keys came");
+    r.sign_in(1, now).await.unwrap_err();
+    let r = Rig {
+        keys: vec![node_key("node-a"), fresh, node_key("node-c")],
+        ..r
+    };
+    r.sign_in(1, now).await.unwrap();
+    // The user signs out on node-b, which node-a knows nothing of.
+    let sid = format!("{:0>22}", 2);
+    r.nodes[1].lock().unwrap().ended =
+        vec![json!({"sid": sid, "at": now + 1, "reason": "signed_out"})];
+    r.signin.poll_once(now + 1).await;
+    assert_eq!(r.signin.status(now)["sessions"], 0);
+
+    r.say(0, INVALID);
+    r.signin.refresh_keys(now + 3600).await;
+    assert_eq!(r.signin.status(now)["refusing"], json!(["node-a"]));
+    assert!(!r.signin.pairing_needed());
+    // Behind the shared address alone, with no member accepting the token: that is enough.
+    r.say(1, Some("down"));
+    r.say(2, Some("down"));
+    r.signin.refresh_keys(now + 7200).await;
+    assert!(r.signin.pairing_needed());
+}
