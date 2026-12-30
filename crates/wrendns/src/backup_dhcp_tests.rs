@@ -61,10 +61,58 @@ fn ops_008_store_not_in_config_backup() {
             "{name} is in the backup: {listed:?}"
         );
     }
-    // The same through a restore: none of them comes back.
+    // The same through a restore: none of them comes back. The restore leaves a note of its own.
     let new = tmp.path().join("new");
     restore(&out, Some(&new.join("data")), Some(&new.join("etc")), false).unwrap();
-    for name in DHCP_FILES {
+    for name in &DHCP_FILES[..4] {
         assert!(!new.join("data").join(name).exists(), "{name} was restored");
     }
+    let note = fs::read(new.join("data").join(DHCP_FILES[4])).unwrap();
+    assert_eq!(note, b"restored\n");
+}
+
+/// REQ: OPS-008 (ADR-1132, decision Q4) - a DHCP server that starts on restored data waits before it gives
+/// out addresses, and an admin can end that wait.
+#[test]
+fn ops_008_a_restored_node_waits_before_it_gives_out_addresses() {
+    use wrendns_dhcp::rules::node::{Event, step};
+    use wrendns_dhcp::types::WaitCause;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let conf = tmp.path().join("wrendns.toml");
+    let dir = data.display().to_string().replace('\\', "/");
+    fs::write(
+        &conf,
+        format!("[node]\nname = \"pi\"\ndata_dir = '{dir}'\n"),
+    )
+    .unwrap();
+    fs::write(data.join("anomaly.json"), b"{\"v\":1}").unwrap();
+    let cfg = wrendns_config::Loader::new()
+        .file(&conf)
+        .load()
+        .unwrap()
+        .config;
+    let out = tmp.path().join("b.ttbk");
+    create(&[conf], &cfg, false, &out).unwrap();
+    let new = tmp.path().join("new").join("data");
+    restore(&out, Some(&new), Some(&tmp.path().join("etc")), false).unwrap();
+
+    let now = crate::dhcp::boot_now();
+    let dhcp = wrendns_config::DhcpConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let opened = crate::dhcp::thread::open_and_start(&new, &dhcp, 0, now);
+    let state = opened.node_state;
+    assert!(state.book.any_running(now), "no wait");
+    assert!(
+        (state.book.waits.iter()).any(|w| w.cause == WaitCause::StoreRestored),
+        "{:?}",
+        state.book.waits
+    );
+    assert!(!new.join(DHCP_FILES[4]).exists(), "the note is used once");
+    let (state, _) = step(state, Event::EndWaitEarly, now);
+    assert!(!state.book.any_running(now));
 }

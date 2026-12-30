@@ -1149,6 +1149,16 @@ fn restore_staged(
             data_dir.display()
         )
     })?;
+    // REQ: OPS-008 (ADR-1132, decision Q4) - a restored DHCP server waits before it gives out addresses:
+    // devices may hold leases that were given after the backup was made. Before any file moves, as
+    // the note above.
+    let dhcp = wrendns_store::dhcp::DhcpPaths::in_dir(data_dir);
+    dhcp.write_restore_note()
+        .map_err(|e| format!("the DHCP note in {}: {e}", data_dir.display()))?;
+    #[cfg(unix)]
+    if let Some((uid, gid)) = owner {
+        let _ = std::os::unix::fs::chown(&dhcp.restore_note, Some(uid), Some(gid));
+    }
     // From here files move: a key made for them stays.
     if let Some(g) = key_guard.as_mut() {
         g.keep();
