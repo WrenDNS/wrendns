@@ -20,6 +20,9 @@
 //! It runs on a thread of its own, `wrendns-acme`, which exists only while an entry or a listener needs
 //! it. A failure is a health reason only: the certificate in use stays in use.
 
+// REQ: API-918 - a companion's request: the calls and the worker for companions use it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod csr;
 #[cfg(test)]
 pub(crate) mod fake_ca;
 pub(crate) mod ops;

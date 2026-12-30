@@ -76,6 +76,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1946,7 +1952,7 @@ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 
 [[package]]
 name = "wrendns-cache"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "parking_lot",
  "tokio",
@@ -1955,7 +1961,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-config"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "jiff",
  "regex-automata",
@@ -1973,11 +1979,11 @@ dependencies = [
 
 [[package]]
 name = "wrendns-dhcp"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "wrendns-filter"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -2009,9 +2015,11 @@ dependencies = [
 name = "wrendns-fuzz"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "hickory-proto",
  "libfuzzer-sys",
  "regex-syntax",
+ "ring",
  "serde",
  "tokio",
  "wrendns-cache",
@@ -2028,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-net"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "h3",
@@ -2051,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-observation"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "icu_normalizer",
  "idna",
@@ -2063,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-proto"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "thiserror",
  "xxhash-rust",
@@ -2071,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-snmp"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aes",
  "libc",
@@ -2081,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-sqlite"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rusqlite",
  "zstd",
@@ -2089,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-store"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "memchr",
@@ -2107,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-support"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "miniz_oxide",
@@ -2120,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-telemetry"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "hdrhistogram",
