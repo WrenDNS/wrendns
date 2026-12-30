@@ -32495,6 +32495,7 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The names that the key may set. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -38663,6 +38664,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The approved companions, and the window. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -38698,6 +38700,7 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The companion as it is now. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -38805,6 +38808,7 @@ export interface operations {
                     "application/json": components["schemas"]["NameGrantInfo"][];
                 };
             };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -38867,6 +38871,7 @@ export interface operations {
             };
         };
         responses: {
+            /** @description What this companion would get. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -38944,6 +38949,7 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The window as it is now. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -38952,6 +38958,7 @@ export interface operations {
                     "application/json": components["schemas"]["NameGrantWindow"];
                 };
             };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -39208,6 +39215,7 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The window as it is now. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -39263,6 +39271,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The window as it is now. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -39271,6 +39280,7 @@ export interface operations {
                     "application/json": components["schemas"]["NameGrantWindow"];
                 };
             };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -39317,6 +39327,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The window as it is now. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -39325,6 +39336,7 @@ export interface operations {
                     "application/json": components["schemas"]["NameGrantWindow"];
                 };
             };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -39399,6 +39411,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Only an administrator who is signed in at home; never a token or an agent. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -39464,6 +39477,7 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The companion as it is now. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -39481,6 +39495,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -39546,6 +39561,7 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The companion as it is now. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -39554,6 +39570,7 @@ export interface operations {
                     "application/json": components["schemas"]["NameGrantInfo"];
                 };
             };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). */
             403: {
                 headers: {
                     [name: string]: unknown;

@@ -11173,6 +11173,7 @@
         },
         "responses": {
           "200": {
+            "description": "The names that the key may set.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19324,6 +19325,7 @@
         "operationId": "list_name_grants",
         "responses": {
           "200": {
+            "description": "The approved companions, and the window.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19376,6 +19378,7 @@
         },
         "responses": {
           "200": {
+            "description": "The companion as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19511,6 +19514,7 @@
             }
           },
           "403": {
+            "description": "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19593,6 +19597,7 @@
         },
         "responses": {
           "200": {
+            "description": "What this companion would get.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19684,6 +19689,7 @@
         },
         "responses": {
           "200": {
+            "description": "The window as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19693,6 +19699,7 @@
             }
           },
           "403": {
+            "description": "Only an administrator who is signed in at home; never a token or an agent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20031,6 +20038,7 @@
         },
         "responses": {
           "200": {
+            "description": "The window as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20090,6 +20098,7 @@
         "operationId": "close_name_window",
         "responses": {
           "200": {
+            "description": "The window as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20099,6 +20108,7 @@
             }
           },
           "403": {
+            "description": "Only an administrator who is signed in at home; never a token or an agent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20150,6 +20160,7 @@
         "operationId": "clear_name_requests",
         "responses": {
           "200": {
+            "description": "The window as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20159,6 +20170,7 @@
             }
           },
           "403": {
+            "description": "Only an administrator who is signed in at home; never a token or an agent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20244,6 +20256,7 @@
             }
           },
           "403": {
+            "description": "Only an administrator who is signed in at home; never a token or an agent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20333,6 +20346,7 @@
         },
         "responses": {
           "200": {
+            "description": "The companion as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20352,6 +20366,7 @@
             }
           },
           "403": {
+            "description": "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20443,6 +20458,7 @@
         },
         "responses": {
           "200": {
+            "description": "The companion as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20452,6 +20468,7 @@
             }
           },
           "403": {
+            "description": "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`).",
             "content": {
               "application/json": {
                 "schema": {

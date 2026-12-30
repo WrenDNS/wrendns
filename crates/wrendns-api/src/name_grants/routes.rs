@@ -586,7 +586,7 @@ fn grant_of(r: AdminReply) -> Result<Json<NameGrantInfo>, Problem> {
 /// node answers from.
 #[utoipa::path(get, path = "/api/v1/name-grants", tag = "config",
     responses(
-        (status = 200, body = NameGrantList),
+        (status = 200, body = NameGrantList, description = "The approved companions, and the window."),
         (status = 403, body = Problem, description = "Administrators at home only; no token.")))]
 pub(crate) async fn list_name_grants(
     State((backend, _)): St,
@@ -604,7 +604,7 @@ pub(crate) async fn list_name_grants(
 #[utoipa::path(post, path = "/api/v1/name-grants/window", tag = "config",
     request_body = NameGrantOpen,
     responses(
-        (status = 200, body = NameGrantWindow),
+        (status = 200, body = NameGrantWindow, description = "The window as it is now."),
         (status = 403, body = Problem, description = "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`)."),
         (status = 409, body = Problem, description = "No domain for the names (`conflict`), or a member runs a version without name grants (`upgrade_required`)."),
         (status = 503, body = Problem, description = "This cluster has no regular primary now.")))]
@@ -621,7 +621,7 @@ pub(crate) async fn open_name_window(
 ///
 /// Nothing that was approved changes. On another node than the primary no password is asked.
 #[utoipa::path(delete, path = "/api/v1/name-grants/window", tag = "config",
-    responses((status = 200, body = NameGrantWindow), (status = 403, body = Problem)))]
+    responses((status = 200, body = NameGrantWindow, description = "The window as it is now."), (status = 403, body = Problem, description = "Only an administrator who is signed in at home; never a token or an agent.")))]
 pub(crate) async fn close_name_window(
     State(st): St,
     ext: Extensions,
@@ -634,7 +634,7 @@ pub(crate) async fn close_name_window(
 ///
 /// For when every place is taken by a request with a code. The window stays open as long as it was.
 #[utoipa::path(post, path = "/api/v1/name-grants/window/clear", tag = "config",
-    responses((status = 200, body = NameGrantWindow), (status = 403, body = Problem)))]
+    responses((status = 200, body = NameGrantWindow, description = "The window as it is now."), (status = 403, body = Problem, description = "Only an administrator who is signed in at home; never a token or an agent.")))]
 pub(crate) async fn clear_name_requests(
     State(st): St,
     ext: Extensions,
@@ -650,7 +650,7 @@ pub(crate) async fn clear_name_requests(
 #[utoipa::path(post, path = "/api/v1/name-grants/match", tag = "config",
     request_body = NameGrantMatch,
     responses(
-        (status = 200, body = NameGrantPreview),
+        (status = 200, body = NameGrantPreview, description = "What this companion would get."),
         (status = 403, body = Problem, description = "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`)."),
         (status = 404, body = Problem, description = "No open request has this code."),
         (status = 429, body = Problem, description = "Too many wrong codes."),
@@ -675,7 +675,7 @@ pub(crate) async fn match_name_code(
 #[utoipa::path(post, path = "/api/v1/name-grants/approve", tag = "config",
     request_body = NameGrantApprove,
     responses(
-        (status = 200, body = NameGrantInfo),
+        (status = 200, body = NameGrantInfo, description = "The companion as it is now."),
         (status = 400, body = Problem, description = "The label can't be used, or a read that the companion didn't ask for."),
         (status = 422, body = Problem, description = "`address_refused`."),
         (status = 403, body = Problem, description = "Administrators at home only, with a sign-in of the last 10 minutes (`reauth_required`)."),
@@ -698,8 +698,8 @@ pub(crate) async fn approve_name_grant(
 #[utoipa::path(post, path = "/api/v1/name-grants/refuse", tag = "config",
     request_body = NameGrantRefuse,
     responses(
-        (status = 200, body = NameGrantWindow),
-        (status = 403, body = Problem),
+        (status = 200, body = NameGrantWindow, description = "The window as it is now."),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home; never a token or an agent."),
         (status = 404, body = Problem, description = "The request has ended.")))]
 pub(crate) async fn refuse_name_request(
     State(st): St,
@@ -718,9 +718,9 @@ pub(crate) async fn refuse_name_request(
     params(("id" = String, Path, description = "The companion's ID.")),
     request_body = NameGrantPatch,
     responses(
-        (status = 200, body = NameGrantInfo),
+        (status = 200, body = NameGrantInfo, description = "The companion as it is now."),
         (status = 400, body = Problem, description = "An unknown read."),
-        (status = 403, body = Problem),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`)."),
         (status = 404, body = Problem, description = "No such grant.")))]
 pub(crate) async fn patch_name_grant(
     State(st): St,
@@ -740,8 +740,8 @@ pub(crate) async fn patch_name_grant(
     params(("id" = String, Path, description = "The companion's ID.")),
     request_body = NameGrantAddress,
     responses(
-        (status = 200, body = NameGrantInfo),
-        (status = 403, body = Problem),
+        (status = 200, body = NameGrantInfo, description = "The companion as it is now."),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`)."),
         (status = 404, body = Problem, description = "No such grant."),
         (status = 409, body = Problem, description = "Another address waits by now, or none.")))]
 pub(crate) async fn decide_name_address(
@@ -763,7 +763,7 @@ pub(crate) async fn decide_name_address(
     request_body = NameGrantConfirm,
     responses(
         (status = 200, body = [NameGrantInfo], description = "The grants that were confirmed."),
-        (status = 403, body = Problem),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`)."),
         (status = 404, body = Problem, description = "No such grant; none was confirmed.")))]
 pub(crate) async fn confirm_restored_grants(
     State(st): St,
@@ -787,7 +787,7 @@ pub(crate) async fn confirm_restored_grants(
         (status = 200, body = NameGrantAnswer, description = "The companion gave it up."),
         (status = 204, description = "Removed by an administrator."),
         (status = 401, body = Problem, description = "The signature is wrong, or nobody is signed in."),
-        (status = 403, body = Problem),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home; never a token or an agent."),
         (status = 404, body = Problem, description = "No such grant.")))]
 pub(crate) async fn remove_name_grant(
     State(st): St,
@@ -850,7 +850,7 @@ pub(crate) fn removal_route(backend: Shared, auth: Arc<Auth>) -> Router {
 #[utoipa::path(post, path = "/api/v1/companions/self/name-key", tag = "config",
     request_body = NameGrantPairedKey,
     responses(
-        (status = 200, body = NameGrantPaired),
+        (status = 200, body = NameGrantPaired, description = "The names that the key may set."),
         (status = 400, body = Problem, description = "The key or the host name can't be used."),
         (status = 403, body = Problem, description = "The companion doesn't have the scope `names:own`."),
         (status = 409, body = Problem, description = "`name_taken`; or a member runs a version without name grants."),
