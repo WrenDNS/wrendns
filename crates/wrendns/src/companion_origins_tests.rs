@@ -411,6 +411,8 @@ fn member(name: &str, api: &[&str]) -> NodeKeySnapshot {
         label: Some(name.to_owned()),
         tokens: None,
         primary: false,
+        declared: Vec::new(),
+        public: None,
     }
 }
 
@@ -465,7 +467,7 @@ fn api_906_a_shared_public_url_is_last() {
 /// REQ: API-906 (issue 559; owner decision 2026-12-30) - what two members list is shared and goes last,
 /// wherever it came from: an equal entry in `companion_origins` too, and the first place that an older
 /// build gives the `public_url`. A certificate with every node's name puts all of them on each member:
-/// its own name is still its own. Over four, `.local` goes first, and no own name goes for a shared one.
+/// its own name is still its own.
 #[test]
 fn api_906_what_members_share_goes_last() {
     let lists = |members: &[NodeKeySnapshot]| own_origins_first(members);
@@ -509,45 +511,107 @@ fn api_906_what_members_share_goes_last() {
     ]);
     assert_eq!(got_twins[1][0], "https://192.0.2.2");
     assert_eq!(got[1].len(), 3);
-    // Five: `.local` goes; four own ones: the shared one goes.
-    let got = lists(&[
-        member(
-            "a",
-            &[
-                "https://a.x",
-                "https://a.y",
-                "https://192.0.2.1",
-                "https://a.local",
-                "https://dns.x",
-            ],
-        ),
-        member(
-            "b",
-            &[
-                "https://b.x",
-                "https://b.y",
-                "https://b.z",
-                "https://192.0.2.2",
-                "https://dns.x",
-            ],
-        ),
+}
+
+/// [`member`] with `companion_origins` and a `public_url`.
+fn set_member(
+    name: &str,
+    declared: &[&str],
+    public: Option<&str>,
+    api: &[&str],
+) -> NodeKeySnapshot {
+    NodeKeySnapshot {
+        declared: strs(declared),
+        public: public.map(str::to_owned),
+        ..member(name, api)
+    }
+}
+
+/// REQ: API-906 (issue 559) - the `public_url` keeps the last of the four places: `.local` gives way
+/// first, then the last address or name that the node worked out. Only four origins that the
+/// administrator set for companions leave no place for it.
+#[test]
+fn api_906_the_public_url_keeps_a_place() {
+    let public = "https://dns.x";
+    let with = |declared: &[&str], rest: &[&str]| {
+        let api = [declared, rest, &[public]].concat();
+        let a = set_member("a", declared, Some(public), &api);
+        own_origins_first(&[
+            a,
+            set_member("b", &[], Some(public), &["https://b.x", public]),
+        ])
+        .remove(0)
+    };
+    let four = [
+        "https://a.x",
+        "https://a.y",
+        "https://192.0.2.1",
+        "https://a.local",
+    ];
+    assert_eq!(
+        with(&[], &four),
+        strs(&["https://a.x", "https://a.y", "https://192.0.2.1", public])
+    );
+    assert_eq!(
+        with(&["https://c.x"], &four[..3]),
+        strs(&["https://c.x", "https://a.x", "https://a.y", public])
+    );
+    let declared = [
+        "https://c1.x",
+        "https://c2.x",
+        "https://c3.x",
+        "https://c4.x",
+    ];
+    assert_eq!(with(&declared[..3], &four), {
+        let mut want = strs(&declared[..3]);
+        want.push(public.into());
+        want
+    });
+    assert_eq!(with(&declared, &four), strs(&declared));
+}
+
+/// REQ: API-906 (issue 559) - what does not make a shared origin one member's own: a node called `dns`,
+/// a node whose name is the first number of an address, and the other member's `public_url`. With the
+/// names of all nodes in each certificate, the same rule still finds each node's own name.
+#[test]
+fn api_906_a_label_does_not_take_a_shared_origin() {
+    let dns = "https://dns.home.example";
+    for public in [None, Some(dns)] {
+        let got = own_origins_first(&[
+            set_member("dns", &[], public, &[dns, "https://192.0.2.1"]),
+            set_member("b", &[], public, &["https://192.0.2.2", dns]),
+        ]);
+        assert_eq!(got[0], strs(&["https://192.0.2.1", dns]), "{public:?}");
+    }
+    let ip = "https://192.0.2.9";
+    let got = own_origins_first(&[
+        member("192", &[ip, "https://192.home.example"]),
+        member("b", &["https://b.home.example", ip]),
     ]);
+    assert_eq!(got[0], strs(&["https://192.home.example", ip]));
+    let every = ["https://a.home.example", "https://b.home.example"];
+    let of_b = Some("https://a.home.example");
+    let got = own_origins_first(&[member("a", &every), set_member("b", &[], of_b, &every)]);
+    assert_eq!(got[0][0], every[0], "both shared: the member's own order");
+    let got = own_origins_first(&[member("a", &every), member("b", &every)]);
     assert_eq!(
-        got[0],
-        strs(&[
-            "https://a.x",
-            "https://a.y",
-            "https://192.0.2.1",
-            "https://dns.x"
-        ])
+        (got[0][0].as_str(), got[1][0].as_str()),
+        (every[0], every[1])
     );
-    assert_eq!(
-        got[1],
-        strs(&[
-            "https://b.x",
-            "https://b.y",
-            "https://b.z",
-            "https://192.0.2.2"
-        ])
-    );
+}
+
+/// REQ: API-906 (issue 559) - an entry of `companion_origins` stays first though another member lists the
+/// same, by its certificate or in its own `companion_origins`: only when all members set it is it shared.
+#[test]
+fn api_906_one_member_cannot_push_back_anothers_companion_origins() {
+    let mine = "https://node-a.example.net";
+    let a = || set_member("a", &[mine], None, &[mine, "https://a.x"]);
+    let c = || member("c", &["https://c.x"]);
+    let taken = set_member("b", &[mine], None, &[mine, "https://b.x"]);
+    let got = own_origins_first(&[a(), taken.clone(), c()]);
+    assert_eq!(got[0], strs(&[mine, "https://a.x"]));
+    let got = own_origins_first(&[a(), member("b", &["https://b.x", mine])]);
+    assert_eq!(got[0][0], mine);
+    let got = own_origins_first(&[a(), taken]);
+    assert_eq!(got[0], strs(&["https://a.x", mine]), "one name for all");
 }

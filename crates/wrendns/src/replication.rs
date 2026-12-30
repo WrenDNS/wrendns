@@ -717,6 +717,18 @@ async fn supervise(
                 ));
             }
             Role::Replica => {
+                // REQ: CLU-003 — from this moment identities are changed on the new primary: what this
+                // node still changed itself, its first version would undo.
+                if let Some(a) = sources.auth.get()
+                    && a.identity_primary().is_none()
+                    && !cluster.is_ephemeral()
+                {
+                    a.set_identity_primary(if first {
+                        identity_primary_at_start(&sources.config.load())
+                    } else {
+                        Some(primary_now(&cluster))
+                    });
+                }
                 info!(epoch, "cluster role: replica");
                 start_follower(&cluster, files.clone(), &sources, reload.clone(), &child);
             }
@@ -1053,6 +1065,27 @@ pub(crate) fn last_identity_primary(cfg: &Config) -> Option<String> {
     Some(primary_label(&m))
 }
 
+/// REQ: CLU-003 — [`last_identity_primary`] for a node that starts as a replica. One that was a primary
+/// and was demoted just before has an unnamed one (empty): it must not change identities either. A
+/// node that has never been in step with the cluster has none.
+pub(crate) fn identity_primary_at_start(cfg: &Config) -> Option<String> {
+    let was_primary = || node::dir_of(data_dir(cfg)).join(PUBLISHED).is_file();
+    last_identity_primary(cfg).or_else(|| was_primary().then(String::new))
+}
+
+/// The primary that this node is connected to, as [`primary_label`] names it; empty when there is none.
+fn primary_now(cluster: &Cluster) -> String {
+    let Some(id) = cluster.reachable_primary() else {
+        return String::new();
+    };
+    let members = cluster.members();
+    let site = members
+        .iter()
+        .find(|m| m.node_id == id)
+        .map(|m| m.site.clone());
+    site.filter(|s| !s.is_empty()).unwrap_or(id)
+}
+
 /// How the refusal on a replica names the primary: its site, else its node ID.
 fn primary_label(m: &ClusterManifest) -> String {
     m.nodes
@@ -1136,6 +1169,8 @@ async fn import_identities(
         tokens = rep.tokens,
         "cluster: users and tokens synced from the primary"
     );
+    // REQ: API-906 (ADR-1234) — what the primary said of a companion token before this is out of date.
+    auth.forget_companion_answers();
     // REQ: CLU-003, API-003 (T10.7) — a password changed or account disabled on the primary
     // ends its sessions here too (the import did) and drops cached Basic results.
     for id in &rep.signed_out {
@@ -1407,6 +1442,8 @@ struct Primary {
     /// last read: `(config_version, client_names::version, assistant::store::version)`, the
     /// document, and its hash.
     nm_cache: NodeManagedCache,
+    /// The removed nodes and the companions as the companion tokens were last settled for them.
+    settled: Option<(Vec<String>, Vec<String>)>,
     first: bool,
     /// Publish the content as new even if it's what was published last (a rollout that a
     /// restart interrupted, an unpin).
@@ -1490,6 +1527,7 @@ impl Primary {
             store,
             acks_cache: None,
             nm_cache: None,
+            settled: None,
             first: true,
             force,
             ro,
@@ -1557,6 +1595,7 @@ impl Primary {
     #[allow(clippy::too_many_lines)] // one pass: content, metadata, users, acknowledgements
     async fn gather(&mut self) -> Gather {
         let cfg = self.sources.config.load_full();
+        self.settle_removed(&cfg).await;
         let inherited = self.inherited.as_ref();
         // REQ: DSC-919 (T42.1) - the IDs held out of the shared configuration, for the blob.
         let mut shared_ids = Vec::new();
@@ -1793,6 +1832,24 @@ impl Primary {
             node_managed_hash,
             key,
         }))
+    }
+
+    /// REQ: API-906 (§8.5, ADR-1234) — makes up a rotation of the companion tokens that a removed node
+    /// is owed, before the identities are read. Looks only when the list or the companions changed.
+    async fn settle_removed(&mut self, cfg: &Config) {
+        if self.emergency {
+            return; // its identities reach nobody: the next primary settles it
+        }
+        let companions = cfg.companion.iter().map(|c| c.id.to_string()).collect();
+        let now = (self.cluster.identity.removed(), companions);
+        if self.settled.as_ref() == Some(&now) {
+            return;
+        }
+        let src = Arc::clone(&self.sources);
+        let done = tokio::task::spawn_blocking(move || crate::companion_keys::rotate_owed(&src));
+        if done.await.unwrap_or(false) {
+            self.settled = Some(now);
+        }
     }
 
     /// The manifest for `g` as version `(epoch, seq)`, and the blobs it names (stored too).

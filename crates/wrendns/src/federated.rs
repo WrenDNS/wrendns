@@ -3593,7 +3593,7 @@ impl Backend for Federated {
             return Box::pin(async move {
                 let res = crate::node_removal::remove(sources, cluster, w).await?;
                 if !dry_run && res.removed {
-                    local.companion_member_removed();
+                    local.companion_member_removed(&res.node_id);
                 }
                 Ok(res)
             });
@@ -4990,8 +4990,11 @@ impl Backend for Federated {
     fn companion_registry_id(&self) -> Option<(String, String)> {
         self.local.companion_registry_id()
     }
-    fn companion_member_removed(&self) {
-        self.local.companion_member_removed();
+    fn companion_member_removed(&self, node: &str) {
+        self.local.companion_member_removed(node);
+    }
+    fn companion_tokens_kept_here(&self) -> Result<(), Problem> {
+        self.local.companion_tokens_kept_here()
     }
     fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
         self.local.companion_host_allowed(host, https, relayed)

@@ -1871,7 +1871,7 @@ impl Cluster {
     /// REQ: CLU-005 (ADR-960) — a running primary that adopts automatic failover waits for its
     /// first lease: publishing pauses without the "lease lapsed" warning and event, which are for a
     /// lease that was held and lost.
-    pub(crate) fn begin_lease(&self) {
+    pub fn begin_lease(&self) {
         self.lease_ok
             .store(false, std::sync::atomic::Ordering::Release);
     }

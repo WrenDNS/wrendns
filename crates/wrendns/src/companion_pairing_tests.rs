@@ -287,31 +287,150 @@ async fn api_906_a_rotated_token_is_pulled_once_in_the_cluster() {
     assert_eq!(stored(&t.primary), waiting);
 }
 
-/// REQ: API-906 (§8.5) — only the primary makes new tokens after a member's removal, and only for a
+/// A removal of `node` that the replica asks the primary for. Whether it took place.
+async fn remove(t: &Two, node: &str, dry_run: bool) -> bool {
+    let peer = t.nodes.replica.identity.meta.node_id.clone();
+    let body = json!({"node": node, "force": true, "dry_run": dry_run, "by": "root"});
+    let answer = crate::node_removal::handle(
+        Arc::clone(&t.primary.src),
+        Arc::clone(&t.nodes.primary),
+        peer,
+        body.to_string().into_bytes(),
+    )
+    .await
+    .unwrap();
+    let v: Value = serde_json::from_slice(&answer).unwrap();
+    v.to_string().contains("\"removed\":true")
+}
+
+/// REQ: API-906 (§8.5) — only the primary makes new tokens after a member's removal, once, and only for a
 /// removal that took place: not for a dry run or a refused one that a replica asked for.
 #[tokio::test]
 async fn api_906_only_a_removal_on_the_primary_rotates_the_tokens() {
     let t = two().await;
-    t.ok("POST", ISSUE, Value::Null).await;
+    let token = token_of(&t.ok("POST", ISSUE, Value::Null).await);
     t.sync();
     let before = stored(&t.primary);
-    crate::companion_keys::on_member_removed(&t.replica.src);
-    assert_eq!(stored(&t.replica), before);
     let own = t.nodes.replica.identity.meta.node_id.clone();
+    crate::companion_keys::on_member_removed(&t.replica.src, "0011");
+    assert_eq!(stored(&t.replica), before);
     for (node, dry_run) in [(own.as_str(), true), ("nobody", false)] {
-        let body = json!({"node": node, "force": true, "dry_run": dry_run, "by": "root"});
-        let answer = crate::node_removal::handle(
-            Arc::clone(&t.primary.src),
-            Arc::clone(&t.nodes.primary),
-            own.clone(),
-            body.to_string().into_bytes(),
-        )
-        .await;
-        assert!(answer.is_ok(), "{answer:?}");
+        assert!(!remove(&t, node, dry_run).await);
         assert_eq!(stored(&t.primary), before, "{node}, dry run: {dry_run}");
     }
-    crate::companion_keys::on_member_removed(&t.primary.src);
-    assert_ne!(stored(&t.primary), before);
+    assert!(remove(&t, &own, false).await);
+    let after = stored(&t.primary);
+    assert_ne!(after, before);
+    let (s, v) = call(&t.primary, &token, "GET", KEYS).await;
+    assert_eq!((s, v["code"].as_str()), (401, Some("token_rotated")));
+    // Told twice, and looked at by the publisher: still the one rotation.
+    crate::companion_keys::on_member_removed(&t.primary.src, &own);
+    assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+    assert_eq!(stored(&t.primary), after);
+    let (s, v) = call(&t.primary, &token, "POST", PULL).await;
+    assert_eq!(s, 200, "{v}");
+    t.stop();
+}
+
+/// REQ: API-906, CLU-005 (ADR-1234) — a primary that has lost its lease and an emergency primary change no
+/// companion token, because the cluster would not get it: no bundle, no pull, no rotation. The first
+/// refuses a node's removal as well. The second takes it, and the next primary makes up the rotation.
+#[tokio::test]
+async fn api_906_a_primary_whose_tokens_go_nowhere_changes_none() {
+    use wrendns_cluster::node::Role;
+    for emergency in [false, true] {
+        let t = two().await;
+        let token = token_of(&t.ok("POST", ISSUE, Value::Null).await);
+        assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+        let scopes = ["companion:self".to_owned()];
+        t.primary
+            .auth
+            .rotate_companion_token_on_member_removal(
+                "hub",
+                &scopes,
+                crate::companion_keys::now_secs(),
+            )
+            .unwrap();
+        t.sync();
+        let before = stored(&t.primary);
+        let cluster = &t.nodes.primary;
+        if emergency {
+            cluster.set_role(Role::Emergency, cluster.role().1).unwrap();
+        } else {
+            cluster.begin_lease();
+        }
+        for h in [&t.primary, &t.replica] {
+            let (s, v) = call(h, &token, "POST", PULL).await;
+            assert_eq!(s, 503, "emergency: {emergency}: {v}");
+            let root = sign_in(h, "root");
+            let (s, v) = as_session(h, &root, "POST", ISSUE, Value::Null).await;
+            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+            assert!(v.get("token").is_none(), "{v}");
+        }
+        let own = t.nodes.replica.identity.meta.node_id.clone();
+        assert_eq!(remove(&t, &own, false).await, emergency);
+        assert!(!crate::companion_keys::rotate_owed(&t.primary.src));
+        assert_eq!(stored(&t.primary), before, "emergency: {emergency}");
+        if emergency {
+            cluster
+                .set_role(Role::Primary, cluster.role().1 + 1)
+                .unwrap();
+            assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+            let after = stored(&t.primary);
+            assert_ne!(after, before, "made up");
+            assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+            assert_eq!(stored(&t.primary), after, "once");
+        }
+        t.stop();
+    }
+}
+
+/// REQ: API-906, CLU-010 (ADR-1234) — after an upgrade the nodes removed long ago are no reason for new
+/// tokens.
+#[tokio::test]
+async fn api_906_older_removals_rotate_nothing() {
+    let t = two().await;
+    let token = token_of(&t.ok("POST", ISSUE, Value::Null).await);
+    t.nodes.primary.identity.add_removed("0011").unwrap();
+    assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+    assert!(works(&t.primary, &token).await);
+    t.nodes.primary.identity.add_removed("0022").unwrap();
+    assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+    let (_, v) = call(&t.primary, &token, "GET", KEYS).await;
+    assert_eq!(v["code"], "token_rotated", "a new one does");
+    t.stop();
+}
+
+/// REQ: CLU-003, API-906 (ADR-1234) — the running replication: a demoted node changes no identity from that
+/// moment, though it has followed nobody yet; promoted again it does. The publisher makes up an owed
+/// rotation by itself.
+#[tokio::test]
+async fn clu_003_a_demoted_node_changes_no_identity() {
+    use wrendns_cluster::node::Role;
+    let t = two().await;
+    t.ok("POST", ISSUE, Value::Null).await;
+    let (h, cluster) = (&t.primary, &t.nodes.primary);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    crate::replication::start(cluster, Vec::new(), &h.src, h.src.reload.clone(), &stopped);
+    let settled = || stored(h).unwrap().contains("rotated_for");
+    until("the publisher looks at the removed nodes", settled).await;
+    let before = stored(h);
+    cluster.identity.add_removed("0011").unwrap();
+    until("the owed rotation", || stored(h) != before).await;
+
+    cluster.set_role(Role::Replica, cluster.role().1).unwrap();
+    until("the demotion", || h.auth.identity_primary().is_some()).await;
+    let root = sign_in(h, "root");
+    let body = json!({"name": "x", "scope": "read"});
+    let (s, v) = as_session(h, &root, "POST", "/api/v1/tokens", body.clone()).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    cluster
+        .set_role(Role::Primary, cluster.role().1 + 1)
+        .unwrap();
+    until("the promotion", || h.auth.identity_primary().is_none()).await;
+    let (s, v) = as_session(h, &root, "POST", "/api/v1/tokens", body).await;
+    assert!(s.is_success(), "{v}");
+    let _ = stop.send(true);
     t.stop();
 }
 
@@ -362,7 +481,13 @@ fn clu_003_a_restarted_replica_knows_its_primary() {
         .unwrap();
     };
     write(&m);
-    assert_eq!(crate::replication::last_identity_primary(&cfg), None);
+    assert_eq!(crate::replication::identity_primary_at_start(&cfg), None);
+    // A primary that was demoted and restarted before it followed anybody.
+    std::fs::write(cluster.join("published.json"), "{}").unwrap();
+    assert_eq!(
+        crate::replication::identity_primary_at_start(&cfg).as_deref(),
+        Some("")
+    );
     m.identities = Some(wrendns_cluster::sync::blob_ref("identities.json", b"{}"));
     write(&m);
     assert_eq!(

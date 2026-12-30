@@ -75,6 +75,16 @@ fn names_its_node(path: &str) -> bool {
     )
 }
 
+/// An answer, and whether it is certain that the member called gave it.
+#[derive(Debug, Clone)]
+pub struct Answer {
+    pub status: StatusCode,
+    pub body: Bytes,
+    pub retry_after: Option<u64>,
+    /// It names the member, or it came over an address that no other member lists.
+    pub own: bool,
+}
+
 /// Whether an answer says that the member doesn't take the token.
 pub fn refuses_token(status: u16, code: &str) -> bool {
     status == 401 && matches!(code, "token_invalid" | "companion_removed")
@@ -150,7 +160,8 @@ impl NodeClient {
         *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = shared;
     }
 
-    /// `Err`: an answer that isn't `member`'s, or a refusal that may not be.
+    /// Whether it is certain that the answer is `member`'s. `Err`: it isn't, or it is a refusal that may
+    /// not be.
     fn of_member(
         &self,
         member: &Member,
@@ -158,7 +169,7 @@ impl NodeClient {
         path: &str,
         status: StatusCode,
         body: &[u8],
-    ) -> Result<(), CallError> {
+    ) -> Result<bool, CallError> {
         #[derive(serde::Deserialize)]
         struct Named {
             node: String,
@@ -170,13 +181,14 @@ impl NodeClient {
                     "another node answered at {addr}"
                 )));
             }
+            return Ok(true);
         }
         let code = code_of(body);
         let shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if refuses_token(status.as_u16(), &code) && shared.contains(addr) {
             return Err(CallError::RefusedBySome(status.as_u16(), code));
         }
-        Ok(())
+        Ok(!shared.contains(addr))
     }
 
     /// One call to `member`: the status and the body. `timeout` is for each address.
@@ -189,14 +201,12 @@ impl NodeClient {
         body: Option<Vec<u8>>,
         timeout: Duration,
     ) -> Result<(StatusCode, Bytes), CallError> {
-        let (s, b, _) = self
-            .call_with_retry_after(member, token, method, path, body, timeout)
-            .await?;
-        Ok((s, b))
+        let a = self.ask(member, token, method, path, body, timeout).await?;
+        Ok((a.status, a.body))
     }
 
-    /// One call to `member`: the status, body, and parsed `Retry-After` seconds if present.
-    pub async fn call_with_retry_after(
+    /// One call to `member`: the whole [`Answer`].
+    pub async fn ask(
         &self,
         member: &Member,
         token: &str,
@@ -204,7 +214,7 @@ impl NodeClient {
         path: &str,
         body: Option<Vec<u8>>,
         timeout: Duration,
-    ) -> Result<(StatusCode, Bytes, Option<u64>), CallError> {
+    ) -> Result<Answer, CallError> {
         let tls = super::tls::client_config(&member.tls_pins, &self.extra_ca)
             .map_err(CallError::Transport)?;
         let remembered = self
@@ -235,15 +245,24 @@ impl NodeClient {
             .await
             {
                 Ok(Ok(r)) => {
-                    if let Err(e) = self.of_member(member, addr, path, r.0, &r.1) {
-                        last = e;
-                        continue;
-                    }
+                    let own = match self.of_member(member, addr, path, r.0, &r.1) {
+                        Ok(own) => own,
+                        Err(e) => {
+                            last = e;
+                            continue;
+                        }
+                    };
                     self.last_ok
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(member.node.clone(), addr.clone());
-                    return Ok(r);
+                    let (status, body, retry_after) = r;
+                    return Ok(Answer {
+                        status,
+                        body,
+                        retry_after,
+                        own,
+                    });
                 }
                 // A refusal says more than an address that doesn't answer.
                 Ok(Err(_)) | Err(_) if matches!(last, CallError::RefusedBySome(..)) => {}

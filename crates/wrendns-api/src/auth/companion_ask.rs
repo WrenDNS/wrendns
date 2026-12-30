@@ -27,6 +27,9 @@ use crate::problem::{Code, Problem};
 
 /// The most questions about unknown tokens that a replica sends in a minute.
 pub(super) const ASKS_PER_MINUTE: usize = 30;
+/// How many of those only a token may use that the primary has confirmed before: made-up ones can't
+/// stop a companion that already works.
+pub(super) const ASKS_KEPT: usize = 10;
 /// How long a token that the primary knows is taken here without another question.
 const KNOWN_SECS: u64 = 30;
 /// How long a token that the primary refused isn't asked about again.
@@ -62,14 +65,22 @@ impl std::fmt::Debug for dyn CompanionTokenAsker {
     }
 }
 
+/// A token's ID and the hash of its secret: another secret under a known ID is another token.
+type Key = (String, Vec<u8>);
+
+fn key(q: &PresentedToken) -> Key {
+    (q.token_id.clone(), q.secret_hash.clone())
+}
+
 #[derive(Debug, Default)]
 struct Asked {
     /// When the questions of the last minute were sent.
     recent: Vec<u64>,
-    /// Token ID -> until when it isn't asked about.
-    quiet: HashMap<String, u64>,
-    /// Token ID -> the secret's hash, what the primary said, and until when that counts.
-    known: HashMap<String, (Vec<u8>, CompanionGrant, u64)>,
+    /// Until when a token isn't asked about.
+    quiet: HashMap<Key, u64>,
+    /// What the primary said of a token it knows, and until when that counts. An entry stays after
+    /// that, up to [`MAX_HELD`]: the token may use the questions kept for confirmed ones.
+    known: HashMap<Key, (CompanionGrant, u64)>,
 }
 
 /// What a replica remembers of its questions.
@@ -119,38 +130,42 @@ impl AskStore {
     fn known(&self, q: &PresentedToken, now: u64) -> Option<CompanionGrant> {
         lock(&self.asked)
             .known
-            .get(&q.token_id)
-            .filter(|(hash, _, until)| *until > now && super::crypto::ct_eq(hash, &q.secret_hash))
-            .map(|(_, grant, _)| grant.clone())
+            .get(&key(q))
+            .filter(|(_, until)| *until > now)
+            .map(|(grant, _)| grant.clone())
     }
 
     /// Whether a question about this unknown token may go out now; counts it.
-    fn may_ask(&self, token_id: &str, now: u64) -> bool {
+    fn may_ask(&self, q: &PresentedToken, now: u64) -> bool {
         let mut a = lock(&self.asked);
         a.recent.retain(|t| t.saturating_add(60) > now);
         a.quiet.retain(|_, until| *until > now);
-        a.known.retain(|_, (_, _, until)| *until > now);
-        if a.quiet.contains_key(token_id)
-            || a.recent.len() >= ASKS_PER_MINUTE
-            || a.quiet.len() >= MAX_HELD
-        {
+        let key = key(q);
+        let most = if a.known.contains_key(&key) {
+            ASKS_PER_MINUTE
+        } else {
+            ASKS_PER_MINUTE - ASKS_KEPT
+        };
+        if a.quiet.contains_key(&key) || a.recent.len() >= most {
             return false;
         }
         a.recent.push(now);
-        a.quiet
-            .insert(token_id.to_owned(), now.saturating_add(NO_ANSWER_SECS));
+        a.quiet.insert(key, now.saturating_add(NO_ANSWER_SECS));
         true
     }
 
-    fn keep(&self, q: PresentedToken, word: &TokenWord, now: u64) {
+    fn keep(&self, q: &PresentedToken, word: &TokenWord, now: u64) {
         let mut a = lock(&self.asked);
         if let TokenWord::Known(grant) = word {
-            a.quiet.remove(&q.token_id);
+            a.quiet.remove(&key(q));
+            if a.known.len() >= MAX_HELD {
+                a.known.clear();
+            }
             let until = now.saturating_add(KNOWN_SECS);
-            a.known
-                .insert(q.token_id, (q.secret_hash, grant.clone(), until));
+            a.known.insert(key(q), (grant.clone(), until));
         } else {
-            a.quiet.insert(q.token_id, now.saturating_add(REFUSED_SECS));
+            a.known.remove(&key(q));
+            a.quiet.insert(key(q), now.saturating_add(REFUSED_SECS));
         }
     }
 
@@ -173,6 +188,12 @@ impl Auth {
     /// REQ: API-906, CLU-003 — installs the cluster side of the questions.
     pub fn set_companion_asker(&self, asker: Option<Arc<dyn CompanionTokenAsker>>) {
         *lock(&self.companions.ask.asker) = asker;
+    }
+
+    /// REQ: API-906, CLU-003 — a sync came in: every answer from before it is out of date, and the token
+    /// is either in the new copy or refused by the primary's next answer.
+    pub fn forget_companion_answers(&self) {
+        lock(&self.companions.ask.asked).known.clear();
     }
 
     /// REQ: API-906, CLU-003 — the primary's answer to a replica's question. The token is in use, so
@@ -226,14 +247,14 @@ impl Auth {
         if let Some(grant) = ask.known(&q, now) {
             return self.companions.admit(&q.token_id, grant).map(Some);
         }
-        if !ask.may_ask(&q.token_id, now) {
+        if !ask.may_ask(&q, now) {
             return result;
         }
         let Some(word) = asker.ask(q.clone()).await else {
             return result;
         };
         let id = q.token_id.clone();
-        ask.keep(q, &word, now);
+        ask.keep(&q, &word, now);
         match word {
             TokenWord::Known(grant) => self.companions.admit(&id, grant).map(Some),
             TokenWord::Disabled => Err(companion_disabled()),

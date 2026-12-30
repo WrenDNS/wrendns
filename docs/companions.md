@@ -41,7 +41,9 @@ You can make the pairing bundle on any node. The primary makes the token and the
 - **"Not on every node"** on the companion's row names the nodes that don't have its current token. After a new bundle this goes away within seconds. If it stays, make a new bundle and import it on the companion. A bundle that an earlier version made on a replica left such a state.
 - **"Needs pairing"** goes away on every node after the companion's first call to any one of them.
 
-A node that doesn't know a companion's token asks the primary before it refuses the token. When a cluster member is removed, only the primary makes the new tokens, and each companion can fetch its own once, through any node.
+A node that doesn't know a companion's token asks the primary before it refuses the token. When a cluster member is removed, only the primary makes the new tokens, and each companion can fetch its own once, through any node. If an emergency primary removed the member, the new tokens are made when the cluster has its primary again.
+
+When the nodes refuse a companion's token, the CMDB companion shows that it needs a new pairing. It also tries the same token again every 5 to 15 minutes, and goes on by itself when more than half of the nodes accept it.
 
 ### Managed DNS record
 
@@ -87,7 +89,9 @@ The pairing bundle and `GET /api/v1/companions/self/keys` list up to four `https
 3. The other names in the certificate, then the node's addresses, then `<member>.local`, where `<member>` is the member's ID in the bundle (the cluster node ID in a cluster, which may not resolve).
 4. `[api] public_url`, when it is `https`. The nodes of a cluster usually share it. A node that is not in a cluster with others lists it second.
 
-An origin that more than one node lists, `companion_origins` included, goes to the end of each list: a call to it can reach any of these nodes. With more than four, `.local` is left out first, then the last ones, so a shared name never takes the place of a node's own name. If your companion can use only the shared name and a node has four other names, put that node's working name or address in `companion_origins`.
+An origin that more than one node lists goes to the end of each list: a call to it can reach any of these nodes. An entry of `companion_origins` counts as shared only when every node has it there. With more than four, `.local` is left out first, then the last names and addresses that the node worked out. The `public_url` always keeps the last place, unless you set four `companion_origins`.
+
+The names in step 2 are guesses from the certificate and the settings. If such a name leads to another machine, for example to a proxy with the same wildcard certificate, put the node's right address in `companion_origins`: the companion calls it first.
 
 Set `companion_origins` when the companion cannot resolve those names: it runs in a container, on another network, or with a resolver that is not WrenDNS. An IP address is allowed (`https://192.0.2.11`): the companion accepts it because the node's certificate key is pinned (`tls_pins`), not because the certificate names the address. They are used for API calls only. They never become web UI origins, `frame-ancestors` entries or part of the link that confirms a change. The name still has to resolve from the companion: WrenDNS does not add a record for it.
 

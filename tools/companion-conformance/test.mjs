@@ -1333,6 +1333,79 @@ await test('Section 6.2: at most 10 minutes of patience, only after a pulled tok
   assert.equal(off.enabled, false, 'disabled at once');
 });
 
+await test('Section 6.2: what counts as accepting: the closed list, and only an answer that is certainly the member\'s own', () => {
+  const w = CompanionState.tokenWord;
+  for (const [answer, word] of [
+    [{ status: 200 }, 'accepts'],
+    [{ status: 403, errorCode: 'companion_token_refused' }, 'accepts'],
+    [{ status: 401, errorCode: 'companion_disabled' }, 'accepts'],
+    [{ status: 200, sharedOrigin: true }, null],
+    [{ status: 401, errorCode: 'companion_disabled', sharedOrigin: true }, null],
+    [{ status: 200, sharedOrigin: true, named: true }, 'accepts'],
+    [{ status: 403, errorCode: 'forbidden' }, null],
+    [{ status: 404 }, null],
+    [{ status: 429 }, null],
+    [{ status: 401, errorCode: 'token_rotated' }, null],
+    [{ status: 503 }, null],
+    [{ status: null }, null],
+    [{ status: 401, errorCode: 'token_invalid', sharedOrigin: true }, 'refused_by_some'],
+  ]) {
+    assert.equal(w(answer), word, JSON.stringify(answer));
+  }
+});
+
+await test('Section 6.2: a last word outlives one missed round, and ends with the second in a row', () => {
+  const { state, later } = threeMembers();
+  const INVALID = 'token_invalid';
+  assert.equal(state.mergeNodeAnswers(words(INVALID, null, null)).action, 'ok');
+  later(60);
+  assert.equal(state.mergeNodeAnswers(words(INVALID, null, 'down')).action, 'ok', 'one slow round');
+  assert.equal(state.mergeNodeAnswers(words(INVALID, null, 'down')).action, 'ok', 'the same minute');
+  assert.equal(state._check11('x', 'pi-01', state.nowSec()).code, 'poll_failing');
+  later(60);
+  assert.equal(state.mergeNodeAnswers(words(INVALID, null, null)).action, 'ok');
+  later(60);
+  assert.equal(state.mergeNodeAnswers(words(INVALID, null, 'down')).action, 'ok', 'not in a row');
+  later(60);
+  assert.equal(state.mergeNodeAnswers(words(INVALID, null, 'down')).action, 'pairing_needed');
+});
+
+await test('Section 6.2: in pairing_needed the same token is tried again after 5 to 15 minutes, and a strict majority ends the state', () => {
+  const INVALID = 'token_invalid';
+  const named = (...codes) => words(...codes).map((a) => ({ ...a, named: a.status === 200 }));
+  const { state, later } = threeMembers();
+  state.mergeNodeAnswers(words(INVALID, INVALID, null));
+  assert.equal(state.recheckDue(), false);
+  later(299);
+  assert.equal(state.recheckDue(), false);
+  assert.equal(state.recheckToken(named(null, null, null)), false, 'not due');
+  later(601);
+  assert.equal(state.recheckDue(), true);
+  assert.equal(state.recheckToken(named(INVALID, INVALID, null)), false, 'one of three');
+  assert.equal(state.recheckDue(), false, 'waits again');
+  later(900);
+  assert.equal(state.recheckToken(words(null, null, null)), false, 'nobody is named');
+  later(900);
+  assert.equal(state.recheckToken(named(INVALID, null, null)), true);
+  assert.equal(state.health().reason, 'token_refused');
+  assert.equal(state._check11('x', 'pi-01', state.nowSec()).code, 'poll_failing');
+  assert.equal(state._check11('x', 'pi-02', state.nowSec()), null);
+
+  // Never after the companion was removed, nor after somebody else pulled its token.
+  const gone = threeMembers();
+  gone.state.mergeNodeAnswers(words(INVALID, INVALID, INVALID));
+  gone.later(900);
+  gone.state.recheckToken(words('companion_removed', 'companion_removed', null));
+  const pulled = threeMembers();
+  pulled.state.needPairing({ final: true });
+  for (const { state: s, later: wait } of [gone, pulled]) {
+    wait(86_400);
+    assert.equal(s.recheckDue(), false);
+    assert.equal(s.recheckToken(named(null, null, null)), false);
+    assert.equal(s.health().reason, 'pairing_needed');
+  }
+});
+
 await test('Section 6.1: the companion checks which member answered and tries the next origin', async () => {
   // The shared name leads to pi-02, whichever member is called.
   const at = (refusing) => async (origin) => {
@@ -1352,7 +1425,7 @@ await test('Section 6.1: the companion checks which member answered and tries th
     // pi-02 refuses: over the shared name nobody else is blamed for it.
     const { state } = threeMembers();
     const bad = await ask(['pi-02']);
-    assert.deepEqual(bad.map((a) => Boolean(a.sharedOrigin)), [false, false, true]);
+    assert.deepEqual(bad.map((a) => a.status === 401 && Boolean(a.sharedOrigin)), [false, false, true]);
     assert.equal(bad[0].status, 200);
     state.mergeNodeAnswers(bad.map(({ json, ...a }) => a));
     assert.equal(state.tokenWords.get('pi-01'), 'accepts');

@@ -160,7 +160,7 @@ export function sharedOrigins(members) {
  * over an origin that several members list it is kept only while no later origin gives this member's answer.
  * `fetchAt(origin)` gives `{ status, json }` or throws.
  *
- * @returns {Promise<{ fromNode, status, errorCode?, json?, origin?, sharedOrigin? }>} for `mergeNodeAnswers`;
+ * @returns {Promise<{ fromNode, status, errorCode?, json?, origin?, sharedOrigin?, named? }>} for `mergeNodeAnswers`;
  *   `status` is null when the member gave no answer.
  */
 export async function callMember(member, members, fetchAt) {
@@ -176,7 +176,7 @@ export async function callMember(member, members, fetchAt) {
     const { status, json } = answer;
     if (status >= 200 && status < 300) {
       if (json?.node !== member.node) continue;
-      return { fromNode: member.node, status, json, origin };
+      return { fromNode: member.node, status, json, origin, sharedOrigin: shared.has(origin), named: true };
     }
     const errorCode = json?.code;
     const refused = status === 401 && (errorCode === 'token_invalid' || errorCode === 'companion_removed');
@@ -184,7 +184,7 @@ export async function callMember(member, members, fetchAt) {
       refusal ??= { fromNode: member.node, status, errorCode, origin, sharedOrigin: true };
       continue;
     }
-    return { fromNode: member.node, status, errorCode, json, origin };
+    return { fromNode: member.node, status, errorCode, json, origin, sharedOrigin: shared.has(origin) };
   }
   return refusal ?? { fromNode: member.node, status: null };
 }
@@ -274,7 +274,10 @@ export class CompanionState {
     // Section 6.2: what each member said last of the token in use: 'accepts', 'refuses', 'removed', or
     // 'refused_by_some' (refused over an origin that several members list).
     this.tokenWords = new Map();
+    this.missedRounds = new Map(); // node -> rounds in a row without an answer
+    this.lastRoundSec = -Infinity;
     this.patienceUntilSec = 0;
+    this.recheckAtSec = null; // null: the same token is never tried again
     this.lastKeyRefreshSec = -Infinity;
     this.lastRevokeRefreshSec = -Infinity;
   }
@@ -529,8 +532,8 @@ export class CompanionState {
     this.enabled = true;
     this.removed = false;
     this.pairingNeeded = false;
-    this.tokenWords.clear();
-    this.patienceUntilSec = 0;
+    this._newToken(0);
+    this.recheckAtSec = null;
     this.members.clear();
     for (const m of bundle.members) this.members.set(m.node, { ...m });
     this.keysByNode.clear();
@@ -544,20 +547,93 @@ export class CompanionState {
   /** Section 6.2: a rotated token that the companion pulled itself. Refusals wait 10 minutes. */
   adoptPulledToken(token) {
     this.token = token;
-    this.tokenWords.clear();
-    this.patienceUntilSec = this.nowSec() + 600;
+    this._newToken(this.nowSec() + 600);
   }
 
-  /** Section 6.2: records what one member's answer says of the token. No answer and 5xx say nothing. */
-  noteTokenAnswer(node, status, errorCode, sharedOrigin = false) {
-    if (!status || status >= 500) {
-      this.tokenWords.delete(node);
-    } else if (status === 401 && (errorCode === 'token_invalid' || errorCode === 'companion_removed')) {
-      const own = errorCode === 'token_invalid' ? 'refuses' : 'removed';
-      this.tokenWords.set(node, sharedOrigin ? 'refused_by_some' : own);
-    } else if (errorCode !== 'token_rotated') {
-      this.tokenWords.set(node, 'accepts');
+  _newToken(patienceUntilSec) {
+    this.tokenWords.clear();
+    this.missedRounds.clear();
+    this.lastRoundSec = -Infinity;
+    this.patienceUntilSec = patienceUntilSec;
+  }
+
+  /**
+   * Section 6.2: what one answer says of the token, or null. `sharedOrigin`: another member lists the origin
+   * too; `named`: the answer names the member called. An answer that may be another member's accepts nothing.
+   */
+  static tokenWord({ status, errorCode, sharedOrigin = false, named = false }) {
+    if (status === 401 && (errorCode === 'token_invalid' || errorCode === 'companion_removed')) {
+      if (sharedOrigin) return 'refused_by_some';
+      return errorCode === 'token_invalid' ? 'refuses' : 'removed';
     }
+    const accepts =
+      (status >= 200 && status < 300) ||
+      (status === 403 && errorCode === 'companion_token_refused') ||
+      (status === 401 && errorCode === 'companion_disabled');
+    return accepts && (named || !sharedOrigin) ? 'accepts' : null;
+  }
+
+  /**
+   * Section 6.2: one round over all members. A member's last word stands until it says something else, or
+   * gives no answer in two rounds in a row. Rounds within a minute count as one.
+   */
+  noteTokenRound(answers) {
+    const heard = new Set();
+    for (const a of answers) {
+      const word = CompanionState.tokenWord(a);
+      if (!word) continue;
+      this.tokenWords.set(a.fromNode, word);
+      this.missedRounds.delete(a.fromNode);
+      heard.add(a.fromNode);
+    }
+    if (this.nowSec() - this.lastRoundSec < 60) return;
+    this.lastRoundSec = this.nowSec();
+    for (const node of [...this.tokenWords.keys()]) {
+      if (heard.has(node)) continue;
+      const missed = (this.missedRounds.get(node) || 0) + 1;
+      this.missedRounds.set(node, missed);
+      if (missed >= 2) {
+        this.tokenWords.delete(node);
+        this.missedRounds.delete(node);
+      }
+    }
+  }
+
+  /** Section 6.2: when the same token may be tried again: 5 to 15 minutes from now, at random. */
+  _planRecheck() {
+    this.recheckAtSec = this.nowSec() + 300 + Math.floor(Math.random() * 601);
+  }
+
+  /** Section 6.2: enters `pairing_needed`; `final`: the same token is never tried again. */
+  needPairing({ final = false } = {}) {
+    this.pairingNeeded = true;
+    if (final) this.recheckAtSec = null;
+    else this._planRecheck();
+  }
+
+  recheckDue() {
+    return this.pairingNeeded && this.recheckAtSec !== null && this.nowSec() >= this.recheckAtSec;
+  }
+
+  /** Section 6.2: the answers of one later round with the same token, in `pairing_needed`. */
+  recheckToken(answers) {
+    if (!this.recheckDue()) return false;
+    const majority = Math.floor(this.members.size / 2) + 1;
+    const words = answers.map((a) => [a, CompanionState.tokenWord(a)]);
+    const accepted = words.filter(([a, w]) => w === 'accepts' && a.named).length;
+    if (words.filter(([, w]) => w === 'removed').length >= majority) {
+      this.recheckAtSec = null;
+      return false;
+    }
+    if (accepted < majority) {
+      this._planRecheck();
+      return false;
+    }
+    this.pairingNeeded = false;
+    this.recheckAtSec = null;
+    this._newToken(0);
+    this.noteTokenRound(answers);
+    return true;
   }
 
   /** Section 6.2: 'fine', 'refused' (health is degraded, the calls go on) or 'pairing_needed'. */
@@ -575,7 +651,7 @@ export class CompanionState {
 
   /**
    * §7.14.5 key & member merging from parallel node answers of ALL members:
-   * answers: [{ fromNode, keysAnswer?, selfAnswer?, status?, errorCode?, sharedOrigin? }]
+   * answers: [{ fromNode, keysAnswer?, selfAnswer?, status?, errorCode?, sharedOrigin?, named? }]
    */
   mergeNodeAnswers(answers) {
     const currentCount = this.members.size;
@@ -590,12 +666,12 @@ export class CompanionState {
     }
 
     // 2. Judge a refused token by all members (section 6.2).
-    for (const a of answers) {
-      const status = a.status ?? (a.keysAnswer || a.selfAnswer ? 200 : null);
-      this.noteTokenAnswer(a.fromNode, status, a.errorCode, a.sharedOrigin);
-    }
+    this.noteTokenRound(answers.map((a) => {
+      const named = (a.keysAnswer || a.selfAnswer)?.node === a.fromNode || a.named;
+      return { ...a, named, status: a.status ?? (a.keysAnswer || a.selfAnswer ? 200 : null) };
+    }));
     if (this.judgeToken() === 'pairing_needed') {
-      this.pairingNeeded = true;
+      this.needPairing();
       return { action: 'pairing_needed' };
     }
 
@@ -631,6 +707,9 @@ export class CompanionState {
           }
           for (const n of [...this.tokenWords.keys()]) {
             if (!this.members.has(n)) this.tokenWords.delete(n);
+          }
+          for (const n of [...this.missedRounds.keys()]) {
+            if (!this.members.has(n)) this.missedRounds.delete(n);
           }
           for (const n of [...this.pollState.keys()]) {
             if (!this.members.has(n)) this.pollState.delete(n);

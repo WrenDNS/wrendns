@@ -1855,8 +1855,15 @@ pub trait Backend: Send + Sync + 'static {
         None
     }
     /// REQ: API-906 (T31.21, §8.5) — rotates companion tokens and queues empty `revoke` hints
-    /// after a cluster member removal completes.
-    fn companion_member_removed(&self) {}
+    /// after the removal of cluster member `node` completes.
+    fn companion_member_removed(&self, node: &str) {
+        let _ = node;
+    }
+    /// REQ: API-906, CLU-003 (issue #558, ADR-1234) — `Ok` when a change of the companion tokens made
+    /// on this node reaches the whole cluster.
+    fn companion_tokens_kept_here(&self) -> Result<(), Problem> {
+        Ok(())
+    }
     /// REQ: API-906 (T31.27, §8.6) — returns true if `host` (under `https`/`relayed`) matches one
     /// of this node's shell origins.
     fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {

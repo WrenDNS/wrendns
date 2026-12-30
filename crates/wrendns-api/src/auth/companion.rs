@@ -77,6 +77,44 @@ struct StoredTokens {
     /// 30-day tombstones for removed companions: `(token_id, secret_hash_hex, expires_at)`.
     #[serde(default)]
     tombstones: Vec<StoredTombstone>,
+    /// REQ: API-906 (§8.5, ADR-1234) — the removed cluster nodes for which the tokens were rotated.
+    /// One that is on the cluster's list and not here is owed a rotation: a primary that could not make
+    /// tokens (an emergency one) removed it. `None`: not kept yet (an older build).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotated_for: Option<Vec<String>>,
+}
+
+impl StoredTokens {
+    /// Gives a companion a new token, which waits for one pull with the token that it holds; `None`
+    /// when it has no token.
+    fn rotate(&mut self, companion_id: &str, scopes: &[String], now: u64) -> Option<String> {
+        let prev = self.entries.get(companion_id).cloned()?;
+        // A second removal before the companion has pulled: what it holds is still the token from
+        // before the first one, never the one that waits.
+        let waits = prev.pending_new_token.is_some() && prev.rotated_expires > now;
+        let (old_id, old_hash) = match (prev.rotated_old_id, prev.rotated_old_hash) {
+            (Some(id), Some(hash)) if waits => (id, hash),
+            _ => (prev.token_id, prev.secret_hash),
+        };
+        let token_id = crypto::random_id();
+        let secret = crypto::random_secret();
+        let raw = format!("wdt_{token_id}_{secret}");
+        let entry = StoredTokenEntry {
+            token_id,
+            secret_hash: crypto::secret_hash(&secret),
+            scopes: normalize_scopes(scopes),
+            created_at: now,
+            disabled: prev.disabled,
+            awaiting_pair: prev.awaiting_pair,
+            rotated_old_id: Some(old_id),
+            rotated_old_hash: Some(old_hash),
+            rotated_expires: now.saturating_add(ROTATED_PULL_WINDOW_SECS),
+            rotated_pulled: false,
+            pending_new_token: Some(raw.clone()),
+        };
+        self.entries.insert(companion_id.to_owned(), entry);
+        Some(raw)
+    }
 }
 
 /// Live per-companion token policy pushed from the active configuration (including file-defined
@@ -605,35 +643,51 @@ impl CompanionAuthStore {
             .unwrap_or_else(PoisonError::into_inner);
         let mut stored = load_tokens(state)?;
         stored.tombstones.retain(|t| t.expires_at > now);
-        let Some(prev) = stored.entries.get(companion_id).cloned() else {
-            return Ok(None);
+        let raw = stored.rotate(companion_id, scopes, now);
+        if raw.is_some() {
+            save_tokens(state, &stored)?;
+        }
+        Ok(raw)
+    }
+
+    /// REQ: API-906 (§8.5, ADR-1234) — rotates every companion's token when `removed` (the cluster's
+    /// list of removed nodes) or `just` names a node for which that wasn't done. Whether it did.
+    pub(crate) fn rotate_for_removed(
+        &self,
+        state: &State,
+        policies: &BTreeMap<String, CompanionTokenPolicy>,
+        removed: &[String],
+        just: Option<&str>,
+        now: u64,
+    ) -> Result<bool, Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        let done = |id: &str| {
+            let list = stored.rotated_for.as_ref();
+            list.is_some_and(|l| l.iter().any(|n| n == id))
         };
-        // A second removal before the companion has pulled: what it holds is still the token from
-        // before the first one, never the one that waits.
-        let waits = prev.pending_new_token.is_some() && prev.rotated_expires > now;
-        let (old_id, old_hash) = match (prev.rotated_old_id, prev.rotated_old_hash) {
-            (Some(id), Some(hash)) if waits => (id, hash),
-            _ => (prev.token_id, prev.secret_hash),
-        };
-        let token_id = crypto::random_id();
-        let secret = crypto::random_secret();
-        let raw = format!("wdt_{token_id}_{secret}");
-        let entry = StoredTokenEntry {
-            token_id,
-            secret_hash: crypto::secret_hash(&secret),
-            scopes: normalize_scopes(scopes),
-            created_at: now,
-            disabled: prev.disabled,
-            awaiting_pair: prev.awaiting_pair,
-            rotated_old_id: Some(old_id),
-            rotated_old_hash: Some(old_hash),
-            rotated_expires: now.saturating_add(ROTATED_PULL_WINDOW_SECS),
-            rotated_pulled: false,
-            pending_new_token: Some(raw.clone()),
-        };
-        stored.entries.insert(companion_id.to_owned(), entry);
+        let owed = just.is_some_and(|id| !done(id))
+            || (stored.rotated_for.is_some() && removed.iter().any(|id| !done(id)));
+        let mut list = removed.to_vec();
+        list.extend(
+            just.filter(|id| !list.iter().any(|n| n == id))
+                .map(str::to_owned),
+        );
+        if !owed && stored.rotated_for.as_ref() == Some(&list) {
+            return Ok(false);
+        }
+        stored.rotated_for = Some(list);
+        if owed {
+            stored.tombstones.retain(|t| t.expires_at > now);
+            for (id, policy) in policies {
+                let _ = stored.rotate(id, &policy.scopes, now);
+            }
+        }
         save_tokens(state, &stored)?;
-        Ok(Some(raw))
+        Ok(owed)
     }
 
     /// REQ: API-906 (T31.21, §7.14.5, §8.5) — handles `POST /api/v1/companions/self/token/rotated`.
