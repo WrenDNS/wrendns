@@ -32,6 +32,8 @@ class Scope(unittest.TestCase):
         for path in [
             "integrations/home-assistant/custom_components/wrendns/x.py",
             "spec/vectors/tunnel/make.py",
+            "docs/companions/wrendns-companion.js",
+            "tools/companion-conformance/stub.js",
             "ui/node_modules/p/index.js",
             "crates/wrendns/testdata/a/make.py",
             "ui/tests/e2e/fixtures/x.ts",

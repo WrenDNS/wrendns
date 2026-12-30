@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // REQ: API-906 (T31.23, ADR-1121): Normative Contract v1 companion state machine, 11-step
 // ticket verifier (§7.14.4), key/member majority merger (§7.14.5), P1/P2/P4 session & poll
 // manager (§7.14.6), and Stage 2 assertion verifier (§8.5).

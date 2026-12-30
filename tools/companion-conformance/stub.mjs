@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // REQ: API-906 (T31.23, ADR-1121): Reusable HTTPS Companion Contract v1 conformance stub server.
 // Implements every companion endpoint of §7.14.3 and every session/framing/cookie rule of §7.14.6
 // and §7.14.12 using Node.js standard library only. Suitable for standalone testing and for
@@ -99,7 +99,7 @@ function hasEncodedContractPath(rawUrl) {
   return /%[0-9a-fA-F]{2}/.test(rawPath);
 }
 
-const EMBED_JS = `// SPDX-License-Identifier: AGPL-3.0-or-later
+const EMBED_JS = `// SPDX-License-Identifier: Apache-2.0
 import { startEmbed } from '/assets/wrendns-companion.js';
 const box = document.getElementById('status');
 startEmbed({
@@ -112,7 +112,7 @@ startEmbed({
 });
 `;
 
-const CALLBACK_JS = `// SPDX-License-Identifier: AGPL-3.0-or-later
+const CALLBACK_JS = `// SPDX-License-Identifier: Apache-2.0
 import { startCallback } from '/assets/wrendns-companion.js';
 const box = document.getElementById('status');
 startCallback({
@@ -124,7 +124,7 @@ startCallback({
 });
 `;
 
-const LAUNCH_JS = `// SPDX-License-Identifier: AGPL-3.0-or-later
+const LAUNCH_JS = `// SPDX-License-Identifier: Apache-2.0
 import { checkRoute } from '/assets/wrendns-companion.js';
 const q = new URLSearchParams(location.search);
 const box = document.getElementById('status');
@@ -148,7 +148,7 @@ if (q.get('step_up') === '1') {
 }
 `;
 
-const APP_JS = `// SPDX-License-Identifier: AGPL-3.0-or-later
+const APP_JS = `// SPDX-License-Identifier: Apache-2.0
 import { connectApp } from '/assets/wrendns-companion.js';
 window.__conformanceApp = connectApp({
   onRoute(m) { document.getElementById('route').textContent = m.path + (m.query || ''); },

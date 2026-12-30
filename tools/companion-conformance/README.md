@@ -1,6 +1,9 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # WrenDNS Companion Contract v1 — Conformance Stub & Test Suite
 
 Zero-dependency Node.js conformance stub and test suite for **WrenDNS Companion Contract v1** (`REQ: API-906`, `ADR-1121`, `docs/companions/contract-v1.md`).
+
+Licensed under the [Apache License, Version 2.0](LICENSE), like the contract. You may copy it into your own companion's tests.
 
 ## Running the Conformance Suite
 
