@@ -9099,6 +9099,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **By design.**
 - A replica that somebody has taken over can have the primary mint a token for a registered companion, which that companion never uses. The token is limited to that companion's scopes, and the companion's own token stops working, which shows.
 - Made-up tokens can use up the replica's 20 open questions a minute. A new token that the replica hasn't had confirmed is then refused there until the sync brings it, within seconds.
+- A removal by an emergency primary that is still owed a rotation when the cluster is upgraded to this version counts as done: the first look can't tell it from an old one.
 - `rotated_for` is lost when a primary of an older version writes the token record. The next primary of this version then takes the removals up to that moment as done.
 - A restarted companion has forgotten that a pairing is needed, and asks the nodes once more.
 
