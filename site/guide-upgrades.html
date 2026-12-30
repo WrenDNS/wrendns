@@ -196,7 +196,7 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
 <pre><code>wrendns import unbound /etc/unbound/unbound.conf /etc/unbound/unbound.conf.d/*.conf -o unbound.toml</code></pre>
       <p>Give the main file first, then the files it includes. Only the files you give are read.</p>
       <p><b>What comes over:</b> forward zones (with DNS over TLS), stub zones, local zones and local data, DNSSEC settings and the domains you don't validate, cache times, serve-expired, private addresses, and who may ask. Without a forwarder for everything, WrenDNS resolves from the root servers itself, as Unbound does.</p>
-      <p><b>What doesn't:</b> listeners, <code>auth-zone</code>, <code>rpz</code>, <code>view</code> and rate limits. The header of <code>unbound.toml</code> lists every option without an equivalent, with its file and line.</p>
+      <p><b>What doesn't:</b> listeners, <code>auth-zone</code> (except the root zone), <code>rpz</code>, <code>view</code> and rate limits. The header of <code>unbound.toml</code> lists every option without an equivalent, with its file and line.</p>
       <p><b>Or from the admin page:</b> <b>Settings → Pi-hole and Unbound → Import from Unbound</b> (admins only). Choose the files together and read the preview; nothing changes until you type <code>IMPORT</code>. Allowed networks and cache settings are shown there, not applied.</p>
       <p class="muted">Every row of the mapping: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#coming-from-unbound">Coming from Unbound</a>.</p>
     </div>

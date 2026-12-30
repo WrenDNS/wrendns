@@ -304,14 +304,19 @@ async fn complete_full_handshake_for(
     }
 }
 
-async fn recv_cloud_cert_renew(ctrl: &mut Control, timeout: Duration) -> proto::CloudCertRenew {
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
+/// Waits for the node's `CloudCertRenew` and answers its heartbeats meanwhile. The limit is only for a
+/// node that never asks: a loaded runner has kept one waiting for more than 5 s (#544).
+async fn recv_cloud_cert_renew(ctrl: &mut Control) -> proto::CloudCertRenew {
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_secs(30);
+    let (mut heartbeats, mut others) = (0, 0);
+    let why = loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if let Ok(Some(frame)) = ctrl.recv_within(left).await {
-            match frame.body {
+        match ctrl.recv_within(left).await {
+            Ok(Some(frame)) => match frame.body {
                 Some(Body::CloudCertRenew(r)) => return r,
                 Some(Body::Heartbeat(h)) => {
+                    heartbeats += 1;
                     ctrl.send(&TunnelFrame {
                         body: Some(Body::HeartbeatAck(HeartbeatAck {
                             seq: h.seq,
@@ -321,11 +326,16 @@ async fn recv_cloud_cert_renew(ctrl: &mut Control, timeout: Duration) -> proto::
                     })
                     .await;
                 }
-                _ => {}
-            }
+                _ => others += 1,
+            },
+            Ok(None) => break "the node closed the control stream",
+            Err(()) => break "timed out",
         }
-    }
-    panic!("timed out waiting for CloudCertRenew");
+    };
+    panic!(
+        "no CloudCertRenew: {why} after {:?}, with {heartbeats} heartbeats and {others} other frames",
+        start.elapsed()
+    );
 }
 
 fn verify_countersign_sig(spki: &[u8], cs: &proto::Countersign) -> proto::CountersignSigned {
@@ -624,7 +634,7 @@ async fn cld_902_proactive_renewal_before_expiry_and_hot_swap() {
 
     // Advance ManualClock past 2/3 life -> node sends `CloudCertRenew` (no countersignature).
     clock.set(due_at + 10);
-    let renew1 = recv_cloud_cert_renew(&mut ctrl1, Duration::from_secs(5)).await;
+    let renew1 = recv_cloud_cert_renew(&mut ctrl1).await;
     assert!(
         renew1.countersign.is_none(),
         "proactive full-tunnel renewal carries no countersignature"
@@ -654,7 +664,7 @@ async fn cld_902_proactive_renewal_before_expiry_and_hot_swap() {
 
     // Advance past `SAME_CERT_RETRY_SECS` -> node retries; broker answers `store_unavailable`.
     clock.advance(SAME_CERT_RETRY_SECS + 10);
-    let renew2 = recv_cloud_cert_renew(&mut ctrl1, Duration::from_secs(5)).await;
+    let renew2 = recv_cloud_cert_renew(&mut ctrl1).await;
     ctrl1
         .send(&TunnelFrame {
             body: Some(Body::CloudCert(CloudCert {
@@ -678,7 +688,7 @@ async fn cld_902_proactive_renewal_before_expiry_and_hot_swap() {
 
     // Advance past 60 s `store_unavailable` backoff -> node retries and receives a fresh cert.
     clock.advance(RETRY_STORE_UNAVAILABLE_SECS + 5);
-    let renew3 = recv_cloud_cert_renew(&mut ctrl1, Duration::from_secs(5)).await;
+    let renew3 = recv_cloud_cert_renew(&mut ctrl1).await;
     assert_eq!(verify_ed25519_csr(&renew3.csr).unwrap(), orig_spki);
 
     let fresh_cert = ca
@@ -817,7 +827,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
             })),
         })
         .await;
-    let req1 = recv_cloud_cert_renew(&mut ctrl1, Duration::from_secs(5)).await;
+    let req1 = recv_cloud_cert_renew(&mut ctrl1).await;
     assert_eq!(verify_ed25519_csr(&req1.csr).unwrap(), orig_spki);
     let cs1 = req1
         .countersign
@@ -877,7 +887,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
             })),
         })
         .await;
-        let req = recv_cloud_cert_renew(&mut ctrl, Duration::from_secs(5)).await;
+        let req = recv_cloud_cert_renew(&mut ctrl).await;
         let cs = req.countersign.as_ref().expect("Countersign");
         let signed = verify_countersign_sig(&orig_spki, cs);
         if signed.issued >= wall_unix + 560 {
@@ -1042,7 +1052,7 @@ async fn cld_902_renew_only_disagreement_arms_self_bootstrap() {
             })),
         })
         .await;
-    let renew = recv_cloud_cert_renew(&mut ctrl2, Duration::from_secs(5)).await;
+    let renew = recv_cloud_cert_renew(&mut ctrl2).await;
     let cs = renew
         .countersign
         .as_ref()
@@ -1297,7 +1307,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
             .unwrap()
     );
 
-    let b_renew = recv_cloud_cert_renew(&mut p_ctrl, Duration::from_secs(8)).await;
+    let b_renew = recv_cloud_cert_renew(&mut p_ctrl).await;
     assert_eq!(verify_ed25519_csr(&b_renew.csr).unwrap(), b_spki);
     let b_cs = b_renew
         .countersign
