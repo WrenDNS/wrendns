@@ -59,7 +59,7 @@ pub(crate) fn loopback() -> UdpSocket {
 
 /// A free port on the loopback address.
 fn free_addr() -> SocketAddr {
-    loopback().local_addr().unwrap()
+    crate::test_ports::udp(loopback().local_addr().unwrap().ip())
 }
 
 #[test]
@@ -285,12 +285,20 @@ impl Node {
         wait(&self.rt, "the listener", |s| s.listening_since.is_some());
     }
 
-    /// Sends `m` and returns the answer.
+    /// Sends `m` and returns the answer, or `None` after a silence of 0.7 s.
     fn ask(&self, m: &[u8]) -> Option<Message6> {
+        self.ask_for(m, Duration::from_millis(700))
+    }
+
+    /// Sends `m`, which is answered. The thread runs only when a core is free, so on a busy machine
+    /// an answer can take longer than the silence that [`Self::ask`] waits for.
+    fn answer(&self, m: &[u8]) -> Message6 {
+        self.ask_for(m, Duration::from_secs(10)).expect("an answer")
+    }
+
+    fn ask_for(&self, m: &[u8], limit: Duration) -> Option<Message6> {
         let client = loopback();
-        client
-            .set_read_timeout(Some(Duration::from_millis(700)))
-            .unwrap();
+        client.set_read_timeout(Some(limit)).unwrap();
         client.send_to(m, self.wire.addr).unwrap();
         let mut buf = [0; 1500];
         let (n, from) = client.recv_from(&mut buf).ok()?;
@@ -309,7 +317,7 @@ fn ops_908_a_node_that_was_switched_on_answers_with_settings_only() {
     let mut n = Node::new(0);
     n.apply();
     wait(&n.rt, "the checks", |s| s.started);
-    let reply = n.ask(&message(11, &QUESTION)).expect("an answer");
+    let reply = n.answer(&message(11, &QUESTION));
     assert_eq!(reply.msg_type.name(), "reply");
     assert_eq!(reply.xid, [1, 2, 3]);
     assert_eq!(reply.client_id.as_deref(), Some(&[0, 3, 1][..]));
@@ -328,7 +336,7 @@ fn ops_908_a_node_that_was_switched_on_answers_with_settings_only() {
 
     // Its own identifier in a message is not another server.
     let own = kept.unwrap();
-    assert!(n.ask(&message(11, &[(2, &own), (6, &[0, 23])])).is_some());
+    n.answer(&message(11, &[(2, &own), (6, &[0, 23])]));
     assert!(n.rt.snap.load().servers.is_empty());
 
     // Switched off: silence at once, and it goes on listening.
@@ -382,8 +390,39 @@ fn ops_908_a_server_found_by_check_now_reaches_the_guard_and_the_thread() {
         assert_eq!(n.rt.guard(&n.cfg).servers_count, 1);
         std::thread::sleep(Duration::from_millis(20));
     }
+    wait(&n.rt, "the thread", |s| s.servers.len() == 1);
     assert!(n.rt.lock_probed().is_empty());
+    assert_eq!(n.rt.guard(&n.cfg).servers_count, 1);
     n.rt.stop();
+}
+
+/// REQ: OPS-908 (#544) - the guard sees a probed server also while the thread takes it over.
+#[test]
+fn ops_908_the_guard_never_misses_a_server_that_changes_hands() {
+    let rt = Runtime::default();
+    let cfg = cfg(true);
+    let mut worker = rt.worker(wire(free_addr()));
+    let start = std::sync::Barrier::new(2);
+    let missed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..5_000 {
+                worker.s.servers.clear();
+                rt.snap.store(Arc::default());
+                rt.lock_probed().push(SERVER.to_vec());
+                start.wait();
+                worker.take_probed();
+                start.wait();
+            }
+        });
+        let mut missed = 0;
+        for _ in 0..5_000 {
+            start.wait();
+            missed += usize::from(rt.guard(&cfg).servers_count != 1);
+            start.wait();
+        }
+        missed
+    });
+    assert_eq!(missed, 0, "of 5000 hand-overs");
 }
 
 #[test]
@@ -395,7 +434,7 @@ fn clu_903_a_standby_is_silent_and_answers_after_the_failover() {
     assert!(n.ask(&message(11, &QUESTION)).is_none());
     assert_eq!(n.state().0, "standby");
     n.role.0.store(true, Ordering::Release);
-    assert!(n.ask(&message(11, &QUESTION)).is_some());
+    n.answer(&message(11, &QUESTION));
     n.role.0.store(false, Ordering::Release);
     assert!(n.ask(&message(11, &QUESTION)).is_none());
     n.rt.stop();
