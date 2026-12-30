@@ -529,6 +529,21 @@ async fn cld_901_client_hello_without_the_tunnel_name_is_refused() {
     assert!(f.broker.logged("no_sni"));
 }
 
+// REQ: CLD-901, CLD-902 (#544) — a dial that its client gave up is an error for the broker's side of a
+// test, which can take the next one; it was a panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_901_a_dial_that_is_gone_is_an_error_not_a_panic() {
+    let mut f = Fixture::new().await;
+    // Reads the broker's first HTTP/2 bytes and hangs up.
+    assert!(raw_client(&f, true, true).await.is_err());
+    let mut gone = 0;
+    for _ in 0..2 {
+        let mut conn = f.broker.accept().await; // the node's dial and this one, in any order
+        gone += usize::from(conn.try_open_control().await.is_err());
+    }
+    assert_eq!(gone, 1);
+}
+
 // REQ: CLD-901 (§2.1, ADR-1117 p26) — a node listing ChaCha20-Poly1305 first negotiates it; the
 // default order keeps AES where the CPU has it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

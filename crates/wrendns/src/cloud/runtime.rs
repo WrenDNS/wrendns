@@ -485,6 +485,15 @@ impl CloudRuntime {
         guard.renewal.last_error.clone()
     }
 
+    /// Whether a certificate renewal waits for the broker's answer.
+    #[cfg(test)]
+    pub(crate) fn renewal_in_flight(&self) -> bool {
+        self.active().is_some_and(|a| {
+            let h = a.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            h.renewal.in_flight
+        })
+    }
+
     /// Marks `needs_new_key` handled for `(epoch, seq)`. Returns `true` on the first call for a
     /// given stamp and `false` on duplicates.
     pub(crate) fn mark_needs_new_key_handled(&self, stamp: (u64, u64)) -> bool {

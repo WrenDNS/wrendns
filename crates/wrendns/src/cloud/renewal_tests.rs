@@ -256,7 +256,9 @@ async fn complete_full_handshake_for(
         let mut conn = tokio::time::timeout(left, broker.accept())
             .await
             .expect("timed out waiting for broker accept");
-        let mut ctrl = conn.open_control().await;
+        let Ok(mut ctrl) = conn.try_open_control().await else {
+            continue; // the node closed this connection already
+        };
         let Some(hello) = ctrl.recv().await else {
             ctrl.end();
             continue;
@@ -652,6 +654,14 @@ async fn cld_902_proactive_renewal_before_expiry_and_hot_swap() {
             })),
         })
         .await;
+    // The node counts the hour from the moment it has dealt with the answer, on the clock that this
+    // test moves: moved too early, the next try is an hour after the new time and never comes (#544).
+    wait_until(
+        "the same certificate dealt with",
+        Duration::from_secs(30),
+        || !src.cloud.renewal_in_flight(),
+    )
+    .await;
     let quiet_same = tokio::time::Instant::now() + Duration::from_millis(220);
     while tokio::time::Instant::now() < quiet_same {
         if let Ok(Some(f)) = ctrl1.recv_within(Duration::from_millis(50)).await {
