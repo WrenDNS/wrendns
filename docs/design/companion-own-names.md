@@ -1,6 +1,6 @@
 # A companion sets its own DNS names — design
 
-- **Status:** Accepted (2026-12-30): the owner took the recommendation of each of the seven decisions in section 9. Recorded as ADR-1237, which also lists where the build differs. Issue #556, part A. The server part is T31.33; the page *Approve a companion* is T31.34.
+- **Status:** Accepted (2026-12-30): the owner took the recommendation of each of the seven decisions in section 9. Recorded as ADR-1237, which also lists where the build differs. Issue #556, part A. The server part is T31.33; the page *Approve a companion* is T31.34. Decision 3's option (b), a second address that the administrator confirms, was added by ADR-1243 (issue #595).
 - **Requirements:** API-917, API-906, API-902, DNS-010, DSC-008, CLU-003, CLU-010.
 - **Base:** ADR-1121 (companion pages), ADR-1236 (links), ADR-1234 and ADR-1235 (changes from any node), and the unmerged design *One-click companions* (branch `design/companion-onboarding`), called "the onboarding design" here.
 
@@ -91,14 +91,27 @@ The later onboarding can hand out a name grant in the same approval, with the sa
 
 From the approval on the names are reserved: no device gets them, and the records API refuses them with 409 `managed_by_companion`.
 
-**Addresses that it can never point at.** The rule is positive: **only the address that the companion states and that its call comes from** (decision 3). For A and AAAA it calls once over each family. On top of that the node refuses:
+**Addresses that it can never point at.** The rule is positive: **only the address that the companion states and that its call comes from** (decision 3), or a second one that the administrator confirmed beside it (below). For A and AAAA it calls once over each family. On top of that the node refuses:
 
 - what `refused_address_reason` refuses, every member's address, the shared (VIP) address, and the address of a configured `[[router]]`;
 - a public IPv4 address, and a global IPv6 address outside the prefixes (/64) that a member itself has on an interface at that moment. So the home's own IPv6 works, also after the provider changed the prefix;
 - an address that the router or the DHCP server gives to another MAC at this moment;
 - a call that came through a trusted proxy, since the source is then only the proxy's word.
 
-A container behind Docker's bridge is seen with its host's address. It has to state that one, from its own setting.
+A container behind Docker's bridge is seen with its host's address. It states that one, from its own setting, unless it is reached at another one.
+
+**Reached at another address than it calls from** (ADR-1243, issue #595). Under Docker Desktop, or behind NAT, an app's calls arrive with one address (the host's main one) while people reach it at another (where its ports are published), and it can't bind that one. So:
+
+1. The request has `"separateAddress": true` and the address where it is reached as `address`. Without the field nothing changes, and the 422 says what the field is for.
+2. The code covers the stated address and the key of the node's certificate. The calling address is not part of it, so the administrator compares it on the page.
+3. The approval shows both, each with the device's name when the inventory knows it, and a box that isn't ticked: *Yes, this app is reached at another address.* Without it nothing is approved.
+4. The grant keeps the pair. A call comes from the first and states the second. When either changes, the new pair waits for an administrator and the old records stay, whatever *Ask me first* says. No other call of the new pair does anything.
+5. The second address passes every check of the first, and is no other grant's.
+6. Calls come from the first address, so silence and the reads go by it. "Another device has its address" looks at both.
+7. An address that WrenDNS chose (#576) is to replace the second one without a question. That is not built: WrenDNS reserves no address yet.
+8. Older members don't take such a request: the feature `companion_separate_address` is its own, and a row that an older build wrote has no pair.
+
+The companion's MAC says nothing about either address, so a grant with a pair keeps none.
 
 ## 3a. Two reads, each allowed apart
 
@@ -205,6 +218,7 @@ A Docker host can't reach its own macvlan containers by default. When a node run
 | 7 | **A stale address** goes to a stranger's device | The rule for silence plus another MAC, and the 7 days. |
 | 8 | **A name with a meaning** (`wpad`, `_ldap._tcp`) | The IANA registry and the list of labels in section 3. |
 | 9 | **An old backup** brings a removed grant back | It changes nothing until an admin has confirmed it. |
+| 10 | **A copied key of a companion with a second address** | Every program on its host calls from the same address, so the key works from any program there, but not from another machine, and it can't move the name. The approval says so. |
 
 ## 9. Decisions of the owner
 
@@ -212,7 +226,7 @@ All seven were accepted on 2026-12-30 as recommended.
 
 1. **When are requests taken?** (a) Only for 10 minutes after an admin opens *Approve a companion*. (b) Always, with the limits. **Recommendation: (a).** The admin goes to that page anyway, and nothing without a sign-in is open the rest of the time.
 2. **The password on a node that isn't the primary?** (a) Yes, checked by the primary, as for sign-in providers. (b) No, as for a pairing bundle (ADR-1234 point 2). **Recommendation: (a).** A pairing bundle is for an entry that an admin registered before. Here the request comes from outside, and a hostile node could approve its own.
-3. **Which address may it register?** (a) Only the one that its call comes from. (b) Also another one that the admin allows at the approval, for a companion behind NAT. **Recommendation: (a) now.** It fits macvlan, host networking and Docker's bridge, and it is what makes a stolen key weak.
+3. **Which address may it register?** (a) Only the one that its call comes from. (b) Also another one that the admin allows at the approval, for a companion behind NAT. **Recommendation: (a) now.** It fits macvlan, host networking and Docker's bridge, and it is what makes a stolen key weak. (Option (b) was added later, as ADR-1243.)
 4. **A silent companion?** (a) Its records stop after 7 days, or at once when its address belongs to another device. (b) They stay until an admin removes them. (c) They stop after 1 hour. **Recommendation: (a).** A film server may be off for a weekend, and (c) would make each longer stop an outage of the name.
 5. **Does the approval also make the menu entry?** (a) It offers it: the box is off, the admin confirms the label, and the entry then takes the normal preview and confirmation of a link. (b) The box is on and the typed code confirms the entry too. (c) No, the admin adds the link apart. **Recommendation: (a).** The menu entry is a change of its own that every user sees, and the admin should see it before it is made.
 6. **Where are the names?** (a) Directly in the home's domain (`films.home.example.net`). (b) In a part of its own (`films.companions.home.example.net`), as the onboarding design proposes for its certificates. **Recommendation: (a),** with the lists of section 3. The names are short, WrenCinema's present ones stay, and the onboarding design can follow this choice.
