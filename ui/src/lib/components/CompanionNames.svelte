@@ -125,7 +125,7 @@
       out.push({
         id: 'waiting',
         title: 'A new address waits for you:',
-        text: `${w.addresses.join(', ')}${w.mac ? `, MAC ${w.mac}` : ''}, since ${ago(unix(w.at))}. ${words.waiting ?? ''}`,
+        text: `${w.addresses.join(', ')}${w.mac ? `, MAC ${w.mac}` : ''}${w.callsFrom ? `, calling from ${w.callsFrom}` : ''}, since ${ago(unix(w.at))}. ${words.waiting ?? ''}`,
         do: [
           ['Accept the new address', () => decide(g, true)],
           ['Refuse it', () => decide(g, false)],
@@ -143,13 +143,14 @@
   const factsOf = (g: Grant) => [
     ['Names', g.names.join(', ')],
     ['Address', (g.records?.addresses.join(', ') || 'none') + (g.mac ? ` (MAC ${g.mac})` : '')],
+    ...(g.callsFrom ? [['Calls from', g.callsFrom]] : []),
     ['Last heard', g.lastHeard ? ago(unix(g.lastHeard)) : 'not known here'],
     ['Reads', READS.filter((r) => g.reads?.includes(r.id)).map((r) => r.short).join(', ') || 'nothing'],
     ['Approved', `${dateTime(unix(g.approved))} by ${g.approvedBy}`],
     ['Key', g.key + (g.newKeyWanted ? ' (a new one is asked for with its next call)' : '')],
   ];
   const decide = (g: Grant, accept: boolean) =>
-    act(() => api.decideNameAddress(g.id, { addresses: g.waiting?.addresses ?? [], accept }, keep), accept ? 'The new address is answered.' : 'The old address stays.');
+    act(() => api.decideNameAddress(g.id, { addresses: g.waiting?.addresses ?? [], callsFrom: g.waiting?.callsFrom, accept }, keep), accept ? 'The new address is answered.' : 'The old address stays.');
   const confirm = (ids: string[]) => act(() => api.confirmNames(ids, keep), ids.length === 1 ? 'Confirmed.' : `${ids.length} companions are confirmed.`);
   const remove = (id: string) =>
     act(async () => {
