@@ -4645,19 +4645,102 @@
         }
       }
     },
+    "/api/v1/certificates/_companions/revoke": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Revoke a companion's certificates.",
+        "description": "API-918. Every certificate that was issued for the name and hasn't ended is revoked, also when the\ncompanion was removed since. The primary asks the authority at once and then every hour until it\naccepts; the state is in `GET /api/v1/certificates`. Many phones and TVs don't check for revoked\ncertificates. With `dryRun` nothing is changed. A signed-in administrator at home only: never a\ntoken, an agent or the remote connection.",
+        "operationId": "revoke_companion_certificate",
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CertificateRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Marked to be revoked (or, with dryRun, what would be).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertificateRevocation"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an administrator who is signed in at home; never a token or an agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No certificate was issued for this name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This cluster has no node that may order, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Certificates for companions can't be handled by this node or the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/certificates/{name}": {
       "put": {
         "tags": [
           "config"
         ],
         "summary": "Add or change a certificate that the cluster gets by itself.",
-        "description": "CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from\nthe path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,\n`staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for\n`*.<slug>.<domain>` and `<slug>.<domain>`: this write confirms them, as `names` or, when that is\nleft out, as the location has them now. When someone changes the location's domain later, the\ncertificate stays for the confirmed names until an admin writes the entry again (`newNames` in the\nlist). `names` that are not the location's are refused (422). Names are public for ever, in the\ncertificate transparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by\nitself; a DoT, DoH, DoH3 or DoQ listener uses it when its `certificate` names the entry. `staging`\n(the default) orders test certificates that nothing trusts. The key is never in an answer of\nthis API. Admins only, never agents (403). An entry the config files define is read-only here\n(409 `set_by_file`). The first entry waits until every cluster member's build knows the table\n(409 `upgrade_required`; dry runs too).",
+        "description": "CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from\nthe path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,\n`staging`, and for the entry `cluster` its `names`. The entry `_companions` is the consent to order\nfor approved companions (API-918): no `names`, a provider that isn't `delegated`, and\n`staging: false`; it waits until every member knows it. For a location's slug the certificate is for\n`*.<slug>.<domain>` and `<slug>.<domain>`: this write confirms them, as `names` or, when that is\nleft out, as the location has them now. When someone changes the location's domain later, the\ncertificate stays for the confirmed names until an admin writes the entry again (`newNames` in the\nlist). `names` that are not the location's are refused (422). Names are public for ever, in the\ncertificate transparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by\nitself; a DoT, DoH, DoH3 or DoQ listener uses it when its `certificate` names the entry. `staging`\n(the default) orders test certificates that nothing trusts. The key is never in an answer of\nthis API. Admins only, never agents (403). An entry the config files define is read-only here\n(409 `set_by_file`). The first entry waits until every cluster member's build knows the table\n(409 `upgrade_required`; dry runs too).",
         "operationId": "put_certificate",
         "parameters": [
           {
             "name": "name",
             "in": "path",
-            "description": "A location's slug, or `cluster`.",
+            "description": "A location's slug, `cluster`, or `_companions`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -4765,7 +4848,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "A location's slug, or `cluster`.",
+            "description": "A location's slug, `cluster`, or `_companions`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -20592,6 +20675,417 @@
         }
       }
     },
+    "/api/v1/name-grants/{id}/certificate": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-918 - the state of the companion's certificate, and its chain.",
+        "description": "After a request ask again after `askAgain` seconds; later the records answer says when `leaf` is\nanother one.",
+        "operationId": "get_companion_certificate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Where the certificate stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantCertificate"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`, or the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`name_certificate_not_granted`; with the reason `revoked`, stop using the key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`; with the reason `not_registered` the companion's records don't have this address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary, or one that doesn't know certificates for companions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-918 - send the request (CSR) for the companion's certificate.",
+        "description": "The companion makes the key and keeps it. `csr` is the DER form in base64url without padding, with\nthe allowed name as its only DNS name; the contract has the one form that is taken. The same key\nfor the same name again changes nothing. A request isn't refused because something isn't set up:\nit is kept, and the order follows.",
+        "operationId": "put_companion_certificate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantCertificateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where the certificate stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantCertificate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_parameter`, field `csr`, with the reason `csr_form`, `csr_signature`, `csr_key_revoked` or `csr_key_refused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`, or the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`name_certificate_not_granted`: the companion doesn't have the right. With the reason `revoked`, stop using the key. Also: not over the node's own HTTPS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`; with the reason `not_registered` the companion's records don't have this address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "6 changes a minute, 60 an hour.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary, or one that doesn't know certificates for companions. Keep the certificate in use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-918 - what an administrator does about a companion's certificate: order it now, allow or\nrefuse a new key, or order for the home's new domain.",
+        "description": "A key or a name that isn't the present one is refused, so nothing is allowed by mistake. Giving and\ntaking the right is in the change of the grant (`certificate.allowed`).",
+        "operationId": "decide_companion_certificate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Password",
+            "in": "header",
+            "description": "Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameGrantCertificateAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The companion as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another key or name is the present one, or an order can't be made now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Certificates for companions can't be handled by this node or the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-918 - the companion doesn't want the certificate any more.",
+        "description": "The request and the chain go and the renewal stops; the right stays. Only from an address that was\nconfirmed for the companion.",
+        "operationId": "drop_companion_certificate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The companion's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wrendns-Name-Grant",
+            "in": "header",
+            "description": "The companion's signature.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "There is no request any more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameGrantCertificate"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`name_grant_removed`, or the signature is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`name_certificate_not_granted`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "As for the records.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`; with the reason `not_registered` or `not_confirmed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No primary, or one that doesn't know certificates for companions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/name-grants/{id}/devices": {
       "post": {
         "tags": [
@@ -33911,7 +34405,7 @@
           },
           "name": {
             "type": "string",
-            "description": "A location's slug, or `cluster`."
+            "description": "A location's slug, `cluster`, or `_companions`."
           },
           "names": {
             "type": "array",
@@ -33958,6 +34452,17 @@
             ],
             "description": "Why nothing is ordered now, whatever the entries say."
           },
+          "companions": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompanionCertificates",
+                "description": "The companions' certificates, when there is an entry `_companions` or one was issued."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "items": {
             "type": "array",
             "items": {
@@ -34000,6 +34505,44 @@
             "description": "The order was started (or runs already): its end is in the state. It takes some minutes."
           }
         }
+      },
+      "CertificateRevocation": {
+        "type": "object",
+        "description": "REQ: API-918 - the answer of a revocation. The primary asks the authority afterwards, until it\naccepts or the certificate has ended.",
+        "required": [
+          "dryRun",
+          "name",
+          "certificates"
+        ],
+        "properties": {
+          "certificates": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The certificates that are (with `dryRun`: would be) revoked.",
+            "minimum": 0
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CertificateRevoke": {
+        "type": "object",
+        "description": "REQ: API-918 - `POST /api/v1/certificates/_companions/revoke`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The full name whose certificates are revoked.",
+            "example": "films.home.example.net"
+          }
+        },
+        "additionalProperties": false
       },
       "CertificateState": {
         "type": "object",
@@ -34052,7 +34595,7 @@
           },
           "state": {
             "type": "string",
-            "description": "`off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts\nit), `failed` (the last order; one in use stays in use) or `ended`."
+            "description": "`off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts\nit), `failed` (the last order; one in use stays in use) or `ended`. The entry `_companions`,\nwhich orders nothing itself, is `on` or `off`."
           },
           "waits": {
             "type": [
@@ -38686,6 +39229,7 @@
           "name_counter_old",
           "name_grant_in_use",
           "name_grant_on_hold",
+          "name_certificate_not_granted",
           "name_read_not_granted",
           "session_not_interactive",
           "below_min_role",
@@ -38992,6 +39536,81 @@
           },
           "warn": {
             "type": "boolean"
+          }
+        }
+      },
+      "CompanionCertificateName": {
+        "type": "object",
+        "description": "REQ: API-918 - one companion's name with a valid certificate.",
+        "required": [
+          "name",
+          "notAfter",
+          "state"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a revocation isn't done yet, in a sentence."
+          },
+          "grant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The grant that has the name; absent when the companion was removed."
+          },
+          "name": {
+            "type": "string",
+            "example": "films.home.example.net"
+          },
+          "notAfter": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the last of its certificates ends (Unix seconds)."
+          },
+          "state": {
+            "type": "string",
+            "description": "`valid`, `being_revoked` or `revoked`."
+          }
+        }
+      },
+      "CompanionCertificates": {
+        "type": "object",
+        "description": "REQ: API-918 - what the certificates card shows about the companions.",
+        "required": [
+          "orders",
+          "maxOrders",
+          "names"
+        ],
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's address at the authority, for a CAA record. Absent while there is no account."
+          },
+          "maxOrders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most of them in 7 days.",
+            "minimum": 0
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionCertificateName"
+            },
+            "description": "Every name with a valid certificate."
+          },
+          "orders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The orders for companions in the last 7 days.",
+            "minimum": 0
           }
         }
       },
@@ -54735,6 +55354,17 @@
           "members"
         ],
         "properties": {
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateState",
+                "description": "REQ: API-918 - there when the companion has the right to a certificate. When it is gone, ask\nonce for the reason (`GET …/certificate`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "members": {
             "type": "array",
             "items": {
@@ -54791,6 +55421,17 @@
           "label"
         ],
         "properties": {
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateAllow",
+                "description": "REQ: API-918 - the right to a certificate. Left out: none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "code": {
             "type": "string",
             "example": "K7QD-9MXA"
@@ -54834,6 +55475,17 @@
             "type": "string",
             "description": "Its own address, which must be the one that the call comes from.",
             "example": "192.0.2.80"
+          },
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateAsk",
+                "description": "REQ: API-918 - the companion can use a certificate that browsers trust. The administrator\ndecides. The code doesn't cover this: only the companion's key can use the right."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "commit": {
             "type": "string",
@@ -54903,6 +55555,456 @@
           },
           "requestId": {
             "type": "string"
+          }
+        }
+      },
+      "NameGrantCertificate": {
+        "type": "object",
+        "description": "REQ: API-918 - the answer to all three calls about the certificate.",
+        "required": [
+          "state",
+          "name"
+        ],
+        "properties": {
+          "askAgain": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Ask again after this many seconds; absent with `ready`.",
+            "minimum": 0
+          },
+          "chain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chain in PEM, the certificate first."
+          },
+          "chainKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key that the chain is for."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A sentence for people. Never a provider's words, a credential or a command."
+          },
+          "leaf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the certificate, `sha256:<base64url>`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name that the administrator allowed: the one that goes into the request.",
+            "example": "films.home.example.net"
+          },
+          "nextTry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With the reason `failed`: when the node tries again (RFC 3339)."
+          },
+          "notAfter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339."
+          },
+          "notBefore": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `waiting`, the first that applies: `not_set_up`, `outside_zone`, `restored`,\n`name_changed`, `admin`, `limit`, `dns`, `failed` or `queued`."
+          },
+          "requestKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of the request in use, `spki_sha256:<base64url>`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`request_needed` (make a new key and send a request), `revoked` (stop using the key, then as\n`request_needed`), `waiting`, `ordering` or `ready`.",
+            "example": "ready"
+          },
+          "waitingKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of a request that waits for the administrator."
+          }
+        }
+      },
+      "NameGrantCertificateAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "*Order now*: skips the wait after a failure, not the limits.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "order"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Allow the new key that was shown.",
+            "required": [
+              "key",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow_key"
+                ]
+              },
+              "key": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Refuse the new key that was shown.",
+            "required": [
+              "key",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "refuse_key"
+                ]
+              },
+              "key": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Order for the name that the home's domain gives now.",
+            "required": [
+              "name",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "confirm_name"
+                ]
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "REQ: API-918 - `POST /api/v1/name-grants/{id}/certificate`."
+      },
+      "NameGrantCertificateAllow": {
+        "type": "object",
+        "description": "REQ: API-918 - an administrator's word about the right to a certificate.",
+        "required": [
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "Only `true` gives it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantCertificateAsk": {
+        "type": "object",
+        "description": "REQ: API-918 - the companion's wish for a certificate.",
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port where it serves HTTPS.",
+            "example": 443,
+            "minimum": 0
+          }
+        }
+      },
+      "NameGrantCertificateInfo": {
+        "type": "object",
+        "description": "REQ: API-918 - one grant's certificate, as its page shows it.",
+        "required": [
+          "allowed",
+          "state",
+          "port"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "beingRevoked": {
+            "type": "boolean",
+            "description": "A certificate for the name is marked and the authority hasn't accepted yet."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For the administrator: what is wrong and what to do, with the commands when the DNS provider\nrefuses."
+          },
+          "fetched": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the companion fetched the chain (RFC 3339)."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name that an administrator allowed."
+          },
+          "newName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The home's domain changed: the name that would be ordered now (`confirm_name`)."
+          },
+          "nextTry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339."
+          },
+          "notAfter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339."
+          },
+          "notBefore": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339."
+          },
+          "notFetched": {
+            "type": "boolean",
+            "description": "A renewed chain that the companion didn't fetch for 3 days."
+          },
+          "offer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateOffer",
+                "description": "While the right isn't given: what the box needs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port that the companion serves HTTPS on, as it said last.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `waiting`, as in the answer to the companion."
+          },
+          "revocable": {
+            "type": "boolean",
+            "description": "A certificate for the name is valid, so *Revoke* has something to do."
+          },
+          "state": {
+            "type": "string",
+            "description": "`off`, `request_needed`, `waiting`, `ordering`, `ready` or `revoked`."
+          },
+          "waitingKey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateKey"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "NameGrantCertificateKey": {
+        "type": "object",
+        "description": "REQ: API-918 - a new key that waits for an administrator.",
+        "required": [
+          "key",
+          "address",
+          "at"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address that sent the request."
+          },
+          "at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "key": {
+            "type": "string",
+            "description": "`spki_sha256:<base64url>`: name it in `allow_key` or `refuse_key`."
+          }
+        }
+      },
+      "NameGrantCertificateOffer": {
+        "type": "object",
+        "description": "REQ: API-918 - what the box *Give it a certificate that browsers trust* needs.",
+        "required": [
+          "port",
+          "setUp"
+        ],
+        "properties": {
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the box is off: `domain_not_public`, `no_provider` or `upgrade_required`."
+          },
+          "blockedDetail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same in a sentence."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name that would be ordered; absent without a domain for the names.",
+            "example": "films.home.example.net"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port that the companion serves HTTPS on.",
+            "example": 443,
+            "minimum": 0
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The DNS providers that cover the name."
+          },
+          "setUp": {
+            "type": "boolean",
+            "description": "The entry `_companions` is there and on. Without it the box has the form for the DNS provider\nand Let's Encrypt's terms."
+          }
+        }
+      },
+      "NameGrantCertificateRequest": {
+        "type": "object",
+        "description": "REQ: API-918 - `PUT /api/v1/name-grants/{id}/certificate`.",
+        "required": [
+          "csr",
+          "port"
+        ],
+        "properties": {
+          "csr": {
+            "type": "string",
+            "description": "The certificate request in DER, base64url without padding, at most 1024 octets of DER."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port where the companion serves HTTPS.",
+            "example": 443,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "NameGrantCertificateState": {
+        "type": "object",
+        "description": "REQ: API-918 - what the records answer says about the certificate, so that a companion needs no\npoll of its own.",
+        "required": [
+          "state",
+          "name"
+        ],
+        "properties": {
+          "leaf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fetch the chain when this differs from the certificate in use."
+          },
+          "name": {
+            "type": "string"
+          },
+          "requestKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "As in [`NameGrantCertificate`]."
+          },
+          "waitingKey": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -55103,6 +56205,17 @@
           },
           "askFirst": {
             "type": "boolean"
+          },
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateInfo",
+                "description": "REQ: API-918 - there when the companion can use a certificate or has the right to one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "changed": {
             "type": [
@@ -55441,6 +56554,18 @@
             "description": "*Ask me first*: a new address waits for an administrator.",
             "default": null
           },
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateAllow",
+                "description": "REQ: API-918 - give or take the right to a certificate. Giving it is refused while there is a\nfinding that wasn't seen, unless `seen` is `true` in the same call."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "newKey": {
             "type": [
               "boolean",
@@ -55492,6 +56617,17 @@
           "address": {
             "type": "string",
             "description": "The address that the request came from: compare it with the one beside the code."
+          },
+          "certificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantCertificateOffer",
+                "description": "REQ: API-918 - there when the companion can use a certificate."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "companion": {
             "type": "boolean",

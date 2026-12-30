@@ -22,11 +22,11 @@ use axum::{Json, Router};
 
 use super::model::{
     AdminCaller, AdminOp, AdminReply, CompanionCall, CompanionOp, CompanionReply, NameGrantAddress,
-    NameGrantAnswer, NameGrantApprove, NameGrantAsk, NameGrantAsked, NameGrantConfirm,
-    NameGrantDevices, NameGrantHomeAssistants, NameGrantInfo, NameGrantList, NameGrantMatch,
-    NameGrantOpen, NameGrantPaired, NameGrantPairedKey, NameGrantPatch, NameGrantPreview,
-    NameGrantRefuse, NameGrantResult, NameGrantReveal, NameGrantRevealed, NameGrantWindow,
-    SignedCall,
+    NameGrantAnswer, NameGrantApprove, NameGrantAsk, NameGrantAsked, NameGrantCertificate,
+    NameGrantCertificateAction, NameGrantConfirm, NameGrantDevices, NameGrantHomeAssistants,
+    NameGrantInfo, NameGrantList, NameGrantMatch, NameGrantOpen, NameGrantPaired,
+    NameGrantPairedKey, NameGrantPatch, NameGrantPreview, NameGrantRefuse, NameGrantResult,
+    NameGrantReveal, NameGrantRevealed, NameGrantWindow, SignedCall,
 };
 use super::proof::{HEADER, SignedHeader};
 use crate::Shared;
@@ -163,6 +163,13 @@ async fn ask_backend(
 
 fn mixed_up() -> Problem {
     Problem::internal("the primary gave another answer than this call has")
+}
+
+fn certificate_of(r: CompanionReply) -> Result<Json<NameGrantCertificate>, Problem> {
+    match r {
+        CompanionReply::Certificate(c) => Ok(Json(*c)),
+        _ => Err(mixed_up()),
+    }
 }
 
 fn answer(r: CompanionReply) -> Result<Json<NameGrantAnswer>, Problem> {
@@ -446,6 +453,105 @@ pub(crate) async fn read_home_assistant(
     }
 }
 
+/// REQ: API-918 - send the request (CSR) for the companion's certificate.
+///
+/// The companion makes the key and keeps it. `csr` is the DER form in base64url without padding, with
+/// the allowed name as its only DNS name; the contract has the one form that is taken. The same key
+/// for the same name again changes nothing. A request isn't refused because something isn't set up:
+/// it is kept, and the order follows.
+#[utoipa::path(put, path = "/api/v1/name-grants/{id}/certificate", tag = "config", security(()),
+    params(
+        ("id" = String, Path, description = "The companion's ID."),
+        ("X-Wrendns-Name-Grant" = String, Header, description = "The companion's signature.")),
+    request_body = super::model::NameGrantCertificateRequest,
+    responses(
+        (status = 200, body = NameGrantCertificate, description = "Where the certificate stands."),
+        (status = 400, body = Problem, description = "`invalid_parameter`, field `csr`, with the reason `csr_form`, `csr_signature`, `csr_key_revoked` or `csr_key_refused`."),
+        (status = 401, body = Problem, description = "`name_grant_removed`, or the signature is wrong."),
+        (status = 403, body = Problem, description = "`name_certificate_not_granted`: the companion doesn't have the right. With the reason `revoked`, stop using the key. Also: not over the node's own HTTPS."),
+        (status = 409, body = Problem, description = "As for the records."),
+        (status = 422, body = Problem, description = "`address_refused`; with the reason `not_registered` the companion's records don't have this address."),
+        (status = 429, body = Problem, description = "6 changes a minute, 60 an hour."),
+        (status = 503, body = Problem, description = "No primary, or one that doesn't know certificates for companions. Keep the certificate in use.")))]
+pub(crate) async fn put_companion_certificate(
+    State((backend, auth)): St,
+    Path(id): Path<String>,
+    uri: Uri,
+    ext: Extensions,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<NameGrantCertificate>, Problem> {
+    let arrived = Arrived {
+        auth: &auth,
+        ext: &ext,
+        headers: &headers,
+    };
+    let (source, call) = arrived.signed("PUT", &uri, &body)?;
+    certificate_of(ask_backend(&backend, source, CompanionOp::PutCertificate { id, call }).await?)
+}
+
+/// REQ: API-918 - the state of the companion's certificate, and its chain.
+///
+/// After a request ask again after `askAgain` seconds; later the records answer says when `leaf` is
+/// another one.
+#[utoipa::path(get, path = "/api/v1/name-grants/{id}/certificate", tag = "config", security(()),
+    params(
+        ("id" = String, Path, description = "The companion's ID."),
+        ("X-Wrendns-Name-Grant" = String, Header, description = "The companion's signature.")),
+    responses(
+        (status = 200, body = NameGrantCertificate, description = "Where the certificate stands."),
+        (status = 401, body = Problem, description = "`name_grant_removed`, or the signature is wrong."),
+        (status = 403, body = Problem, description = "`name_certificate_not_granted`; with the reason `revoked`, stop using the key."),
+        (status = 409, body = Problem, description = "As for the records."),
+        (status = 422, body = Problem, description = "`address_refused`; with the reason `not_registered` the companion's records don't have this address."),
+        (status = 503, body = Problem, description = "No primary, or one that doesn't know certificates for companions.")))]
+pub(crate) async fn get_companion_certificate(
+    State((backend, auth)): St,
+    Path(id): Path<String>,
+    uri: Uri,
+    ext: Extensions,
+    headers: HeaderMap,
+) -> Result<Json<NameGrantCertificate>, Problem> {
+    let arrived = Arrived {
+        auth: &auth,
+        ext: &ext,
+        headers: &headers,
+    };
+    let (source, call) = arrived.signed("GET", &uri, &Bytes::new())?;
+    certificate_of(ask_backend(&backend, source, CompanionOp::Certificate { id, call }).await?)
+}
+
+/// REQ: API-918 - the companion doesn't want the certificate any more.
+///
+/// The request and the chain go and the renewal stops; the right stays. Only from an address that was
+/// confirmed for the companion.
+#[utoipa::path(delete, path = "/api/v1/name-grants/{id}/certificate", tag = "config", security(()),
+    params(
+        ("id" = String, Path, description = "The companion's ID."),
+        ("X-Wrendns-Name-Grant" = String, Header, description = "The companion's signature.")),
+    responses(
+        (status = 200, body = NameGrantCertificate, description = "There is no request any more."),
+        (status = 401, body = Problem, description = "`name_grant_removed`, or the signature is wrong."),
+        (status = 403, body = Problem, description = "`name_certificate_not_granted`."),
+        (status = 409, body = Problem, description = "As for the records."),
+        (status = 422, body = Problem, description = "`address_refused`; with the reason `not_registered` or `not_confirmed`."),
+        (status = 503, body = Problem, description = "No primary, or one that doesn't know certificates for companions.")))]
+pub(crate) async fn drop_companion_certificate(
+    State((backend, auth)): St,
+    Path(id): Path<String>,
+    uri: Uri,
+    ext: Extensions,
+    headers: HeaderMap,
+) -> Result<Json<NameGrantCertificate>, Problem> {
+    let arrived = Arrived {
+        auth: &auth,
+        ext: &ext,
+        headers: &headers,
+    };
+    let (source, call) = arrived.signed("DELETE", &uri, &Bytes::new())?;
+    certificate_of(ask_backend(&backend, source, CompanionOp::DropCertificate { id, call }).await?)
+}
+
 /// The companion's routes, which need no sign-in.
 pub(crate) fn companion_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
@@ -463,6 +569,12 @@ pub(crate) fn companion_routes(backend: Shared, auth: Arc<Auth>) -> Router {
             put(put_own_records).delete(sign_off),
         )
         .route("/api/v1/name-grants/{id}/key", post(new_name_key))
+        .route(
+            "/api/v1/name-grants/{id}/certificate",
+            put(put_companion_certificate)
+                .get(get_companion_certificate)
+                .delete(drop_companion_certificate),
+        )
         .route("/api/v1/name-grants/{id}/devices", post(read_devices))
         .route(
             "/api/v1/name-grants/{id}/home-assistant",
@@ -497,7 +609,7 @@ async fn companion_or_admin(State((backend, auth)): St, req: Request, next: Next
 // ---- the administrator's calls
 
 /// A signed-in administrator at home, never a token, an agent, a wall display or the remote connection.
-fn admin_at_home(ext: &Extensions) -> Result<Principal, Problem> {
+pub(crate) fn admin_at_home(ext: &Extensions) -> Result<Principal, Problem> {
     let p = principal(ext)?;
     if p.agent.is_some() {
         return Err(Problem::new(
@@ -754,6 +866,30 @@ pub(crate) async fn decide_name_address(
     grant_of(run(st, &ext, &headers, true, AdminOp::Address(id, a)).await?)
 }
 
+/// REQ: API-918 - what an administrator does about a companion's certificate: order it now, allow or
+/// refuse a new key, or order for the home's new domain.
+///
+/// A key or a name that isn't the present one is refused, so nothing is allowed by mistake. Giving and
+/// taking the right is in the change of the grant (`certificate.allowed`).
+#[utoipa::path(post, path = "/api/v1/name-grants/{id}/certificate", tag = "config",
+    params(("id" = String, Path, description = "The companion's ID.")),
+    request_body = NameGrantCertificateAction,
+    responses(
+        (status = 200, body = NameGrantInfo, description = "The companion as it is now."),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`)."),
+        (status = 404, body = Problem, description = "No such grant."),
+        (status = 409, body = Problem, description = "Another key or name is the present one, or an order can't be made now."),
+        (status = 503, body = Problem, description = "Certificates for companions can't be handled by this node or the primary.")))]
+pub(crate) async fn decide_companion_certificate(
+    State(st): St,
+    Path(id): Path<String>,
+    ext: Extensions,
+    headers: HeaderMap,
+    Json(a): Json<NameGrantCertificateAction>,
+) -> Result<Json<NameGrantInfo>, Problem> {
+    grant_of(run(st, &ext, &headers, true, AdminOp::Certificate(id, a)).await?)
+}
+
 /// REQ: API-917, API-007 - confirm the grants that came back with a backup. One that isn't wanted any more
 /// is removed instead.
 ///
@@ -818,6 +954,10 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
         .route("/api/v1/name-grants/refuse", post(refuse_name_request))
         .route("/api/v1/name-grants/confirm", post(confirm_restored_grants))
         .route("/api/v1/name-grants/{id}", patch(patch_name_grant))
+        .route(
+            "/api/v1/name-grants/{id}/certificate",
+            post(decide_companion_certificate),
+        )
         .route(
             "/api/v1/name-grants/{id}/address",
             post(decide_name_address),

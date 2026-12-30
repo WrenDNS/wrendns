@@ -104,6 +104,10 @@ fn impact(cfg: &Config, d: &CertificateConfig) -> String {
     if !d.enabled {
         return "Nothing is ordered or renewed while it is off. A certificate in use is served until it ends.".to_owned();
     }
+    // REQ: API-918 - it names nothing: the grants say what is ordered.
+    if d.is_companions() {
+        return "The primary orders certificates for approved companions only, those that an admin allows one, and renews them by itself. Each such name is public for ever, in the certificate logs.".to_owned();
+    }
     format!(
         "The primary orders a certificate for {} and renews it by itself. These names are public for ever, in the certificate logs. {}{}",
         d.order_names().join(" and "),
@@ -206,15 +210,19 @@ pub(crate) fn plan(
 
 /// The entries as this node configures them, without their state.
 pub(crate) fn list(src: &Sources) -> CertificateList {
-    let held = crate::upgrade_gate::HOLD.held_features();
+    let all_held = crate::upgrade_gate::HOLD.held_features();
+    // REQ: API-918 - a held `_companions` alone says nothing about the other entries: its state says why.
+    let companions_held = all_held.contains(&Feature::CompanionCertificates);
     let held = [
         Feature::Certificates,
         Feature::Locations,
         Feature::DnsProviders,
     ]
     .iter()
-    .any(|f| held.contains(f));
-    let cfg = if held && let Some(c) = src.unheld.load_full() {
+    .any(|f| all_held.contains(f));
+    let cfg = if (held || companions_held)
+        && let Some(c) = src.unheld.load_full()
+    {
         c
     } else {
         src.config.load_full()
@@ -229,6 +237,8 @@ pub(crate) fn list(src: &Sources) -> CertificateList {
     };
     let own = src.config.load();
     CertificateList {
+        // REQ: API-918 - the card's part about the companions is the primary's to fill.
+        companions: None,
         items: cfg
             .certificate
             .iter()

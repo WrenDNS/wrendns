@@ -115,6 +115,8 @@ pub(crate) async fn run(
         }
         AdminOp::Patch(id, p) => patch(src, id, p, by).await,
         AdminOp::Address(id, a) => decide_address(src, id, a, by).await,
+        // REQ: API-918 - not handled yet.
+        AdminOp::Certificate(..) => Err(super::certificates_not_built()),
         AdminOp::Confirm(c) => confirm(src, c, by).await,
         AdminOp::Remove(id) => {
             let _turn = desk.turn.lock().await;
@@ -290,6 +292,8 @@ async fn preview(
         existing_records: found.existing,
         obstacles: found.obstacles,
         reads: r.ask.reads.clone(),
+        // REQ: API-918 - no box while this node can't give the right.
+        certificate: None,
         expires: rfc3339(r.expires),
     })
 }
@@ -415,6 +419,10 @@ async fn approve(
     a: NameGrantApprove,
     by: AdminCaller,
 ) -> Result<AdminReply, Problem> {
+    // REQ: API-918 - an approval never loses the right without a word.
+    if a.certificate.is_some_and(|c| c.allowed) {
+        return Err(super::certificates_not_built());
+    }
     let _turn = src.name_grants.turn.lock().await;
     let r = by_code(src, &a.code, &by)?;
     let p = preview(src, &r, &a.label).await?;
@@ -525,6 +533,10 @@ async fn patch(
     p: NameGrantPatch,
     by: AdminCaller,
 ) -> Result<AdminReply, Problem> {
+    // REQ: API-918 - nothing of the change is made when the right can't be given.
+    if p.certificate.is_some_and(|c| c.allowed) {
+        return Err(super::certificates_not_built());
+    }
     let _turn = src.name_grants.turn.lock().await;
     let before = row_of(src, &id).await?;
     let mut row = before.clone();

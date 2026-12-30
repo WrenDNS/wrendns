@@ -1504,7 +1504,9 @@ pub(crate) async fn delete_public_name(
 ///
 /// CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from
 /// the path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,
-/// `staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for
+/// `staging`, and for the entry `cluster` its `names`. The entry `_companions` is the consent to order
+/// for approved companions (API-918): no `names`, a provider that isn't `delegated`, and
+/// `staging: false`; it waits until every member knows it. For a location's slug the certificate is for
 /// `*.<slug>.<domain>` and `<slug>.<domain>`: this write confirms them, as `names` or, when that is
 /// left out, as the location has them now. When someone changes the location's domain later, the
 /// certificate stays for the confirmed names until an admin writes the entry again (`newNames` in the
@@ -1516,7 +1518,7 @@ pub(crate) async fn delete_public_name(
 /// (409 `set_by_file`). The first entry waits until every cluster member's build knows the table
 /// (409 `upgrade_required`; dry runs too).
 #[utoipa::path(put, path = "/api/v1/certificates/{name}", tag = "config",
-    params(("name" = String, Path, description = "A location's slug, or `cluster`."), DryRun),
+    params(("name" = String, Path, description = "A location's slug, `cluster`, or `_companions`."), DryRun),
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
@@ -1555,7 +1557,7 @@ pub(crate) async fn put_certificate(
 ///
 /// CLD-903 (T36.10d). The certificate in use is served until it ends. Admins only.
 #[utoipa::path(delete, path = "/api/v1/certificates/{name}", tag = "config",
-    params(("name" = String, Path, description = "A location's slug, or `cluster`."), DryRun),
+    params(("name" = String, Path, description = "A location's slug, `cluster`, or `_companions`."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
         (status = 403, body = Problem, description = "Only an admin can remove a certificate."),

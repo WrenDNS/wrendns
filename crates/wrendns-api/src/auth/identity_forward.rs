@@ -677,7 +677,7 @@ pub fn identity_route(method: &Method, path: &str) -> Option<IdentityRoute> {
                 "window" | "match" | "approve" | "refuse" | "confirm",
             ]
             | ["name-grants", "window", "clear"]
-            | ["name-grants", _, "address"],
+            | ["name-grants", _, "address" | "certificate"],
         )
         | ("PATCH" | "DELETE", ["name-grants", _]) => Some(IdentityRoute::NameGrant),
         _ => None,

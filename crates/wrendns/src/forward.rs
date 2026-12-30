@@ -1211,6 +1211,17 @@ pub(crate) async fn certificate_op(
             Problem::new(Code::UpgradeRequired, why)
                 .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
         })?;
+    // REQ: API-918, CLU-010 - an older primary can't read a revocation.
+    if matches!(op.action, wrendns_api::CertificateAction::Revoke { .. }) {
+        crate::upgrade_gate::enforce(
+            Some(&cluster),
+            wrendns_cluster::gate::Feature::CompanionCertificates,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
+        })?;
+    }
     send(&cluster, primary, Write::Certificate(op)).await
 }
 

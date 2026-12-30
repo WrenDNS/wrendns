@@ -14,7 +14,11 @@ use axum::routing::{get, post};
 use crate::auth::Auth;
 use crate::auth::routes::{principal, reason, remote};
 use crate::config_api::PlainDryRun;
-use crate::model::{CertificateCountCleared, CertificateList, CertificateRenewal};
+use crate::model::{
+    CertificateCountCleared, CertificateList, CertificateRenewal, CertificateRevocation,
+    CertificateRevoke,
+};
+use crate::name_grants::routes::admin_at_home;
 use crate::problem::{Code, Problem};
 use crate::{CertificateAction, CertificateOp, Shared};
 
@@ -24,6 +28,10 @@ pub(crate) fn routes(backend: Shared, auth: Arc<Auth>) -> axum::Router {
     axum::Router::new()
         .route("/api/v1/certificates", get(list_certificates))
         .route("/api/v1/certificates/{name}/renew", post(renew_certificate))
+        .route(
+            "/api/v1/certificates/_companions/revoke",
+            post(revoke_companion_certificate),
+        )
         .route(
             "/api/v1/certificates/{name}/clear-count",
             post(clear_certificate_count),
@@ -60,7 +68,7 @@ pub(crate) async fn list_certificates(
 ) -> Result<Json<CertificateList>, Problem> {
     let p = principal(&ext)?;
     let mut list = b.certificates();
-    if !list.items.is_empty() {
+    if !list.items.is_empty() || list.companions.is_some() {
         let asked = b
             .certificate_op(op(&auth, &p, &ext, &headers, CertificateAction::Status))
             .await
@@ -77,6 +85,7 @@ pub(crate) async fn list_certificates(
                         .and_then(|f| f.state.clone());
                 }
                 list.blocked = from.blocked;
+                list.companions = from.companions;
             }
             Err(e) => list.blocked = Some(e.detail),
         }
@@ -157,6 +166,43 @@ pub(crate) async fn clear_certificate_count(
         .certificate_op(op(&auth, &p, &ext, &headers, action))
         .await?;
     serde_json::from_value(v)
+        .map(Json)
+        .map_err(|e| Problem::internal(format!("unreadable answer from the node: {e}")))
+}
+
+/// Revoke a companion's certificates.
+///
+/// API-918. Every certificate that was issued for the name and hasn't ended is revoked, also when the
+/// companion was removed since. The primary asks the authority at once and then every hour until it
+/// accepts; the state is in `GET /api/v1/certificates`. Many phones and TVs don't check for revoked
+/// certificates. With `dryRun` nothing is changed. A signed-in administrator at home only: never a
+/// token, an agent or the remote connection.
+#[utoipa::path(post, path = "/api/v1/certificates/_companions/revoke", tag = "config",
+    params(PlainDryRun),
+    request_body = CertificateRevoke,
+    responses(
+        (status = 200, body = CertificateRevocation, description = "Marked to be revoked (or, with dryRun, what would be)."),
+        (status = 403, body = Problem, description = "Only an administrator who is signed in at home; never a token or an agent."),
+        (status = 404, body = Problem, description = "No certificate was issued for this name."),
+        (status = 409, body = Problem, description = "This cluster has no node that may order, or `upgrade_required`."),
+        (status = 503, body = Problem, description = "Certificates for companions can't be handled by this node or the primary."),
+    ))]
+pub(crate) async fn revoke_companion_certificate(
+    State((backend, auth)): State<Ctx>,
+    Query(query): Query<PlainDryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    Json(revoke): Json<CertificateRevoke>,
+) -> Result<Json<CertificateRevocation>, Problem> {
+    let admin = admin_at_home(&ext)?;
+    let action = CertificateAction::Revoke {
+        name: revoke.name,
+        dry_run: query.dry_run.unwrap_or(false),
+    };
+    let answer = backend
+        .certificate_op(op(&auth, &admin, &ext, &headers, action))
+        .await?;
+    serde_json::from_value(answer)
         .map(Json)
         .map_err(|e| Problem::internal(format!("unreadable answer from the node: {e}")))
 }
