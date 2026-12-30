@@ -21,8 +21,18 @@ const CERTIFICATE: &str = "/api/v1/name-grants/films-app/certificate";
 /// REQ: API-918 - a request for `films.home.example.net`, made once with a key that was thrown away.
 const CSR: &str = "MIHvMIGWAgEAMAAwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQeNFD_kXW2dHjYCyEXsjTND6qTl1LuUza2yt5fW4B2fQ9kbqVQ7lW8WjqtCYraSw9xEbHFAfK8kqBvc3UiKMfgoDQwMgYJKoZIhvcNAQkOMSUwIzAhBgNVHREEGjAYghZmaWxtcy5ob21lLmV4YW1wbGUubmV0MAoGCCqGSM49BAMCA0gAMEUCIQDHI3VDPbvCzYqM25tOCoPN-Dhvg2rNocp768mGq-noygIgei003NrCbIPKS1TogF_5eF5yfKxMw_4fGuzP2WgKDbg";
 
+/// REQ: API-918 - the hash of the request's public key, as `SubjectPublicKeyInfo` in DER: what a
+/// companion compares with `requestKey`.
 fn request_key() -> String {
-    format!("spki_sha256:{}", text(&[6; 32]))
+    use base64::Engine as _;
+    let der = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(CSR)
+        .unwrap();
+    // SEQUENCE, then `id-ecPublicKey`: the 91 octets of a P-256 SubjectPublicKeyInfo.
+    let start = [0x30, 0x59, 0x30, 0x13, 0x06, 0x07];
+    let at = (der.windows(start.len()).position(|w| w == start)).unwrap();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &der[at..at + 91]);
+    format!("spki_sha256:{}", text(hash.as_ref()))
 }
 
 /// The key pairs of the vectors: the seeds are public, and are for tests only.

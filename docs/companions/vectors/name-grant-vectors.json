@@ -2,12 +2,12 @@
   "answers": {
     "certificateReady": {
       "chain": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
-      "chainKey": "spki_sha256:BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+      "chainKey": "spki_sha256:dB_9kUlCOPP49ECASIo2Ls9Q_zE66cFobrGw040UfPU",
       "leaf": "sha256:BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
       "name": "films.home.example.net",
       "notAfter": "2027-05-04T09:59:59Z",
       "notBefore": "2027-03-01T10:00:00Z",
-      "requestKey": "spki_sha256:BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+      "requestKey": "spki_sha256:dB_9kUlCOPP49ECASIo2Ls9Q_zE66cFobrGw040UfPU",
       "state": "ready"
     },
     "certificateWaiting": {
@@ -15,7 +15,7 @@
       "detail": "The certificate is ordered when it is its turn.",
       "name": "films.home.example.net",
       "reason": "queued",
-      "requestKey": "spki_sha256:BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+      "requestKey": "spki_sha256:dB_9kUlCOPP49ECASIo2Ls9Q_zE66cFobrGw040UfPU",
       "state": "waiting"
     },
     "devices": {
@@ -39,7 +39,7 @@
     "recordsCertificate": {
       "leaf": "sha256:BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
       "name": "films.home.example.net",
-      "requestKey": "spki_sha256:BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+      "requestKey": "spki_sha256:dB_9kUlCOPP49ECASIo2Ls9Q_zE66cFobrGw040UfPU",
       "state": "ready"
     }
   },
