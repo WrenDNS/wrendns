@@ -1907,3 +1907,62 @@ fn dsc_919_t46_1_inventory_alerts_snapshot_privacy_and_window() {
         []
     );
 }
+
+fn claim(id: &str, at: &str, mac: Option<[u8; 6]>) -> CompanionClaim {
+    CompanionClaim {
+        id: id.to_owned(),
+        ip: ip(at),
+        mac,
+    }
+}
+
+/// REQ: API-917, DSC-008 (ADR-1237; design section 4) - a companion is one device: with a MAC from the start,
+/// joined by mDNS and hours later by the gateway, and no new device beside its approval.
+#[test]
+fn api_917_a_companion_is_one_device() {
+    const M: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x80];
+    let mut inv = Inventory::default();
+    inv.set_companion_claims(&[claim("films-app", "192.168.1.80", Some(M))], 100);
+    inv.apply(&[obs(Source::Mdns, None, Some("192.168.1.80"), 110)], 110);
+    let r = inv.apply(
+        &[obs(Source::Router, Some(M), Some("192.168.1.80"), 9_000)],
+        9_000,
+    );
+    assert!(r.new_devices.is_empty(), "the admin approved it");
+    let e = inv.get(&key_mac(M)).unwrap();
+    assert!(!e.new_device);
+    // A new address: the claim leaves the old one at once.
+    inv.set_companion_claims(&[claim("films-app", "192.168.1.81", Some(M))], 9_100);
+    let e = inv.get(&key_mac(M)).unwrap();
+    let claims: Vec<IpAddr> = e
+        .addrs
+        .iter()
+        .filter(|b| b.source == Source::Companion)
+        .map(|b| b.ip)
+        .collect();
+    assert_eq!(claims, [ip("192.168.1.81")]);
+    inv.set_companion_claims(&[], 9_200);
+    let e = inv.get(&key_mac(M)).unwrap();
+    assert!(e.addrs.iter().all(|b| b.source != Source::Companion));
+}
+
+/// REQ: API-917, DSC-008 (section 4 points 3 and 4) - without a MAC the entry goes by its address, and moves with
+/// it instead of leaving a second one.
+#[test]
+fn api_917_an_entry_without_a_mac_moves_with_the_companion() {
+    const M: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x81];
+    let mut inv = Inventory::default();
+    inv.set_companion_claims(&[claim("films-app", "192.168.1.80", None)], 100);
+    assert!(inv.get(&Key::Ip(ip("192.168.1.80"))).is_some());
+    inv.set_companion_claims(&[claim("films-app", "192.168.1.81", None)], 200);
+    assert!(inv.get(&Key::Ip(ip("192.168.1.80"))).is_none());
+    let e = inv.get(&Key::Ip(ip("192.168.1.81"))).unwrap();
+    assert_eq!(e.addrs.len(), 1);
+    // The gateway names the MAC later: one device still.
+    inv.apply(
+        &[obs(Source::Router, Some(M), Some("192.168.1.81"), 300)],
+        300,
+    );
+    assert!(inv.get(&Key::Ip(ip("192.168.1.81"))).is_none());
+    assert!(inv.get(&key_mac(M)).is_some());
+}

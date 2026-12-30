@@ -73,6 +73,9 @@ pub(crate) enum Source {
     /// hosts-file line) for the device's current address, or a PTR from a forwarded zone. It
     /// carries names, never an address of its own, and never creates an entry.
     Dns,
+    /// REQ: API-917, DSC-008 (ADR-1237) - a companion that sets its own DNS names, with the MAC that it
+    /// states. A claim, like an mDNS name.
+    Companion,
 }
 
 impl Source {
@@ -87,7 +90,12 @@ impl Source {
             Self::SnmpArp => Some(3),
             Self::Import => Some(4),
             Self::History => Some(5),
-            Self::HomeAssistant | Self::Mdns | Self::Snmp | Self::Config | Self::Dns => None,
+            Self::HomeAssistant
+            | Self::Mdns
+            | Self::Snmp
+            | Self::Config
+            | Self::Dns
+            | Self::Companion => None,
         }
     }
 
@@ -119,6 +127,7 @@ impl Source {
             Self::Config => 0x100,
             Self::Dns => 0x200,
             Self::Dhcp => 0x400,
+            Self::Companion => 0x800,
         }
     }
 }
@@ -723,6 +732,17 @@ pub(crate) struct Inventory {
     /// The stored file could not be read or moved aside, so saving would overwrite the owner's
     /// data. Set by the store; a save is skipped while it holds (DSC-008).
     writes_blocked: bool,
+    /// REQ: API-917 - the companions' claims as last taken in; not stored.
+    claims: Vec<CompanionClaim>,
+}
+
+/// REQ: API-917, DSC-008 (ADR-1237) - one address of a companion that sets its own names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompanionClaim {
+    /// The companion's ID.
+    pub(crate) id: String,
+    pub(crate) ip: IpAddr,
+    pub(crate) mac: Option<[u8; 6]>,
 }
 
 /// Whether a MAC is locally administered (the randomised-address bit, ADR-910).
@@ -982,6 +1002,67 @@ impl Inventory {
         if changed {
             self.dirty = true;
         }
+    }
+
+    /// REQ: API-917, DSC-008 (ADR-1237; design `docs/design/companion-own-names.md` section 4) - takes the
+    /// companions' claims in. A claim that is no longer made leaves its old address at once, and an entry
+    /// that has only an address moves with it, with its history, so the companion stays one device.
+    pub(crate) fn set_companion_claims(&mut self, claims: &[CompanionClaim], now: u64) {
+        let before = std::mem::take(&mut self.claims);
+        for old in before.iter().filter(|o| !claims.contains(o)) {
+            // Where the companion is now, when this address is no longer its own.
+            let gone = !claims.iter().any(|c| c.id == old.id && c.ip == old.ip);
+            let to = claims
+                .iter()
+                .find(|c| c.id == old.id && c.ip.is_ipv4() == old.ip.is_ipv4());
+            if gone
+                && let Some(to) = to.filter(|t| t.mac.is_none())
+                && !self.entries.contains_key(&Key::Ip(to.ip))
+                && self.current_owner(to.ip, Source::Companion).is_none()
+                && let Some(mut e) = self.entries.remove(&Key::Ip(old.ip))
+            {
+                e.key = Key::Ip(to.ip);
+                // What others said of the old address is not true of the new one.
+                e.addrs.clear();
+                e.normalize();
+                self.entries.insert(e.key, e);
+                self.dirty = true;
+            }
+        }
+        for e in self.entries.values_mut() {
+            let had = e.addrs.len();
+            let key = e.key;
+            e.addrs.retain(|b| {
+                b.source != Source::Companion
+                    || claims.iter().any(|c| {
+                        c.ip == b.ip
+                            && match (key, c.mac) {
+                                (Key::Mac(m), Some(stated)) => m == stated,
+                                _ => true,
+                            }
+                    })
+            });
+            if e.addrs.len() != had {
+                e.normalize();
+                self.dirty = true;
+            }
+        }
+        // Only a new claim is a sight of the device: a companion can be silent for days before its records
+        // stop, and must not look alive meanwhile.
+        let seen: Vec<Observation> = claims
+            .iter()
+            .filter(|c| !before.contains(c))
+            .map(|c| {
+                let mut o = Observation::new(Source::Companion, now);
+                o.mac = c.mac;
+                o.ip = Some(c.ip);
+                o
+            })
+            .collect();
+        if !seen.is_empty() {
+            self.apply(&seen, now);
+        }
+        self.claims = claims.to_vec();
     }
 
     /// The retention pass (ADR-910): imports past `import_retention_secs` go, entries with no
@@ -1273,6 +1354,8 @@ impl Inventory {
             && !self.learning(now)
             && !entry.new_device
             && o.source != Source::History
+            // REQ: API-917 - an admin approved the companion: a new MAC of it is the grant's own finding.
+            && o.source != Source::Companion
         {
             entry.new_device = true;
             entry.new_device_at = now;
