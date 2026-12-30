@@ -100,7 +100,8 @@
   const certOf = (id: string) => grants.find((g) => g.id === id)?.certificate;
   const awaitsCert = (c: S['CompanionEntry']) => {
     const cert = certOf(c.id);
-    return !!cert?.allowed && !cert.fetched && c.enabled !== false && c.state !== 'available' && (c.tlsPin ?? ['webpki']).every((p) => p === 'webpki');
+    // Only in place of a TLS error: an app that is off or at a wrong address says so.
+    return c.reason === 'tls_error' && !!cert?.allowed && !cert.fetched && c.enabled !== false && c.state !== 'available' && (c.tlsPin ?? ['webpki']).every((p) => p === 'webpki');
   };
   // REQ: API-906 (T31.21) — the cluster's licence state, read with the cloud status, for the licence lines.
   let cloud = $state<S['CloudStatus'] | null>(null);
