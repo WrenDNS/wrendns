@@ -385,10 +385,11 @@ fn clu_010_dhcp_first_write_refused_members_too_old() {
     assert!(super::first_write_gate(&[m("a", "1.1.0-dev"), m("b", "1.2.0")]).is_none());
 }
 
-/// REQ: OPS-008 - the empty DHCP handle: no pool, no store, until a later stage sets them.
+/// REQ: OPS-008 - the empty DHCP handle: no pool, no store, until a later stage sets them. A handle
+/// of its own: the process's holds what the DHCP threads of other tests publish (#544).
 #[test]
 fn ops_008_dhcp_handle_starts_empty() {
-    let h = crate::api_backend::dhcp_handle();
+    let h = crate::api_backend::DhcpHandle::new();
     assert_eq!(h.status().pools.len(), 0);
     assert!(h.store().is_none());
 }
