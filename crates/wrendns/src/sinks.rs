@@ -1611,9 +1611,7 @@ mod tests {
     #[test]
     fn obs_010_syslog_tcp_event_waits_for_collector() {
         use std::io::Read;
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = free.local_addr().unwrap();
-        drop(free);
+        let addr = crate::test_ports::tcp();
         let c: SinkConfig = toml::from_str(&format!(
             "name = \"sl\"
 type = \"syslog\"
@@ -1656,9 +1654,7 @@ max_buffer = 10
     /// back when the sink is told to stop is counted as dropped.
     #[test]
     fn obs_010_syslog_tcp_pending_event_counted_when_stopped() {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = free.local_addr().unwrap();
-        drop(free);
+        let addr = crate::test_ports::tcp();
         let c: SinkConfig = toml::from_str(&format!(
             "name = \"sl\"
 type = \"syslog\"
@@ -1685,9 +1681,7 @@ max_buffer = 10
     /// `RETIRE_WAIT`.
     #[test]
     fn obs_010_syslog_tcp_full_buffer_stop_is_bounded() {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = free.local_addr().unwrap();
-        drop(free);
+        let addr = crate::test_ports::tcp();
         let c: SinkConfig = toml::from_str(&format!(
             "name = \"sl\"
 type = \"syslog\"

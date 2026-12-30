@@ -533,9 +533,7 @@ async fn cld_904_rfc2136_an_answer_that_does_not_verify_is_not_believed() {
 
 #[tokio::test]
 async fn cld_904_rfc2136_an_unreachable_server_is_unavailable() {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap().to_string();
-    drop(l);
+    let addr = crate::test_ports::tcp().to_string();
     let e = provider_with(&addr, KEY_BYTES).scope().await.unwrap_err();
     assert_eq!(e.kind, ProviderErrorKind::Unavailable, "{e}");
 }

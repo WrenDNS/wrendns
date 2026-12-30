@@ -144,11 +144,6 @@ fn test_window_rows(committed: Arc<AtomicBool>, aborted: Arc<AtomicBool>) -> Vec
     rows
 }
 
-async fn free_port() -> SocketAddr {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    l.local_addr().unwrap()
-}
-
 fn build_rig(dir: tempfile::TempDir, id: Identity, addr: SocketAddr, rows: Vec<RowDef>) -> NodeRig {
     let cluster = Cluster::new(id, "1.1.0");
     let state = Arc::new(State::open(&dir.path().join("state.db")).unwrap());
@@ -212,7 +207,11 @@ async fn setup_three_nodes(rows_for_target: Vec<RowDef>) -> (NodeRig, NodeRig, N
     let p_dir = tempfile::tempdir().unwrap();
     let r1_dir = tempfile::tempdir().unwrap();
     let r2_dir = tempfile::tempdir().unwrap();
-    let (p_addr, r1_addr, r2_addr) = (free_port().await, free_port().await, free_port().await);
+    let (p_addr, r1_addr, r2_addr) = (
+        crate::test_ports::tcp(),
+        crate::test_ports::tcp(),
+        crate::test_ports::tcp(),
+    );
     let (p_url, r1_url, r2_url) = (
         format!("https://{p_addr}"),
         format!("https://{r1_addr}"),

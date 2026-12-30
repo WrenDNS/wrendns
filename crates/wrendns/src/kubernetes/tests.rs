@@ -594,9 +594,7 @@ async fn flt_017_watcher_against_a_fake_api_server() {
 // touches answering: a query is answered while it fails, and the errors are counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn flt_017_dns_answers_under_a_failing_watcher() {
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = dead.local_addr().unwrap();
-    drop(dead); // nothing listens: every request fails at once
+    let addr = crate::test_ports::tcp(); // nothing listens: every request fails at once
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("token");
     std::fs::write(&token, "t").unwrap();
