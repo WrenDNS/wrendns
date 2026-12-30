@@ -15,6 +15,7 @@ use http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 
 use crate::signin::keys::{Jwk, Member};
+use crate::signin::verdict::Said;
 use crate::signin::{Signin, now_secs};
 use crate::tests_11b::serve;
 use crate::tests_11b_signin::{
@@ -30,6 +31,10 @@ struct Node {
     members: Vec<Member>,
     ended: Vec<Value>,
     calls: usize,
+    /// It answers later than anybody waits.
+    slow: bool,
+    /// Somebody else has pulled the rotated token.
+    pulled: bool,
 }
 
 type Shared = Arc<Mutex<Node>>;
@@ -53,6 +58,10 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
         if let Some(r) = refusal(&s, &h) {
             return r;
         }
+        let slow = s.lock().unwrap().slow;
+        if slow {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
         let n = s.lock().unwrap();
         axum::Json(
             json!({"schema": "wrendns.companion.keys/1", "node": n.name, "keys": n.keys,
@@ -71,7 +80,11 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
     async fn feed(State(s): State<Shared>, h: HeaderMap) -> Response {
         refusal(&s, &h).unwrap_or_else(|| s.lock().unwrap().name.clone().into_response())
     }
-    async fn pull() -> Response {
+    async fn pull(State(s): State<Shared>) -> Response {
+        if s.lock().unwrap().pulled {
+            let body = axum::Json(json!({"code": "token_already_pulled"}));
+            return (StatusCode::CONFLICT, body).into_response();
+        }
         axum::Json(json!({"token": rotated_cred()})).into_response()
     }
     let s = Arc::new(Mutex::new(Node {
@@ -81,6 +94,8 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
         members: Vec::new(),
         ended: Vec::new(),
         calls: 0,
+        slow: false,
+        pulled: false,
     }));
     let app = Router::new()
         .route("/api/v1/companions/self/keys", get(keys))
@@ -92,7 +107,7 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
 }
 
 struct Rig {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     signin: Arc<Signin>,
     nodes: Vec<Shared>,
     keys: Vec<NodeKey>,
@@ -125,7 +140,7 @@ async fn rig(count: usize, shared: bool) -> Rig {
     let jwks = keys.iter().map(|k| k.jwk.clone()).collect();
     Rig {
         signin: signin_with(dir.path(), members, jwks),
-        _dir: dir,
+        dir,
         nodes,
         keys,
     }
@@ -266,5 +281,131 @@ async fn dsc_918_the_companion_checks_which_member_answered() {
     r.say(1, Some("down"));
     r.say(2, Some("down"));
     r.signin.refresh_keys(now + 7200).await;
+    assert!(
+        !r.signin.pairing_needed(),
+        "the others were there a round ago"
+    );
+    r.signin.refresh_keys(now + 7260).await;
+    assert!(r.signin.pairing_needed());
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - while the members are asked again, a refusing one takes
+/// no sign-in, and one slow round does not make two of three into a tie. Two in a row do.
+#[tokio::test]
+async fn dsc_918_a_slow_round_changes_nothing() {
+    let r = rig(3, false).await;
+    let now = now_secs();
+    r.signin.refresh_keys(now).await;
+    r.say(0, INVALID);
+    r.signin.poll_once(now + 60).await;
+    r.signin.refresh_keys(now + 61).await;
+    assert_eq!(r.sign_in(0, now).await, Err("poll_failing"));
+    r.nodes[2].lock().unwrap().slow = true;
+    let meanwhile = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(r.sign_in(0, now).await, Err("poll_failing"));
+    };
+    tokio::join!(r.signin.refresh_keys(now + 200), meanwhile);
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    r.signin.refresh_keys(now + 260).await;
+    assert!(r.signin.pairing_needed());
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - only an answer that is certainly the member's own says
+/// that it accepts the token: a feed's 200 over an address that members share says nothing, nor does a
+/// code that isn't about the token.
+#[tokio::test]
+async fn dsc_918_an_accept_over_a_shared_address_counts_for_nobody() {
+    let key = node_key("node-a");
+    let (addr, _node) = node("node-a", &key).await;
+    let members = |shared: bool| {
+        let mut m = vec![member_at("node-b", &[addr])];
+        m.extend(shared.then(|| member_at("node-c", &[addr])));
+        m
+    };
+    for (shared, said) in [(true, None), (false, Some(Said::Accepts))] {
+        let dir = tempfile::tempdir().unwrap();
+        let si = signin_with(dir.path(), members(shared), vec![key.jwk.clone()]);
+        let (s, _) = si.node_get(None, "/feed").await.unwrap();
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(si.said("node-b"), said, "shared: {shared}");
+        let (s, _) = si.node_get(None, "/none").await.unwrap();
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(si.said("node-b"), said);
+    }
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2, ADR-1234) - a companion that needs a pairing asks again
+/// with the same token after 5 to 15 minutes, and goes on once more than half of the nodes accept it.
+#[tokio::test]
+async fn dsc_918_the_same_token_is_tried_again() {
+    let r = rig(3, false).await;
+    let now = now_secs();
+    let late = 15 * 60;
+    r.say(0, INVALID);
+    r.say(1, INVALID);
+    r.signin.refresh_keys(now).await;
+    assert!(r.signin.pairing_needed());
+    r.say(0, None);
+    let calls = || r.nodes[0].lock().unwrap().calls;
+    let before = calls();
+    r.signin.recheck(now + 299).await;
+    assert_eq!(calls(), before, "not yet");
+    // One of three isn't enough, and neither is a node that knows the token without naming itself.
+    r.say(0, Some("companion_disabled"));
+    r.signin.recheck(now + late).await;
+    assert!(r.signin.pairing_needed() && calls() > before);
+    r.say(0, None);
+    r.signin.recheck(now + 2 * late).await;
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    assert_eq!(r.sign_in(1, now).await, Err("poll_failing"));
+    r.sign_in(0, now).await.unwrap();
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - a removed companion, and one whose rotated token
+/// somebody else pulled, never ask again.
+#[tokio::test]
+async fn dsc_918_some_states_are_final() {
+    for removed in [true, false] {
+        let r = rig(2, false).await;
+        let now = now_secs();
+        let code = if removed {
+            "companion_removed"
+        } else {
+            "token_rotated"
+        };
+        for i in 0..2 {
+            r.say(i, Some(code));
+            r.nodes[i].lock().unwrap().pulled = true;
+        }
+        r.signin.refresh_keys(now).await;
+        assert!(r.signin.pairing_needed(), "{code}");
+        r.say(0, None);
+        r.say(1, None);
+        let calls = r.nodes[0].lock().unwrap().calls;
+        r.signin.recheck(now + 86_400).await;
+        assert!(r.signin.pairing_needed());
+        assert_eq!(r.nodes[0].lock().unwrap().calls, calls, "{code}");
+    }
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - a rotated token that another instance pulled and
+/// stored gives the same patience as an own pull, and the words on the old token are gone.
+#[tokio::test]
+async fn dsc_918_patience_after_a_pull_by_another_instance() {
+    let r = rig(2, false).await;
+    let now = now_secs();
+    let file = r.dir.path().join(crate::signin::FILE_NAME);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&companion_cred(), &rotated_cred())).unwrap();
+    r.say(0, Some("token_rotated"));
+    r.nodes[0].lock().unwrap().pulled = true;
+    r.signin.refresh_keys(now).await;
+    assert!(!r.signin.pairing_needed() && !r.signin.token_refused());
+    r.say(0, INVALID);
+    r.say(1, INVALID);
+    r.signin.refresh_keys(now + 60).await;
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    r.signin.refresh_keys(now + 700).await;
     assert!(r.signin.pairing_needed());
 }

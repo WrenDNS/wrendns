@@ -6,7 +6,9 @@ use super::*;
 fn of(words: &[Option<Said>]) -> Verdicts {
     let mut v = Verdicts::default();
     for (i, w) in words.iter().enumerate() {
-        v.note(&format!("node-{i}"), *w);
+        if let Some(w) = w {
+            v.note(&format!("node-{i}"), *w);
+        }
     }
     v
 }
@@ -29,7 +31,7 @@ fn dsc_918_the_token_is_judged_by_all_members() {
         (&[R, A, None], Judgement::PairingNeeded),
         (&[R, None, None], Judgement::PairingNeeded),
         (&[X, A, A], Judgement::Refused),
-        (&[X, X, A], Judgement::PairingNeeded),
+        (&[X, X, A], Judgement::Removed),
         // By nobody knows whom: only while no member accepts the token.
         (&[S, S, A], Judgement::Refused),
         (&[S, S, S], Judgement::PairingNeeded),
@@ -46,16 +48,50 @@ fn dsc_918_the_token_is_judged_by_all_members() {
 fn dsc_918_patience_after_a_pulled_token_only() {
     let mut v = Verdicts::default();
     v.new_token(true, 1000);
-    v.note("node-a", Some(Said::Refuses));
-    v.note("node-b", Some(Said::Refuses));
+    v.note("node-a", Said::Refuses);
+    v.note("node-b", Said::Refuses);
     assert_eq!(v.judge(1000), Judgement::Refused);
     assert_eq!(v.judge(1000 + PATIENCE_SECS - 1), Judgement::Refused);
     assert_eq!(v.judge(1000 + PATIENCE_SECS), Judgement::PairingNeeded);
-    v.note("node-a", Some(Said::Removed));
-    v.note("node-b", Some(Said::Removed));
-    assert_eq!(v.judge(1001), Judgement::PairingNeeded, "removed at once");
+    v.note("node-a", Said::Removed);
+    v.note("node-b", Said::Removed);
+    assert_eq!(v.judge(1001), Judgement::Removed, "at once");
     v.new_token(false, 1000);
     assert_eq!(v.judge(1000), Judgement::Fine, "a new token starts anew");
-    v.note("node-a", Some(Said::Refuses));
+    v.note("node-a", Said::Refuses);
     assert_eq!(v.judge(1000), Judgement::PairingNeeded);
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - a member's last word stands through one round without
+/// an answer, and ends with the second in a row. Rounds within a minute count as one.
+#[test]
+fn dsc_918_a_word_outlives_one_missed_round() {
+    let mut v = Verdicts::default();
+    let round = |v: &mut Verdicts, now, words: &[(&str, Said)]| {
+        v.begin_round();
+        assert!(!v.refusing().is_empty(), "nothing is forgotten meanwhile");
+        for (n, s) in words {
+            v.note(n, *s);
+        }
+        v.end_round(now);
+    };
+    let (a, b, c) = (
+        ("a", Said::Refuses),
+        ("b", Said::Accepts),
+        ("c", Said::Accepts),
+    );
+    for (n, s) in [a, b, c] {
+        v.note(n, s);
+    }
+    round(&mut v, 1000, &[a, b]);
+    round(&mut v, 1010, &[a, b]);
+    assert_eq!(v.judge(1010), Judgement::Refused, "c was only slow");
+    round(&mut v, 1060, &[a, b, c]);
+    round(&mut v, 1120, &[a, b]);
+    assert_eq!(v.judge(1120), Judgement::Refused, "not in a row");
+    round(&mut v, 1180, &[a, b]);
+    assert_eq!(v.judge(1180), Judgement::PairingNeeded, "c is away");
+    round(&mut v, 1240, &[b]);
+    round(&mut v, 1300, &[b]);
+    assert_eq!(v.judge(1300), Judgement::Fine, "the refusing one is too");
 }
