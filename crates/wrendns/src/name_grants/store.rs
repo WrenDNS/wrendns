@@ -22,6 +22,7 @@ use wrendns_config::Config;
 use wrendns_config::name_grant::{self, NameGrant, RecordSet, Service};
 use wrendns_store::state::State;
 
+use super::certificate::Certificate;
 use super::separate::Pair;
 
 /// The node-managed kind.
@@ -201,6 +202,15 @@ pub(crate) struct Row {
     /// from. A row that an older build wrote has none, so such a companion states its own address again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pair: Option<Pair>,
+    /// REQ: API-918 (design `companion-certificates`, section 1) - the certificate: that the companion can use
+    /// one, the right to it, its request and its chain. A row without it, also one that a build without
+    /// certificates wrote again, gives no right, and neither does an object that doesn't read.
+    #[serde(
+        default,
+        deserialize_with = "super::certificate::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) certificate: Option<Certificate>,
 }
 
 impl Row {
@@ -506,6 +516,9 @@ pub(crate) fn mark_restored(db: &Path, now: u64) -> Result<usize, String> {
                 // Neither counts any more: both were for the companion of that time.
                 waiting: None,
                 next_key: None,
+                // REQ: API-918 (section 3) - a right that was taken since, and a key that was revoked, would
+                // come back with the rest.
+                certificate: r.certificate.as_ref().map(|c| Certificate::asked(c.asked)),
                 ..r
             };
             (id, r)

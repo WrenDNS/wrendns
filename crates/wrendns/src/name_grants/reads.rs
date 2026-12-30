@@ -39,6 +39,11 @@ fn allowed(r: &Row, what: &str, source: IpAddr) -> Result<(), Problem> {
         .reason(what)
         .hint("Go on without it. An administrator can allow it in Settings, Companions."));
     }
+    registered(r, source)
+}
+
+/// Whether the grant's records have the address of a call from `source`.
+pub(super) fn registered(r: &Row, source: IpAddr) -> Result<(), Problem> {
     // REQ: API-917 (ADR-1243) - with a pair the records have the second address; the call came from the first.
     let registered = r.pair.as_ref().map_or(source, |p| p.to);
     if !r
@@ -51,7 +56,7 @@ fn allowed(r: &Row, what: &str, source: IpAddr) -> Result<(), Problem> {
             format!("the companion's records don't have the address of this call, {source}"),
         )
         .reason("not_registered")
-        .hint("Set the records first, then read."));
+        .hint("Set the records first."));
     }
     Ok(())
 }

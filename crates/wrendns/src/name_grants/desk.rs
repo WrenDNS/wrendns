@@ -429,6 +429,8 @@ pub(crate) struct Desk {
     members: Mutex<(u64, Members)>,
     /// One change of the grants at a time, from the check to the store.
     pub(crate) turn: tokio::sync::Mutex<()>,
+    /// REQ: API-918 - the certificate order that runs, and those that an administrator asked for.
+    pub(crate) certificates: super::certificate::Memory,
 }
 
 /// The answer outside the window. It is the same for a device that isn't the one the window is for.
@@ -728,6 +730,7 @@ impl Desk {
         let mut s = self.lock();
         let any = s.open.is_some() || !s.requests.is_empty() || !s.live.is_empty();
         *s = State::default();
+        self.certificates.forget_asked();
         any
     }
 
