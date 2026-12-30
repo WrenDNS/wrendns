@@ -400,16 +400,27 @@ pub(crate) fn uses_certificates(cfg: &wrendns_config::Config) -> bool {
     !cfg.certificate.is_empty()
 }
 
-/// REQ: CLD-903, CLU-010 (T36.10d) - the gate for the first certificate, as above.
+/// REQ: API-918, CLU-010 - whether a configuration has the entry `_companions`, which a build that
+/// knows `[[certificate]]` but not certificates for companions refuses.
+pub(crate) fn uses_companion_certificates(cfg: &wrendns_config::Config) -> bool {
+    wrendns_config::certificate::companions(cfg).is_some()
+}
+
+/// REQ: CLD-903, CLU-010 (T36.10d) - the gate for the first certificate, as above. REQ: API-918 - and
+/// for the entry `_companions` whenever it appears or changes, whatever other entries there are.
 pub(crate) fn enforce_certificates(
     cluster: Option<&Cluster>,
     before: &wrendns_config::Config,
     after: &wrendns_config::Config,
 ) -> Result<(), String> {
-    if !uses_certificates(after) || uses_certificates(before) {
-        return Ok(());
+    if uses_certificates(after) && !uses_certificates(before) {
+        enforce(cluster, Feature::Certificates)?;
     }
-    enforce(cluster, Feature::Certificates)
+    let entry = wrendns_config::certificate::companions(after);
+    if entry.is_some() && entry != wrendns_config::certificate::companions(before) {
+        enforce(cluster, Feature::CompanionCertificates)?;
+    }
+    Ok(())
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
@@ -672,7 +683,7 @@ pub(crate) fn enforce_companion_names_rule(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 11] = [
+pub(crate) const HOLDABLE: [Feature; 12] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
@@ -684,6 +695,7 @@ pub(crate) const HOLDABLE: [Feature; 11] = [
     Feature::CloudSync,
     Feature::CompanionLinks,
     Feature::Certificates,
+    Feature::CompanionCertificates,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -700,6 +712,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::DynamicDns => uses_dynamic_dns(cfg),
         Feature::PublicNames => uses_public_names(cfg),
         Feature::Certificates => uses_certificates(cfg),
+        Feature::CompanionCertificates => uses_companion_certificates(cfg),
         _ => false,
     }
 }
@@ -729,6 +742,8 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
         Feature::DynamicDns => cfg.dynamic_dns.clear(),
         Feature::PublicNames => cfg.public_name.clear(),
         Feature::Certificates => cfg.certificate.clear(),
+        // REQ: API-918 - the cluster's own entries stay and are renewed.
+        Feature::CompanionCertificates => cfg.certificate.retain(|c| !c.is_companions()),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
         Feature::Cloud => cfg.cloud = wrendns_config::CloudConfig::default(),
         Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
@@ -741,7 +756,8 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
 /// companions 16, dynamic DNS 32, the home address 64, published names 128, the policy sync
-/// 256, companions that are only a link 512, certificates 1024). The set is this process's own and is never stored or sent.
+/// 256, companions that are only a link 512, certificates 1024, certificates for companions 2048).
+/// The set is this process's own and is never stored or sent.
 const fn bit(f: Feature) -> u16 {
     match f {
         Feature::Locations => 1,
@@ -755,6 +771,7 @@ const fn bit(f: Feature) -> u16 {
         Feature::CloudSync => 256,
         Feature::CompanionLinks => 512,
         Feature::Certificates => 1024,
+        Feature::CompanionCertificates => 2048,
         _ => 0,
     }
 }

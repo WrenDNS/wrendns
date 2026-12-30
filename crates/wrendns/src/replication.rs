@@ -141,6 +141,17 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     {
         out.push(Feature::Certificates);
     }
+    if v.get("certificate")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| {
+            a.iter().any(|e| {
+                e.get("name").and_then(|n| n.as_str())
+                    == Some(wrendns_config::certificate::COMPANIONS)
+            })
+        })
+    {
+        out.push(Feature::CompanionCertificates);
+    }
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }
