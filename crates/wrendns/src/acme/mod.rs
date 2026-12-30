@@ -11,7 +11,8 @@
 //!   life left.
 //! - **How often.** One order at a time. After a failure the wait doubles, from a day to a week (an
 //!   hour to a day at the staging service); an admin's "renew now" skips the wait, not the
-//!   authority's weekly limit. What was ordered is remembered across a restart.
+//!   authority's weekly limit. What was ordered is remembered across a restart, and the count of the
+//!   orders on a new primary too ([`orders`]).
 //! - **Serving.** Each member takes the stored pair over for the listeners that name it
 //!   ([`store::install`]); open connections and queries go on.
 //!
@@ -22,6 +23,7 @@
 pub(crate) mod fake_ca;
 pub(crate) mod ops;
 mod order;
+pub(crate) mod orders;
 pub(crate) mod settings;
 pub(crate) mod store;
 #[cfg(test)]
@@ -46,10 +48,6 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 /// How often the authority is asked when a certificate is to be renewed.
 const ASK_WINDOW: i64 = 6 * HOUR;
-/// Let's Encrypt gives 5 certificates for one set of names in 7 days; a new order is refused here before
-/// that. The staging service allows far more.
-const WEEKLY: usize = 5;
-const WEEKLY_STAGING: usize = 30;
 /// A renewal this late is a health warning, and this little life left is severe (ADR-1180 point 6).
 const LATE: i64 = DAY;
 const SHORT: i64 = 7 * DAY;
@@ -94,14 +92,13 @@ fn nowhere() -> Ca {
     }
 }
 
-/// What is remembered of an entry on the issuer, across restarts.
+/// What is remembered of an entry on the issuer, across restarts. The orders themselves are counted for
+/// the whole cluster ([`orders`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Track {
     /// The entry as it was: a change starts the waits again.
     settings: String,
-    /// When orders were made, Unix seconds, of the last 7 days.
-    orders: Vec<i64>,
     failures: u32,
     next_try: i64,
     error: Option<String>,
@@ -119,22 +116,6 @@ impl Track {
         self.failures = self.failures.saturating_add(1);
         self.next_try = now + wait;
         self.error = Some(why);
-    }
-
-    /// The orders that still count, and whether one more is allowed.
-    fn may_order(&mut self, now: i64, staging: bool) -> Result<(), String> {
-        // One that is a little ahead counts: the clock was set back since.
-        self.orders
-            .retain(|t| *t > now - 7 * DAY && *t <= now + DAY);
-        let most = if staging { WEEKLY_STAGING } else { WEEKLY };
-        match self.orders.first() {
-            Some(first) if self.orders.len() >= most => Err(format!(
-                "{} orders were made in the last 7 days, the most Let's Encrypt gives for one set of names: the next is possible in {} hours",
-                self.orders.len(),
-                (first + 7 * DAY - now) / HOUR + 1
-            )),
-            _ => Ok(()),
-        }
     }
 }
 
@@ -262,10 +243,8 @@ impl Worker {
                 .unwrap_or_default()
         });
         if t.settings != settings {
-            // The authority's limit outlives a change of settings.
             *t = Track {
                 settings,
-                orders: std::mem::take(&mut t.orders),
                 ..Track::default()
             };
         }
@@ -331,7 +310,7 @@ impl Worker {
         if !asked && now < t.next_try {
             return;
         }
-        if let Err(why) = t.may_order(now, e.staging) {
+        if let Err(why) = orders::may(src, e, now) {
             if asked || t.error.is_none() {
                 t.error = Some(why);
                 self.keep(src, name, t);
@@ -341,7 +320,7 @@ impl Worker {
         *lock(&self.running) = Some(name.to_owned());
         let clock = Clock::at(now);
         let r = self
-            .obtain(src, cfg, e, &ca, &names, have.as_ref(), &mut t, clock)
+            .obtain(src, cfg, e, &ca, &names, have.as_ref(), &t, clock)
             .await;
         // An order takes minutes.
         let now = clock.now();
@@ -383,15 +362,13 @@ impl Worker {
         ca: &Ca,
         names: &[String],
         have: Option<&Facts>,
-        t: &mut Track,
+        t: &Track,
         clock: Clock,
     ) -> Result<Facts, String> {
         let name = e.name.as_str();
         store::room(src, name)?;
         let account = account(src, ca).await?;
-        // Counted before it is made, and kept: a crash must not make the node forget it.
-        t.orders.push(clock.now());
-        self.keep(src, name, t.clone());
+        orders::count(src, e, clock.now())?;
         let place = |d: &str| e.challenge(cfg, d);
         let order = order::Order {
             src,
@@ -407,13 +384,7 @@ impl Worker {
             },
             place: &place,
         };
-        let mut again = || {
-            let now = clock.now();
-            t.may_order(now, e.staging)?;
-            t.orders.push(now);
-            self.keep(src, name, t.clone());
-            Ok(())
-        };
+        let mut again = || orders::count(src, e, clock.now());
         let got = order.run(&mut again).await?;
         let f = store::judge(
             &got.chain,

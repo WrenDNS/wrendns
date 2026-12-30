@@ -42,6 +42,8 @@ pub(crate) const KINDS: &[&str] = &[
     crate::guarded::KIND,
     // REQ: CLD-919 (T36.10b step b3) - the DNS-provider ownership ledger: names and times only.
     crate::dns_provider::ledger::KIND,
+    // REQ: CLD-903 (ADR-1232 point 6) - when certificates were ordered: times only.
+    crate::acme::orders::KIND,
     // REQ: DSC-919 (T42.1) - the name-to-ID map of the devices a file defines without `id`.
     crate::client_ids::KIND,
     // REQ: DSC-919 (T31.10a) - the CMDB companion's display hints, one per registry device.

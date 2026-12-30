@@ -407,7 +407,7 @@ async fn cld_903_a_second_order_is_asked_for_only_when_the_old_certificate_is_re
             r.ca.set(|k| n = k.asked);
             n
         };
-        let counted = || super::lock(&r.w.tracks)[slug.as_str()].orders.len();
+        let counted = || super::orders::made(&r.h.src, &slug).unwrap().len();
         r.at(0).await;
         assert_eq!((asked(), counted()), (1, 1), "{what}");
         let refuse = || {
@@ -453,15 +453,53 @@ async fn cld_903_the_chain_is_judged_by_the_time_it_arrives() {
     let s = r.state(300);
     assert_eq!(s["state"], "valid", "{s}");
     // An order made just before the clock was set back still counts.
-    let mut t = super::Track {
-        orders: vec![r.t0; super::WEEKLY],
-        ..super::Track::default()
-    };
-    assert!(t.may_order(r.t0 - HOUR, false).is_err());
-    assert!(
-        t.may_order(r.t0 - 2 * DAY, false).is_ok(),
-        "a clock that was far off"
-    );
+    let full = [r.t0; super::orders::WEEKLY];
+    let may = |now| super::orders::allowed(&full, now, false);
+    assert!(may(r.t0 - HOUR).is_err());
+    assert!(may(r.t0 - 2 * DAY).is_ok(), "a clock that was far off");
+}
+
+/// CLU-015: the authority counts the cluster's orders, not a node's. The count reaches every member with
+/// the node-managed entries, and a replica that is promoted goes on from it. An order that can't be
+/// counted is not made.
+#[tokio::test]
+async fn cld_903_the_weekly_count_survives_a_failover() {
+    let old = rig("count", LIVE).await;
+    for n in 0..4 {
+        old.renew(false, n).unwrap();
+        old.at(n).await;
+    }
+    assert_eq!(old.ca.orders().len(), 4);
+    let blob = crate::node_managed::export(old.h.auth.state());
+
+    // The new primary: another state database, seeded as a promotion does.
+    let h = harness(&toml("count", LIVE));
+    store_secret(&h).await;
+    let dir = wrendns_cluster::node::dir_of(h.dir_path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = h.dir_path().join("state.db");
+    assert!(crate::node_managed::seed_once(&state, &dir, "x", &blob));
+    let new = rig_on("count", h).await;
+    let made = super::orders::made(&new.h.src, "count").unwrap();
+    assert_eq!(made.len(), 4);
+    let new = Rig { t0: old.t0, ..new };
+    new.at(10).await;
+    assert_eq!(new.ca.orders().len(), 1, "one is left of the five");
+    let e = new.renew(false, 20).unwrap_err();
+    assert!(e.detail.contains("last 7 days"), "{}", e.detail);
+    // A replica keeps no row of its own.
+    crate::node_managed::clear_stale(&state, &dir);
+    assert!(super::orders::made(&new.h.src, "count").unwrap().is_empty());
+
+    // A count that can't be read stops the order.
+    let state = new.h.auth.state();
+    let kind = super::orders::KIND;
+    state
+        .put_managed(kind, "count", "{\"orders\":\"?\"}", None, None, 1, "x")
+        .unwrap();
+    assert!(new.renew(false, 30).is_err());
+    new.at(100 * DAY).await;
+    assert_eq!(new.ca.orders().len(), 1);
 }
 
 /// The staging service first: its certificate is a test one that nothing trusts; leaving staging orders

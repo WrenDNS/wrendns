@@ -90,8 +90,8 @@ fn renew(
         ))
         .hint("Confirm them on the Locations page, under Certificates, or set `names` in the file that has the entry."));
     }
-    let mut t = w.track(src, e);
-    t.may_order(now, e.staging).map_err(conflict)?;
+    let t = w.track(src, e);
+    super::orders::may(src, e, now).map_err(conflict)?;
     store::room(src, name).map_err(conflict)?;
     if let Some(c) = e.challenge(&cfg, "x")
         && cfg
