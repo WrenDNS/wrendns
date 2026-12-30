@@ -9175,7 +9175,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **What changes in other records.**
 - *ADR-999 point 1:* "one write class" becomes a closed list, each class named by a record: group members (ADR-999), a client's name (ADR-1126) and the four of point 2. Its list of forbidden writes stays for everything else: content-filter profiles, WLANs, devices, settings, zones, the order of rules, blocks, and every object that WrenDNS didn't make. "No object creation or deletion" gets the exception of (a) and (d).
-- *ADR-999 point 2:* the same write credential serves the new functions. It may never read. The read-back uses the read credential.
+- *ADR-999 point 2:* for the four new classes the gateway entry's existing credential is used by default, and a separate one for writes is an option (owner decision, 2026-12-30). The rule of an exclusive write credential stays for the group sync. A class that is off still writes nothing, whatever the credential could do.
 - *ADR-999 point 4:* its two switches stay for the group sync. Each new class has its own.
 - *The condition in ADR-999's owner decision* (the group sync's read direction first) doesn't apply to these classes, as the owner decided for ADR-1126. The check takes its place.
 - *ADR-1126 points 1 to 3:* `client_name_op` stays as it is and writes only the name. The reservation is a function of its own on the same client record, with the same comparison of all other fields. The API check of T44.2 answers for both.
@@ -9185,6 +9185,6 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Rejected.** WrenDNS as the name server everywhere: it doesn't work where the gateway intercepts, and a failure of WrenDNS would leave the network without DNS. Turning the gateway's filter off: it protects the network, and the official API has no way to do it. A rule that follows the companion: a copied key could aim it. Undoing a whole deploy when one line fails: it would take away a companion that works. A general UniFi client that can write: a mistake in it could change the firewall.
 
-**Owner decisions (2026-12-30).** All eight questions in section 10 of the design were answered as recommended. The owner accepted that the account for the writes can probably change the whole gateway; it is an account made only for WrenDNS.
+**Owner decisions (2026-12-30).** All eight questions in section 10 of the design were answered as recommended. The owner accepted that the account for the writes can probably change the whole gateway; the existing credential is used by default, and an admin can give a separate one.
 
-**Open.** The tries in section 11 of the design. The forwarded domain is tried by hand on a real gateway before it is built.
+**Open.** The tries in section 11 of the design. The forwarded domain was tried on a real gateway on 2026-12-30 and works while the gateway intercepts DNS (section 11).

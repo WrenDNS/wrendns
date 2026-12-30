@@ -151,7 +151,7 @@ A companion comes in by **deploy** (WrenDNS installs it, M60) or by **adoption**
 
 ## 7. Safety
 
-- **A write credential of its own** (ADR-999 point 2), only for writes, never shown again, kept in the secret store. The read credential never writes. One credential serves all classes, because UniFi seems to have no narrower rights.
+- **Which credential** (owner decision, 2026-12-30): by default the one that the gateway entry has already, so that nothing more has to be set up. An admin can give a separate one for writes at any time, and then only that one writes. The page says what the choice means: with one credential, the one in daily use for reading can also change the gateway, and deleting it stops both. Turning a class on is what allows a write; having the credential isn't. One credential serves all classes, because UniFi seems to have no narrower rights.
 - **One function per class** in one module. It takes typed values (a domain and an address; a MAC and an address), builds the one request and refuses every other path, method and field. A test runs each against a list of forbidden requests. No general "UniFi write" exists.
 - **An admin only,** signed in within the last 10 minutes. Never an agent, an API token, MCP, a companion, an operator or the cloud, and never through the remote connection. They may read the check. A companion can state its ports and nothing else.
 - **On which node.** The primary makes the plan, sends the write and keeps the records. On another node the admin also gives the password, which the primary checks, as in ADR-1237 (decision 7). Without a primary, or with an emergency primary, nothing is written.
@@ -209,9 +209,11 @@ Each part has its page, help and browser test. Before its first release each cla
 5. **What happens to an opening in the firewall when the companion's address changes?** (a) It closes, and you open it again with one click. (b) It follows by itself. **Recommendation: (a).** Otherwise a copied companion could open your network for another machine.
 6. **When one step of an installation fails?** (a) Keep what works, show the open step, and offer to undo everything. (b) Undo everything at once. **Recommendation: (a).** A film server without its firewall opening still works on your main network.
 7. **From which node may you confirm?** (a) From any, with your password when it isn't the main one. (b) Only from the main one. **Recommendation: (a),** as you decided for companions. Name corrections (ADR-1126) would follow the same rule.
-8. **The gateway account for changes can probably change everything in the gateway. Is that acceptable?** (a) Yes, with an account only for WrenDNS that you can delete at any time. (b) No, then only the check is built. **Recommendation: (a).** UniFi seems to offer nothing narrower.
+8. **The gateway account for changes can probably change everything in the gateway. Is that acceptable?** (a) Yes. (b) No, then only the check is built. **Decided: (a),** first with an account made only for WrenDNS, and later the same day with the existing credential as the default and a separate one as an option.
 
 ## 11. To be tried on a real gateway before building
+
+**Result of the first try (2026-12-30, UniFi Network 11.1.65, the content filter left as it was).** An entry *Forward Domain* for the home domain was made through the official API with the existing key. Before it, home names gave NXDOMAIN on the IoT network. About 20 seconds later they resolved there, also for queries that were sent to another server and intercepted. In the following check 60 of 60 home names and 60 of 60 outside names were answered. One single lookup had timed out in the first seconds. Question 1 is answered for A records; SRV and TXT wait for a companion that sets them. The others are open.
 
 1. With the filter as it is, does an entry *Forward Domain* for the home domain make a home name, an SRV and a TXT name work on the TV? This is the one answer that the recommendation rests on.
 2. Does the interception end when the content filter, or ad blocking, is off for that network? That names the cause.
