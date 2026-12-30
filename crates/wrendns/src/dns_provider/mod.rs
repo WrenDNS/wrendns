@@ -170,6 +170,43 @@ pub(crate) struct Scope {
     pub(crate) broader_than_needed: bool,
     /// Further notes for the card.
     pub(crate) notes: Vec<String>,
+    /// REQ: API-918 - the write grant is the whole zone's `TXT` records and no other type: what a
+    /// companion's certificate needs (only Azure can say it).
+    pub(crate) txt_only: bool,
+}
+
+impl Scope {
+    /// REQ: API-918 (ADR-1241) - with a `_companions` entry on this provider, a right for `TXT`
+    /// records on the whole zone is the right one, not one to narrow.
+    pub(crate) fn for_companions(&mut self) {
+        if self.txt_only {
+            self.broader_than_needed = false;
+            self.notes = vec![
+                "A right for TXT records on the whole zone is the right one for companions' certificates: a new companion needs nothing more at the provider.".to_owned(),
+            ];
+        }
+    }
+}
+
+/// REQ: API-918, CLD-919 - what an admin does when the provider refuses to write a record: a
+/// sentence, the commands where the provider has them, and a line after them. Built from the entry's
+/// settings only, never from the provider's words or the credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Steps {
+    pub(crate) need: String,
+    pub(crate) commands: Vec<String>,
+    pub(crate) after: Option<&'static str>,
+}
+
+impl Steps {
+    /// Steps that are one sentence.
+    pub(crate) fn sentence(need: String) -> Self {
+        Self {
+            need,
+            commands: Vec::new(),
+            after: None,
+        }
+    }
 }
 
 /// The provider's own identifier of a change (a request ID, a serial), when it gives one.
@@ -289,6 +326,9 @@ pub(crate) trait DnsProvider: Send + Sync + fmt::Debug {
     fn kind(&self) -> &'static str;
     /// Checks the credential and reports what it may change.
     fn scope(&self) -> Fut<'_, Scope>;
+    /// What an admin does so that the `TXT` record set `record` (a full name) may be written. No
+    /// call is made and no credential is in the text.
+    fn steps(&self, record: &str) -> Steps;
     /// Every `TXT`, `A` and `AAAA` record set in the zone.
     fn list(&self) -> Fut<'_, Vec<RecordSet>>;
     /// Makes the record set exactly `set` (creating or replacing it).

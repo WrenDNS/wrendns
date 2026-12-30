@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 use super::http_json::{self, Reply};
 use super::{
     Change, DnsProvider, Fut, ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope,
-    name_in_zone,
+    Steps, name_in_zone,
 };
 use crate::secrets::value::SecretValue;
 
@@ -475,12 +475,34 @@ impl AzureDns {
             self.zone_url()
         );
         let wide = match self.call("GET", &url, None).await {
-            Ok(r) if r.ok() => r.json().ok().map(|v| zone_wide_write(&v)),
+            Ok(r) if r.ok() => r
+                .json()
+                .ok()
+                .map(|v| (zone_wide_write(&v), txt_only_write(&v))),
             _ => None,
         };
         let types = vec![RecordType::Txt, RecordType::A, RecordType::Aaaa];
         Ok(match wide {
-            Some(true) => Scope {
+            // REQ: API-918 - `TXT` across the zone and nothing else is told from a wider right.
+            Some((true, true)) => Scope {
+                zone: self.zone.clone(),
+                summary: format!(
+                    "Accepted. The application can change TXT record sets across the whole zone {}, and no other type.",
+                    self.zone
+                ),
+                record_types: vec![RecordType::Txt],
+                record_sets: None,
+                broader_than_needed: true,
+                notes: {
+                    notes.insert(
+                        0,
+                        "A write right for TXT records on the whole zone is more than the node's own certificates need (it also covers records such as SPF and DKIM): give the role on the record set instead, and keep Reader on the zone.".to_owned(),
+                    );
+                    notes
+                },
+                txt_only: true,
+            },
+            Some((true, false)) => Scope {
                 zone: self.zone.clone(),
                 summary: format!(
                     "Accepted. The application can change record sets across the whole zone {}.",
@@ -496,14 +518,16 @@ impl AzureDns {
                     );
                     notes
                 },
+                txt_only: false,
             },
-            Some(false) => Scope {
+            Some((false, _)) => Scope {
                 zone: self.zone.clone(),
                 summary: "Accepted for sign-in. At the zone it can only read; any write grant is on individual record sets, which Azure does not list here, and a write is refused until DNS Zone Contributor is given on the challenge record set.".to_owned(),
                 record_types: types,
                 record_sets: Some(vec!["the record sets it was granted on, if any (Azure does not list them here)".to_owned()]),
                 broader_than_needed: false,
                 notes,
+                txt_only: false,
             },
             None => Scope {
                 zone: self.zone.clone(),
@@ -512,8 +536,21 @@ impl AzureDns {
                 record_sets: None,
                 broader_than_needed: false,
                 notes,
+                txt_only: false,
             },
         })
+    }
+}
+
+/// `s` as one word of a shell command: quoted when it holds a character a shell reads (a resource
+/// group's name may hold parentheses).
+fn shell_word(s: &str) -> String {
+    if s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b'@'))
+    {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', ""))
     }
 }
 
@@ -559,6 +596,30 @@ fn wild(pattern: &str, text: &str) -> bool {
 /// Whether the effective permissions at the zone (the `permissions` answer) allow writing `TXT`,
 /// `A` or `AAAA` record sets across it.
 fn zone_wide_write(v: &Value) -> bool {
+    writes_any(v, &["TXT", "A", "AAAA"])
+}
+
+/// REQ: API-918 - whether they allow writing `TXT` record sets across the zone and no other type.
+fn txt_only_write(v: &Value) -> bool {
+    // Every other record type of Azure DNS, and the zone itself (the empty name).
+    const OTHERS: [&str; 13] = [
+        "A/", "AAAA/", "CAA/", "CNAME/", "DS/", "MX/", "NAPTR/", "NS/", "PTR/", "SOA/", "SRV/",
+        "TLSA/", "",
+    ];
+    let wider: Vec<String> = OTHERS
+        .iter()
+        .flat_map(|t| [format!("{t}write"), format!("{t}delete")])
+        .collect();
+    writes_any(v, &["TXT"]) && !allows_any(v, &wider)
+}
+
+fn writes_any(v: &Value, types: &[&str]) -> bool {
+    let writes: Vec<String> = types.iter().map(|t| format!("{t}/write")).collect();
+    allows_any(v, &writes)
+}
+
+/// Whether the permissions allow one of `actions`, each the part after the zones' resource type.
+fn allows_any(v: &Value, actions: &[String]) -> bool {
     let list = |p: &Value, k: &str| -> Vec<String> {
         p.get(k)
             .and_then(Value::as_array)
@@ -567,11 +628,10 @@ fn zone_wide_write(v: &Value) -> bool {
             .filter_map(|a| a.as_str().map(str::to_owned))
             .collect()
     };
-    let targets = [
-        "Microsoft.Network/dnszones/TXT/write",
-        "Microsoft.Network/dnszones/A/write",
-        "Microsoft.Network/dnszones/AAAA/write",
-    ];
+    let targets: Vec<String> = actions
+        .iter()
+        .map(|a| format!("Microsoft.Network/dnszones/{a}"))
+        .collect();
     v.get("value")
         .and_then(Value::as_array)
         .into_iter()
@@ -591,6 +651,36 @@ impl DnsProvider for AzureDns {
 
     fn scope(&self) -> Fut<'_, Scope> {
         Box::pin(self.do_scope())
+    }
+
+    fn steps(&self, record: &str) -> Steps {
+        // REQ: API-918 - a role on one record set can't create it, and Azure's 403 doesn't say
+        // which of the two is missing: both commands are shown.
+        let relative = self.relative(record).unwrap_or_else(|_| record.to_owned());
+        let (sub, group, app) = (&self.subscription, &self.resource_group, &self.client_id);
+        let scope = format!(
+            "/subscriptions/{sub}/resourceGroups/{group}/providers/Microsoft.Network/dnszones/{}/TXT/{relative}",
+            self.zone
+        );
+        Steps {
+            need: format!(
+                "The application `{app}` needs the role **DNS Zone Contributor** on this record, and the record has to exist first. Run these two commands, wait up to 10 minutes, and choose *Order now*:"
+            ),
+            commands: vec![
+                format!(
+                    "az network dns record-set txt create --subscription {sub} --resource-group {} --zone-name {} --name {relative} --ttl 60",
+                    shell_word(group),
+                    self.zone
+                ),
+                format!(
+                    "az role assignment create --assignee {app} --role \"DNS Zone Contributor\" --scope {}",
+                    shell_word(&scope)
+                ),
+            ],
+            after: Some(
+                "To allow it once for all companions, see *One permission for all companions*.",
+            ),
+        }
     }
 
     fn list(&self) -> Fut<'_, Vec<RecordSet>> {

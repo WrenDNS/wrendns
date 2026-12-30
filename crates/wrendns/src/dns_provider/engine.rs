@@ -10,7 +10,9 @@
 //! 3. the zone is read (reads run in dry run too), so a write that changes nothing is skipped and
 //!    a record the node does not own is found;
 //! 4. **ownership** (ADR-1112 point 1): a record set that exists and is not in the ledger is
-//!    refused until an admin adopts it; the node changes and deletes only what it made or adopted;
+//!    refused until an admin adopts it; the node changes and deletes only what it made or adopted
+//!    (a trial value at a challenge record is the node's own, ledger row or not: see
+//!    [`trial_leftover`]);
 //! 5. **dry run** (point 2): a dry-run entry records what would be written, in the audit log, and
 //!    calls no write endpoint;
 //! 6. **rate limits** (point 3): the entry's writes a minute and an hour, a refusal saying when to
@@ -28,11 +30,11 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::json;
 use wrendns_api::auth::{Actor, Auth};
-use wrendns_config::DnsProviderConfig;
+use wrendns_config::{DnsProviderConfig, DnsProviderKind};
 
 use super::ledger::{Ledger, Owned, Owner, addresses_of, digest};
 use super::registry::Handle;
-use super::{ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope};
+use super::{ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope, Steps};
 
 /// A 429 without a `Retry-After` backs the entry off this long, doubling with each one in a row up to
 /// [`MAX_UNHINTED`] (design 4.5: doubling to 15 minutes).
@@ -42,6 +44,13 @@ const MAX_UNHINTED: Duration = Duration::from_mins(15);
 const MAX_BACKOFF: Duration = Duration::from_secs(3600);
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_hours(24);
+/// The first wait when the provider doesn't answer a trial write; it doubles up to a day.
+const UNANSWERED: Duration = Duration::from_mins(15);
+/// What a trial write's value begins with.
+pub(crate) const TRIAL_PREFIX: &str = "wrendns-check-";
+/// The TTL of a trial write (as a proof's).
+const TRIAL_TTL: u32 = 60;
 
 /// Who asked for a change: the audit log's actor.
 #[derive(Debug, Clone)]
@@ -177,6 +186,146 @@ pub(crate) struct TestReport {
     pub(crate) scope: Option<Scope>,
     /// Why not, when `ok` is false (scrubbed of the credential).
     pub(crate) error: Option<String>,
+}
+
+/// REQ: API-918, CLD-919 (ADR-1241) - what a trial write found: the lines of the design's table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "the companion certificate worker reads it (ADR-1241 track 4)"
+)]
+pub(crate) enum TrialKind {
+    /// The record was written: the order can go on.
+    Ready,
+    /// The provider refused the write.
+    Forbidden,
+    /// The record set exists and is not the node's.
+    NotOwned,
+    /// The entry is in dry run.
+    DryRun,
+    /// The credential was not accepted.
+    Unauthorized,
+    /// The engine's limit or the provider's back-off: the order is queued.
+    Queued,
+    /// The provider failed or did not answer.
+    Unanswered,
+    /// Anything else.
+    Other,
+}
+
+/// Which health reason a trial write's result raises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "the companion certificate worker reads it (ADR-1241 track 4)"
+)]
+pub(crate) enum TrialHealth {
+    /// `companion_certificate_dns`, with the trial's text.
+    Companion,
+    /// The provider's own reason, which the engine has set already.
+    Provider,
+}
+
+/// A trial write's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Trial {
+    pub(crate) kind: TrialKind,
+    /// What the admin reads (never for a companion: it may hold the provider's words). Empty for
+    /// `Ready` and `Queued`.
+    pub(crate) text: String,
+    /// The steps of a `Forbidden`, so that a page can show the commands as commands.
+    pub(crate) steps: Option<Steps>,
+    /// When the engine says to come back, for `Queued`.
+    retry_after: Duration,
+}
+
+#[allow(
+    dead_code,
+    reason = "the companion certificate worker calls these (ADR-1241 track 4)"
+)]
+impl Trial {
+    fn of(kind: TrialKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            steps: None,
+            retry_after: Duration::ZERO,
+        }
+    }
+
+    fn queued(retry_after: Duration) -> Self {
+        Self {
+            retry_after,
+            ..Self::of(TrialKind::Queued, "")
+        }
+    }
+
+    /// How long until the next try; `None` when the order can go on. `unanswered_before` counts
+    /// the `Unanswered` results in a row before this one.
+    pub(crate) fn next_try(&self, unanswered_before: u32) -> Option<Duration> {
+        match self.kind {
+            TrialKind::Ready => None,
+            TrialKind::Forbidden | TrialKind::NotOwned | TrialKind::Other => Some(DAY),
+            TrialKind::DryRun | TrialKind::Unauthorized => Some(HOUR),
+            TrialKind::Queued => Some(self.retry_after),
+            TrialKind::Unanswered => Some(
+                UNANSWERED
+                    .saturating_mul(1 << unanswered_before.min(7))
+                    .min(DAY),
+            ),
+        }
+    }
+
+    pub(crate) fn health(&self) -> Option<TrialHealth> {
+        match self.kind {
+            TrialKind::Ready | TrialKind::Queued => None,
+            TrialKind::Unauthorized | TrialKind::Unanswered => Some(TrialHealth::Provider),
+            TrialKind::Forbidden | TrialKind::NotOwned | TrialKind::DryRun | TrialKind::Other => {
+                Some(TrialHealth::Companion)
+            }
+        }
+    }
+}
+
+/// REQ: API-918 (ADR-1241) - whether `set` is a challenge record that holds nothing but trial
+/// values. Only a trial write makes such a value, so the record is the node's own even without a
+/// ledger row (or with an old one): the provider's answer or the row was lost after the write. A
+/// later trial replaces it and `delete` takes it away, so the value never stays.
+fn trial_leftover(set: &RecordSet) -> bool {
+    set.rtype == RecordType::Txt
+        && set.name.starts_with("_acme-challenge.")
+        && !set.values.is_empty()
+        && set.values.iter().all(|v| {
+            v.strip_prefix(TRIAL_PREFIX)
+                .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// The provider's name for people.
+fn kind_label(kind: DnsProviderKind) -> &'static str {
+    match kind {
+        DnsProviderKind::AzureDns => "Azure DNS",
+        DnsProviderKind::Cloudflare => "Cloudflare",
+        DnsProviderKind::Route53 => "Route 53",
+        DnsProviderKind::Rfc2136 => "RFC 2136",
+        DnsProviderKind::Delegated => "delegated",
+    }
+}
+
+/// REQ: API-918 - what the admin reads when the provider refuses the write.
+fn refused_text(cfg: &DnsProviderConfig, record: &str, steps: &Steps) -> String {
+    let mut text = format!(
+        "WrenDNS may not write the DNS record for this certificate. Nothing was ordered.\nRecord: `{record}` (TXT), DNS provider `{}` ({}, zone `{}`).\n{}",
+        cfg.name.as_str(),
+        kind_label(cfg.kind),
+        cfg.zone.as_str(),
+        steps.need,
+    );
+    for line in steps.commands.iter().map(String::as_str).chain(steps.after) {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
 }
 
 /// A record set at the provider with who owns it.
@@ -461,8 +610,87 @@ impl Engine {
         blocking(move || Ledger(auth.state()).get(&p, rtype, &n)).await
     }
 
+    /// REQ: API-918, CLD-919 (ADR-1241) - the trial write before a companion's order: the value
+    /// `wrendns-check-<time>` at `record`, through every step of [`Self::ensure`]. It is the only
+    /// check of the right that works for every provider. The caller replaces the value with the
+    /// real proof, or takes the record away with [`Self::delete`]. A refused, unowned, dry-run or
+    /// queued trial wrote nothing; after `Unanswered` or `Other` the value may be there, and the
+    /// next trial replaces it or `delete` takes it away. Only the certificate worker calls it, in
+    /// the order's own turn.
+    #[allow(
+        dead_code,
+        reason = "the companion certificate worker calls it (ADR-1241 track 4)"
+    )]
+    pub(crate) async fn probe(
+        &self,
+        ctx: &Arc<Auth>,
+        cfg: &DnsProviderConfig,
+        h: &Handle,
+        who: &Who,
+        record: &str,
+    ) -> Trial {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let want = RecordSet {
+            name: record.to_owned(),
+            rtype: RecordType::Txt,
+            ttl: TRIAL_TTL,
+            values: vec![format!("{TRIAL_PREFIX}{millis}")],
+        };
+        let mut write_refused = false;
+        let r = self
+            .write(ctx, cfg, h, who, &want, Some(&mut write_refused))
+            .await;
+        let name = cfg.name.as_str();
+        match r {
+            Ok(Outcome::Written { .. } | Outcome::Unchanged) => Trial::of(TrialKind::Ready, ""),
+            Ok(Outcome::DryRun(_)) => Trial::of(
+                TrialKind::DryRun,
+                format!("Test the DNS provider `{name}` first (Settings, DNS providers)."),
+            ),
+            Err(EngineError::NotOwned(why)) => Trial::of(
+                TrialKind::NotOwned,
+                format!("The record exists and isn't WrenDNS's. Adopt it: {why}"),
+            ),
+            Err(EngineError::Limited { retry_after, .. } | EngineError::Backoff(retry_after)) => {
+                Trial::queued(retry_after)
+            }
+            Err(EngineError::Provider(e)) => match e.kind {
+                // A refused read is not the one record's right: the provider's words say what is.
+                ProviderErrorKind::Forbidden if write_refused => {
+                    // The zone was read, so an older failure of the provider is over.
+                    self.succeed(name);
+                    let record = super::name_in_zone(record, cfg.zone.as_str())
+                        .unwrap_or_else(|_| record.to_owned());
+                    let steps = h.provider.steps(&record);
+                    Trial {
+                        text: refused_text(cfg, &record, &steps),
+                        steps: Some(steps),
+                        ..Trial::of(TrialKind::Forbidden, "")
+                    }
+                }
+                ProviderErrorKind::Unauthorized => Trial::of(
+                    TrialKind::Unauthorized,
+                    format!("The credential of the DNS provider `{name}` isn't accepted."),
+                ),
+                ProviderErrorKind::RateLimited => match self.check_backoff(name) {
+                    Err(EngineError::Backoff(left)) => Trial::queued(left),
+                    _ => Trial::queued(DEFAULT_BACKOFF),
+                },
+                ProviderErrorKind::Unavailable | ProviderErrorKind::Timeout => Trial::of(
+                    TrialKind::Unanswered,
+                    format!("The DNS provider `{name}` doesn't answer."),
+                ),
+                ProviderErrorKind::Forbidden | ProviderErrorKind::Rejected => {
+                    Trial::of(TrialKind::Other, e.to_string())
+                }
+            },
+            Err(e) => Trial::of(TrialKind::Other, e.to_string()),
+        }
+    }
+
     /// Makes the record set exactly `want`.
-    #[allow(clippy::too_many_lines)] // one pass of the numbered steps in the module comment
     pub(crate) async fn ensure(
         &self,
         ctx: &Arc<Auth>,
@@ -470,6 +698,22 @@ impl Engine {
         h: &Handle,
         who: &Who,
         want: &RecordSet,
+    ) -> Result<Outcome, EngineError> {
+        self.write(ctx, cfg, h, who, want, None).await
+    }
+
+    /// [`Self::ensure`]; with `trial` it is a trial write: a refused write (403) sets it and is
+    /// not the provider's health reason, because the provider works and one record's right is
+    /// missing.
+    #[allow(clippy::too_many_lines)] // one pass of the numbered steps in the module comment
+    async fn write(
+        &self,
+        ctx: &Arc<Auth>,
+        cfg: &DnsProviderConfig,
+        h: &Handle,
+        who: &Who,
+        want: &RecordSet,
+        trial: Option<&mut bool>,
     ) -> Result<Outcome, EngineError> {
         let want = RecordSet::checked(
             cfg.zone.as_str(),
@@ -496,14 +740,17 @@ impl Engine {
             }
             return Ok(Outcome::Unchanged);
         }
-        if current.is_some() && owned.is_none() {
+        let leftover = trial.is_some() && current.as_ref().is_some_and(trial_leftover);
+        if current.is_some() && owned.is_none() && !leftover {
             return Err(EngineError::NotOwned(format!(
                 "`{}` {} exists at the provider and was not made by this node: an admin adopts it first (it is then changed, never before)",
                 want.name,
                 want.rtype.as_str()
             )));
         }
-        Self::unchanged_since(owned.as_ref(), current.as_ref())?;
+        if !leftover {
+            Self::unchanged_since(owned.as_ref(), current.as_ref())?;
+        }
         let plan = Plan {
             action: if current.is_some() {
                 "update"
@@ -528,7 +775,13 @@ impl Engine {
         self.take_place(cfg)?;
         match h.provider.ensure(&want).await {
             Err(e) => {
-                let err = self.provider_failed(cfg, h, e);
+                let err = match trial {
+                    Some(refused) if e.kind == ProviderErrorKind::Forbidden => {
+                        *refused = true;
+                        EngineError::Provider(h.scrub(e))
+                    }
+                    _ => self.provider_failed(cfg, h, e),
+                };
                 Self::audit(
                     ctx,
                     who,
@@ -601,13 +854,15 @@ impl Engine {
             }
             return Ok(Outcome::Unchanged);
         };
-        if owned.is_none() {
-            return Err(EngineError::NotOwned(format!(
-                "`{name}` {} exists at the provider and was not made by this node: it is never deleted unless an admin adopts it",
-                rtype.as_str()
-            )));
+        if !trial_leftover(&current) {
+            if owned.is_none() {
+                return Err(EngineError::NotOwned(format!(
+                    "`{name}` {} exists at the provider and was not made by this node: it is never deleted unless an admin adopts it",
+                    rtype.as_str()
+                )));
+            }
+            Self::unchanged_since(owned.as_ref(), Some(&current))?;
         }
-        Self::unchanged_since(owned.as_ref(), Some(&current))?;
         let plan = Plan {
             action: "delete",
             old: Some(current),
@@ -763,13 +1018,15 @@ impl Engine {
         })
     }
 
-    /// Checks the credential and reports what it may change. Nothing is written.
+    /// Checks the credential and reports what it may change. Nothing is written. `companions`: a
+    /// `_companions` certificate entry uses this provider.
     pub(crate) async fn test(
         &self,
         ctx: &Arc<Auth>,
         cfg: &DnsProviderConfig,
         h: &Handle,
         who: &Who,
+        companions: bool,
     ) -> TestReport {
         // ADR-1112 point 7: a test waits out a back-off too.
         let report = if let Err(wait) = self.check_backoff(cfg.name.as_str()) {
@@ -780,7 +1037,10 @@ impl Engine {
             }
         } else {
             match h.provider.scope().await {
-                Ok(scope) => {
+                Ok(mut scope) => {
+                    if companions {
+                        scope.for_companions();
+                    }
                     self.succeed(cfg.name.as_str());
                     TestReport {
                         ok: true,

@@ -19,7 +19,9 @@ use wrendns_api::auth;
 use wrendns_config::DnsProviderConfig;
 
 use crate::credential_tests::{Harness, harness, harness_in};
-use crate::dns_provider::engine::{Engine, EngineError, Outcome, Who, engine};
+use crate::dns_provider::engine::{
+    Engine, EngineError, Outcome, Trial, TrialHealth, TrialKind, Who, engine,
+};
 use crate::dns_provider::fake::{self, FakeProvider};
 use crate::dns_provider::ledger::{self, Ledger};
 use crate::dns_provider::registry::{self, Handle};
@@ -344,7 +346,7 @@ async fn cld_919_a_429_backs_off_by_retry_after() {
         .await,
         Err(EngineError::Backoff(_))
     ));
-    let t = eng.test(&auth, &cfg, &handle, &user()).await;
+    let t = eng.test(&auth, &cfg, &handle, &user(), false).await;
     assert!(!t.ok && t.error.is_some(), "{t:?}");
     assert_eq!(fake.calls().len(), calls, "still no call went out");
     eng.advance(Duration::from_secs(121));
@@ -1095,4 +1097,225 @@ fn cld_919_the_forwarded_action_round_trips() {
         op.action,
         wrendns_api::DnsProviderAction::Adopt { .. }
     ));
+}
+
+const TRIAL_AT: &str = "_acme-challenge.films.home.example.net";
+
+async fn trial(eng: &Engine, h: &Harness, cfg: &DnsProviderConfig, handle: &Handle) -> Trial {
+    eng.probe(&h.auth, cfg, handle, &user(), TRIAL_AT).await
+}
+
+/// REQ: API-918 - a trial write puts `wrendns-check-<time>` at the record; the proof then replaces
+/// it, and a delete takes it away, so it never stays.
+#[tokio::test]
+async fn api_918_a_trial_write_is_replaced_by_the_proof_and_taken_away() {
+    let h = harness("");
+    let eng = Engine::default();
+    let cfg = entry("fake-trial", &json!({}));
+    let (auth, handle, fake) = parts(&h, &cfg);
+    let t = trial(&eng, &h, &cfg, &handle).await;
+    assert_eq!(t.kind, TrialKind::Ready, "{t:?}");
+    assert_eq!((t.next_try(0), t.health()), (None, None));
+    let written = fake.get(TRIAL_AT, RecordType::Txt).unwrap();
+    assert!(
+        written.values[0].starts_with("wrendns-check-"),
+        "{written:?}"
+    );
+    eng.ensure(&auth, &cfg, &handle, &user(), &set(TRIAL_AT, "proof"))
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.get(TRIAL_AT, RecordType::Txt).unwrap().values,
+        vec!["proof".to_owned()]
+    );
+    // An order that goes no further takes the trial value away.
+    assert_eq!(trial(&eng, &h, &cfg, &handle).await.kind, TrialKind::Ready);
+    eng.delete(&auth, &cfg, &handle, &user(), TRIAL_AT, RecordType::Txt)
+        .await
+        .unwrap();
+    assert!(fake.get(TRIAL_AT, RecordType::Txt).is_none());
+}
+
+/// REQ: API-918 - a refused write: the record and the right are named, the provider's own health
+/// reason stays unset, and the next try is in a day. A refused read is the provider's failure.
+#[tokio::test]
+async fn api_918_a_refused_trial_write_is_not_the_providers_health_reason() {
+    let h = harness("");
+    let eng = Engine::default();
+    let cfg = entry("fake-trial-403", &json!({}));
+    let (_, handle, fake) = parts(&h, &cfg);
+    let forbidden = || ProviderError::new(ProviderErrorKind::Forbidden, format!("no {SECRET}"));
+    fake.fail_next_write(forbidden());
+    let t = trial(&eng, &h, &cfg, &handle).await;
+    assert_eq!(t.kind, TrialKind::Forbidden, "{t:?}");
+    assert!(t.text.contains("Nothing was ordered"), "{}", t.text);
+    assert!(t.text.contains(TRIAL_AT) && t.steps.is_some(), "{}", t.text);
+    assert_eq!(t.next_try(0), Some(Duration::from_hours(24)));
+    assert_eq!(t.health(), Some(TrialHealth::Companion));
+    assert!(eng.failures().is_empty(), "{:?}", eng.failures());
+    assert!(fake.get(TRIAL_AT, RecordType::Txt).is_none());
+    assert!(!format!("{t:?} {}", audit(&h)).contains(SECRET));
+
+    // An older failure is over once the provider reads the zone and refuses the one record.
+    fake.fail_next_write(ProviderError::new(ProviderErrorKind::Unavailable, "down"));
+    assert_eq!(
+        trial(&eng, &h, &cfg, &handle).await.kind,
+        TrialKind::Unanswered
+    );
+    assert_eq!(eng.failures().len(), 1);
+    fake.fail_next_write(forbidden());
+    assert_eq!(
+        trial(&eng, &h, &cfg, &handle).await.kind,
+        TrialKind::Forbidden
+    );
+    assert!(eng.failures().is_empty(), "{:?}", eng.failures());
+
+    fake.fail_next(forbidden());
+    let t = trial(&eng, &h, &cfg, &handle).await;
+    assert_eq!(t.kind, TrialKind::Other, "{t:?}");
+    assert!(t.steps.is_none() && !t.text.contains(SECRET), "{t:?}");
+    assert_eq!(eng.failures().len(), 1);
+}
+
+/// REQ: API-918, CLD-919 - a record set the node does not own, and an entry in dry run: nothing is
+/// written.
+#[tokio::test]
+async fn api_918_a_trial_write_of_an_unowned_record_or_in_dry_run_writes_nothing() {
+    let h = harness("");
+    let eng = Engine::default();
+    let cfg = entry("fake-trial-own", &json!({}));
+    let (_, handle, fake) = parts(&h, &cfg);
+    fake.seed(set(TRIAL_AT, "someone-else"));
+    let t = trial(&eng, &h, &cfg, &handle).await;
+    assert_eq!(t.kind, TrialKind::NotOwned, "{t:?}");
+    assert!(t.text.contains("isn't WrenDNS's. Adopt it"), "{}", t.text);
+    assert_eq!(t.next_try(0), Some(Duration::from_hours(24)));
+    assert_eq!(t.health(), Some(TrialHealth::Companion));
+    assert_eq!(fake.writes(), 0);
+
+    let cfg = entry("fake-trial-dry", &json!({"dry_run": true}));
+    let (_, handle, fake) = parts(&h, &cfg);
+    let t = trial(&eng, &h, &cfg, &handle).await;
+    assert_eq!(t.kind, TrialKind::DryRun, "{t:?}");
+    assert!(t.text.starts_with("Test the DNS provider"), "{}", t.text);
+    assert_eq!(t.next_try(0), Some(Duration::from_secs(3600)));
+    assert_eq!(t.health(), Some(TrialHealth::Companion));
+    assert_eq!(fake.writes(), 0);
+}
+
+/// REQ: API-918 - the other lines of the table: a credential that is not accepted, the engine's
+/// limit and the provider's back-off, a provider that doesn't answer, and anything else.
+#[tokio::test]
+async fn api_918_a_trial_write_says_when_to_try_again() {
+    let h = harness("");
+    let eng = Engine::default();
+    let cfg = entry("fake-trial-err", &json!({}));
+    let (_, handle, fake) = parts(&h, &cfg);
+    let fail = |kind| fake.fail_next_write(ProviderError::new(kind, "words"));
+    let hour = Some(Duration::from_hours(1));
+    let day = Some(Duration::from_hours(24));
+
+    fail(ProviderErrorKind::Unauthorized);
+    let t = trial(&eng, &h, &cfg, &handle).await;
+    assert_eq!(t.kind, TrialKind::Unauthorized, "{t:?}");
+    assert!(t.text.contains("isn't accepted"), "{}", t.text);
+    assert_eq!(
+        (t.next_try(0), t.health()),
+        (hour, Some(TrialHealth::Provider))
+    );
+
+    for kind in [ProviderErrorKind::Unavailable, ProviderErrorKind::Timeout] {
+        fail(kind);
+        let t = trial(&eng, &h, &cfg, &handle).await;
+        assert_eq!(t.kind, TrialKind::Unanswered, "{t:?}");
+        assert!(t.text.contains("doesn't answer"), "{}", t.text);
+        assert_eq!(t.health(), Some(TrialHealth::Provider));
+        assert_eq!(t.next_try(0), Some(Duration::from_mins(15)));
+        assert_eq!(t.next_try(1), Some(Duration::from_mins(30)));
+        assert_eq!(t.next_try(40), day);
+    }
+
+    fail(ProviderErrorKind::Rejected);
+    let t = trial(&eng, &h, &cfg, &handle).await;
+    assert_eq!(t.kind, TrialKind::Other, "{t:?}");
+    assert!(t.text.contains("words"), "{}", t.text);
+    assert_eq!(
+        (t.next_try(0), t.health()),
+        (day, Some(TrialHealth::Companion))
+    );
+
+    fake.fail_next_write(ProviderError::rate_limited(Some(Duration::from_secs(120))));
+    // The 429 itself, then the back-off that follows it.
+    for _ in 0..2 {
+        let t = trial(&eng, &h, &cfg, &handle).await;
+        assert_eq!(t.kind, TrialKind::Queued, "{t:?}");
+        assert!(t.text.is_empty() && t.health().is_none(), "{t:?}");
+        let wait = t.next_try(0).unwrap();
+        assert!(wait > Duration::from_secs(100) && wait <= Duration::from_secs(120));
+    }
+
+    let cfg = entry("fake-trial-lim", &json!({"max_writes_per_minute": 1}));
+    let (_, handle, _) = parts(&h, &cfg);
+    assert_eq!(trial(&eng, &h, &cfg, &handle).await.kind, TrialKind::Ready);
+    // The same record with another time is another write.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(trial(&eng, &h, &cfg, &handle).await.kind, TrialKind::Queued);
+}
+
+/// REQ: API-918, CLD-919 - a trial write that lands although its answer is lost: the value is the
+/// node's own, so the next trial replaces it (with or without an older ledger row) and `delete`
+/// takes it away. Only a challenge record that holds trial values alone counts, and only for these.
+#[tokio::test]
+async fn api_918_a_trial_value_whose_answer_was_lost_does_not_stay() {
+    let h = harness("");
+    let eng = Engine::default();
+    let cfg = entry("fake-trial-lost", &json!({}));
+    let (auth, handle, fake) = parts(&h, &cfg);
+    let lost = || {
+        fake.lose_next_answer(ProviderError::new(ProviderErrorKind::Timeout, "no answer"));
+    };
+    // The value holds the time in ms: the next trial's differs.
+    let tick = || tokio::time::sleep(Duration::from_millis(5));
+    let who = user();
+    let delete = || eng.delete(&auth, &cfg, &handle, &who, TRIAL_AT, RecordType::Txt);
+
+    // Twice without a row, then with the row of the trial that succeeded.
+    for _ in 0..2 {
+        lost();
+        assert_eq!(
+            trial(&eng, &h, &cfg, &handle).await.kind,
+            TrialKind::Unanswered
+        );
+        assert!(fake.get(TRIAL_AT, RecordType::Txt).is_some());
+        tick().await;
+        let t = trial(&eng, &h, &cfg, &handle).await;
+        assert_eq!(t.kind, TrialKind::Ready, "{t:?}");
+        tick().await;
+    }
+    delete().await.unwrap();
+    assert!(fake.get(TRIAL_AT, RecordType::Txt).is_none());
+
+    lost();
+    trial(&eng, &h, &cfg, &handle).await;
+    delete().await.unwrap();
+    assert!(fake.get(TRIAL_AT, RecordType::Txt).is_none());
+
+    // Anything else at the record stays someone else's.
+    let mut mixed = set(TRIAL_AT, "wrendns-check-1");
+    mixed.values.push("someone-else".to_owned());
+    for other in [set(TRIAL_AT, "wrendns-check-mine"), mixed] {
+        fake.seed(other.clone());
+        assert_eq!(
+            trial(&eng, &h, &cfg, &handle).await.kind,
+            TrialKind::NotOwned
+        );
+        assert!(matches!(delete().await, Err(EngineError::NotOwned(_))));
+        assert_eq!(fake.get(TRIAL_AT, RecordType::Txt), Some(other));
+    }
+    // And a plain write never takes a trial value over.
+    fake.seed(set(TRIAL_AT, "wrendns-check-1"));
+    let r = eng
+        .ensure(&auth, &cfg, &handle, &user(), &set(TRIAL_AT, "proof"))
+        .await;
+    assert!(matches!(r, Err(EngineError::NotOwned(_))), "{r:?}");
 }
