@@ -1750,13 +1750,11 @@ pub(crate) async fn companion_self_rotated_token(
             "no rotated token is waiting to be pulled for this token",
         ));
     }
-    // REQ: API-906, CLU-003 (issue #558) — one pull in the whole cluster: only the primary counts it.
-    if st.auth.identity_primary().is_some() {
-        return Err(Problem::unavailable(
-            "only the cluster's primary hands out a rotated companion token, and a member runs a version that can't pass this call on; nothing was changed",
-        )
-        .hint("Ask another member, or try again later. The old token stays good for this call for 24 hours."));
-    }
+    // REQ: API-906, CLU-003 (issue #558) — one pull in the whole cluster: only a primary whose tokens
+    // the cluster gets counts it.
+    st.backend.companion_tokens_kept_here().map_err(|p| {
+        p.hint("Ask another member, or try again later. The old token stays good for this call for 24 hours.")
+    })?;
     let auth = Arc::clone(&st.auth);
     let comp_id = grant.companion_id;
     let now = now_secs();

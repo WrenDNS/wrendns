@@ -136,20 +136,21 @@ async fn api_906_questions_about_made_up_tokens_are_counted() {
         let r = present(&replica, &unknown(100 + n), 2000).await;
         assert_eq!(code(r), Code::TokenInvalid);
     }
-    assert_eq!(count(), 1 + ASKS_PER_MINUTE);
+    let made_up = ASKS_PER_MINUTE - ASKS_KEPT;
+    assert_eq!(count(), 1 + made_up);
 
     asker.down.store(true, Ordering::SeqCst);
     for now in [3000, 3001, 3000 + NO_ANSWER_SECS] {
         let r = present(&replica, &unknown(7), now).await;
         assert_eq!(code(r), Code::TokenInvalid);
     }
-    assert_eq!(count(), 3 + ASKS_PER_MINUTE, "asked again after a while");
+    assert_eq!(count(), 3 + made_up, "asked again after a while");
     // Something that is no companion token at all is nobody's question.
     assert_eq!(
         code(present(&replica, "wdt_x", 4000).await),
         Code::TokenInvalid
     );
-    assert_eq!(count(), 3 + ASKS_PER_MINUTE);
+    assert_eq!(count(), 3 + made_up);
 }
 
 /// REQ: API-906 (§8.5) — two members removed before the companion has pulled: the token it holds still
@@ -172,4 +173,46 @@ fn api_906_a_second_rotation_keeps_the_token_that_the_companion_holds() {
     let third = rotate(1004);
     assert!(matches!(word(&second), TokenWord::Known(g) if g.rotated_pull_only));
     assert_eq!(a.pull_rotated_companion_token("xdr", 1005).unwrap(), third);
+}
+
+/// REQ: API-906, CLU-003 — an answer from before a sync counts no longer: a token replaced on the primary
+/// is refused on the replica right after the sync that brings the new one.
+#[tokio::test]
+async fn api_906_a_sync_ends_the_answers_from_before_it() {
+    let (primary, replica, _) = pair();
+    let first = primary
+        .issue_companion_token("xdr", &scopes(), 1000)
+        .unwrap();
+    present(&replica, &first, 1000).await.unwrap();
+    primary
+        .issue_companion_token("xdr", &scopes(), 1001)
+        .unwrap();
+    present(&replica, &first, 1001).await.unwrap();
+    let ids = primary.state().export_identities().unwrap();
+    replica.state().import_identities(&ids).unwrap();
+    replica.forget_companion_answers();
+    assert_eq!(
+        code(present(&replica, &first, 1002).await),
+        Code::TokenInvalid
+    );
+}
+
+/// REQ: API-906, CLU-004 — made-up tokens can't use up the questions of a token that the primary has
+/// confirmed, nor silence one by its ID with another secret.
+#[tokio::test]
+async fn api_906_made_up_tokens_do_not_stop_a_confirmed_one() {
+    let (primary, replica, _) = pair();
+    let token = primary
+        .issue_companion_token("xdr", &scopes(), 1000)
+        .unwrap();
+    present(&replica, &token, 1000).await.unwrap();
+    let later = 1000 + KNOWN_SECS + 60;
+    let other = format!("{}y", &token[..token.len() - 1]);
+    let r = present(&replica, &other, later).await;
+    assert_eq!(code(r), Code::TokenInvalid);
+    for n in 0..100 {
+        let r = present(&replica, &unknown(n), later).await;
+        assert_eq!(code(r), Code::TokenInvalid);
+    }
+    present(&replica, &token, later).await.unwrap();
 }

@@ -1930,6 +1930,19 @@ impl Auth {
             .rotate_on_member_removal(&self.state, companion_id, scopes, now)
     }
 
+    /// REQ: API-906 (§8.5, ADR-1234) — rotates every companion's token for the removed nodes that this
+    /// wasn't done for yet. Only for a node whose tokens the cluster gets.
+    pub fn rotate_companion_tokens_for_removed(
+        &self,
+        policies: &std::collections::BTreeMap<String, CompanionTokenPolicy>,
+        removed: &[String],
+        just: Option<&str>,
+        now: u64,
+    ) -> Result<bool, Problem> {
+        self.companions
+            .rotate_for_removed(&self.state, policies, removed, just, now)
+    }
+
     /// REQ: API-906 (T31.21, §7.14.5, §8.5) — completes a single-use rotated token pull.
     pub fn pull_rotated_companion_token(
         &self,
