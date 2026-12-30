@@ -5,6 +5,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -13,7 +14,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use wrendns_api::auth;
 use wrendns_api::auth::identity_forward::{
-    CallMeta, Caller, CallerKind, ForwardedCall, serve_forwarded, session_stamp,
+    CallMeta, Caller, CallerKind, ForwardedAnswer, ForwardedCall, serve_forwarded, session_stamp,
 };
 use wrendns_store::state::User;
 
@@ -754,34 +755,71 @@ async fn clu_003_a_caller_without_the_rights_is_refused_without_a_call() {
     t.stop();
 }
 
-/// REQ: CLU-003, CLU-004 — a flood of identity changes holds only its own places: a call over the
-/// limit is refused here, never sent, and the orders lane keeps room for other writes.
-#[tokio::test]
-async fn clu_003_identity_calls_leave_room_for_other_writes() {
-    use crate::identity_forward::AT_ONCE;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+/// A pair whose primary takes identity calls and never answers those of the users in `stuck`; any
+/// other user's gets 201, and any other request `ok`. Also: how many calls got stuck.
+async fn stuck_for(stuck: &'static [&'static str]) -> (Arc<Two>, Arc<AtomicUsize>) {
     let nodes = pair("1.2.0", "1.2.0").await;
     let took = Arc::new(AtomicUsize::new(0));
     let n = Arc::clone(&took);
-    nodes.primary.set_rpc_handler(Arc::new(move |_, kind, _| {
-        if kind != crate::identity_forward::KIND {
-            return Box::pin(async { Ok(b"ok".to_vec()) });
-        }
-        n.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::pending())
-    }));
-    let t = Arc::new(Two::on(nodes, false, Duration::from_secs(6)));
-    let mut asks = tokio::task::JoinSet::new();
-    for _ in 0..AT_ONCE + 4 {
-        let t = Arc::clone(&t);
+    nodes
+        .primary
+        .set_rpc_handler(Arc::new(move |_, kind, body| {
+            if kind != crate::identity_forward::KIND {
+                return Box::pin(async { Ok(b"ok".to_vec()) });
+            }
+            let call = ForwardedCall::from_wire(&body).unwrap();
+            if stuck.contains(&call.meta.caller.username.as_str()) {
+                n.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(std::future::pending());
+            }
+            let answer = ForwardedAnswer {
+                status: 201,
+                content_type: None,
+                retry_after: None,
+                body: zeroize::Zeroizing::default(),
+                password: None,
+            };
+            Box::pin(async move { answer.to_wire().map(|w| w.to_vec()) })
+        }));
+    let t = Two::on(nodes, false, Duration::from_secs(6));
+    for name in stuck {
+        t.add_user(name);
+    }
+    (Arc::new(t), took)
+}
+
+/// `count` password changes of the user `name` on the replica, all at once.
+fn flood(t: &Arc<Two>, asks: &mut tokio::task::JoinSet<StatusCode>, name: &str, count: usize) {
+    let s = Arc::new(sign_in(&t.replica, name));
+    for _ in 0..count {
+        let (t, s) = (Arc::clone(t), Arc::clone(&s));
         asks.spawn(async move {
-            let body = json!({"name": "ci", "scope": "read"});
-            t.ask("POST", "/api/v1/tokens", body).await.0
+            let body = json!({"currentPassword": PASSWORD, "newPassword": NEW_PASSWORD});
+            as_session(&t.replica, &s, "POST", "/api/v1/auth/password", body)
+                .await
+                .0
         });
     }
-    while took.load(Ordering::SeqCst) < AT_ONCE {
+}
+
+async fn until_took(took: &AtomicUsize, n: usize) {
+    while took.load(Ordering::SeqCst) < n {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// REQ: CLU-003, CLU-004 — identity changes of many users hold only their own places: a call over
+/// the limit is refused here, never sent, and the orders lane keeps room for other writes.
+#[tokio::test]
+async fn clu_003_identity_calls_leave_room_for_other_writes() {
+    use crate::identity_forward::{AT_ONCE, AT_ONCE_PER_USER};
+    let users: &[&str] = &["u1", "u2", "u3", "u4", "u5"];
+    let (t, took) = stuck_for(users).await;
+    let mut asks = tokio::task::JoinSet::new();
+    for name in users {
+        flood(&t, &mut asks, name, AT_ONCE_PER_USER);
+    }
+    until_took(&took, AT_ONCE).await;
     let replica = &t.nodes.replica;
     let primary = replica.reachable_primary().unwrap();
     let wait = Duration::from_secs(2);
@@ -792,8 +830,33 @@ async fn clu_003_identity_calls_leave_room_for_other_writes() {
     let answers = asks.join_all().await;
     let count = |s: StatusCode| answers.iter().filter(|a| **a == s).count();
     assert_eq!(count(StatusCode::GATEWAY_TIMEOUT), AT_ONCE);
-    assert_eq!(count(StatusCode::SERVICE_UNAVAILABLE), 4);
+    let over = users.len() * AT_ONCE_PER_USER - AT_ONCE;
+    assert_eq!(count(StatusCode::SERVICE_UNAVAILABLE), over);
     assert_eq!(took.load(Ordering::SeqCst), AT_ONCE);
+    t.stop();
+}
+
+/// REQ: CLU-003, CLU-004 — one user of any role who sends changes without end holds two places, and
+/// an admin's change gets through meanwhile.
+#[tokio::test]
+async fn clu_003_one_users_flood_does_not_stop_an_admin() {
+    use crate::identity_forward::{AT_ONCE, AT_ONCE_PER_USER};
+    let (t, took) = stuck_for(&["vera"]).await;
+    let mut asks = tokio::task::JoinSet::new();
+    flood(&t, &mut asks, "vera", AT_ONCE * 3);
+    until_took(&took, AT_ONCE_PER_USER).await;
+    for _ in 0..3 {
+        let body =
+            json!({"username": "eve", "password": "another long password", "role": "viewer"});
+        let (s, v) = t.ask("POST", "/api/v1/users", body).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+    assert_eq!(took.load(Ordering::SeqCst), AT_ONCE_PER_USER);
+    let answers = asks.join_all().await;
+    let sent = answers
+        .iter()
+        .filter(|s| **s == StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(sent.count(), AT_ONCE_PER_USER, "{answers:?}");
     t.stop();
 }
 
@@ -928,11 +991,13 @@ fn made_up(
     }
 }
 
-async fn run_made_up(t: &Two, call: ForwardedCall) -> u16 {
+async fn answer_made_up(t: &Two, call: ForwardedCall) -> ForwardedAnswer {
     let app = t.primary.app.clone();
-    serve_forwarded(app, &t.primary.auth, call, "pi")
-        .await
-        .status
+    serve_forwarded(app, &t.primary.auth, call, "node-a").await
+}
+
+async fn run_made_up(t: &Two, call: ForwardedCall) -> u16 {
+    answer_made_up(t, call).await.status
 }
 
 /// REQ: CLU-003, CLU-002 — a forwarded token is recorded under the user that the primary found it
@@ -1007,6 +1072,27 @@ fn admin_power_cases(t: &Two) -> Vec<(&'static str, String, Value)> {
             json!({"role": "admin", "issuer": "https://i.example"}),
         ),
         ("POST", format!("{boss}/totp/setup"), Value::Null),
+        // The subject `a+b`, as it is and escaped.
+        (
+            "POST",
+            "/api/v1/cloud/hosted/subjects/a+b/totp/setup".into(),
+            Value::Null,
+        ),
+        (
+            "DELETE",
+            "/api/v1/cloud/hosted/subjects/a%2Bb/totp".into(),
+            Value::Null,
+        ),
+        (
+            "PATCH",
+            "/api/v1/roles/ops".into(),
+            json!({"permissions": ["records:read", "users:update"]}),
+        ),
+        (
+            "POST",
+            tokens(),
+            json!({"name": "c", "kind": "agent", "scopes": ["cluster:admin"]}),
+        ),
     ]
 }
 
@@ -1029,7 +1115,11 @@ async fn clu_003_admin_power_from_a_replica_needs_the_password() {
         st.update_user(id, Some(role), Some(off), None).unwrap();
         st.set_totp(id, Some(&[1; 20]), true, 1).unwrap();
     }
-    st.upsert_hosted_subject("boss", "https://i.example", "admin", None, false, "root", 1)
+    for sub in ["boss", "a+b"] {
+        st.upsert_hosted_subject(sub, "https://i.example", "admin", None, false, "root", 1)
+            .unwrap();
+    }
+    st.create_role("ops", "", &["records:read".to_owned()], 1)
         .unwrap();
     t.sync();
     let state = || serde_json::to_string(&st.export_identities().unwrap()).unwrap();
@@ -1051,7 +1141,10 @@ async fn clu_003_admin_power_from_a_replica_needs_the_password() {
             let u = t.replica.auth.state().user(id.unwrap()).unwrap();
             call.meta.caller.target_user = u.map(|u| u.username);
         }
-        assert_eq!(run_made_up(&t, call).await, 403, "{what}");
+        let a = answer_made_up(&t, call).await;
+        assert_eq!(a.status, 403, "{what}");
+        let v: Value = serde_json::from_slice(&a.body).unwrap();
+        assert_eq!(v["code"], "password_required", "{what}: {v}");
         assert_eq!(state(), before, "{what}: nothing changed");
 
         let (s, _, v) = confirmed(&t, &t.root, PASSWORD, method, uri, body).await;
@@ -1128,6 +1221,7 @@ async fn clu_003_who_is_not_asked_for_a_password() {
     assert_eq!(v["code"], "password_required", "{s} {v}");
     let token = t.primary.bearer.clone();
     let (s, v) = as_token(&t.replica, &token, "POST", "/api/v1/roles", role).await;
-    assert_ne!(v["code"], "password_required", "{s} {v}");
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert!(st.role("wide").unwrap().is_some());
     t.stop();
 }

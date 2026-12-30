@@ -4,11 +4,13 @@
 //! channel (the one forwarded configuration writes use), and the primary replays it through its own
 //! API, which checks the caller again ([`wrendns_api::auth::identity_forward`]).
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
 use wrendns_api::auth::identity_forward::{
     ForwardError, ForwardedAnswer, ForwardedCall, IdentityForwarder, serve_forwarded,
 };
@@ -28,7 +30,10 @@ const NOT_RUN: &str = "not run: ";
 /// orders lane of the primary's stream (32 places) with the forwarded configuration writes; this
 /// leaves those most of it, whoever sends identity changes in a loop.
 pub(crate) const AT_ONCE: usize = 8;
-/// How long a call waits for one of those places.
+/// How many of those one user may hold: one who sends many at once waits for their own, and leaves
+/// the others to everybody else.
+pub(crate) const AT_ONCE_PER_USER: usize = 2;
+/// How long a call waits for its places.
 const PLACE_WAIT: Duration = Duration::from_secs(2);
 
 /// Sends a replica's identity changes to the cluster's primary.
@@ -36,7 +41,46 @@ pub(crate) struct ClusterForwarder {
     pub(crate) cluster: Arc<Cluster>,
     /// How long to wait for the primary's answer ([`IDENTITY_DEADLINE`]).
     pub(crate) deadline: Duration,
-    pub(crate) places: Arc<tokio::sync::Semaphore>,
+    pub(crate) places: Arc<Places>,
+}
+
+/// The places for identity calls on their way ([`AT_ONCE`], [`AT_ONCE_PER_USER`]).
+pub(crate) struct Places {
+    all: Semaphore,
+    /// By user name; an entry is alive while a call of that user holds or awaits a place.
+    users: std::sync::Mutex<HashMap<String, Weak<Semaphore>>>,
+}
+
+impl Places {
+    fn new() -> Self {
+        Self {
+            all: Semaphore::new(AT_ONCE),
+            users: std::sync::Mutex::default(),
+        }
+    }
+
+    fn of(&self, user: &str) -> Arc<Semaphore> {
+        let mut users = self
+            .users
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        users.retain(|_, s| s.strong_count() > 0);
+        if let Some(s) = users.get(user).and_then(Weak::upgrade) {
+            return s;
+        }
+        let s = Arc::new(Semaphore::new(AT_ONCE_PER_USER));
+        users.insert(user.to_owned(), Arc::downgrade(&s));
+        s
+    }
+
+    /// Runs `call` with a place of `user`'s own and then one of all; `None` when there is none in
+    /// time. The own one comes first, so that waiting for it holds nothing that others need.
+    async fn with<T>(&self, user: &str, call: impl Future<Output = T>) -> Option<T> {
+        let own = self.of(user);
+        let places = async { Some((own.acquire().await.ok()?, self.all.acquire().await.ok()?)) };
+        let _held = tokio::time::timeout(PLACE_WAIT, places).await.ok()??;
+        Some(call.await)
+    }
 }
 
 impl ClusterForwarder {
@@ -44,7 +88,7 @@ impl ClusterForwarder {
         Self {
             cluster,
             deadline: IDENTITY_DEADLINE,
-            places: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
+            places: Arc::new(Places::new()),
         }
     }
 }
@@ -63,12 +107,13 @@ impl IdentityForwarder for ClusterForwarder {
         let (cluster, deadline) = (Arc::clone(&self.cluster), self.deadline);
         let places = Arc::clone(&self.places);
         Box::pin(async move {
-            let Ok(Ok(_place)) = tokio::time::timeout(PLACE_WAIT, places.acquire()).await else {
-                return Err(ForwardError::NotApplied(
+            let user = call.meta.caller.username.clone();
+            let sent = places.with(&user, send(&cluster, call, deadline)).await;
+            sent.unwrap_or_else(|| {
+                Err(ForwardError::NotApplied(
                     "this node is sending it other changes already".to_owned(),
-                ));
-            };
-            send(&cluster, call, deadline).await
+                ))
+            })
         })
     }
 }
