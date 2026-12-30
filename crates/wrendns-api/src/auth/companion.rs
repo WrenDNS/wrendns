@@ -144,6 +144,24 @@ impl StoredTokens {
     }
 }
 
+/// REQ: API-906, CLU-003 (ADR-1236 point 9) — what this node may conclude when its configuration has no
+/// entry for the companion of a stored token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Entries {
+    /// No configuration was read yet: nothing.
+    Unread = 0,
+    /// A replica whose tokens are newer than its configuration, or of unknown age: nothing. The token
+    /// counts as unknown, and the primary is asked.
+    Behind = 1,
+    /// The configuration is at least as new as the tokens: there is no such companion.
+    InStep = 2,
+}
+
+/// Meta key: the primary's identities (the hash of the published document) that the stored companion
+/// tokens came with. None on a node that makes the tokens itself.
+const TOKENS_FROM_KEY: &str = "companion.tokens_from";
+
 /// Live per-companion token policy pushed from the active configuration (including file-defined
 /// companions) so disabling a companion refuses calls immediately on every node (#389).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,8 +392,8 @@ pub(crate) struct CompanionAuthStore {
     session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
     live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
-    /// Whether the configuration has been read: from then on `live_policies` names every companion.
-    policies_read: std::sync::atomic::AtomicBool,
+    /// What it means that `live_policies` doesn't name a stored token's companion: an [`Entries`].
+    entries: std::sync::atomic::AtomicU8,
     /// REQ: API-906, CLU-003 — a replica's side of asking the primary about a token
     /// ([`super::companion_ask`]).
     pub(super) ask: super::companion_ask::AskStore,
@@ -503,6 +521,22 @@ pub(super) fn companion_disabled() -> Problem {
         "this companion is disabled in WrenDNS",
     )
     .hint("Re-enable the companion in Settings -> Companions.")
+}
+
+/// Whose configuration the policies come from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PolicySource<'a> {
+    /// This node's own: it makes the tokens, or it has no cluster.
+    Own,
+    /// The primary's version that this replica has adopted, by the hash of the identities that came
+    /// with it. `None`: no such version is in force.
+    Primary(Option<&'a str>),
+}
+
+pub(crate) fn tokens_from(state: &State) -> Result<Option<String>, Problem> {
+    state
+        .meta_get(TOKENS_FROM_KEY)
+        .map_err(|e| Problem::internal(e.to_string()))
 }
 
 fn companion_not_in_force() -> Problem {
@@ -651,19 +685,36 @@ impl CompanionAuthStore {
         state: &State,
         policies: BTreeMap<String, CompanionTokenPolicy>,
         replica: bool,
+        source: PolicySource<'_>,
         now: u64,
     ) -> Result<(), Problem> {
-        self.live_policies
-            .store(std::sync::Arc::new(policies.clone()));
-        self.policies_read
-            .store(true, std::sync::atomic::Ordering::Release);
-        if replica {
-            return Ok(());
-        }
         let _g = self
             .tokens_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let from = tokens_from(state)?;
+        let in_step = match source {
+            PolicySource::Own => true,
+            PolicySource::Primary(with) => with.is_some() && with == from.as_deref(),
+        };
+        if !in_step {
+            self.set_entries(Entries::Behind);
+        }
+        self.live_policies
+            .store(std::sync::Arc::new(policies.clone()));
+        if in_step {
+            self.set_entries(Entries::InStep);
+        }
+        if replica {
+            return Ok(());
+        }
+        if matches!(source, PolicySource::Own) && from.is_some() {
+            // The tokens are this node's own from here on. After a demotion the old mark would pass
+            // them for as old as the version that the node had adopted before.
+            state
+                .meta_set(TOKENS_FROM_KEY, None)
+                .map_err(|e| Problem::internal(e.to_string()))?;
+        }
         let mut stored = load_tokens(state)?;
         let mut changed = false;
         for (comp_id, policy) in policies {
@@ -854,6 +905,33 @@ impl CompanionAuthStore {
         Ok(Self::companion_principal(&q.token_id, grant))
     }
 
+    fn entries(&self) -> Entries {
+        match self.entries.load(std::sync::atomic::Ordering::Acquire) {
+            2 => Entries::InStep,
+            1 => Entries::Behind,
+            _ => Entries::Unread,
+        }
+    }
+
+    fn set_entries(&self, to: Entries) {
+        self.entries
+            .store(to as u8, std::sync::atomic::Ordering::Release);
+    }
+
+    /// REQ: API-906, CLU-003 (ADR-1236 point 9) — the primary's identities with the hash `from` are
+    /// about to be stored here. Until a configuration that goes with them is in force, a missing entry
+    /// says nothing. Kept in the store too, so that it also holds after a restart in between.
+    pub(crate) fn tokens_coming(&self, state: &State, from: &str) -> Result<(), Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.set_entries(Entries::Behind);
+        state
+            .meta_set(TOKENS_FROM_KEY, Some(from))
+            .map_err(|e| Problem::internal(e.to_string()))
+    }
+
     /// Why the configuration in force here refuses the companion's token: the entry is only a link, or
     /// it is switched off.
     pub(super) fn refused_here(&self, companion_id: &str) -> Option<Problem> {
@@ -885,14 +963,16 @@ impl CompanionAuthStore {
             self.refused_here(comp_id)
                 .or_else(|| entry.disabled.then(companion_disabled))
                 .or_else(|| {
-                    // REQ: API-906 (ADR-1236) — no such entry in the configuration in force: taken out of
-                    // the files, or kept back by the start-up hold. The token stays stored, because
-                    // the entry can come back, so the answer isn't the final `companion_removed`.
-                    let gone = self
-                        .policies_read
-                        .load(std::sync::atomic::Ordering::Acquire)
-                        && !live.contains_key(comp_id);
-                    gone.then(companion_not_in_force)
+                    // REQ: API-906 (ADR-1236 point 9) — no such entry in the configuration in force: taken
+                    // out of the files, or kept back by the start-up hold. The token stays stored,
+                    // because the entry can come back, so the answer isn't `companion_removed`. A
+                    // replica that isn't in step can't tell: the token is unknown to it.
+                    match self.entries() {
+                        _ if live.contains_key(comp_id) => None,
+                        Entries::Unread => None,
+                        Entries::Behind => Some(token_invalid()),
+                        Entries::InStep => Some(companion_not_in_force()),
+                    }
                 })
         };
         let mut matched_active: Option<(String, BTreeSet<String>, bool)> = None;

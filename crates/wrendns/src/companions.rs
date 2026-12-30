@@ -3108,6 +3108,14 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
     let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
     entries.companions = api_companions.clone();
+    // REQ: API-906 (ADR-1236 point 10) — an ID that this write adds: no stored entry, nor one of the
+    // files or the configuration in force, has it. A token that is still stored is from an earlier
+    // entry of that ID, and its holder must not get the rights of the new one.
+    let added: Vec<String> = next_ids
+        .difference(&previous_ids)
+        .filter(|id| !before_cfg.companion.iter().any(|c| c.id.as_str() == *id))
+        .cloned()
+        .collect();
     // REQ: API-906 (issue #555, ADR-1236) — an entry that becomes a link, or stops being one, starts over:
     // its token ends as with a removal, and a pairing from before never comes back to life.
     let changed_kind: Vec<String> = api_companions
@@ -3219,6 +3227,13 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
             (id.clone(), body)
         })
         .collect();
+
+    // Before the new entry is in force. If the write fails, only a token without an entry is gone.
+    if let Some(auth) = src.auth.get() {
+        for id in &added {
+            auth.tombstone_companion_token(id, now)?;
+        }
+    }
 
     let state_write = Arc::clone(&state);
     let by_write = by.clone();

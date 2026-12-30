@@ -1843,9 +1843,6 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
         .start_session(&user, IpAddr::V4(Ipv4Addr::LOCALHOST), now)
         .unwrap();
     let session_hash = wrendns_api::auth::crypto::secret_hash(&session.cookie);
-    let comp_tok = auth
-        .issue_companion_token("wrenhub", &["companion:self".into()], now)
-        .unwrap();
 
     let (reload_tx, mut reload_rx) = tokio::sync::mpsc::channel(8);
     let platform = Arc::new(
@@ -2088,6 +2085,10 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
         )
         .await
         .expect("entitled licensed companion guarded apply must succeed");
+    // The registration of a new ID ends an earlier token, so the pairing comes after it.
+    let comp_tok = auth
+        .issue_companion_token("wrenhub", &["companion:self".into()], now)
+        .unwrap();
     let listed = crate::companions::list_for_api(&src, true);
     assert_eq!(listed.companions.len(), 1);
     assert_ne!(listed.companions[0].state, "licence_ended");

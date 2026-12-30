@@ -176,6 +176,9 @@ impl AskStore {
 
 impl CompanionAuthStore {
     /// `grant` as a caller, unless this node's configuration has switched the companion off or made it a link.
+    /// An entry that is missing here says nothing: the primary, whose configuration is the newest, has
+    /// applied that rule before it answered ([`CompanionAuthStore::judge`]), and this node may just not
+    /// have the entry yet (ADR-1236 point 9).
     fn admit(&self, token_id: &str, grant: CompanionGrant) -> Result<Principal, Problem> {
         if let Some(why) = self.refused_here(&grant.companion_id) {
             return Err(why);

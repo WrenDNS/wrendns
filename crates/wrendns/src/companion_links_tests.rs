@@ -48,7 +48,7 @@ fn stored(auth: &Auth) -> String {
 }
 
 /// What the node says to a call with the companion token `token`.
-fn present(auth: &Auth, token: &str) -> Result<(), Code> {
+pub(crate) fn present(auth: &Auth, token: &str) -> Result<(), Code> {
     let p = Presented {
         session: None,
         bearer: Some(token),
