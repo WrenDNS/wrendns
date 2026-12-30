@@ -62,14 +62,20 @@ fn parse(name: &str, body: &serde_json::Value) -> Result<CertificateConfig, Prob
 }
 
 /// REQ: CLD-903 (ADR-1232 point 2) - an admin's write confirms the names of a location's certificate. Left
-/// out, they are the ones the location has now, which the answer (a dry run's too) shows. Given,
-/// they must be those, or the ones confirmed before: what the admin saw may have changed since.
+/// out of a change, they stay the ones confirmed before; a new entry gets the ones the location has
+/// now, which the answer (a dry run's too) shows. Given, they must be those, or the ones confirmed before: what the admin saw may have changed since.
 fn confirm(
     d: &mut CertificateConfig,
     cfg: &Config,
     before: Option<&CertificateConfig>,
 ) -> Result<(), Problem> {
     let now = d.current_names(cfg);
+    if d.names.is_empty()
+        && let Some(b) = before.filter(|b| !b.names.is_empty())
+    {
+        d.names.clone_from(&b.names);
+        return Ok(());
+    }
     if d.names.is_empty() {
         d.names = (now.iter())
             .filter_map(|n| wrendns_config::SafeString::new(n).ok())

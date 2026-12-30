@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use wrendns_api::model::{CertificateRenewal, CertificateState};
+use wrendns_api::model::{CertificateCountCleared, CertificateRenewal, CertificateState};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_api::{CertificateAction, CertificateOp};
 
@@ -34,6 +34,9 @@ pub(super) fn run_on(
         }
         CertificateAction::Renew { name, dry_run } => {
             serde_json::to_value(renew(w, src, op, name, *dry_run, now)?)
+        }
+        CertificateAction::ClearCount { name, dry_run } => {
+            serde_json::to_value(clear_count(w, src, op, name, *dry_run)?)
         }
     };
     v.map_err(|e| Problem::internal(e.to_string()))
@@ -64,6 +67,7 @@ fn state(w: &Worker, src: &Sources, name: &str, now: i64) -> Option<CertificateS
         not_after: have.as_ref().map(|f| f.not_after),
         renew_at: have.as_ref().filter(|_| t.of > 0).map(|_| t.renew_at),
         next_try: (t.next_try > now).then_some(t.next_try),
+        count_unreadable: super::orders::unreadable(src, name),
     })
 }
 
@@ -114,25 +118,13 @@ fn renew(
         return Err(conflict(why));
     }
     let running = lock(&w.running).as_deref() == Some(name);
-    if let Some(a) = src.auth.get() {
-        let actor = wrendns_api::auth::Actor {
-            name: op.by.clone(),
-            kind: if op.by.contains(" via ") {
-                "cluster"
-            } else {
-                "session"
-            },
-            remote: op.remote.clone(),
-            reason: op.reason.clone(),
-            relay: None,
-        };
-        a.record(
-            &actor,
-            "certificate.renew",
-            name,
-            &serde_json::json!({ "dry_run": dry_run, "names": names, "staging": e.staging }),
-        );
-    }
+    record(
+        src,
+        op,
+        "certificate.renew",
+        name,
+        &serde_json::json!({ "dry_run": dry_run, "names": names, "staging": e.staging }),
+    );
     if !dry_run {
         // After a restore this is the admin's yes, for every entry.
         super::restored::confirm(src)
@@ -148,5 +140,65 @@ fn renew(
         staging: e.staging,
         due: due(e, &names, have.as_ref(), &t, now).map(str::to_owned),
         names,
+    })
+}
+
+/// Writes the audit entry of an admin's action.
+fn record(src: &Sources, op: &CertificateOp, what: &str, name: &str, detail: &Value) {
+    if let Some(a) = src.auth.get() {
+        let actor = wrendns_api::auth::Actor {
+            name: op.by.clone(),
+            kind: if op.by.contains(" via ") {
+                "cluster"
+            } else {
+                "session"
+            },
+            remote: op.remote.clone(),
+            reason: op.reason.clone(),
+            relay: None,
+        };
+        a.record(&actor, what, name, detail);
+    }
+}
+
+/// An admin's word that a count that can't be read is dropped.
+fn clear_count(
+    w: &Worker,
+    src: &Arc<Sources>,
+    op: &CertificateOp,
+    name: &str,
+    dry_run: bool,
+) -> Result<CertificateCountCleared, Problem> {
+    let cfg = src.config.load_full();
+    let e = cfg
+        .certificate
+        .iter()
+        .find(|e| e.name.as_str() == name)
+        .ok_or_else(|| Problem::not_found(format!("there is no certificate `{name}`")))?;
+    let conflict = |why: String| Problem::new(Code::Conflict, why);
+    issuer(src).map_err(conflict)?;
+    if !super::orders::unreadable(src, name) {
+        return Err(conflict(
+            "the count of the orders can be read, and the weekly limit stands".to_owned(),
+        ));
+    }
+    record(
+        src,
+        op,
+        "certificate.count_clear",
+        name,
+        &serde_json::json!({ "dry_run": dry_run }),
+    );
+    if !dry_run {
+        super::orders::clear_unreadable(src, name).map_err(conflict)?;
+        // The error on the card was about the count.
+        let mut t = w.track(src, e);
+        if t.error.take().is_some() {
+            w.keep(src, name, t);
+        }
+    }
+    Ok(CertificateCountCleared {
+        dry_run,
+        cleared: !dry_run,
     })
 }

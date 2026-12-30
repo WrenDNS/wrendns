@@ -909,6 +909,7 @@ export const api = {
   deleteCertificate: (name: string) => delCfg(`/certificates/${enc(name)}`),
   renewCertificate: (name: string, dryRun: boolean) =>
     call<S['CertificateRenewal']>('POST', `/certificates/${enc(name)}/renew`, { query: { dryRun: dryRun || undefined } }),
+  clearCertificateCount: (name: string) => call<S['CertificateCountCleared']>('POST', `/certificates/${enc(name)}/clear-count`),
   // REQ: DSC-917 (T36.10f) — the local names an admin chose to publish, the same way.
   publicNames: () => get<S['PublicNameList']>('/public-names'),
   putPublicName: (name: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/public-names/${enc(name)}`, b, dryRun),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-903, CLD-920 (T36.10d, ADR-1082, ADR-1232) - the certificates the cluster gets for its own names:
-//! their state, and an admin's "renew now". The entry itself is written with `PUT` and `DELETE
+//! their state, an admin's "renew now", and the clearing of a count of orders that can't be read. The entry itself is written with `PUT` and `DELETE
 //! /api/v1/certificates/{name}` in `config_api`. No route answers with a private key or offers one for
 //! download.
 
@@ -14,7 +14,7 @@ use axum::routing::{get, post};
 use crate::auth::Auth;
 use crate::auth::routes::{principal, reason, remote};
 use crate::config_api::PlainDryRun;
-use crate::model::{CertificateList, CertificateRenewal};
+use crate::model::{CertificateCountCleared, CertificateList, CertificateRenewal};
 use crate::problem::{Code, Problem};
 use crate::{CertificateAction, CertificateOp, Shared};
 
@@ -24,6 +24,10 @@ pub(crate) fn routes(backend: Shared, auth: Arc<Auth>) -> axum::Router {
     axum::Router::new()
         .route("/api/v1/certificates", get(list_certificates))
         .route("/api/v1/certificates/{name}/renew", post(renew_certificate))
+        .route(
+            "/api/v1/certificates/{name}/clear-count",
+            post(clear_certificate_count),
+        )
         .with_state((backend, auth))
 }
 
@@ -111,6 +115,44 @@ pub(crate) async fn renew_certificate(
     }
     let dry_run = q.dry_run.unwrap_or(false);
     let action = CertificateAction::Renew { name, dry_run };
+    let v = b
+        .certificate_op(op(&auth, &p, &ext, &headers, action))
+        .await?;
+    serde_json::from_value(v)
+        .map(Json)
+        .map_err(|e| Problem::internal(format!("unreadable answer from the node: {e}")))
+}
+
+/// Clear a count of orders that can't be read.
+///
+/// CLD-903. The cluster counts the orders of the last 7 days for each certificate, so that Let's Encrypt's
+/// limit is not reached. A count that can't be read stops the orders of its entry; this removes it.
+/// A count that can be read is never removed (409). Let's Encrypt's own limit still applies. With
+/// `dryRun` nothing is removed. Admin only, never for agents.
+#[utoipa::path(post, path = "/api/v1/certificates/{name}/clear-count", tag = "config",
+    params(("name" = String, Path, description = "A location's slug, or `cluster`."), PlainDryRun),
+    responses(
+        (status = 200, body = CertificateCountCleared, description = "Removed (or, with dryRun, possible)."),
+        (status = 403, body = Problem, description = "Only an admin can clear the count (agents never)."),
+        (status = 404, body = Problem, description = "There is no such certificate."),
+        (status = 409, body = Problem, description = "The count can be read, or this cluster has no node that may order."),
+    ))]
+pub(crate) async fn clear_certificate_count(
+    State((b, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<PlainDryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Result<Json<CertificateCountCleared>, Problem> {
+    let p = principal(&ext)?;
+    if p.role != crate::auth::Role::Admin || p.agent.is_some() {
+        return Err(Problem::new(
+            Code::Forbidden,
+            "only an admin can clear the count of certificate orders",
+        ));
+    }
+    let dry_run = q.dry_run.unwrap_or(false);
+    let action = CertificateAction::ClearCount { name, dry_run };
     let v = b
         .certificate_op(op(&auth, &p, &ext, &headers, action))
         .await?;

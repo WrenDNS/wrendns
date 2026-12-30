@@ -502,6 +502,105 @@ async fn cld_903_the_weekly_count_survives_a_failover() {
     assert_eq!(new.ca.orders().len(), 1);
 }
 
+/// CLU-015: a promoted node orders nothing before the count of the former primary is its own: an order
+/// counted before that would take the place of that count.
+#[tokio::test]
+async fn cld_903_a_new_primary_orders_nothing_before_it_has_the_old_count() {
+    let old = rig("taken", LIVE).await;
+    for n in 0..4 {
+        old.renew(false, n).unwrap();
+        old.at(n).await;
+    }
+    let blob = crate::node_managed::export(old.h.auth.state());
+    let blob_ref = wrendns_cluster::sync::blob_ref(crate::node_managed::BLOB, &blob);
+
+    // The new primary, between its promotion and the seeding of its rows.
+    let (cluster, _dir) = lone_primary("api");
+    let h = harness_in(&toml("taken", LIVE), Some(cluster));
+    store_secret(&h).await;
+    let dir = wrendns_cluster::node::dir_of(h.dir_path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = wrendns_cluster::sync::ClusterManifest {
+        node_managed: Some(blob_ref.clone()),
+        ..Default::default()
+    };
+    std::fs::write(
+        dir.join(crate::replication::APPLIED),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let new = rig_on("taken", h).await;
+    let new = Rig { t0: old.t0, ..new };
+    new.at(10).await;
+    assert_eq!((new.ca.accounts(), new.ca.orders().len()), (0, 0));
+    let e = new.renew(false, 10).unwrap_err();
+    assert!(e.detail.contains("not taken over"), "{}", e.detail);
+
+    let state = new.h.dir_path().join("state.db");
+    assert!(crate::node_managed::seed_once(
+        &state,
+        &dir,
+        &blob_ref.hash,
+        &blob
+    ));
+    new.at(20).await;
+    assert_eq!(new.ca.orders().len(), 1);
+    assert_eq!(super::orders::made(&new.h.src, "taken").unwrap().len(), 5);
+}
+
+/// An admin drops a count that can't be read, and only such a one.
+#[tokio::test]
+async fn cld_903_an_admin_clears_a_count_that_cannot_be_read() {
+    let r = rig("torn", LIVE).await;
+    let clear = |dry_run| {
+        let name = "torn".to_owned();
+        r.op(CertificateAction::ClearCount { name, dry_run }, 0)
+    };
+    r.at(0).await;
+    let e = clear(false).unwrap_err();
+    assert!(e.detail.contains("can be read"), "{}", e.detail);
+    assert_eq!(super::orders::made(&r.h.src, "torn").unwrap().len(), 1);
+
+    let state = r.h.auth.state();
+    let kind = super::orders::KIND;
+    state
+        .put_managed(kind, "torn", "{\"orders\":\"?\"}", None, None, 1, "x")
+        .unwrap();
+    assert!(r.renew(false, 0).is_err());
+    assert_eq!(r.state(0)["countUnreadable"], true, "{}", r.state(0));
+    assert_eq!(clear(true).unwrap()["cleared"], false);
+    assert_eq!(r.state(0)["countUnreadable"], true);
+    assert_eq!(clear(false).unwrap()["cleared"], true);
+    assert_eq!(r.state(0)["countUnreadable"], Value::Null);
+    assert!(r.h.audit_text().contains("certificate.count_clear"));
+    r.renew(false, 0).unwrap();
+    r.at(1).await;
+    assert_eq!(r.ca.orders().len(), 2);
+}
+
+/// A restore in place keeps the listener's file and loses the stored pair: its end is warned about.
+#[tokio::test]
+async fn cld_903_a_served_file_without_a_stored_certificate_warns_before_it_ends() {
+    let r = rig("leftover", LIVE).await;
+    let file = store::file(r.h.dir_path(), "leftover");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let names = vec!["leftover.example.net".to_owned()];
+    let mut p = rcgen::CertificateParams::new(names).unwrap();
+    let time = |s: i64| time::OffsetDateTime::from_unix_timestamp(r.t0 + s).unwrap();
+    (p.not_before, p.not_after) = (time(-HOUR), time(20 * DAY));
+    let chain = p.self_signed(&key).unwrap().pem();
+    std::fs::write(&file, format!("{chain}{}", key.serialize_pem())).unwrap();
+    assert!(r.stored().is_none());
+    let expiring =
+        |secs| (r.health(secs).into_iter()).find(|(_, code, _)| *code == "certificate_expiring");
+    assert_eq!(expiring(0), None);
+    let (level, _, why) = expiring(15 * DAY).unwrap();
+    assert_eq!(level, crate::health::SEVERE);
+    assert!(why.contains("ends in 5 days"), "{why}");
+    assert!(expiring(21 * DAY).unwrap().2.contains("has ended"));
+}
+
 /// The staging service first: its certificate is a test one that nothing trusts; leaving staging orders
 /// at once; and turning staging on never takes a trusted certificate away.
 #[tokio::test]
@@ -741,6 +840,17 @@ async fn cld_903_a_restored_node_waits_for_an_admin() {
     assert_eq!(super::restored::asks(&r.h.src), None);
     super::restored::settle(&r.h.src);
     assert!(!here.exists());
+    // Stored entries that can't be used leave none in the configuration: the note stays.
+    let r = rig("back3", LIVE).await;
+    r.change(|c| c.certificate.clear());
+    let state = r.h.auth.state();
+    let kind = crate::managed::CERTIFICATE;
+    state
+        .put_managed(kind, "back3", "?", None, None, 1, "x")
+        .unwrap();
+    super::restored::mark(r.h.dir_path()).unwrap();
+    super::restored::settle(&r.h.src);
+    assert!(r.h.dir_path().join(note).exists());
     // No entry: the note is of no use.
     let r = rig("back2", LIVE).await;
     r.change(|c| c.certificate.clear());
@@ -975,6 +1085,14 @@ async fn cld_920_a_member_judges_a_stored_pair_before_it_serves_it() {
         store::install(&r.h.src, r.t0);
         let now = std::fs::read_to_string(&file).unwrap();
         assert_eq!(now != last, taken, "{:?} {from} {to}", p.subject_alt_names);
+        let said = r
+            .health(0)
+            .into_iter()
+            .find(|x| x.1 == "certificate_refused");
+        assert_eq!(said.is_none(), taken, "{said:?}");
+        if from == DAY {
+            assert!(said.unwrap().2.contains("clock"));
+        }
         last = now;
     }
 }
@@ -1161,6 +1279,18 @@ async fn cld_903_the_entry_is_a_managed_audited_write() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let live = h.src.config.load_full();
     assert!(live.certificate[0].staging, "staging first");
+    // A change without `names` keeps the ones confirmed, whatever the location has now.
+    let mut moved = (*h.src.file_config.load_full()).clone();
+    moved.location[0].domain = Some(wrendns_config::SafeString::new("example.org").unwrap());
+    let was = live.certificate[0].order_names();
+    let file = h.src.file_config.load_full();
+    h.src.file_config.store(Arc::new(moved));
+    let (s, _, v) = h
+        .call("PUT", &format!("{uri}?dryRun=true"), Some(&good))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["after"]["names"], json!(was), "{v}");
+    h.src.file_config.store(file);
     assert!(h.audit_text().contains("certificate"));
     let (s, _, v) = h.call("DELETE", uri, None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
