@@ -10,7 +10,9 @@
 //! 3. the zone is read (reads run in dry run too), so a write that changes nothing is skipped and
 //!    a record the node does not own is found;
 //! 4. **ownership** (ADR-1112 point 1): a record set that exists and is not in the ledger is
-//!    refused until an admin adopts it; the node changes and deletes only what it made or adopted;
+//!    refused until an admin adopts it; the node changes and deletes only what it made or adopted
+//!    (a trial value at a challenge record is the node's own, ledger row or not: see
+//!    [`trial_leftover`]);
 //! 5. **dry run** (point 2): a dry-run entry records what would be written, in the audit log, and
 //!    calls no write endpoint;
 //! 6. **rate limits** (point 3): the entry's writes a minute and an hour, a refusal saying when to
@@ -283,6 +285,20 @@ impl Trial {
             }
         }
     }
+}
+
+/// REQ: API-918 (ADR-1241) - whether `set` is a challenge record that holds nothing but trial
+/// values. Only a trial write makes such a value, so the record is the node's own even without a
+/// ledger row (or with an old one): the provider's answer or the row was lost after the write. A
+/// later trial replaces it and `delete` takes it away, so the value never stays.
+fn trial_leftover(set: &RecordSet) -> bool {
+    set.rtype == RecordType::Txt
+        && set.name.starts_with("_acme-challenge.")
+        && !set.values.is_empty()
+        && set.values.iter().all(|v| {
+            v.strip_prefix(TRIAL_PREFIX)
+                .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// The provider's name for people.
@@ -597,8 +613,10 @@ impl Engine {
     /// REQ: API-918, CLD-919 (ADR-1241) - the trial write before a companion's order: the value
     /// `wrendns-check-<time>` at `record`, through every step of [`Self::ensure`]. It is the only
     /// check of the right that works for every provider. The caller replaces the value with the
-    /// real proof, or takes the record away with [`Self::delete`]; a trial that does not return
-    /// `Ready` wrote nothing. Only the certificate worker calls it, in the order's own turn.
+    /// real proof, or takes the record away with [`Self::delete`]. A refused, unowned, dry-run or
+    /// queued trial wrote nothing; after `Unanswered` or `Other` the value may be there, and the
+    /// next trial replaces it or `delete` takes it away. Only the certificate worker calls it, in
+    /// the order's own turn.
     #[allow(
         dead_code,
         reason = "the companion certificate worker calls it (ADR-1241 track 4)"
@@ -641,6 +659,8 @@ impl Engine {
             Err(EngineError::Provider(e)) => match e.kind {
                 // A refused read is not the one record's right: the provider's words say what is.
                 ProviderErrorKind::Forbidden if write_refused => {
+                    // The zone was read, so an older failure of the provider is over.
+                    self.succeed(name);
                     let record = super::name_in_zone(record, cfg.zone.as_str())
                         .unwrap_or_else(|_| record.to_owned());
                     let steps = h.provider.steps(&record);
@@ -720,14 +740,17 @@ impl Engine {
             }
             return Ok(Outcome::Unchanged);
         }
-        if current.is_some() && owned.is_none() {
+        let leftover = trial.is_some() && current.as_ref().is_some_and(trial_leftover);
+        if current.is_some() && owned.is_none() && !leftover {
             return Err(EngineError::NotOwned(format!(
                 "`{}` {} exists at the provider and was not made by this node: an admin adopts it first (it is then changed, never before)",
                 want.name,
                 want.rtype.as_str()
             )));
         }
-        Self::unchanged_since(owned.as_ref(), current.as_ref())?;
+        if !leftover {
+            Self::unchanged_since(owned.as_ref(), current.as_ref())?;
+        }
         let plan = Plan {
             action: if current.is_some() {
                 "update"
@@ -831,13 +854,15 @@ impl Engine {
             }
             return Ok(Outcome::Unchanged);
         };
-        if owned.is_none() {
-            return Err(EngineError::NotOwned(format!(
-                "`{name}` {} exists at the provider and was not made by this node: it is never deleted unless an admin adopts it",
-                rtype.as_str()
-            )));
+        if !trial_leftover(&current) {
+            if owned.is_none() {
+                return Err(EngineError::NotOwned(format!(
+                    "`{name}` {} exists at the provider and was not made by this node: it is never deleted unless an admin adopts it",
+                    rtype.as_str()
+                )));
+            }
+            Self::unchanged_since(owned.as_ref(), Some(&current))?;
         }
-        Self::unchanged_since(owned.as_ref(), Some(&current))?;
         let plan = Plan {
             action: "delete",
             old: Some(current),

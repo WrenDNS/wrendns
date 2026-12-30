@@ -31,6 +31,7 @@ struct Inner {
     scope: Option<Scope>,
     failures: VecDeque<ProviderError>,
     write_failures: VecDeque<ProviderError>,
+    lost_answers: VecDeque<ProviderError>,
     latency: Duration,
     calls: Vec<Call>,
     changes: u64,
@@ -79,6 +80,11 @@ impl FakeProvider {
     /// The next write (`ensure` or `delete`) fails with `e`; reads are served.
     pub(crate) fn fail_next_write(&self, e: ProviderError) {
         lock(&self.inner).write_failures.push_back(e);
+    }
+
+    /// The next `ensure` changes the zone and then answers `e`: the answer was lost.
+    pub(crate) fn lose_next_answer(&self, e: ProviderError) {
+        lock(&self.inner).lost_answers.push_back(e);
     }
 
     #[allow(
@@ -187,7 +193,9 @@ impl DnsProvider for FakeProvider {
             g.changes += 1;
             let id = format!("fake-{}", g.changes);
             g.zone.insert((set.name.clone(), set.rtype), set.clone());
-            Ok(Change { id: Some(id) })
+            g.lost_answers
+                .pop_front()
+                .map_or(Ok(Change { id: Some(id) }), Err)
         })
     }
 

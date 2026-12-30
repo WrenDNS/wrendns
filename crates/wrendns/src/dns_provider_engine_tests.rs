@@ -1156,6 +1156,20 @@ async fn api_918_a_refused_trial_write_is_not_the_providers_health_reason() {
     assert!(fake.get(TRIAL_AT, RecordType::Txt).is_none());
     assert!(!format!("{t:?} {}", audit(&h)).contains(SECRET));
 
+    // An older failure is over once the provider reads the zone and refuses the one record.
+    fake.fail_next_write(ProviderError::new(ProviderErrorKind::Unavailable, "down"));
+    assert_eq!(
+        trial(&eng, &h, &cfg, &handle).await.kind,
+        TrialKind::Unanswered
+    );
+    assert_eq!(eng.failures().len(), 1);
+    fake.fail_next_write(forbidden());
+    assert_eq!(
+        trial(&eng, &h, &cfg, &handle).await.kind,
+        TrialKind::Forbidden
+    );
+    assert!(eng.failures().is_empty(), "{:?}", eng.failures());
+
     fake.fail_next(forbidden());
     let t = trial(&eng, &h, &cfg, &handle).await;
     assert_eq!(t.kind, TrialKind::Other, "{t:?}");
@@ -1246,4 +1260,62 @@ async fn api_918_a_trial_write_says_when_to_try_again() {
     // The same record with another time is another write.
     tokio::time::sleep(Duration::from_millis(5)).await;
     assert_eq!(trial(&eng, &h, &cfg, &handle).await.kind, TrialKind::Queued);
+}
+
+/// REQ: API-918, CLD-919 - a trial write that lands although its answer is lost: the value is the
+/// node's own, so the next trial replaces it (with or without an older ledger row) and `delete`
+/// takes it away. Only a challenge record that holds trial values alone counts, and only for these.
+#[tokio::test]
+async fn api_918_a_trial_value_whose_answer_was_lost_does_not_stay() {
+    let h = harness("");
+    let eng = Engine::default();
+    let cfg = entry("fake-trial-lost", &json!({}));
+    let (auth, handle, fake) = parts(&h, &cfg);
+    let lost = || {
+        fake.lose_next_answer(ProviderError::new(ProviderErrorKind::Timeout, "no answer"));
+    };
+    // The value holds the time in ms: the next trial's differs.
+    let tick = || tokio::time::sleep(Duration::from_millis(5));
+    let who = user();
+    let delete = || eng.delete(&auth, &cfg, &handle, &who, TRIAL_AT, RecordType::Txt);
+
+    // Twice without a row, then with the row of the trial that succeeded.
+    for _ in 0..2 {
+        lost();
+        assert_eq!(
+            trial(&eng, &h, &cfg, &handle).await.kind,
+            TrialKind::Unanswered
+        );
+        assert!(fake.get(TRIAL_AT, RecordType::Txt).is_some());
+        tick().await;
+        let t = trial(&eng, &h, &cfg, &handle).await;
+        assert_eq!(t.kind, TrialKind::Ready, "{t:?}");
+        tick().await;
+    }
+    delete().await.unwrap();
+    assert!(fake.get(TRIAL_AT, RecordType::Txt).is_none());
+
+    lost();
+    trial(&eng, &h, &cfg, &handle).await;
+    delete().await.unwrap();
+    assert!(fake.get(TRIAL_AT, RecordType::Txt).is_none());
+
+    // Anything else at the record stays someone else's.
+    let mut mixed = set(TRIAL_AT, "wrendns-check-1");
+    mixed.values.push("someone-else".to_owned());
+    for other in [set(TRIAL_AT, "wrendns-check-mine"), mixed] {
+        fake.seed(other.clone());
+        assert_eq!(
+            trial(&eng, &h, &cfg, &handle).await.kind,
+            TrialKind::NotOwned
+        );
+        assert!(matches!(delete().await, Err(EngineError::NotOwned(_))));
+        assert_eq!(fake.get(TRIAL_AT, RecordType::Txt), Some(other));
+    }
+    // And a plain write never takes a trial value over.
+    fake.seed(set(TRIAL_AT, "wrendns-check-1"));
+    let r = eng
+        .ensure(&auth, &cfg, &handle, &user(), &set(TRIAL_AT, "proof"))
+        .await;
+    assert!(matches!(r, Err(EngineError::NotOwned(_))), "{r:?}");
 }
