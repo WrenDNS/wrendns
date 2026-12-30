@@ -354,6 +354,7 @@ fn new_row(
         ended: Vec::new(),
         findings: Vec::new(),
         reads: Vec::new(),
+        findable: false,
     }
 }
 
@@ -453,6 +454,7 @@ async fn approve(
     row.counter = r.counter;
     // Only what was ticked for this request: a grant that it replaces leaves none.
     row.reads.clone_from(&reads);
+    row.findable = a.findable;
     put_new(src, &id, row, old, &by.actor.name).await?;
     // The reservation stands. Now the entry gives up its record, so that only one sets the address.
     if p.managed_record_ends
@@ -480,6 +482,7 @@ async fn approve(
             "replaces": p.replaces,
             "managedRecordEnds": p.managed_record_ends,
             "reads": reads,
+            "findable": a.findable,
         }),
     );
     shown(src, &id).await
@@ -534,6 +537,9 @@ async fn patch(
     if let Some(want) = p.new_key {
         row.want_key = want;
     }
+    if let Some(f) = p.findable {
+        row.findable = f;
+    }
     if p.seen == Some(true) {
         row.findings.clear();
     }
@@ -562,7 +568,7 @@ async fn patch(
                 &by.actor,
                 "name_grant.update",
                 &id,
-                &json!({ "askFirst": p.ask_first, "newKey": p.new_key, "seen": p.seen }),
+                &json!({ "askFirst": p.ask_first, "newKey": p.new_key, "seen": p.seen, "findable": p.findable }),
             );
         }
     }
@@ -839,6 +845,7 @@ pub(crate) fn shown_list(
         blocked_detail: why.map(|(_, p)| p.detail),
         zone: name_grant::zone(cfg),
         window: None,
+        discovery: Some(super::beacon::shown(src)),
         grants: held
             .iter()
             .map(|(id, r)| info(id, r, live.get(id), cfg, now))

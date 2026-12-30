@@ -377,6 +377,9 @@ pub struct NameGrantList {
     /// and no call changes them: remove each, and approve the companion again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<String>,
+    /// How companions find WrenDNS, as the node that answers this does it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<super::discovery::NameGrantDiscovery>,
     /// The most grants of a cluster.
     pub max: u32,
     /// This node isn't the primary: approving asks for the administrator's password here.
@@ -447,6 +450,10 @@ pub struct NameGrantApprove {
     /// The reads that the administrator gives, of those in the preview. Left out: none.
     #[serde(default)]
     pub reads: Vec<String>,
+    /// *Can be found on the network*: its service is in the lists that apps of the home read without a
+    /// sign-in. Left out: no.
+    #[serde(default)]
+    pub findable: bool,
 }
 
 macro_rules! no_code_in_debug {
@@ -544,6 +551,8 @@ pub struct NameGrantPatch {
     pub seen: Option<bool>,
     /// Everything that the companion may read from now on: `devices`, `home_assistant`, or none.
     pub reads: Option<Vec<String>>,
+    /// *Can be found on the network*: whether its service is in the lists.
+    pub findable: Option<bool>,
 }
 
 /// `POST /api/v1/name-grants/{id}/address`: the address that waits.
@@ -645,6 +654,9 @@ pub struct NameGrantInfo {
     /// What it may read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// *Can be found on the network*: its service is in the lists.
+    #[serde(default)]
+    pub findable: bool,
 }
 
 /// What an administrator wants, on the primary.

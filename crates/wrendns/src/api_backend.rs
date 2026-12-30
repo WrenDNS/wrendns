@@ -6374,6 +6374,10 @@ impl Backend for ApiBackend {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::name_grants::cluster::view(&src).await })
     }
+    // REQ: API-919 - what is told to anybody at home.
+    fn companion_discovery(&self, source: std::net::IpAddr) -> Result<Arc<str>, Problem> {
+        crate::name_grants::beacon::document(&self.src, source)
+    }
     fn name_grant_admin(
         &self,
         op: wrendns_api::name_grants::model::AdminOp,
@@ -9330,6 +9334,12 @@ fn plan_settings(
     // REQ: API-908, CLU-010 (T42.5) - `resolvers` waits for every member's build.
     crate::upgrade_gate::enforce_device_link_settings(src.cluster.as_deref(), &before_cfg, &merged)
         .map_err(link_settings_wait)?;
+    // REQ: API-919, CLU-010 (ADR-1242) - and so do the settings by which companions find WrenDNS.
+    crate::upgrade_gate::enforce_companion_discovery(src.cluster.as_deref(), &before_cfg, &merged)
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then save the settings again. DNS is unaffected.")
+        })?;
     let mut warnings = wrendns_config::validate_config(&merged).unwrap_or_default();
     if w.kind == ManagedKind::Filter {
         warnings.extend(filter_budget_check(src, &before_cfg, &merged)?);
@@ -9394,6 +9404,7 @@ fn discovery_body_uses_health_tables(body: &serde_json::Value) -> bool {
 /// member's build announces the `access` kind (a feature, not a version number). A DELETE is
 /// never held. Dry runs too, so the answer is the same.
 /// REQ: OBS-007, API-905 (T40.13) - and likewise the first write of the dnstap settings.
+#[allow(clippy::too_many_lines)] // one arm for each gated setting
 pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(), Problem> {
     let gated_feature = match w.kind {
         ManagedKind::Access => Some(wrendns_cluster::gate::Feature::Access),
@@ -9447,6 +9458,13 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
                         .any(|k| k == "filter.own_fetches_bypass_lists")) =>
         {
             Some(wrendns_cluster::gate::Feature::OwnFetchBypass)
+        }
+        // REQ: API-919, CLU-010 (ADR-1242)
+        ManagedKind::Local
+            if w.body.is_some()
+                && crate::upgrade_gate::files_set_discovery(&src.file_config.load()) =>
+        {
+            Some(wrendns_cluster::gate::Feature::CompanionDiscovery)
         }
         // REQ: OBS-902, CLU-010 (T26.10, T26.11, ADR-1122 section 4) - `[map.geoip] databases` and
         // provider fields are left out of the stored entry while default; any non-default value is

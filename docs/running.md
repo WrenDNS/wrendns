@@ -1335,7 +1335,10 @@ Whether your router hands out addresses or you switch on WrenDNS's opt-in DHCPv4
 device_domain = "home.arpa"   # off when unset (RFC 8375's domain for homes; `lan` works too)
 device_ttl = 60               # seconds; names follow DHCP, so keep it short
 device_mdns = false           # also the names devices announce over mDNS ([clients] mdns)
+companion_discovery = true    # companions find WrenDNS by themselves (companion.<device_domain>)
+# shared_name = "dns.home.example.net"   # the name of the address that your nodes share
 ```
+- `companion_discovery` and `shared_name` are explained in [Companion pages, section 7D](companions.md#7d-how-a-companion-finds-wrendns).
 - Every device WrenDNS knows by name gets an A record and a PTR: devices you named (by one address, or by MAC at whatever address the router gives it), your routers' DHCP clients and reservations, and Home Assistant's devices. In a cluster, every node answers the names any node's routers know.
 - Names become one label: `Kitchen Tablet` → `kitchen-tablet.home.arpa`, `Alex's iPhone` → `alexs-iphone.home.arpa`. When two devices end up with the same label (two phones called *android*), one keeps it: a device you named, then a router's or Home Assistant's name, then an mDNS name, then the lower address. The log counts these collisions; name one of the devices to settle it.
 - Your own records win: a `[[record]]`, a hosts-file entry, or a zone's own record for the same name answers instead. Inside a [zone](#local-zones), a device name answers before the zone's NXDOMAIN.

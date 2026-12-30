@@ -4421,6 +4421,10 @@
           "type": "boolean",
           "default": true
         },
+        "companion_discovery": {
+          "description": "REQ: API-919 (ADR-1242) - let companions find WrenDNS by themselves: `companion.<device_domain>`,\n`_wrendns._tcp.<device_domain>` and the list of services, answered to clients in the home's\nnetworks only, and `/.well-known/wrendns` over HTTPS. Needs `device_domain` and `[api] tls`. A\nrecord of your own with one of these names wins. Default: on.",
+          "type": "boolean"
+        },
         "default_ttl": {
           "description": "TTL for local records without their own.",
           "type": "integer",
@@ -4456,6 +4460,14 @@
             "type": "string",
             "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
           }
+        },
+        "shared_name": {
+          "description": "REQ: API-919 (ADR-1242) - the name that leads to whichever node is up (the name of the shared\naddress), such as `dns.home.example.net`: companions are sent there. It needs a record of its own.\nDefault: none, and companions are told of each node.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         }
       },
       "additionalProperties": false

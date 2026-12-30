@@ -273,6 +273,7 @@ const TABLE: &[(&str, Class)] = &[
     ("listen[].tls.key", Scan),
     ("local.hosts_files[]", Scan),
     ("local.device_domain", Scan),
+    ("local.shared_name", Scan),
     ("location[].domain", Scan),
     ("location[].label", Free),
     ("location[].networks[]", Scan),

@@ -8,12 +8,14 @@
 //! - [`calls`] and [`admin`]: what a companion and an administrator do, on the primary only.
 //! - [`reads`]: the two narrow reads that an administrator may give a companion.
 //! - [`cluster`]: how another node passes a companion's call on.
+//! - [`beacon`]: how a companion finds WrenDNS, and the list of services (API-919).
 //! - [`upkeep`]: silence, a lost address, and the end of a grant.
 //!
 //! None of this is on the path of a DNS query: the answers come from the local records that the
 //! configuration in force was built into (`wrendns_policy::local`).
 
 pub(crate) mod admin;
+pub(crate) mod beacon;
 pub(crate) mod calls;
 pub(crate) mod cluster;
 pub(crate) mod desk;
@@ -305,5 +307,6 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
             .collect(),
         companion: cfg.companion.iter().any(|c| c.id.as_str() == id),
         reads: known_reads(&r.reads),
+        findable: r.findable,
     }
 }

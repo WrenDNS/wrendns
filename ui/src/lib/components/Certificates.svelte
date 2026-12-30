@@ -7,6 +7,7 @@
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import { poll } from '../poll';
+  import CompanionCertName from './CompanionCertName.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
@@ -97,7 +98,7 @@
         For
         <select bind:value={f.name} disabled={!f.isNew} required>{#each slugs as s (s)}<option value={s}>{s === 'cluster' ? 'the cluster (names you write)' : `the location ${s}`}</option>{/each}</select>
       </label>
-      {#if f.name === 'cluster'}<label>Names, one on each line <textarea class="mono" rows="3" bind:value={f.names} required placeholder="dns.example.net"></textarea></label>{/if}
+      {#if f.name === 'cluster'}<label>Names, one on each line <textarea class="mono" rows="3" bind:value={f.names} required placeholder="dns.example.net"></textarea></label><CompanionCertName bind:names={f.names} />{/if}
       <label>
         DNS provider that proves the domain is yours
         <select bind:value={f.provider} required>{#each providers as p (p)}<option>{p}</option>{/each}</select>

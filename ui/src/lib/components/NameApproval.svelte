@@ -51,6 +51,7 @@
   let replace = $state(false);
   let sameApp = $state(false);
   let asLink = $state(false);
+  let findable = $state(true);
   let heading = $state<HTMLElement>();
 
   /** A change of the window, whose answer is the window. */
@@ -73,6 +74,7 @@
       // Both are ticked at first (owner decision, 2026-12-30). A read that this page can't name isn't given.
       reads = READS.map((r) => r.id).filter((r) => p.reads?.includes(r));
       replace = sameApp = asLink = false;
+      findable = true; // ticked at first (owner decision, 2026-12-30)
       code = '';
       await tick();
       heading?.focus();
@@ -90,7 +92,7 @@
     act(async () => {
       const p = pv;
       if (!p) return;
-      const g = await api.approveNames({ code: used, label: p.label, replace, sameApp, ...(p.reads?.length ? { reads } : {}) }, keep);
+      const g = await api.approveNames({ code: used, label: p.label, replace, sameApp, findable: findable && !p.noServices, ...(p.reads?.length ? { reads } : {}) }, keep);
       const link = asLink && !p.companion ? { id: p.id, label: p.displayName, upstream: `https://${p.names[0]}`, address: p.address } : null;
       pv = null;
       onApproved(g, link);
@@ -132,6 +134,10 @@
       on: reads.includes(r.id),
       set: (on: boolean) => (reads = on ? [...reads, r.id] : reads.filter((x) => x !== r.id)),
     })),
+    // REQ: API-919 — without a service name there is nothing to find.
+    ...(pv && !pv.noServices
+      ? [{ id: 'findable', title: 'Can be found on the network.', text: words.findable, on: findable, set: (on: boolean) => (findable = on) }]
+      : []),
     ...(pv?.companion ? [] : [{ id: 'as-link', title: 'Also add it to the menu as a link.', text: words.link, on: asLink, set: (on: boolean) => (asLink = on) }]),
   ]);
   const ready = $derived(!changed && !blocked && boxes.every((b) => b.on || !b.need));

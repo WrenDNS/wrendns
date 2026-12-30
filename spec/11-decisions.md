@@ -9322,3 +9322,39 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **Owner decisions (2026-12-30).** All eight questions in section 10 of the design were answered as recommended. The owner accepted that the account for the writes can probably change the whole gateway; the existing credential is used by default, and an admin can give a separate one.
 
 **Open.** The tries in section 11 of the design. The forwarded domain was tried on a real gateway on 2026-12-30 and works while the gateway intercepts DNS (section 11).
+
+## ADR-1242 — Companions find WrenDNS by a name, a record and a list that each node works out itself, for clients at home only (Accepted 2026-12-30, owner decision; the points under "How" are Proposed; API-919, API-917, DNS-010, CLU-010; T31.36; issue #592; follows ADR-1237)
+
+**Context.** After ADR-1237 a companion needs one approval, but somebody still types a node's address into it. The owner (2026-12-30) wants a companion to find WrenDNS by itself, and one fixed name, `companion.<home domain>`, to find it and to ask what services there are.
+
+**Decision (owner, 2026-12-30, issue #592).**
+1. **Three names in the home's domain:** `companion.<zone>`, `_wrendns._tcp.<zone>` and `_services._dns-sd._udp.<zone>`; and `GET /.well-known/wrendns` with the same content as JSON.
+2. **WrenDNS makes them itself.** They aren't records that an administrator keeps. An administrator's own record of such a name wins. They can be switched off.
+3. **Only clients in the home's networks get an answer,** never the remote connection and never a public zone.
+4. **Listed are only approved companions with *Can be found on the network*,** one choice for these lists and later for mDNS (#586).
+5. **It is a hint.** The approval's code covers the key of the certificate, and an approved companion never follows it to another member.
+
+**How (Proposed).**
+1. **Worked out on each node, every 10 seconds,** from the configuration in force, the local records and what the members announce (`api_url`, `advertise`), and put into the snapshot of the device names that the query path loads anyway. A query outside the home's domain costs one comparison more, and one inside it a lookup. Nothing is replicated.
+2. **The shared name is a setting** (`[local] shared_name`). WrenDNS can't see which name leads to a floating address, and a wrong guess would send companions to a name without a certificate. A shared name in the home's domain that has no record isn't used, and the page says so. The addresses of `companion.<zone>` are the shared name's, else `[cloud] home_addresses`, else the nodes'.
+3. **Without a shared name** there is an SRV record for each member that is up and that this node hears. A member that announces only an address gets `companion.<zone>` as the target, because an SRV record can't have an address; one whose port differs from this node's is then left out, since that name has one port. A replica may not hear every other replica, so two nodes can list different members: each of them leads to a WrenDNS that works.
+4. **Only HTTPS.** A node without a listener of its own for HTTPS answers nothing of this, because a companion calls nothing else.
+5. **At home** is what ADR-1237 calls it: a private address, or an IPv6 address in a /64 that this node has; and, for DNS, the machine itself. A guest network with private addresses counts as home. Everybody else gets what they would get without the feature.
+6. **A wildcard record doesn't cover the three names** (`*.<zone>` in the local records): it is no record of that name, and it would hide them in many homes. A wildcard in a zone of WrenDNS does cover them, as it covers device names.
+7. **For apps that browse** (RFC 6763) a companion that can be found also gets a PTR record at `_<id>._tcp.<zone>` to the instance `<id>._<id>._tcp.<zone>` with its own SRV and TXT records. Its SRV and TXT records at the service name stay. These say nothing that the names of ADR-1237 don't say to every client that may ask WrenDNS, so they aren't limited to the home.
+8. **The choice is a field of the grant's row** (`findable`), left out while it is off. A row without it, also one that an older build wrote again, isn't listed. So the companions approved before aren't listed until an administrator ticks the box. The API gives nothing that the approval doesn't name; only the page ticks. A grant on hold after a restore isn't listed.
+9. **`url` of a service** comes from the companion's menu entry when that is at the same host and port, or is HTTPS on port 443. Otherwise it is left out: WrenDNS doesn't know whether a port speaks HTTPS.
+10. **The HTTPS answer** is made ahead. It is refused over plain HTTP, through a proxy, on a public listener and over the remote connection, before anything is looked up. A caller who isn't at home gets the same 404 as when it is off. 30 calls a minute for an address or an IPv6 /64, 3000 for a node.
+11. **The two settings** are fields of `[local]`, which operators change: an operator can already make the records that would win. They are left out of the shared configuration while they have their defaults, and wait for the feature `companion_discovery` on every member.
+12. **The label `companion`** is refused for a companion, as a host and as an ID, and no device gets it, also while the feature is off.
+13. **The certificate.** The form for the cluster's certificate offers `companion.<zone>` when the names don't cover it. Nothing is added by itself: a name in a certificate is public for ever.
+
+**Not built.** `_wrendns._tcp.local` by mDNS: no node announces anything yet (#586).
+
+**Known and left.** Whoever hides the callers' addresses hides that they are away: a port forwarded with address translation, Docker's userland proxy, or a Kubernetes Service with the cluster's traffic policy make an outside caller look like one at home. Taking only clients in the node's own networks would shut out other VLANs and companions behind a bridge, which this is for. What such a caller learns is the list of findable companions and their names.
+
+**Consequences.** Anybody in the home, guests included, can read which companions can be found. The names appear on every cluster with a home domain and HTTPS after the update; an older member doesn't answer them. The build adds no dependency.
+
+**Rejected.** Records in the configuration: somebody would have to keep them in step with the port and the members. The primary works it out for all: a node without its primary would go stale, and the hint is most useful then. The shared name guessed from the certificate's names: a list of names doesn't say which one floats.
+
+**Tests.** `api_919_*` in `crates/wrendns/src/name_grants/beacon_tests.rs` and `beacon_flow_tests.rs`, `clu_010_the_settings_wait_for_every_member`, and `ui/tests/e2e/27-companion-discovery.spec.ts`.

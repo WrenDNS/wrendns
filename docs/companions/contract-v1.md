@@ -1007,3 +1007,34 @@ A companion MAY ask for two narrow reads in its request: `"reads": ["devices", "
 ### 17.6 A Paired Companion
 
 A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones. It gets no read with it: an administrator gives one in WrenDNS. When it sends another public key later, the reads of the old key end, and the change is told to the administrators.
+
+### 17.7 Finding WrenDNS and Other Companions (Optional)
+
+*(REQ: API-919, ADR-1242.)* A companion that nobody told an address can look for WrenDNS, in the home's domain `<zone>`:
+
+| Question | Answer |
+|---|---|
+| `_wrendns._tcp.<zone>` SRV | the name and the port of the nodes' HTTPS listener: one record for the shared name, or one for each node |
+| `_wrendns._tcp.<zone>` TXT | `v=1`, `path=/api/v1` |
+| `companion.<zone>` A, AAAA | the shared address, or the nodes', for an app that can't ask for SRV |
+| `_services._dns-sd._udp.<zone>` PTR | the service types in the home that can be found (RFC 6763), `_wrendns._tcp` among them |
+| `_<id>._tcp.<zone>` PTR | `<id>._<id>._tcp.<zone>`, the companion's service as an instance with its own SRV and TXT, for apps that browse. The SRV and TXT records of 17 at `_<id>._tcp.<zone>` itself stay |
+| `GET https://companion.<zone>/.well-known/wrendns` | the same as JSON, without a sign-in |
+
+```json
+{
+  "v": 1,
+  "wrendns": { "url": "https://dns.home.example.net", "api": "/api/v1", "approval": true },
+  "services": [
+    { "id": "films", "name": "Films", "type": "_films._tcp", "host": "films.home.example.net", "port": 443, "url": "https://films.home.example.net" }
+  ]
+}
+```
+
+1. **Where to look, in this order:** an address that the companion's administrator typed; the domain that DHCP gave, or the container's search domain; the domain of the companion's own reverse name; mDNS (`_wrendns._tcp.local`), which no node announces yet. The companion shows what it found and lets its administrator change it.
+2. **It is only a hint (MUST).** Anybody on the network could answer such a question. A companion that isn't approved goes on with [17.2](#172-the-approval), whose code covers the key of the certificate that it saw: a false WrenDNS gives a code that doesn't match. A companion that is approved MUST NOT call another member, or change its trusted list ([17.1](#171-rules-for-every-call) rule 3), because of what it finds here.
+3. An SRV record has the name that the certificate is most likely to cover. `companion.<zone>` may not be in the certificate. Before the approval a companion notes the key that it sees, as in 17.1 rule 2.
+4. `approval` says that this WrenDNS can approve companions, not whether it takes a request now. Nothing here tells a version, a node's name as such, a device or a state.
+5. **`services`** has only approved companions that an administrator lets be found, an entry for each port. `url` is left out when WrenDNS doesn't know how the port is opened; an app MUST NOT guess. `name` is text from the companion: show it as text. An app still checks the certificate of the service.
+6. Clients outside the home's networks, over the remote connection or through a proxy get no answer, and neither does anybody when it is switched off (`404`, as from a node that doesn't know this section). At most 30 calls a minute from one address (`429` with `Retry-After`). Ask at the start and when a call fails, not all the time.
+7. New fields can come within `v` 1: ignore those that you don't know.

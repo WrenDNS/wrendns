@@ -1774,3 +1774,6 @@ async fn api_917_a_paired_companion_needs_no_code() {
     let told = crate::alerts::recent_companion_keys(&h.auth, crate::pipeline::unix_now());
     assert_eq!(told.len(), 1, "{told:?}");
 }
+
+#[path = "beacon_flow_tests.rs"]
+mod beacon_flow;

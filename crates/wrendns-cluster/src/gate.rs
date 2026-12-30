@@ -260,6 +260,10 @@ features! {
     /// answer the names and would give them to devices, so approvals wait until every member announces
     /// this. Taking a grant away never waits on the primary.
     CompanionNames: "companion_names", "names that a companion sets itself";
+    /// REQ: API-919, CLU-010 (ADR-1242) - `companion_discovery` and `shared_name` in `[local]`: the section
+    /// refuses unknown fields, so an older member refuses a configuration that has one of them. Both are
+    /// left out while they have their defaults.
+    CompanionDiscovery: "companion_discovery", "the settings by which companions find WrenDNS";
     /// REQ: CLD-903, CLU-010 (T36.10d, ADR-1232) - the `[[certificate]]` table and its forwarded actions: an
     /// older member refuses the unknown table and does not know the actions.
     Certificates: "certificates", "certificates";
@@ -453,6 +457,7 @@ mod tests {
                 "provider_changes".to_owned(),
                 "companion_links".to_owned(),
                 "companion_names".to_owned(),
+                "companion_discovery".to_owned(),
                 "certificates".to_owned(),
             ]
         );

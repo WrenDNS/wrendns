@@ -740,6 +740,9 @@ fn device_words(hit: crate::device_dns::Hit<'_>) -> String {
         Hit::Published => {
             "answered with the address last published for this name in the public zone ([[public_name]] or [[dynamic_dns]])".to_owned()
         }
+        Hit::Companions => {
+            "answered by WrenDNS itself, to clients at home only: companions find it by this name ([local] companion_discovery)".to_owned()
+        }
         Hit::NoSuchName(l) => format!(
             "no such name: location {l} owns this subtree and no device, node or record of it has the name ([[location]] {l})"
         ),

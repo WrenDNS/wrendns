@@ -24,6 +24,17 @@ struct Rr {
     target: Option<Box<NameBuf>>,
 }
 
+impl Rr {
+    /// The address of an A or AAAA record.
+    fn address(&self) -> Option<IpAddr> {
+        match self.rtype {
+            rtype::A => <[u8; 4]>::try_from(&*self.rdata).ok().map(IpAddr::from),
+            rtype::AAAA => <[u8; 16]>::try_from(&*self.rdata).ok().map(IpAddr::from),
+            _ => None,
+        }
+    }
+}
+
 /// REQ: NFR-001 - adds a record. Nearly every name has one, and a `Vec` makes room for four at the
 /// first `push`; with a full DHCP pool of named devices that was most of the table.
 fn push_rr(list: &mut Vec<Rr>, rr: Rr) {
@@ -39,6 +50,8 @@ pub struct LocalData {
     exact: HashMap<Box<[u8]>, Vec<Rr>>,
     /// Keyed by the parent name of `*.parent`.
     wildcard: HashMap<Box<[u8]>, Vec<Rr>>,
+    /// REQ: API-919 - names that no wildcard covers: the ones by which companions find WrenDNS.
+    uncovered: Vec<Box<[u8]>>,
     count: usize,
 }
 
@@ -256,6 +269,10 @@ impl LocalData {
         for (ip, host, ttl) in data.add_grants(cfg, &mut report) {
             data.add_ptr_if_free(ip, &host, ttl);
         }
+        data.uncovered = wrendns_config::name_grant::discovery_names(cfg)
+            .iter()
+            .filter_map(|n| Some(parse_name(n).ok()?.as_wire().into()))
+            .collect();
         (data, report)
     }
 
@@ -295,13 +312,40 @@ impl LocalData {
                     let _ = self.add(name, "SRV", &format!("0 0 {port} {host}"), set.ttl);
                 }
                 self.add_txt_strings(name, &service.txt, set.ttl);
+                if g.findable && !service.ports.is_empty() {
+                    self.add_instance(name, &g.id, host, &service.ports, &service.txt, set.ttl);
+                }
             }
         }
         ptrs
     }
 
+    /// REQ: API-919 (RFC 6763 sections 4 to 6) - the instance `label` of the service type `service`, for apps
+    /// that browse: a PTR to it, and its own SRV and TXT records. The TXT record has to be there, so
+    /// without strings it has one empty string.
+    pub fn add_instance(
+        &mut self,
+        service: &str,
+        label: &str,
+        host: &str,
+        ports: &[u16],
+        txt: &[String],
+        ttl: u32,
+    ) {
+        let instance = format!("{label}.{service}");
+        let _ = self.add(service, "PTR", &instance, ttl);
+        for port in ports {
+            let _ = self.add(&instance, "SRV", &format!("0 0 {port} {host}"), ttl);
+        }
+        if txt.is_empty() {
+            self.add_txt_strings(&instance, &[String::new()], ttl);
+        } else {
+            self.add_txt_strings(&instance, txt, ttl);
+        }
+    }
+
     /// One TXT record with `strings`, each as a string of its own (RFC 6763 section 6).
-    fn add_txt_strings(&mut self, name: &str, strings: &[String], ttl: u32) {
+    pub fn add_txt_strings(&mut self, name: &str, strings: &[String], ttl: u32) {
         let Ok(owner) = parse_name(name) else { return };
         if strings.is_empty() {
             return;
@@ -408,21 +452,9 @@ impl LocalData {
                 continue;
             }
             for rr in rrs {
-                let ip = match (rr.rtype, rr.rdata.len()) {
-                    (rtype::A, 4) => IpAddr::V4(Ipv4Addr::new(
-                        rr.rdata[0],
-                        rr.rdata[1],
-                        rr.rdata[2],
-                        rr.rdata[3],
-                    )),
-                    (rtype::AAAA, 16) => {
-                        let mut o = [0u8; 16];
-                        o.copy_from_slice(&rr.rdata);
-                        IpAddr::V6(Ipv6Addr::from(o))
-                    }
-                    _ => continue,
-                };
-                ptrs.push((reverse_name(ip), name));
+                if let Some(ip) = rr.address() {
+                    ptrs.push((reverse_name(ip), name));
+                }
             }
         }
         // Deterministic: the alphabetically first name wins for each address.
@@ -481,6 +513,21 @@ impl LocalData {
         })
     }
 
+    /// REQ: API-919 - the addresses of `name`, through CNAMEs inside the local data. Off the query path.
+    #[must_use]
+    pub fn addresses(&self, name: &NameBuf) -> Vec<IpAddr> {
+        let mut at = *name;
+        for _ in 0..=MAX_CHASE {
+            let Some(rrs) = self.lookup(&at) else { break };
+            if let Some(next) = rrs.iter().find_map(|r| r.target.as_deref()) {
+                at = *next;
+                continue;
+            }
+            return rrs.iter().filter_map(Rr::address).collect();
+        }
+        Vec::new()
+    }
+
     pub fn len(&self) -> usize {
         self.count
     }
@@ -498,7 +545,7 @@ impl LocalData {
         if let Some(v) = self.exact.get(wire) {
             return Some(v);
         }
-        if self.wildcard.is_empty() {
+        if self.wildcard.is_empty() || self.uncovered.iter().any(|n| **n == *wire) {
             return None;
         }
         // Walk parents: a.b.c → b.c → c → root.
@@ -697,6 +744,8 @@ label = "Own"
         cfg.local.device_domain =
             Some(wrendns_config::SafeString::new("home.example.net").unwrap());
         cfg.name_grant = vec![wrendns_config::name_grant::NameGrant {
+            findable: false,
+            name: "Films".into(),
             id: "films-app".into(),
             label: "films".into(),
             records,

@@ -2892,7 +2892,9 @@ pub(crate) async fn delete_special(
 ///
 /// The body has the fields of `[local]` that name devices: `device_domain` (a domain such as
 /// `home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce
-/// over mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`. `hosts_files` is set in
+/// over mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:
+/// `companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share). A
+/// field that is left out goes back to the file's value or the default. `hosts_files` is set in
 /// the file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
 /// Names change within about 10 seconds on every node, with no restart.
 #[utoipa::path(put, path = "/api/v1/local-settings/default", tag = "config",

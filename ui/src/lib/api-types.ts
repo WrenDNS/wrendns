@@ -4,6 +4,30 @@
  */
 
 export interface paths {
+    "/.well-known/wrendns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-919 - where WrenDNS is, and which companions can be found on the network.
+         * @description For apps that look for WrenDNS or for a companion: `https://companion.<home domain>/.well-known/wrendns`.
+         *     No sign-in, so only for callers in the home's networks, over this node's own HTTPS, and never over the
+         *     remote connection. It has the same content as the DNS names: approved companions that an administrator
+         *     lets be found, and no device, node, version, address or health. It is a hint: an app still checks the
+         *     certificate of what it calls, and an approval's code covers WrenDNS's own.
+         */
+        get: operations["find_wrendns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/api.php": {
         parameters: {
             query?: never;
@@ -5904,7 +5928,9 @@ export interface paths {
          * Set the device-name settings (DNS-023, ADR-901).
          * @description The body has the fields of `[local]` that name devices: `device_domain` (a domain such as
          *     `home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce
-         *     over mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`. `hosts_files` is set in
+         *     over mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:
+         *     `companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share). A
+         *     field that is left out goes back to the file's value or the default. `hosts_files` is set in
          *     the file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
          *     Names change within about 10 seconds on every node, with no restart.
          */
@@ -14938,6 +14964,17 @@ export interface components {
             /** @description `arp`, `ifmib`, `bridge` or `lldp`. */
             table: string;
         };
+        /** @description The answer to `GET /.well-known/wrendns`. */
+        DiscoveryDocument: {
+            /** @description The approved companions that can be found on the network, an entry for each port. */
+            services: components["schemas"]["DiscoveryService"][];
+            /**
+             * Format: int32
+             * @description The version of this form: 1. A later one only adds fields.
+             */
+            v: number;
+            wrendns: components["schemas"]["DiscoveryNode"];
+        };
         /**
          * @description REQ: DSC-004, API-901 (T38.11; ADR-1131 point 2) — `GET /api/v1/discovery/health`: the node's
          *     in-memory health store read model for the UI, device pages, and primary alert engine.
@@ -14992,6 +15029,21 @@ export interface components {
             /** Format: int32 */
             wifi_count: number;
         };
+        /** @description Where WrenDNS is. */
+        DiscoveryNode: {
+            /**
+             * @description The path of the API below it.
+             * @example /api/v1
+             */
+            api: string;
+            /** @description This WrenDNS can approve companions. Not whether a request is taken now. */
+            approval: boolean;
+            /**
+             * @description The origin to call.
+             * @example https://dns.home.example.net
+             */
+            url: string;
+        };
         /**
          * @description REQ: DSC-009 (T25.10, ADR-912) - one extra read of one router, as the inventory thread last saw
          *     it. Read-only: nothing here changes a console.
@@ -15026,6 +15078,24 @@ export interface components {
             state: string;
             /** @description More rows were offered than the 8,192 cap; the rest were left out. */
             truncated: boolean;
+        };
+        /** @description One port of a companion's service. */
+        DiscoveryService: {
+            /** @example films.home.example.net */
+            host: string;
+            /** @example films */
+            id: string;
+            /**
+             * @description What the companion calls itself: text, never markup.
+             * @example Films
+             */
+            name: string;
+            /** Format: int32 */
+            port: number;
+            /** @example _films._tcp */
+            type: string;
+            /** @description The address to open, when WrenDNS knows it: from the companion's menu entry, or HTTPS on port 443. */
+            url?: string | null;
         };
         /**
          * @description REQ: DSC-014 (T25.3, ADR-908) — the network inventory's status: whether it runs on this node,
@@ -19451,6 +19521,11 @@ export interface components {
             /** @example K7QD-9MXA */
             code: string;
             /**
+             * @description *Can be found on the network*: its service is in the lists that apps of the home read without a
+             *     sign-in. Left out: no.
+             */
+            findable?: boolean;
+            /**
              * @description The host label that the administrator confirmed.
              * @example films
              */
@@ -19568,6 +19643,26 @@ export interface components {
              */
             addresses: string[];
         };
+        /** @description How companions find WrenDNS, for the page: in `GET /api/v1/name-grants`. */
+        NameGrantDiscovery: {
+            /** @description What `companion.<domain>` answers. */
+            addresses?: string[];
+            /** @description The names that are answered, `companion.<domain>` first. */
+            names?: string[];
+            /** @description Those of the names that have a record of your own, which is answered instead. */
+            ownRecords?: string[];
+            /** @description The IDs of the companions in the lists. */
+            services?: string[];
+            /** @description The shared name is set and has no record in the home's domain, so it isn't used. */
+            sharedNameUnknown?: boolean;
+            /**
+             * @description `on`; `off` (switched off); `no_zone` (no `[local] device_domain`); `no_https` (this node has no
+             *     HTTPS of its own); `no_address` (nothing is known that another machine could call).
+             */
+            state: string;
+            /** @description Where companions are sent: `host:port`. */
+            targets?: string[];
+        };
         /** @description Something that an administrator should look at. */
         NameGrantFinding: {
             /** @description RFC 3339. */
@@ -19610,6 +19705,8 @@ export interface components {
             displayName: string;
             /** @description The grant and its names end then, if it stays silent (RFC 3339); from 14 days before. */
             ends?: string | null;
+            /** @description *Can be found on the network*: its service is in the lists. */
+            findable?: boolean;
             findings?: components["schemas"]["NameGrantFinding"][];
             id: string;
             /** @description SHA-256 of the public key, its first 16 hexadecimal digits. */
@@ -19647,6 +19744,7 @@ export interface components {
             blocked?: string | null;
             /** @description The same in a sentence. */
             blockedDetail?: string | null;
+            discovery?: components["schemas"]["NameGrantDiscovery"] | null;
             grants: components["schemas"]["NameGrantInfo"][];
             /**
              * Format: int32
@@ -19727,6 +19825,11 @@ export interface components {
              * @default null
              */
             askFirst: boolean | null;
+            /**
+             * @description *Can be found on the network*: whether its service is in the lists.
+             * @default null
+             */
+            findable: boolean | null;
             /**
              * @description *New key*: the companion is asked for a new key with the answer to its next call.
              * @default null
@@ -23881,6 +23984,62 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    find_wrendns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The same for everybody at home. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryDocument"];
+                };
+            };
+            /** @description Over plain HTTP, or over the remote connection. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Switched off, or the caller isn't in the home's networks. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`: through a proxy. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 30 calls in a minute from one address, or too many in all. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     v5: {
         parameters: {
             query?: never;

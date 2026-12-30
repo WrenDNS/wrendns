@@ -3484,6 +3484,16 @@
       "docs": "companions"
     },
     {
+      "id": "companion-discovery",
+      "title": "How companions find WrenDNS",
+      "term": "Discovery record",
+      "summary": "WrenDNS answers companion.<your home domain> and a service record with its own address, so a new companion finds it with nothing typed. The same place lists the approved companions that you let be found.",
+      "when": "You install a companion in a container, or an app such as a TV app looks for a companion.",
+      "example": "With the domain home.example.net and the shared name dns.home.example.net, a new companion looks up _wrendns._tcp.home.example.net, finds dns.home.example.net on port 443, and shows its code.",
+      "caution": "It is a hint and proves nothing: anybody in your network could answer such a question. The code of the approval covers the key of the node's certificate, so a false WrenDNS gives a code that doesn't match. Everybody in your home's networks, a guest network included, can read the list of companions. Clients outside get no answer.",
+      "docs": "companions"
+    },
+    {
       "id": "companion-licences",
       "title": "Licences for licensed companion pages",
       "term": "Companion licence",

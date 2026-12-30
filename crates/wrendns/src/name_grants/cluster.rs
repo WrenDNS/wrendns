@@ -366,6 +366,7 @@ pub(crate) async fn view(src: &Arc<Sources>) -> Result<NameGrantList, Problem> {
         .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
     };
     list.password_needed = true;
+    list.discovery = Some(super::beacon::shown(src));
     Ok(list)
 }
 

@@ -20,6 +20,7 @@ pub(crate) fn sources() -> Sources {
 
 /// REQ: CLU-014 — sources whose data directory (and configuration's) is `dir`: a second call
 /// with the same directory is the node after a restart.
+#[allow(clippy::too_many_lines)] // every field once
 pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
     let metrics = Arc::new(Metrics::new(2));
     metrics.record(
@@ -95,6 +96,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         listeners: crate::server::ListenerHandle::detached(),
         name_grants: crate::name_grants::desk::Desk::default(),
         name_door: crate::name_grants::cluster::Door::default(),
+        discovery_askers: crate::name_grants::beacon::Askers::default(),
         config_writes: tokio::sync::Mutex::new(()),
         allowed: ArcSwap::from_pointee(Vec::new()),
         dnstap_started: ArcSwapOption::empty(),

@@ -18,6 +18,19 @@
     "unreadable": "What is stored of it can't be read. Its last names are still answered, and it can't change them. Remove it and approve it again.",
     "conflict": "The names stay with the first. Give each copy its own data volume. If you don't know the second one, remove the companion and approve it again.",
     "waiting": "The old one is answered until you accept it.",
+    "findable": "Apps in your home can look up its service: its name, host and port. Anybody in your network can read that list.",
+    "discovery": {
+      "own": "WrenDNS leaves these names to it. If it doesn't lead to a node, companions don't find WrenDNS by it.",
+      "unknown": "So it isn't used, and companions are sent to each node. Add a record for it, with the address that your nodes share, in",
+      "shared": "The name of the address that your nodes share, if they have one. Companions are then sent there, and not to each node.",
+      "states": {
+        "on": "A new companion finds WrenDNS with nothing typed. Only devices in your home get an answer. It is a hint: the approval's code still proves that it is this WrenDNS.",
+        "off": "Companions don't find WrenDNS. You type a node's address into each one.",
+        "no_zone": "The names go into the domain for device names, and none is set.",
+        "no_https": "This node has no HTTPS of its own, and companions call nothing else.",
+        "no_address": "This node knows no address or name that another machine could call. Set a shared name, or the address of the web UI in Settings, System."
+      }
+    },
     "sso": "Do you sign in with single sign-on? Sign out, sign in again, and try once more.",
     "noPrimary": "The primary doesn't answer, so when each companion was heard last isn't known here.",
     "fromApproval": "Check the address first: WrenDNS doesn't know the app's port. Then review and confirm the entry, or close the form if you don't want it.",

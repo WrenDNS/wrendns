@@ -10,6 +10,7 @@
   import { poll } from '../poll';
   import { session, signedIn } from '../session.svelte';
   import { uiData } from '../ui-data.svelte';
+  import CompanionDiscovery from './CompanionDiscovery.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
   import NameApproval from './NameApproval.svelte';
@@ -113,6 +114,7 @@
         on: now.includes(r.id),
         set: (on: boolean) => ({ reads: on ? [...now, r.id] : now.filter((x) => x !== r.id) }),
       })),
+      { id: 'findable', label: 'Can be found on the network', on: !!g.findable, set: (findable) => ({ findable }) },
       { id: 'ask-first', label: 'Ask me first when its address changes', on: g.askFirst, set: (askFirst) => ({ askFirst }) },
     ];
   };
@@ -229,6 +231,8 @@
       {#if removing === id}{@render askRemove(id, id)}{/if}
     </div>
   {/each}
+
+  {#if list?.discovery}<CompanionDiscovery discovery={list.discovery} />{/if}
 
   {#if !list}
     {#if !loadError}<p class="muted small">Reading the companions…</p>{/if}

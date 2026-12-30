@@ -141,6 +141,7 @@ pub(crate) struct Finding {
     pub(crate) text: String,
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent marks of one grant
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Row {
     /// The companion's Ed25519 public key (base64url).
@@ -192,6 +193,9 @@ pub(crate) struct Row {
     /// an older build didn't know would not read there, and its names would be free.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) reads: Vec<String>,
+    /// REQ: API-919 (ADR-1242) - *Can be found on the network*. A row without it isn't listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) findable: bool,
 }
 
 impl Row {
@@ -244,12 +248,15 @@ impl Row {
     fn grant(&self, id: &str) -> NameGrant {
         NameGrant {
             id: id.to_owned(),
+            name: self.name.clone(),
             label: self.label.clone(),
             records: self.answered().map(Set::records),
             mac: self
                 .mac
                 .as_deref()
                 .and_then(crate::name_grants::rules::parse_mac),
+            // One that came back with a backup may have been removed since: it isn't listed yet.
+            findable: self.findable && !self.on_hold,
         }
     }
 }
@@ -320,9 +327,11 @@ fn salvaged(id: &str, body: &serde_json::Value) -> Option<NameGrant> {
     let mac = body.get("mac").and_then(serde_json::Value::as_str);
     Some(NameGrant {
         id: id.to_owned(),
+        name: id.to_owned(),
         label: label.to_owned(),
         records: set,
         mac: mac.and_then(crate::name_grants::rules::parse_mac),
+        findable: false,
     })
 }
 

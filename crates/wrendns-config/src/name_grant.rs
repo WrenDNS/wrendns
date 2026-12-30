@@ -68,7 +68,53 @@ const REFUSED_LABELS: &[&str] = &[
     "nas",
     "printer",
     "backup",
+    // REQ: API-919 - the name by which companions find WrenDNS.
+    COMPANION,
 ];
+
+/// REQ: API-919 (ADR-1242) - the reserved label: `companion.<zone>` leads to WrenDNS.
+const COMPANION: &str = "companion";
+
+/// REQ: API-919 - `companion.<zone>`.
+#[must_use]
+pub fn companion_name(zone: &str) -> String {
+    format!("{COMPANION}.{zone}")
+}
+
+/// REQ: API-919 - WrenDNS's own service in the home's domain.
+#[must_use]
+pub fn wrendns_service(zone: &str) -> String {
+    format!("_wrendns._tcp.{zone}")
+}
+
+/// REQ: API-919 (RFC 6763 section 4) - the instance of that service, for apps that browse.
+#[must_use]
+pub fn wrendns_instance(zone: &str) -> String {
+    format!("wrendns.{}", wrendns_service(zone))
+}
+
+/// REQ: API-919 (RFC 6763 section 9) - the name that lists the service types.
+#[must_use]
+pub fn service_types(zone: &str) -> String {
+    format!("_services._dns-sd._udp.{zone}")
+}
+
+/// REQ: API-919 - the names by which companions find WrenDNS, when this node can answer them: no device
+/// gets one, and a wildcard record doesn't cover them.
+#[must_use]
+pub fn discovery_names(cfg: &Config) -> Vec<String> {
+    match zone(cfg) {
+        Some(z) if cfg.local.companion_discovery && cfg.api.enabled && cfg.api.tls.is_some() => {
+            vec![
+                companion_name(&z),
+                wrendns_service(&z),
+                wrendns_instance(&z),
+                service_types(&z),
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
 
 /// REQ: API-917 (ADR-1237 point 24) - service names that programs look for and that IANA's registry doesn't have:
 /// Windows activation and domains, mail and conference clients, Cisco's phones. Reviewed by hand.
@@ -183,6 +229,8 @@ impl RecordSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameGrant {
     pub id: String,
+    /// What it calls itself, as the administrator saw it. Text from the companion.
+    pub name: String,
     /// The host's label, directly in `[local] device_domain`.
     pub label: String,
     /// What is answered; `None` while the companion has set nothing, signed off, or was stopped. The
@@ -190,6 +238,8 @@ pub struct NameGrant {
     pub records: Option<RecordSet>,
     /// The MAC that the companion states: a claim, for the inventory only.
     pub mac: Option<[u8; 6]>,
+    /// REQ: API-919 - *Can be found on the network*: an administrator lets it be listed.
+    pub findable: bool,
 }
 
 /// `[local] device_domain` in the form that the names use, if there is one.
@@ -308,6 +358,7 @@ mod tests {
             "ns27",
             "gateway",
             "nas",
+            "companion",
             "_films",
             "films.x",
             "Films",
@@ -404,9 +455,11 @@ mod tests {
         cfg.local.device_domain = Some(crate::SafeString::new("Home.Example.net.").unwrap());
         cfg.name_grant = vec![NameGrant {
             id: "films-app".into(),
+            name: "Films".into(),
             label: "films".into(),
             records: None,
             mac: None,
+            findable: false,
         }];
         for held in [
             "films.home.example.net",

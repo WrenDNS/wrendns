@@ -10,6 +10,71 @@
     "version": "1.2.0"
   },
   "paths": {
+    "/.well-known/wrendns": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-919 - where WrenDNS is, and which companions can be found on the network.",
+        "description": "For apps that look for WrenDNS or for a companion: `https://companion.<home domain>/.well-known/wrendns`.\nNo sign-in, so only for callers in the home's networks, over this node's own HTTPS, and never over the\nremote connection. It has the same content as the DNS names: approved companions that an administrator\nlets be found, and no device, node, version, address or health. It is a hint: an app still checks the\ncertificate of what it calls, and an approval's code covers WrenDNS's own.",
+        "operationId": "find_wrendns",
+        "responses": {
+          "200": {
+            "description": "The same for everybody at home.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Over plain HTTP, or over the remote connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Switched off, or the caller isn't in the home's networks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`address_refused`: through a proxy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 30 calls in a minute from one address, or too many in all.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/admin/api.php": {
       "get": {
         "tags": [
@@ -18199,7 +18264,7 @@
           "config"
         ],
         "summary": "Set the device-name settings (DNS-023, ADR-901).",
-        "description": "The body has the fields of `[local]` that name devices: `device_domain` (a domain such as\n`home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce\nover mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`. `hosts_files` is set in\nthe file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).\nNames change within about 10 seconds on every node, with no restart.",
+        "description": "The body has the fields of `[local]` that name devices: `device_domain` (a domain such as\n`home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce\nover mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:\n`companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share). A\nfield that is left out goes back to the file's value or the default. `hosts_files` is set in\nthe file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).\nNames change within about 10 seconds on every node, with no restart.",
         "operationId": "put_local",
         "parameters": [
           {
@@ -44321,6 +44386,33 @@
           }
         }
       },
+      "DiscoveryDocument": {
+        "type": "object",
+        "description": "The answer to `GET /.well-known/wrendns`.",
+        "required": [
+          "v",
+          "wrendns",
+          "services"
+        ],
+        "properties": {
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryService"
+            },
+            "description": "The approved companions that can be found on the network, an entry for each port."
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version of this form: 1. A later one only adds fields.",
+            "minimum": 0
+          },
+          "wrendns": {
+            "$ref": "#/components/schemas/DiscoveryNode"
+          }
+        }
+      },
       "DiscoveryHealthResponse": {
         "type": "object",
         "description": "REQ: DSC-004, API-901 (T38.11; ADR-1131 point 2) — `GET /api/v1/discovery/health`: the node's\nin-memory health store read model for the UI, device pages, and primary alert engine.",
@@ -44431,6 +44523,31 @@
           }
         }
       },
+      "DiscoveryNode": {
+        "type": "object",
+        "description": "Where WrenDNS is.",
+        "required": [
+          "url",
+          "api",
+          "approval"
+        ],
+        "properties": {
+          "api": {
+            "type": "string",
+            "description": "The path of the API below it.",
+            "example": "/api/v1"
+          },
+          "approval": {
+            "type": "boolean",
+            "description": "This WrenDNS can approve companions. Not whether a request is taken now."
+          },
+          "url": {
+            "type": "string",
+            "description": "The origin to call.",
+            "example": "https://dns.home.example.net"
+          }
+        }
+      },
       "DiscoveryRead": {
         "type": "object",
         "description": "REQ: DSC-009 (T25.10, ADR-912) - one extra read of one router, as the inventory thread last saw\nit. Read-only: nothing here changes a console.",
@@ -44482,6 +44599,48 @@
           "truncated": {
             "type": "boolean",
             "description": "More rows were offered than the 8,192 cap; the rest were left out."
+          }
+        }
+      },
+      "DiscoveryService": {
+        "type": "object",
+        "description": "One port of a companion's service.",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "example": "films.home.example.net"
+          },
+          "id": {
+            "type": "string",
+            "example": "films"
+          },
+          "name": {
+            "type": "string",
+            "description": "What the companion calls itself: text, never markup.",
+            "example": "Films"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "type": {
+            "type": "string",
+            "example": "_films._tcp"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address to open, when WrenDNS knows it: from the companion's menu entry, or HTTPS on port 443."
           }
         }
       },
@@ -54795,6 +54954,10 @@
             "type": "string",
             "example": "K7QD-9MXA"
           },
+          "findable": {
+            "type": "boolean",
+            "description": "*Can be found on the network*: its service is in the lists that apps of the home read without a\nsign-in. Left out: no."
+          },
           "label": {
             "type": "string",
             "description": "The host label that the administrator confirmed.",
@@ -55018,6 +55181,58 @@
         },
         "additionalProperties": false
       },
+      "NameGrantDiscovery": {
+        "type": "object",
+        "description": "How companions find WrenDNS, for the page: in `GET /api/v1/name-grants`.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What `companion.<domain>` answers."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names that are answered, `companion.<domain>` first."
+          },
+          "ownRecords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Those of the names that have a record of your own, which is answered instead."
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs of the companions in the lists."
+          },
+          "sharedNameUnknown": {
+            "type": "boolean",
+            "description": "The shared name is set and has no record in the home's domain, so it isn't used."
+          },
+          "state": {
+            "type": "string",
+            "description": "`on`; `off` (switched off); `no_zone` (no `[local] device_domain`); `no_https` (this node has no\nHTTPS of its own); `no_address` (nothing is known that another machine could call)."
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where companions are sent: `host:port`."
+          }
+        }
+      },
       "NameGrantFinding": {
         "type": "object",
         "description": "Something that an administrator should look at.",
@@ -55135,6 +55350,10 @@
             ],
             "description": "The grant and its names end then, if it stays silent (RFC 3339); from 14 days before."
           },
+          "findable": {
+            "type": "boolean",
+            "description": "*Can be found on the network*: its service is in the lists."
+          },
           "findings": {
             "type": "array",
             "items": {
@@ -55237,6 +55456,17 @@
               "null"
             ],
             "description": "The same in a sentence."
+          },
+          "discovery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameGrantDiscovery",
+                "description": "How companions find WrenDNS, as the node that answers this does it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "grants": {
             "type": "array",
@@ -55439,6 +55669,14 @@
               "null"
             ],
             "description": "*Ask me first*: a new address waits for an administrator.",
+            "default": null
+          },
+          "findable": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "*Can be found on the network*: whether its service is in the lists.",
             "default": null
           },
           "newKey": {

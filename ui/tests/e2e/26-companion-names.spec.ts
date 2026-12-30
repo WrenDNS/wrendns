@@ -267,7 +267,7 @@ test('api_917 approve: the code, the preview as text only, both reads ticked, an
   await expect(card().getByTestId('names-exact')).toContainText('cinema.home.example.net');
   await card().getByTestId('names-approve').click();
   await expect(card().getByTestId('names-done')).toContainText('is approved');
-  expect(n.sent.at(-1)?.body).toEqual({ code: 'k7qd9mxa', label: 'cinema', replace: false, sameApp: false, reads: ['devices', 'home_assistant'] });
+  expect(n.sent.at(-1)?.body).toEqual({ code: 'k7qd9mxa', label: 'cinema', replace: false, sameApp: false, findable: true, reads: ['devices', 'home_assistant'] });
   await expect(row('films-app').getByTestId('names-state')).toHaveText('Approved');
   await expect(page.getByTestId('companion-add-form')).toHaveCount(0);
 });
@@ -303,7 +303,7 @@ test('api_917 a replaced companion and a registered one have to be confirmed', a
   await card().getByTestId('names-same-app').check();
   await approve.click();
   await expect(card().getByTestId('names-done')).toBeVisible();
-  expect(n.sent.at(-1)?.body).toEqual({ code: ' k7qd 9mxa ', label: 'films', replace: true, sameApp: true });
+  expect(n.sent.at(-1)?.body).toEqual({ code: ' k7qd 9mxa ', label: 'films', replace: true, sameApp: true, findable: true });
 });
 
 test('api_917 the menu entry goes on as a guarded change of its own', async () => {

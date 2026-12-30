@@ -85,6 +85,8 @@ impl Settings {
             // REQ: API-917 - a grant's names are reserved whether or not they answer now.
             if !domain.is_empty() {
                 reserved.extend(cfg.name_grant.iter().flat_map(|g| g.names(&domain)));
+                // REQ: API-919 - no device gets the name that leads companions to WrenDNS, on or off.
+                reserved.push(wrendns_config::name_grant::companion_name(&domain));
             }
             reserved.sort();
             reserved.dedup();
@@ -187,6 +189,8 @@ pub(crate) enum Hit<'a> {
     Flat(&'a str),
     /// REQ: DSC-917 - a public name, with the address last written for it.
     Published,
+    /// REQ: API-919 - a name by which companions find WrenDNS.
+    Companions,
     /// A name in this location's subtree that is no device: no such name, said locally.
     NoSuchName(&'a str),
 }
@@ -204,6 +208,8 @@ pub(crate) struct DeviceNames {
     /// REQ: DSC-917, DSC-915 (T36.10f, ADR-1231 point 8) - the public names with the addresses last written
     /// (A and AAAA, no PTR).
     pub(crate) published: LocalData,
+    /// REQ: API-919 (ADR-1242) - the names by which companions find WrenDNS, for clients at home only.
+    pub(crate) companions: Arc<crate::name_grants::beacon::Found>,
     /// One per location, in the plan's order.
     pub(crate) locs: Vec<LocTable>,
     /// REQ: DSC-909 - every device with its location, for the API.
@@ -242,6 +248,9 @@ impl DeviceNames {
         edns: Option<EdnsOut<'_>>,
         explain: bool,
     ) -> Option<(usize, Hit<'a>)> {
+        if let Some(n) = self.companions.answer(q, peer, out, edns) {
+            return Some((n, Hit::Companions));
+        }
         if self.locs.is_empty() {
             return self
                 .data
@@ -695,6 +704,7 @@ pub(crate) fn build_located(
         by_ip: named.iter().map(|n| (n.ip, n.name.clone())).collect(),
         from_dhcp_ips: named.iter().filter(|n| n.from_dhcp).map(|n| n.ip).collect(),
         published: LocalData::default(),
+        companions: Arc::default(),
         locs,
         named,
         collisions,
@@ -718,6 +728,8 @@ struct Built {
     collisions: Vec<Collision>,
     /// REQ: DSC-917 - the public names last written.
     published: Arc<Vec<(String, IpAddr)>>,
+    /// REQ: API-919 - how companions find WrenDNS.
+    companions: Arc<crate::name_grants::beacon::Found>,
 }
 
 /// Rebuilds the table every [`EVERY`] until `stop`, storing it only when it changed. Reads the
@@ -837,6 +849,7 @@ pub(crate) async fn run(
             named: composed.named.clone(),
             collisions: composed.collisions.clone(),
             published: pipeline.published_names.load_full(),
+            companions: pipeline.companion_discovery.load_full(),
         };
         if last.as_ref().is_some_and(|b| *b == now) {
             last_rebuild = Some(Instant::now());
@@ -862,6 +875,7 @@ pub(crate) async fn run(
             build_located(composed, now.settings.ttl, &now.plan, &now.resolved, &uses)
         };
         table.published = published_table(&now.published, now.settings.ttl);
+        table.companions = Arc::clone(&now.companions);
         pipeline.device_names.store(Arc::new(table));
         last = Some(now);
         last_rebuild = Some(Instant::now());
@@ -1071,7 +1085,8 @@ mod tests {
                 domain: "home.arpa".into(),
                 ttl: 60,
                 mdns: false,
-                reserved: Vec::new(),
+                // REQ: API-919 - always reserved.
+                reserved: vec!["companion.home.arpa".into()],
                 granted: Vec::new(),
             })
         );

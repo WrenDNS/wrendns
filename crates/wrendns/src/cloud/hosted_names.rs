@@ -270,7 +270,7 @@ fn ui_networks(cfg: &Config, ifaces: &[IfAddr], cut_off: bool) -> Vec<Cidr> {
 }
 
 /// Whether `a` is an address among containers or pods and not in the home. `contained`: this node runs in one.
-fn of_containers(a: &IfAddr, contained: bool) -> bool {
+pub(crate) fn of_containers(a: &IfAddr, contained: bool) -> bool {
     crate::discovery::sources::is_container_or_overlay(&a.iface)
         || match a.ip {
             IpAddr::V4(ip) => {
