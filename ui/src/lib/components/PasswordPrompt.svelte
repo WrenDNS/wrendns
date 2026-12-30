@@ -3,6 +3,7 @@
   // REQ: CLU-003, API-015 (ADR-045, owner decision 2026-12-29) — a change that gives admin rights, made on a
   // node that isn't the primary, needs the user's password. The API client asks through this dialog and
   // sends the change again; the form behind it keeps its input.
+  import { flushSync } from 'svelte';
   import { whenPasswordNeeded, type ApiError, type PasswordAsk } from '../api';
   import { session } from '../session.svelte';
 
@@ -19,6 +20,7 @@
       why = e;
       what = change;
       password = '';
+      flushSync(); // the field must be there for the dialog to focus it
       if (!dialog?.open) dialog?.showModal();
       return new Promise((resolve) => (answer = resolve));
     });
@@ -29,6 +31,7 @@
     const f = answer;
     answer = undefined;
     password = '';
+    why = null;
     dialog?.close();
     f?.(a);
   }
@@ -41,27 +44,30 @@
 
 <!-- Escape closes the dialog: that is a cancel. -->
 <dialog bind:this={dialog} class="card password-prompt" aria-labelledby="password-prompt-title" data-testid="password-prompt" onclose={() => answer && done('cancelled')}>
-  <form onsubmit={confirm}>
-    <h2 id="password-prompt-title">Confirm with your password</h2>
-    <p data-testid="password-prompt-what"><strong>{what}</strong></p>
-    <p class="muted small">
-      This change gives admin rights or changes an admin's sign-in, and you are on a node that isn't the primary.
-      The primary checks your password before it makes the change.
-    </p>
-    {#if problem}
-      <div class="notice bad" role="alert" data-testid="password-prompt-error">
-        {problem.reason === 'wrong' ? 'The password is wrong. Nothing was changed.' : problem.message}
+  <!-- Only while it asks: a closed dialog leaves no password field in the page. -->
+  {#if why}
+    <form onsubmit={confirm}>
+      <h2 id="password-prompt-title">Confirm with your password</h2>
+      <p data-testid="password-prompt-what"><strong>{what}</strong></p>
+      <p class="muted small">
+        This change gives admin rights or changes an admin's sign-in, and you are on a node that isn't the primary.
+        The primary checks your password before it makes the change.
+      </p>
+      {#if problem}
+        <div class="notice bad" role="alert" data-testid="password-prompt-error">
+          {problem.reason === 'wrong' ? 'The password is wrong. Nothing was changed.' : problem.message}
+        </div>
+      {/if}
+      <label class="small">Password for {session.user?.username}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input type="password" autocomplete="current-password" autofocus required bind:value={password} data-testid="password-prompt-input" />
+      </label>
+      <div class="row mt2">
+        <button class="primary" disabled={!password} data-testid="password-prompt-ok">Confirm</button>
+        <button type="button" onclick={() => done('cancelled')} data-testid="password-prompt-cancel">Cancel</button>
       </div>
-    {/if}
-    <label class="small">Password for {session.user?.username}
-      <!-- svelte-ignore a11y_autofocus -->
-      <input type="password" autocomplete="current-password" autofocus required bind:value={password} data-testid="password-prompt-input" />
-    </label>
-    <div class="row mt2">
-      <button class="primary" disabled={!password} data-testid="password-prompt-ok">Confirm</button>
-      <button type="button" onclick={() => done('cancelled')} data-testid="password-prompt-cancel">Cancel</button>
-    </div>
-  </form>
+    </form>
+  {/if}
 </dialog>
 
 <style>
