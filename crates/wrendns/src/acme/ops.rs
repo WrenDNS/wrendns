@@ -57,6 +57,7 @@ fn state(w: &Worker, src: &Sources, name: &str, now: i64) -> Option<CertificateS
     Some(CertificateState {
         state: word.to_owned(),
         reason: t.error.clone(),
+        waits: super::restored::asks(src).filter(|_| e.enabled && super::issuer(src).is_ok()),
         not_before: have.as_ref().map(|f| f.not_before),
         not_after: have.as_ref().map(|f| f.not_after),
         renew_at: have.as_ref().filter(|_| t.of > 0).map(|_| t.renew_at),
@@ -126,6 +127,11 @@ fn renew(
             name,
             &serde_json::json!({ "dry_run": dry_run, "names": names, "staging": e.staging }),
         );
+    }
+    if !dry_run {
+        // After a restore this is the admin's yes, for every entry.
+        super::restored::confirm(src)
+            .map_err(|e| Problem::internal(format!("the note of the restore stays: {e}")))?;
     }
     if !dry_run && !running {
         lock(&w.asked).insert(name.to_owned());

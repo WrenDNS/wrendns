@@ -673,6 +673,63 @@ async fn cld_903_an_entry_in_a_file_without_names_is_not_ordered() {
     assert!(e.detail.contains("confirmed"), "{}", e.detail);
 }
 
+/// A restored node may be the second of its kind: it orders nothing, and does not even make an account,
+/// until an admin orders on it. A node that has the account key follows a cluster, and one without an
+/// entry has nothing to ask.
+#[tokio::test]
+async fn cld_903_a_restored_node_waits_for_an_admin() {
+    // What a real restore leaves in the data directory.
+    let old = tempfile::tempdir().unwrap();
+    let data = old.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("anomaly.json"), b"{\"v\":1}").unwrap();
+    let conf = old.path().join("wrendns.toml");
+    let text = format!("[node]\nname = \"n\"\ndata_dir = '{}'\n", data.display());
+    std::fs::write(&conf, &text).unwrap();
+    let cfg = wrendns_config::Loader::new()
+        .file(&conf)
+        .load()
+        .unwrap()
+        .config;
+    let out = old.path().join("b.ttbk");
+    crate::backup::create(&[conf], &cfg, false, &out).unwrap();
+    let new = old.path().join("new");
+    crate::backup::restore(&out, Some(&new.join("data")), Some(&new.join("etc")), false).unwrap();
+    let note = "certificates.restored";
+    assert!(new.join("data").join(note).exists());
+
+    let r = rig("back", LIVE).await;
+    let here = r.h.dir_path().join(note);
+    std::fs::copy(new.join("data").join(note), &here).unwrap();
+    for t in [0, 30 * DAY] {
+        r.at(t).await;
+        super::restored::settle(&r.h.src);
+    }
+    assert_eq!((r.ca.accounts(), r.fake.calls().len()), (0, 0));
+    let s = r.state(0);
+    assert!(s["waits"].as_str().unwrap().contains("restored"), "{s}");
+    assert_eq!(r.health(0)[0].1, "certificate_unconfirmed");
+    r.renew(true, 0).unwrap();
+    assert!(here.exists(), "a dry run is no yes");
+    r.renew(false, 0).unwrap();
+    assert!(!here.exists());
+    r.at(0).await;
+    assert_eq!(r.state(0)["state"], "valid", "{}", r.state(0));
+    assert_eq!(r.state(0)["waits"], Value::Null);
+
+    // It has the account key: nothing is asked.
+    super::restored::mark(r.h.dir_path()).unwrap();
+    assert_eq!(super::restored::asks(&r.h.src), None);
+    super::restored::settle(&r.h.src);
+    assert!(!here.exists());
+    // No entry: the note is of no use.
+    let r = rig("back2", LIVE).await;
+    r.change(|c| c.certificate.clear());
+    super::restored::mark(r.h.dir_path()).unwrap();
+    super::restored::settle(&r.h.src);
+    assert!(!r.h.dir_path().join(note).exists());
+}
+
 /// A provider in dry run writes nothing, so nothing is ordered with it and "renew now" says why.
 #[tokio::test]
 async fn cld_903_a_provider_in_dry_run_orders_nothing() {

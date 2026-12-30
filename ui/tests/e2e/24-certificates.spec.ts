@@ -101,6 +101,9 @@ test.describe('cld_903 certificates in the UI', () => {
     await page.reload();
     await expect(page.getByTestId('cert-reason')).toContainText('not at the name servers');
     await expect(page.getByTestId('cert-reason')).toContainText('stays in use');
+    state = { state: 'waiting', waits: 'this node was restored from a backup' };
+    await page.reload();
+    await expect(page.getByTestId('cert-waits')).toContainText('restored from a backup');
     await page.close();
   });
 

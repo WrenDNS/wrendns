@@ -1141,6 +1141,14 @@ fn restore_staged(
     if restored_db.is_file() {
         crate::guarded::store::mark_restored(&restored_db);
     }
+    // REQ: CLD-903 (ADR-1232 point 13) - the restored node orders no certificate until an admin says so. The
+    // note comes first: without it a restore that stops here could order at the next start.
+    crate::acme::restored::mark(data_dir).map_err(|e| {
+        format!(
+            "the note for the certificates in {}: {e}",
+            data_dir.display()
+        )
+    })?;
     // From here files move: a key made for them stays.
     if let Some(g) = key_guard.as_mut() {
         g.keep();

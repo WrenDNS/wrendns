@@ -10263,6 +10263,8 @@ export interface components {
              *     it), `failed` (the last order; one in use stays in use) or `ended`.
              */
             state: string;
+            /** @description Why nothing is ordered until an admin acts, and what to do. */
+            waits?: string | null;
         };
         /** @description REQ: API-002 (T9.12) — a pre-save check of a draft upstream or list. */
         CheckResult: {
@@ -16155,6 +16157,7 @@ export interface components {
              *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
              *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
              *     `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
+             *     `certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`,
              *     `cloud_certificate_unknown`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down

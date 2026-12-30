@@ -135,6 +135,7 @@
           </div>
         {/if}
         {#if s?.notAfter}<p class="small">Until {day(s.notAfter)}{#if s.renewAt}, renewed from {day(s.renewAt)}{/if}.</p>{/if}
+        {#if s?.waits}<p class="notice warn small" data-testid="cert-waits">Nothing is ordered: {s.waits}.</p>{/if}
         {#if s?.reason}<p class="notice warn small" data-testid="cert-reason">{s.reason}{#if s.nextTry} Tried again on {day(s.nextTry)}.{/if}{#if s.notAfter} The certificate in use stays in use.{/if}</p>{/if}
         <p class="muted small">{e.listeners?.length ? `Used on this node by ${e.listeners.join(', ')}` : 'No listener of this node uses it.'}</p>
         {#if done?.name === e.name}

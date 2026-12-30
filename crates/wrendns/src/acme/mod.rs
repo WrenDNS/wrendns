@@ -15,6 +15,7 @@
 //!   orders on a new primary too ([`orders`]).
 //! - **Serving.** Each member takes the stored pair over for the listeners that name it
 //!   ([`store::install`]); open connections and queries go on.
+//! - **After a restore** nothing is ordered until an admin says so ([`restored`]).
 //!
 //! It runs on a thread of its own, `wrendns-acme`, which exists only while an entry or a listener needs
 //! it. A failure is a health reason only: the certificate in use stays in use.
@@ -24,6 +25,7 @@ pub(crate) mod fake_ca;
 pub(crate) mod ops;
 mod order;
 pub(crate) mod orders;
+pub(crate) mod restored;
 pub(crate) mod settings;
 pub(crate) mod store;
 #[cfg(test)]
@@ -263,6 +265,9 @@ impl Worker {
     /// One look at every entry: orders what is due, one after the other.
     pub(crate) async fn tick(&self, src: &Arc<Sources>, now: i64) {
         let cfg = src.config.load_full();
+        if restored::asks(src).is_some() {
+            return;
+        }
         lock(&self.tracks).retain(|n, _| cfg.certificate.iter().any(|e| e.name.as_str() == n));
         for e in cfg.certificate.iter().filter(|e| e.enabled) {
             if issuer(src).is_err() {
@@ -412,6 +417,16 @@ impl Worker {
         let cfg = src.config.load();
         let orders = issuer(src).is_ok();
         let mut out = Vec::new();
+        if orders
+            && cfg.certificate.iter().any(|e| e.enabled)
+            && let Some(what) = restored::asks(src)
+        {
+            out.push((
+                crate::health::DEGRADED,
+                "certificate_unconfirmed",
+                format!("the certificates wait for an admin: {what}"),
+            ));
+        }
         for e in cfg.certificate.iter().filter(|e| e.enabled) {
             let name = e.name.as_str();
             let ca = ca(e);
@@ -531,6 +546,7 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bo
     tokio::spawn(async move {
         let mut running: Option<std::thread::JoinHandle<()>> = None;
         loop {
+            restored::settle(&src);
             if running
                 .as_ref()
                 .is_none_or(std::thread::JoinHandle::is_finished)

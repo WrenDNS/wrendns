@@ -504,6 +504,7 @@ Admins can also make one in the web UI (**Settings → System → Backup**) or w
 - [stored secrets](#stored-secrets) unless you give a passphrase ([below](#stored-secrets-in-a-backup)), and always the node's secrets key: they're encrypted with a key no backup holds, so a restored node without the passphrase has none (set them again);
 - downloaded lists, compiled snapshots, and the cache, which are rebuilt;
 - the cluster identity and its CA key. A restored cluster member starts on its own: run `wrendns cluster init` or join it again;
+- certificates that WrenDNS got by itself, their keys and the Let's Encrypt account. A restored node orders new ones only after an admin used **Renew now** ([below](#certificates-for-your-own-names));
 - the DHCPv4 lease store and its side files (`data/dhcp.db`, `data/dhcp-record.json`, `data/dhcp-first-start`, `data/dhcp-settle.json`). See [Restoring a single-node DHCP server](#restoring-a-single-node-dhcp-server) below.
 
 The file is zstd-compressed tar with a manifest of BLAKE3 checksums, written owner-only (`0600`); keep it private.
@@ -1494,6 +1495,7 @@ For names that belong to no location, use `name = "cluster"` with `names = ["dns
 - **A failure** changes nothing for DNS: the certificate in use stays in use. The next try waits a day, then longer, up to a week (an hour to a day for test certificates). Health says `certificate_overdue` when a renewal is a day late, and `certificate_expiring` (severe) with less than 7 days left. **Renew now** skips the wait; it does not get round Let's Encrypt's limit of 5 certificates for the same names in 7 days. **Preview** orders nothing and says whether an order is possible.
 - **The cluster.** The primary orders, while it holds its lease. The account key and the certificates are stored secrets, so they reach every full member and a new primary goes on with them. A node writes the pair to `<data_dir>/acme/<name>.pem`, readable only by WrenDNS, while one of its listeners uses it.
 - **The key** is in no page, API answer, MCP result, `ctl` output or support package, and there is no way to download it.
+- **After a restore** from a backup the node orders nothing by itself, because the machine that the backup was made on may still run and order the same names. The card and health (`certificate_unconfirmed`) say so. When the old machine is gone, use **Renew now** on one certificate: that is your yes for all of them. A node that joins a cluster takes the primary's certificates and needs no yes.
 - **Removing the entry** stops the renewal. Listeners that use the certificate serve it until it ends, so give them another one first.
 - **Device keys in names.** On a DoT, DoQ or DoH listener the first label below the wildcard can carry a device key (`<key>.home.example.net`), as with any wildcard certificate.
 - **Not covered yet:** the web page's own certificate (`[api.tls]`), a name for each node, and other certificate authorities.
