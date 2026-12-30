@@ -141,6 +141,17 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     {
         out.push(Feature::Certificates);
     }
+    if v.get("certificate")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| {
+            a.iter().any(|e| {
+                e.get("name").and_then(|n| n.as_str())
+                    == Some(wrendns_config::certificate::COMPANIONS)
+            })
+        })
+    {
+        out.push(Feature::CompanionCertificates);
+    }
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }
@@ -1946,6 +1957,13 @@ impl Primary {
                     let mut held = b;
                     if crate::upgrade_gate::HOLD.active() {
                         held = crate::node_managed::strip_held(&held);
+                        // REQ: API-918, CLU-010 - nor the rows with `_companions`.
+                        if crate::upgrade_gate::HOLD
+                            .held_features()
+                            .contains(&Feature::CompanionCertificates)
+                        {
+                            held = crate::node_managed::hold_companions(&held);
+                        }
                     }
                     if !ids_known {
                         held = crate::node_managed::strip_ids(&held, &shared_ids);

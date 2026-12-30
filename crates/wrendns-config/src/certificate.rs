@@ -9,20 +9,37 @@
 //! confirmed. For a location they are its wildcard and its base
 //! ([`CertificateConfig::current_names`]); an operator may change the location's domain, and the
 //! certificate then stays for the confirmed names until an admin confirms the new ones
-//! ([`CertificateConfig::unconfirmed`]). A device's name is never ordered, because every certificate
-//! is in public logs for ever.
+//! ([`CertificateConfig::unconfirmed`]). Every certificate is in public logs for ever, so a device's
+//! name is never ordered by itself.
+//!
+//! REQ: API-918, CLD-903 - the one entry [`COMPANIONS`] is the cluster's consent to order for approved
+//! companions. It names nothing: what is ordered are the names that an admin allowed for each.
 
 use std::collections::{BTreeMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::Config;
 use crate::dynamic_dns::{host_name_ok, inside, yes};
 use crate::types::SafeString;
+use crate::{Config, DnsProviderConfig};
 
-/// The entry for the cluster's own names; any other entry is a location's slug.
+/// The entry for the cluster's own names.
 pub const CLUSTER: &str = "cluster";
+/// REQ: API-918 - the reserved entry for approved companions' certificates. A location's slug has no
+/// `_`, so no location and no listener can have it.
+pub const COMPANIONS: &str = "_companions";
+/// The last labels of a domain that no public authority issues for.
+const PRIVATE_SUFFIXES: [&str; 8] = [
+    "local",
+    "lan",
+    "home",
+    "internal",
+    "localhost",
+    "test",
+    "invalid",
+    "example",
+];
 /// The most names of the cluster's certificate.
 pub const MAX_NAMES: usize = 10;
 
@@ -31,7 +48,9 @@ pub const MAX_NAMES: usize = 10;
 #[serde(deny_unknown_fields)]
 pub struct CertificateConfig {
     /// A location's slug: the certificate is for `*.<slug>.<domain>` and `<slug>.<domain>`. Or
-    /// `cluster`: it is for `names`.
+    /// `cluster`: it is for `names`. Or `_companions`: the consent to order certificates for
+    /// approved companions, with no `names`, a provider that isn't `delegated`, and
+    /// `staging = false`.
     pub name: SafeString,
     /// The names the certificate is ordered for. For `cluster`: 1 to 10, each inside the provider's
     /// zone; `*.` is allowed in front. For a location: exactly `*.<slug>.<domain>` and
@@ -68,6 +87,12 @@ pub struct Challenge {
 }
 
 impl CertificateConfig {
+    /// Whether this is the entry [`COMPANIONS`]: it orders nothing by itself.
+    #[must_use]
+    pub fn is_companions(&self) -> bool {
+        self.name.as_str() == COMPANIONS
+    }
+
     /// The names the certificate is ordered for, lowercase and sorted: the ones an admin confirmed.
     /// Empty for a location whose names nobody confirmed yet: then nothing is ordered.
     #[must_use]
@@ -122,6 +147,33 @@ impl CertificateConfig {
     }
 }
 
+/// The entry [`COMPANIONS`], when the configuration has it.
+#[must_use]
+pub fn companions(cfg: &Config) -> Option<&CertificateConfig> {
+    cfg.certificate.iter().find(|c| c.is_companions())
+}
+
+/// REQ: API-918 - whether a public authority can issue for names below `domain`: not for a single
+/// label, `home.arpa`, or a name below a suffix that only a home has.
+#[must_use]
+pub fn public_domain(domain: &str) -> bool {
+    let d = domain.trim_end_matches('.').to_ascii_lowercase();
+    d != "home.arpa"
+        && !d.ends_with(".home.arpa")
+        && d.rsplit_once('.')
+            .is_some_and(|(_, last)| !PRIVATE_SUFFIXES.contains(&last))
+}
+
+/// REQ: API-918 - the DNS providers that can write the proof for `name`: those whose zone has it, but
+/// for `delegated` ones. The entry [`COMPANIONS`] takes one of these.
+#[must_use]
+pub fn providers_for<'a>(cfg: &'a Config, name: &str) -> Vec<&'a DnsProviderConfig> {
+    cfg.dns_provider
+        .iter()
+        .filter(|p| !p.is_delegated() && inside(name, p.zone.as_str()))
+        .collect()
+}
+
 /// Whether a certificate for `names` (sorted) can be the one of the entry `entry`, whatever domain its
 /// location has or had: two names below one domain for a location, 1 to 10 for the cluster.
 #[must_use]
@@ -146,6 +198,25 @@ fn base_of(cfg: &Config, slug: &str) -> Option<String> {
     Some(format!("{slug}.{}", l.parent_domain(cfg)?).to_ascii_lowercase())
 }
 
+/// REQ: API-918 - what only the entry [`COMPANIONS`] has to keep.
+fn companion_problems(c: &CertificateConfig, at: &str, err: &mut impl FnMut(String, String)) {
+    if !c.names.is_empty() {
+        err(
+            format!("{at}.names"),
+            format!("leave `names` out of `{COMPANIONS}`: an admin allows each companion's name"),
+        );
+    }
+    // The table's default is the staging service, and there are no test certificates for companions.
+    if c.staging {
+        err(
+            format!("{at}.staging"),
+            format!(
+                "write `staging = false` in `{COMPANIONS}`: companions get trusted certificates only"
+            ),
+        );
+    }
+}
+
 /// Every problem in the `[[certificate]]` table and in the listeners that name one, as `(path,
 /// message)` pairs.
 pub fn problems(cfg: &Config) -> Vec<(String, String)> {
@@ -159,7 +230,10 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
             err(format!("{at}.name"), format!("`{name}` is used twice"));
         }
         let cluster = name == CLUSTER;
-        if cluster {
+        let companions = c.is_companions();
+        if companions {
+            companion_problems(c, &at, &mut err);
+        } else if cluster {
             if c.names.is_empty() || c.names.len() > MAX_NAMES {
                 err(
                     format!("{at}.names"),
@@ -202,7 +276,7 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
                 format!("{at}.provider"),
                 format!("no DNS provider is named `{}`", c.provider),
             ),
-            Some(p) if p.is_delegated() && cluster => err(
+            Some(p) if p.is_delegated() && (cluster || companions) => err(
                 format!("{at}.provider"),
                 "a `delegated` provider is for a location's certificate only".into(),
             ),
@@ -382,6 +456,100 @@ delegated_to = "main"
         c.local.device_domain = Some(SafeString::new("example.com").unwrap());
         assert_eq!(c.certificate[0].order_names(), now);
         assert!(c.certificate[0].unconfirmed(&c).is_some());
+    }
+
+    /// REQ: API-918, CLD-903 - the companions' entry: no names, `staging = false` written, no
+    /// `delegated` provider; and a location called `companions` is a location like any other.
+    #[test]
+    fn api_918_the_companions_entry() {
+        let c = load(&entry("_companions", "main", "staging = false")).unwrap();
+        let e = companions(&c).unwrap();
+        assert!(e.is_companions() && e.enabled);
+        assert_eq!(e.current_names(&c), Vec::<String>::new());
+        assert_eq!(e.unconfirmed(&c), None);
+        assert_eq!(warnings(&c), Vec::<String>::new());
+
+        let listener = "[[listen]]\nproto = \"dot\"\naddr = \"127.0.0.1:8853\"\nrequire_client_id = false\ncertificate = \"_companions\"\n";
+        for (e, field, says) in [
+            (
+                entry("_companions", "main", ""),
+                "certificate[0].staging",
+                "write `staging = false`",
+            ),
+            (
+                entry(
+                    "_companions",
+                    "main",
+                    "staging = false\nnames = [\"a.example.net\"]",
+                ),
+                "certificate[0].names",
+                "leave `names` out",
+            ),
+            (
+                entry("_companions", "byhand", "staging = false"),
+                "certificate[0].provider",
+                "location's certificate only",
+            ),
+            (
+                listener.to_owned(),
+                "listen[0].certificate",
+                "a location's slug",
+            ),
+        ] {
+            let err = load(&e).expect_err(&e);
+            assert!(err.contains(field) && err.contains(says), "{e}: {err}");
+        }
+
+        let named = "[[location]]\nslug = \"companions\"\ndomain = \"example.net\"\nnetworks = [\"203.0.113.0/24\"]\n";
+        let c = load(&format!("{named}{}", entry("companions", "main", ""))).unwrap();
+        assert!(companions(&c).is_none());
+        assert_eq!(
+            c.certificate[0].current_names(&c),
+            ["*.companions.example.net", "companions.example.net"]
+        );
+    }
+
+    /// REQ: API-918 - which home domains can have certificates, and which providers can prove a name.
+    #[test]
+    fn api_918_public_domains_and_providers() {
+        for d in [
+            "example.net",
+            "home.example.net",
+            "a.co.uk",
+            "lan.example.org",
+        ] {
+            assert!(public_domain(d), "{d}");
+        }
+        for d in [
+            "lan",
+            "home",
+            "",
+            "home.arpa",
+            "a.home.arpa",
+            "x.local",
+            "x.lan",
+            "my.home",
+            "x.internal",
+            "x.localhost",
+            "x.test",
+            "x.invalid",
+            "x.example",
+            "X.LAN.",
+        ] {
+            assert!(!public_domain(d), "{d}");
+        }
+        let c = load("").unwrap();
+        let of = |n: &str| -> Vec<String> {
+            providers_for(&c, n)
+                .iter()
+                .map(|p| p.name.to_string())
+                .collect()
+        };
+        assert_eq!(of("films.home.example.net"), ["main"]);
+        assert!(
+            of("films.example.org").is_empty(),
+            "a delegated one doesn't count"
+        );
     }
 
     #[test]

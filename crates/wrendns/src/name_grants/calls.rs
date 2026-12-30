@@ -131,6 +131,10 @@ pub(crate) async fn run(
         CompanionOp::SignOff { id, call } => sign_off(src, &id, &call, source).await,
         CompanionOp::GiveUp { id, call } => give_up(src, &id, &call, source).await,
         CompanionOp::NewKey { id, call } => new_key(src, &id, &call, source).await,
+        // REQ: API-918 - the node doesn't handle these yet: a companion keeps what it has.
+        CompanionOp::PutCertificate { .. }
+        | CompanionOp::Certificate { .. }
+        | CompanionOp::DropCertificate { .. } => Err(super::certificates_not_built()),
         CompanionOp::Devices { id, call } => reads::devices(src, &by, &id, &call, source).await,
         CompanionOp::HomeAssistant { id, call } => {
             reads::home_assistant(src, &id, &call, source).await
@@ -437,6 +441,8 @@ fn answer(
         new_key_wanted: r.want_key,
         members: src.name_grants.told_members(),
         reads: known_reads(&r.reads),
+        // REQ: API-918 - no grant has the right yet.
+        certificate: None,
     })
 }
 

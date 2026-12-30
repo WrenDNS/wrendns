@@ -249,6 +249,12 @@ fn fingerprint(key: &str) -> String {
         })
 }
 
+/// REQ: API-918 - the answer of every part about a companion's certificate that this build doesn't
+/// handle yet. Nothing is changed.
+pub(crate) fn certificates_not_built() -> Problem {
+    Problem::unavailable("certificates for companions aren't handled by this node yet")
+}
+
 /// One grant as an administrator sees it. `live`: what the primary heard; `None` on another node.
 fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameGrantInfo {
     let heard = live.map(|l| l.heard.at).filter(|t| *t != 0);
@@ -305,5 +311,7 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
             .collect(),
         companion: cfg.companion.iter().any(|c| c.id.as_str() == id),
         reads: known_reads(&r.reads),
+        // REQ: API-918 - nothing to show while no companion can have a certificate.
+        certificate: None,
     }
 }

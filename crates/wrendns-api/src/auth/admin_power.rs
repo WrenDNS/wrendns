@@ -69,7 +69,9 @@ pub(crate) fn rule(method: &Method, path: &str) -> Option<Rule> {
         ("POST", ["name-grants", "refuse"] | ["name-grants", "window", "clear"]) => {
             Rule::Free("it ends requests and gives nothing")
         }
-        ("POST" | "PATCH", ["name-grants", ..]) => Rule::NameGrant,
+        // REQ: API-918 — revoking a companion's certificates has the rules of a change of a grant.
+        ("POST" | "PATCH", ["name-grants", ..])
+        | ("POST", ["certificates", "_companions", "revoke"]) => Rule::NameGrant,
         ("DELETE", ["name-grants", _]) => Rule::Free("it takes a companion's names away"),
         (
             "DELETE",

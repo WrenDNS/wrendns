@@ -306,7 +306,12 @@ impl Worker {
             return;
         }
         lock(&self.tracks).retain(|n, _| cfg.certificate.iter().any(|e| e.name.as_str() == n));
-        for e in cfg.certificate.iter().filter(|e| e.enabled) {
+        // REQ: API-918 - `_companions` names nothing itself: the grants are its orders.
+        for e in cfg
+            .certificate
+            .iter()
+            .filter(|e| e.enabled && !e.is_companions())
+        {
             if issuer(src).is_err() {
                 // Another node may order from here on: what this one knew is out of date.
                 lock(&self.tracks).clear();
@@ -482,7 +487,11 @@ impl Worker {
                 format!("the certificates wait for an admin: {what}"),
             ));
         }
-        for e in cfg.certificate.iter().filter(|e| e.enabled) {
+        for e in cfg
+            .certificate
+            .iter()
+            .filter(|e| e.enabled && !e.is_companions())
+        {
             let name = e.name.as_str();
             let ca = ca(e);
             let t = lock(&self.tracks).get(name).cloned().unwrap_or_default();

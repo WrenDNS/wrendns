@@ -5,7 +5,8 @@ use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{Value, json};
 
 use super::super::model::{
-    NameGrantAsk, NameGrantDevice, NameGrantDevices, NameGrantHomeAssistant,
+    NameGrantAsk, NameGrantCertificate, NameGrantCertificateAsk, NameGrantCertificateRequest,
+    NameGrantCertificateState, NameGrantDevice, NameGrantDevices, NameGrantHomeAssistant,
     NameGrantHomeAssistants, READS,
 };
 use super::*;
@@ -16,6 +17,23 @@ const VECTORS: &str = concat!(
 );
 const ISSUER: &str = "wrendns:reg:AAAAAAAAAAAAAAAAAAAAAA";
 const ADDRESS: &str = "192.0.2.80";
+const CERTIFICATE: &str = "/api/v1/name-grants/films-app/certificate";
+/// REQ: API-918 - a request for `films.home.example.net`, made once with a key that was thrown away.
+const CSR: &str = "MIHvMIGWAgEAMAAwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQeNFD_kXW2dHjYCyEXsjTND6qTl1LuUza2yt5fW4B2fQ9kbqVQ7lW8WjqtCYraSw9xEbHFAfK8kqBvc3UiKMfgoDQwMgYJKoZIhvcNAQkOMSUwIzAhBgNVHREEGjAYghZmaWxtcy5ob21lLmV4YW1wbGUubmV0MAoGCCqGSM49BAMCA0gAMEUCIQDHI3VDPbvCzYqM25tOCoPN-Dhvg2rNocp768mGq-noygIgei003NrCbIPKS1TogF_5eF5yfKxMw_4fGuzP2WgKDbg";
+
+/// REQ: API-918 - the hash of the request's public key, as `SubjectPublicKeyInfo` in DER: what a
+/// companion compares with `requestKey`.
+fn request_key() -> String {
+    use base64::Engine as _;
+    let der = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(CSR)
+        .unwrap();
+    // SEQUENCE, then `id-ecPublicKey`: the 91 octets of a P-256 SubjectPublicKeyInfo.
+    let start = [0x30, 0x59, 0x30, 0x13, 0x06, 0x07];
+    let at = (der.windows(start.len()).position(|w| w == start)).unwrap();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &der[at..at + 91]);
+    format!("spki_sha256:{}", text(hash.as_ref()))
+}
 
 /// The key pairs of the vectors: the seeds are public, and are for tests only.
 fn pair(seed: u8) -> Ed25519KeyPair {
@@ -51,6 +69,7 @@ fn parts<'a>(key: &'a [u8; 32], nonces: &'a [[u8; 32]; 2]) -> CodeParts<'a> {
 }
 
 /// The vectors as this build makes them.
+#[allow(clippy::too_many_lines)] // one file, written out
 fn made() -> Value {
     let (old, new) = (pair(1), pair(2));
     let nonces = [[3; 32], [4; 32]];
@@ -76,6 +95,11 @@ fn made() -> Value {
         ..header(1_767_100_000_001)
     };
     let asked = r#"{"addresses":["192.0.2.31","192.0.2.99"]}"#;
+    let request = serde_json::to_string(&NameGrantCertificateRequest {
+        csr: CSR.into(),
+        port: 443,
+    })
+    .unwrap();
     let new_public = text(&public(&new));
     let new_message = new_key_message(ISSUER, "films-app", &new_public, 1_767_100_000_002);
     json!({
@@ -98,6 +122,9 @@ fn made() -> Value {
             call("DELETE", path, "", bare),
             call("POST", "/api/v1/name-grants/films-app/devices", asked, header(1_767_100_000_003)),
             call("GET", "/api/v1/name-grants/films-app/home-assistant", "", header(1_767_100_000_004)),
+            call("PUT", CERTIFICATE, &request, header(1_767_100_000_005)),
+            call("GET", CERTIFICATE, "", header(1_767_100_000_006)),
+            call("DELETE", CERTIFICATE, "", header(1_767_100_000_007)),
         ],
         // What is sent and answered, in the node's own types.
         "request": NameGrantAsk {
@@ -109,8 +136,37 @@ fn made() -> Value {
             mac: header(0).mac,
             commit: text(&commit(&nonces[0])),
             reads: READS.map(str::to_owned).into(),
+            certificate: Some(NameGrantCertificateAsk { port: 443 }),
         },
         "answers": {
+            // REQ: API-918 - the three calls' answer, and the part of the records answer.
+            "certificateWaiting": NameGrantCertificate {
+                state: "waiting".into(),
+                name: "films.home.example.net".into(),
+                reason: Some("queued".into()),
+                detail: Some("The certificate is ordered when it is its turn.".into()),
+                ask_again: Some(30),
+                request_key: Some(request_key()),
+                ..NameGrantCertificate::default()
+            },
+            "certificateReady": NameGrantCertificate {
+                state: "ready".into(),
+                name: "films.home.example.net".into(),
+                request_key: Some(request_key()),
+                chain: Some("-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n".into()),
+                chain_key: Some(request_key()),
+                leaf: Some(format!("sha256:{}", text(&[5; 32]))),
+                not_before: Some("2027-03-01T10:00:00Z".into()),
+                not_after: Some("2027-05-04T09:59:59Z".into()),
+                ..NameGrantCertificate::default()
+            },
+            "recordsCertificate": NameGrantCertificateState {
+                state: "ready".into(),
+                name: "films.home.example.net".into(),
+                request_key: Some(request_key()),
+                waiting_key: None,
+                leaf: Some(format!("sha256:{}", text(&[5; 32]))),
+            },
             "devices": NameGrantDevices {
                 devices: vec![NameGrantDevice {
                     address: "192.0.2.31".into(),

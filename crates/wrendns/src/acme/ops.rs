@@ -9,6 +9,8 @@ use serde_json::Value;
 use wrendns_api::model::{CertificateCountCleared, CertificateRenewal, CertificateState};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_api::{CertificateAction, CertificateOp};
+use wrendns_cluster::gate::Feature;
+use wrendns_config::certificate::COMPANIONS;
 
 use super::{Worker, ca, due, issuer, lock, store, unix_now, worker};
 use crate::http::Sources;
@@ -38,11 +40,49 @@ pub(super) fn run_on(
         CertificateAction::ClearCount { name, dry_run } => {
             serde_json::to_value(clear_count(w, src, op, name, *dry_run)?)
         }
+        // REQ: API-918 - nothing is in `issued` before the grants are built, so nothing is revoked yet.
+        CertificateAction::Revoke { .. } => {
+            return Err(crate::name_grants::certificates_not_built());
+        }
     };
     v.map_err(|e| Problem::internal(e.to_string()))
 }
 
+/// REQ: API-918 - the entry `_companions` orders nothing itself, so it is only `on` or `off`. A member
+/// whose build doesn't know it is the reason.
+fn companions_state(src: &Sources) -> Option<CertificateState> {
+    let held = crate::upgrade_gate::HOLD
+        .held_features()
+        .contains(&Feature::CompanionCertificates);
+    let cfg = if held {
+        src.unheld.load_full()?
+    } else {
+        src.config.load_full()
+    };
+    let e = wrendns_config::certificate::companions(&cfg)?;
+    let reason = if held {
+        crate::upgrade_gate::HOLD.reason(src.cluster.as_deref())
+    } else {
+        crate::upgrade_gate::judge(src.cluster.as_deref(), Feature::CompanionCertificates)
+            .err()
+            .map(|r| r.to_string())
+    };
+    Some(CertificateState {
+        state: if e.enabled && !held { "on" } else { "off" }.to_owned(),
+        reason,
+        waits: super::restored::asks(src).filter(|_| e.enabled && super::issuer(src).is_ok()),
+        not_before: None,
+        not_after: None,
+        renew_at: None,
+        next_try: None,
+        count_unreadable: super::orders::unreadable(src, e.name.as_str()),
+    })
+}
+
 fn state(w: &Worker, src: &Sources, name: &str, now: i64) -> Option<CertificateState> {
+    if name == COMPANIONS {
+        return companions_state(src);
+    }
     let cfg = src.config.load();
     let e = cfg.certificate.iter().find(|e| e.name.as_str() == name)?;
     let have = store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca(e).roots, now));
@@ -86,6 +126,13 @@ fn renew(
         .find(|e| e.name.as_str() == name)
         .ok_or_else(|| Problem::not_found(format!("there is no certificate `{name}`")))?;
     let conflict = |why: String| Problem::new(Code::Conflict, why);
+    // REQ: API-918 - it has no names of its own to order.
+    if e.is_companions() {
+        return Err(conflict(format!(
+            "the entry `{name}` orders for each approved companion, not for itself"
+        ))
+        .hint("Choose *Order now* on the companion's page."));
+    }
     if !e.enabled {
         return Err(conflict(format!("the certificate `{name}` is off")).hint("Turn it on first."));
     }

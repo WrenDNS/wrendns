@@ -236,6 +236,19 @@ pub(crate) async fn call(
     if !knows {
         return Err(super::desk::closed());
     }
+    // REQ: API-918, CLU-010 - a primary without certificates for companions: 503, and the companion
+    // keeps what it has.
+    if call.op.is_certificate()
+        && !c.members().iter().any(|m| {
+            m.node_id == primary && gate::knows(&m.features, Feature::CompanionCertificates)
+        })
+    {
+        return Err(Problem::unavailable(
+            "the primary runs a version that doesn't know certificates for companions",
+        )
+        .hint("Upgrade the primary. The certificate in use stays.")
+        .retry_after(60));
+    }
     let body = serde_json::to_vec(&Passed {
         call,
         spki: proof::text(&me.spki),
