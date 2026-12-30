@@ -1494,7 +1494,7 @@ fn dsc_001_ops_008_dhcp_source_is_class_1_and_skips_probe_mac() {
     assert!(Source::Dhcp.is_current());
     assert_eq!(Source::Dhcp.bit(), 0x400);
 
-    crate::dhcp::probe::set_active_probe_mac("inv-probe-node");
+    crate::dhcp::probe::register_probe_mac("inv-probe-node");
     let p_mac_str = crate::dhcp::probe::format_mac(crate::dhcp::probe::probe_mac("inv-probe-node"));
     let mut leases: Leases = HashMap::new();
     let live_ip = Ipv4Addr::new(192, 0, 2, 120);

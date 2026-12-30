@@ -26,9 +26,11 @@ use wrendns_dhcp::wire::MAGIC;
 /// Default listen window while collecting `DHCPOFFER` replies to one `DHCPDISCOVER`.
 const DEFAULT_WINDOW: Duration = Duration::from_secs(2);
 
-/// Active node's probe MAC once DHCP starts (checked by discovery, routers, and DHCP conflict
-/// filters so a probe press never pollutes inventory or conflict tables).
-static ACTIVE_PROBE_MAC: RwLock<Option<[u8; 6]>> = RwLock::new(None);
+/// The probe MACs this process has used (checked by discovery, routers, and DHCP conflict filters
+/// so a probe press never pollutes inventory or conflict tables). One for each name the node has
+/// had, almost always one: a MAC is never taken out, because a neighbour table or a lease can still
+/// hold it after a rename, and because no caller may take away another's (#544).
+static PROBE_MACS: RwLock<Vec<[u8; 6]>> = RwLock::new(Vec::new());
 
 /// Proof that an administrator pressed "Check now" on an authenticated admin route.
 #[derive(Debug)]
@@ -75,23 +77,21 @@ pub(crate) fn format_mac(mac: [u8; 6]) -> String {
     format!("{m0:02x}:{m1:02x}:{m2:02x}:{m3:02x}:{m4:02x}:{m5:02x}")
 }
 
-/// Registers this node's active probe MAC so discovery, router rebuild, and DHCP conflict
+/// Registers this node's probe MAC so discovery, router rebuild, and DHCP conflict
 /// observations ignore it.
-pub(crate) fn set_active_probe_mac(node: &str) {
+pub(crate) fn register_probe_mac(node: &str) {
     let mac = probe_mac(node);
-    if let Ok(mut g) = ACTIVE_PROBE_MAC.write() {
-        *g = Some(mac);
+    if let Ok(mut g) = PROBE_MACS.write()
+        && !g.contains(&mac)
+    {
+        g.push(mac);
     }
 }
 
-/// Whether `mac` matches this node's registered probe MAC.
+/// Whether `mac` is a probe MAC that this node registered.
 #[must_use]
 pub(crate) fn is_probe_mac(mac: [u8; 6]) -> bool {
-    ACTIVE_PROBE_MAC
-        .read()
-        .ok()
-        .and_then(|g| *g)
-        .is_some_and(|m| m == mac)
+    PROBE_MACS.read().is_ok_and(|g| g.contains(&mac))
 }
 
 /// Whether a MAC string (`aa:bb:cc:dd:ee:ff` or `aa-bb-...`) matches this node's probe MAC.
@@ -224,7 +224,7 @@ pub(crate) async fn run(
 ) -> Result<ProbeReply, String> {
     let _ = press;
     let mac = probe_mac(node);
-    set_active_probe_mac(node);
+    register_probe_mac(node);
 
     let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68);
     let dest = SocketAddrV4::new(Ipv4Addr::BROADCAST, 67);
@@ -326,7 +326,7 @@ pub(crate) fn run_on(
 ) -> Result<ProbeReply, String> {
     let _ = press;
     let mac = probe_mac(node);
-    set_active_probe_mac(node);
+    register_probe_mac(node);
 
     // Explicitly do NOT set SO_REUSEADDR or SO_REUSEPORT so a host DHCP client on port 68 is
     // never collided with.
@@ -504,11 +504,21 @@ mod tests {
         );
     }
 
+    /// REQ: OPS-905 (ADR-907, #544) - a second name takes nothing away from the first.
+    #[test]
+    fn ops_905_every_registered_probe_mac_stays_known() {
+        for name in ["probe-one", "probe-two", "probe-one"] {
+            register_probe_mac(name);
+        }
+        assert!(is_probe_mac(probe_mac("probe-one")) && is_probe_mac(probe_mac("probe-two")));
+        assert!(!is_probe_mac(probe_mac("probe-three")));
+    }
+
     #[test]
     fn adr_907_probe_mac_no_dhcp_conflict() {
         let mac = probe_mac("node-a");
         assert_eq!(mac[0] & 0x03, 0x02, "locally administered unicast MAC");
-        set_active_probe_mac("node-a");
+        register_probe_mac("node-a");
 
         let pools = pool_defs(&wrendns_config::DhcpConfig {
             enabled: true,
@@ -566,7 +576,7 @@ mod tests {
     fn adr_907_probe_mac_ignored_by_inventory_and_leases() {
         let mac = probe_mac("node-a");
         let mac_str = format_mac(mac);
-        set_active_probe_mac("node-a");
+        register_probe_mac("node-a");
 
         // 1. Neighbour table observation must skip probe MAC.
         let mut ifnames = HashMap::new();
