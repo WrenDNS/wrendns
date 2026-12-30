@@ -152,7 +152,14 @@ fn inside(der: &[u8]) -> Option<&[u8]> {
 /// signature is not looked at.
 fn shape<'a>(der: &'a [u8], name: &str) -> Option<(Vec<u8>, &'a [u8], &'a [u8])> {
     let fine = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.';
-    if der.len() > MAX_DER || name.is_empty() || name.len() > 253 || !name.bytes().all(fine) {
+    // The row's name is not trusted alone: a wildcard, upper case, an empty label and an address are
+    // no names to ask for.
+    if der.len() > MAX_DER
+        || name.len() > 253
+        || !name.bytes().all(fine)
+        || !name.bytes().any(|b| b.is_ascii_lowercase())
+        || name.split('.').any(str::is_empty)
+    {
         return None;
     }
     let content = inside(der)?;
@@ -342,15 +349,7 @@ mod tests {
                 rcgen_request(&params(&[NAME, "a.example.net"]), es256),
             ),
             ("an address", rcgen_request(&address, es256)),
-            (
-                "a wildcard",
-                rcgen_request(&params(&["*.home.example.net"]), es256),
-            ),
             ("a common name", rcgen_request(&common_name, es256)),
-            (
-                "upper case",
-                rcgen_request(&params(&["Films.home.example.net"]), es256),
-            ),
             (
                 "a CA flag",
                 sign(
@@ -387,6 +386,24 @@ mod tests {
             ("nothing", Vec::new()),
         ] {
             assert_eq!(check(&d, NAME), Err(Refusal::Form), "{what}");
+        }
+    }
+
+    /// Also when the request is for that very name, byte for byte.
+    #[test]
+    fn api_918_a_name_that_is_not_a_plain_name_is_refused() {
+        for name in [
+            "*.home.example.net",
+            "Films.home.example.net",
+            "films..example.net",
+            ".example.net",
+            "films.example.net.",
+            "192.0.2.1",
+            "-",
+            "",
+        ] {
+            let d = rcgen_request(&params(&[name]), &rcgen::PKCS_ECDSA_P256_SHA256);
+            assert_eq!(check(&d, name), Err(Refusal::Form), "`{name}`");
         }
     }
 
