@@ -61,6 +61,7 @@ fn ms() -> u64 {
 /// A companion, as the contract describes it.
 struct App {
     id: &'static str,
+    label: &'static str,
     key: Ed25519KeyPair,
     /// Where its calls come from.
     address: IpAddr,
@@ -72,12 +73,15 @@ struct App {
     issuer: String,
     /// What it asks to read.
     reads: Value,
+    /// REQ: API-918 - the port where it serves HTTPS, when it can use a certificate.
+    port: Option<u16>,
 }
 
 impl App {
     fn new(seed: u8) -> Self {
         Self {
             id: "films-app",
+            label: "films",
             key: Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap(),
             address: HERE.parse().unwrap(),
             reached: None,
@@ -86,6 +90,7 @@ impl App {
             instance: format!("instance-{seed:03}-0001"),
             issuer: String::new(),
             reads: json!([]),
+            port: None,
         }
     }
 
@@ -154,12 +159,15 @@ impl App {
 
     fn asking(&self, nonce: &[u8; 32]) -> Value {
         let mut ask = json!({
-            "publicKey": self.public(), "id": self.id, "label": "films",
+            "publicKey": self.public(), "id": self.id, "label": self.label,
             "displayName": "Films", "address": self.stated(), "mac": self.mac,
             "commit": proof::text(&proof::commit(nonce)), "reads": self.reads,
         });
         if self.reached.is_some() {
             ask["separateAddress"] = json!(true);
+        }
+        if let Some(port) = self.port {
+            ask["certificate"] = json!({ "port": port });
         }
         ask
     }
@@ -191,7 +199,7 @@ impl App {
             node_spki: &cluster::own_spki(&h.src.config.load()).unwrap(),
             public_key: self.key.public_key().as_ref().try_into().unwrap(),
             id: self.id,
-            label: "films",
+            label: self.label,
             address: self.stated(),
             nonce_c: &nonce,
             nonce_n: &nonce_n,
@@ -1875,17 +1883,13 @@ async fn api_918_name_grants_older_members_wait_for_the_companions_entry() {
 }
 
 /// REQ: API-918, CLU-010 (design section 2) - a call to a primary that doesn't know certificates gives
-/// 503 at the member; so does a call to this build, which doesn't handle them yet. The companion keeps
-/// what it has either way.
+/// 503 at the member, and the companion keeps what it has. A primary that does answers through the member.
 #[tokio::test]
 async fn api_918_name_grants_a_call_to_an_older_primary_is_503() {
     let _turn = GATE.lock().await;
     let mut old = own_features();
     old.retain(|f| f != "companion_certificates");
-    for (primary, says) in [
-        (Some(old), "runs a version"),
-        (None, "aren't handled by this node yet"),
-    ] {
+    for (primary, older) in [(Some(old), true), (None, false)] {
         let nodes = pair_both_features("1.2.0", "1.2.0", primary, None).await;
         let t = Two::with(nodes, SETTINGS, true, Duration::from_secs(20));
         ready(&t.primary);
@@ -1895,74 +1899,58 @@ async fn api_918_name_grants_a_call_to_an_older_primary_is_503() {
         let root = sign_in(&t.primary, "root");
         let mut app = App::new(1);
         app.approved(&t.primary, &root).await;
+        assert_eq!(app.put(&t.primary).await.0, StatusCode::OK);
         for (method, body) in certificate_calls() {
             let (s, v) = app.call(&t.replica, method, CERTIFICATE, &body).await;
-            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{method}: {v}");
-            assert!(
-                v["detail"].as_str().unwrap().contains(says),
-                "{method}: {v}"
-            );
+            if older {
+                assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{method}: {v}");
+                let says = v["detail"].as_str().unwrap();
+                assert!(says.contains("runs a version"), "{method}: {v}");
+            } else {
+                assert_eq!(v["code"], "name_certificate_not_granted", "{method}: {v}");
+            }
         }
         // The administrator's change on a member needs the password, as every change of a grant. A
         // primary that doesn't know the route gets nothing: the change is made there.
         let order = json!({ "action": "order" });
-        let (s, v) = t.ask("POST", CERTIFICATE, order).await;
-        let expected = if says == "runs a version" {
+        let (s, v) = t.ask("POST", CERTIFICATE, order.clone()).await;
+        let expected = if older {
             (StatusCode::CONFLICT, Some("conflict"))
         } else {
             (StatusCode::FORBIDDEN, Some("password_required"))
         };
         assert_eq!((s, v["code"].as_str()), expected, "{v}");
+        if !older {
+            let (s, v) = confirmed(&t, "POST", CERTIFICATE, &order).await;
+            assert_eq!(s, StatusCode::CONFLICT, "it has no right: {v}");
+            assert!(v.to_string().contains("may not have"), "{v}");
+        }
         t.stop();
     }
 }
 
-/// REQ: API-918, CLD-903 (design sections 1, 2, 10) - nothing of the right is given or ordered before the
-/// grants handle it: an approval without the field works as before, one with it is refused whole, and the
-/// entry `_companions` is only on or off.
+/// REQ: API-918, CLD-903 (design sections 1, 2, 10) - an approval without the field gives no right, the calls
+/// are the companion's alone, no token does anything, and the entry `_companions` is only on or off.
 #[tokio::test]
-async fn api_918_name_grants_no_right_is_given_yet() {
+async fn api_918_name_grants_no_right_without_the_field() {
     let (h, root) = node(PROVIDER).await;
-    ok(&h, &root, "POST", "/api/v1/name-grants/window", json!({})).await;
     let mut app = App::new(1);
-    let (_, code) = app.code(&h).await;
-    let mut approval =
-        json!({ "code": code, "label": "films", "certificate": { "allowed": true } });
-    let approve = "/api/v1/name-grants/approve";
-    let (s, v) = as_session(&h, &root, "POST", approve, approval.clone()).await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
-    assert!(row(&h, "films-app").is_none());
-    approval.as_object_mut().unwrap().remove("certificate");
-    ok(&h, &root, "POST", approve, approval).await;
+    app.approved(&h, &root).await;
     let (s, v) = app.put(&h).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v.get("certificate").is_none(), "{v}");
-
     for (method, body) in certificate_calls() {
         let (s, v) = app.call(&h, method, CERTIFICATE, &body).await;
-        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{method}: {v}");
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method}: {v}");
+        assert_eq!(v["code"], "name_certificate_not_granted", "{method}: {v}");
     }
     // Without the companion's signature these are nobody's calls.
     let req = Request::builder().method("GET").uri(CERTIFICATE);
     let (s, v) = send(&h, app.at(req, String::new())).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
-
-    let give = json!({ "certificate": { "allowed": true } });
-    let grant = "/api/v1/name-grants/films-app";
-    let (s, v) = as_session(&h, &root, "PATCH", grant, give).await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
-    for action in [
-        json!({ "action": "order" }),
-        json!({ "action": "allow_key", "key": "spki_sha256:x" }),
-        json!({ "action": "refuse_key", "key": "spki_sha256:x" }),
-        json!({ "action": "confirm_name", "name": HOST }),
-    ] {
-        let (s, v) = as_session(&h, &root, "POST", CERTIFICATE, action).await;
-        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
-    }
     let revoke = "/api/v1/certificates/_companions/revoke";
     let (s, v) = as_session(&h, &root, "POST", revoke, json!({ "name": HOST })).await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
 
     // REQ: API-918 - never a token.
     for (uri, body) in [
@@ -2017,7 +2005,7 @@ async fn api_918_name_grants_a_revocation_has_the_rules_of_a_change() {
         (StatusCode::FORBIDDEN, Some("password_required"))
     );
     let (s, v) = confirmed(&t, "POST", REVOKE, &body).await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(s, StatusCode::NOT_FOUND, "nothing was issued: {v}");
     let relayed = wrendns_api::CertificateOp {
         action: wrendns_api::CertificateAction::Revoke {
             name: HOST.to_owned(),
@@ -2191,3 +2179,6 @@ async fn api_918_name_grants_only_companions_stays_held() {
 
 #[path = "separate_tests.rs"]
 mod separate_address;
+
+#[path = "certificate_flow_tests.rs"]
+mod certificates;
