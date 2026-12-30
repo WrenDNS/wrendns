@@ -957,7 +957,7 @@ in Crockford's base32 (`0-9A-HJKMNP-TV-Z`), 8 characters. `P(x)` is the length o
 X-Wrendns-Name-Grant: id=films-app;address=192.0.2.80;mac=02:00:5e:10:00:01;counter=1767100000000;instance=AAECAwQFBgcICQoLDA0ODw;sig=…
 ```
 
-- `counter`: the time in milliseconds, and always higher than in the call before. `409 name_counter_old` has the last one as its `reason`: go on from there.
+- `counter`: the time in milliseconds, and always higher than in the call before. It may be at most **5 minutes** from the node's clock. `409 name_counter_old` (not higher, or too old) and `400` with the `field` `counter` (too far ahead) have as their `reason` where to go on: the higher of the last counter and the node's time. A companion whose own clock is wrong corrects its counter with it, but only when a strict majority of the members it lists say about the same time (with one member, that one), because a member could name a time ahead and use the calls later. It MUST NOT sign a counter that is further ahead than that.
 - `instance`: 16 to 64 characters of `A-Za-z0-9-_`, random, made at each start.
 - `sig`: the Ed25519 signature over `"wrendns-names-call/1" ‖ P(method) ‖ P(path) ‖ P(SHA-256(body)) ‖ P(issuer) ‖ P(id) ‖ P(address) ‖ P(mac) ‖ P(counter) ‖ P(instance)`. The path has no query. Without a `mac` its part is empty. The counter is its decimal text.
 
@@ -976,7 +976,11 @@ Each answers `{"state", "names", "records", "unconfirmed"?, "newKeyWanted"?, "me
 2. `addresses` MUST have the address of the call. An address of the other family counts once a call has come from it, so send the same set over each family. `unconfirmed` lists those that are missing.
 3. `state: "waiting_for_admin"`: the new address waits for an administrator, and the old records are still answered. Go on as usual.
 4. `newKeyWanted`: make a new key and send it.
-5. `401 name_grant_removed` is final: delete the key, show "not approved", and ask again only when the administrator wants it. Any other `401` is not: a member on the way may have changed the call. Ask another member.
+5. **`401 name_grant_removed` is judged by all members (MUST).** One member can make it up. On the first one the companion keeps its key, shows "not approved", and asks every member on its list with a signed call, each at an origin that no other member lists, as [Section 6.2](#62-companion-token-reactions) counts: a member that gives no answer or a `5xx` says nothing.
+   - The names are gone when a **strict majority** of the listed members (`> floor(members.length / 2)`) answered `name_grant_removed` themselves. With one member that one decides, asked again after 5 to 15 minutes. Then delete the key, and ask for a new approval only when the companion's administrator wants it.
+   - Until then ask again every 5 to 15 minutes, with the same key. One `2xx` ends it: the companion is approved.
+   - Any other `401` is never final: a member on the way may have changed the call. Ask another member.
+   - `503` says nothing about the approval, also when it stays for long: what is stored of the names may not be readable, and an administrator has to look.
 6. `409 name_grant_in_use`: another copy with the same key was there first. Show it to the administrator. `409 name_grant_on_hold`: WrenDNS was restored from a backup, and an administrator has to confirm the companion.
 7. Sign off when the companion is removed for good, not at a restart.
 

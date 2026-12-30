@@ -373,6 +373,10 @@ pub struct NameGrantList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<NameGrantWindow>,
     pub grants: Vec<NameGrantInfo>,
+    /// The IDs of grants whose stored rows can't be read. Their last names are still reserved and answered,
+    /// and no call changes them: remove each, and approve the companion again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
     /// The most grants of a cluster.
     pub max: u32,
     /// This node isn't the primary: approving asks for the administrator's password here.
@@ -387,6 +391,8 @@ pub struct NameGrantWindow {
     /// When it closes (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
+    /// The same as seconds from now, for a page whose clock is another one.
+    pub seconds_left: u32,
     /// Only this device may ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<String>,
@@ -484,7 +490,10 @@ pub struct NameGrantPreview {
     /// What the node's own data calls the device with that address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
-    /// The maker of the network interface, by its MAC.
+    /// The router or the DHCP server gives the address to this MAC now. Otherwise the MAC is only what
+    /// the companion states, and nothing is told by it.
+    pub mac_confirmed: bool,
+    /// The maker of the network interface, by a confirmed MAC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
     /// The node that took the request.

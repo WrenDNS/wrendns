@@ -56,7 +56,7 @@ The later onboarding can hand out a name grant in the same approval, with the sa
 - *Never* over the remote connection, by a token, an agent or MCP.
 - *Without a primary, or with an emergency primary:* 503, and nothing was made.
 
-**Limits.** Per IPv4 address or IPv6 /64: 5 requests in 10 minutes, and 1 open. In the cluster: 8 open. When they are full, the oldest that hasn't revealed goes; if all have, the answer is 429, and the page says "Full" with *Clear* and *Take only this device*. So a flood can't keep the admin's companion out. Five wrong codes lock that admin's approvals for 10 minutes, and 20 in the cluster close the window. A body has at most 2 KiB. At most 16 grants, as for companions.
+**Limits.** Per IPv4 address or IPv6 /64: 5 requests in 10 minutes, and 1 open; another address of the /64 doesn't end one whose code is shown. In the cluster: 8 open. When they are full, the oldest that hasn't revealed goes; if all have, the answer is 429, and the page says "Full" with *Clear* and *Take only this device*. So a flood can't keep the admin's companion out. Five wrong codes lock that admin's approvals for 10 minutes, and 20 in the cluster close the window. A body has at most 2 KiB. At most 16 grants, as for companions.
 
 **An `id` that is in use.**
 - *By another grant:* the approval is a **replacement**. The page says so, and the old key ends.
@@ -85,9 +85,9 @@ The later onboarding can hand out a name grant in the same approval, with the sa
 - the nodes' names, the cluster's name, the hosts of `public_url`, `companion_origins` and the API certificates. The list that `companion_blocks.rs` builds for its refusals becomes a shared function;
 - the host of another `[[companion]]` entry and the names of another grant;
 - a configured record, a hosts-file name, a name in a local or API zone, and a published name (`check_name_holder`). An existing record that has just the asked content can be taken over, as today;
-- a device's name in the router's, the DHCP server's or the admin's data, unless that device has the address of the request. (For a typed entry the device loses today. Here nobody has looked at the name, so the device wins.) An mDNS name alone doesn't block: anybody on the network can announce one;
+- a device's name in the router's, the DHCP server's or the admin's data, unless that device has the address of the request. A MAC that the companion only states doesn't make it that device (ADR-1237 point 19). (For a typed entry the device loses today. Here nobody has looked at the name, so the device wins.) An mDNS name alone doesn't block: anybody on the network can announce one;
 - **labels:** `wpad`, `isatap` and `localhost` (as in `device_dns.rs`), all that start with `_`, and `www`, `mail`, `smtp`, `imap`, `pop`, `mx`, `vpn`, `proxy`, `auth`, `login`, `sso`, `id`, `admin`, `api`, `ns` with or without a number, `dns`, `dhcp`, `ntp`, `time`, `ldap`, `kerberos`, `autodiscover`, `autoconfig`, `gateway`, `router`, `firewall`, `unifi`, `pihole`, `wrendns`, `homeassistant`, `mqtt`, `broker`, `matter`, `nas`, `printer`, `backup`. The admin can choose another label at the approval, not one of these;
-- **service ids:** every name in the IANA service name registry. A program that looks for a domain controller asks for `_ldap._tcp`. The registry's names are kept as a file in the repository and renewed with a release. It also has names of ordinary products, so a short list of exceptions goes beside it, reviewed in a pull request.
+- **service ids:** every name in the IANA service name registry. A program that looks for a domain controller asks for `_ldap._tcp`. The registry's names are kept as a file in the repository and renewed with a release. It also has names of ordinary products, so a short list of exceptions goes beside it, reviewed in a pull request. A second short list has names that programs look for and IANA doesn't have, such as `_vlmcs._tcp`, and the refused labels are refused as IDs too.
 
 From the approval on the names are reserved: no device gets them, and the records API refuses them with 409 `managed_by_companion`.
 
@@ -122,7 +122,7 @@ A container behind Docker's bridge is seen with its host's address. It has to st
 
 **Without a primary** the companion gets 503 and the last records stay. It tries again after 5 seconds, doubling up to 5 minutes. A node never accepts an address for itself alone: the nodes would give different answers.
 
-**A new address together with a new MAC** raises a finding with both. It is what a container made again looks like, and also what a copied key on another machine looks like. The address counts at once unless the admin ticked *Ask me first* on the grant. Then the old records stay until an admin confirms.
+**A new address together with a new MAC,** and a new MAC at the same address, raises a finding with both. It is what a container made again looks like, and also what a copied key on another machine looks like. The address counts at once unless the admin ticked *Ask me first* on the grant. Then the old records stay until an admin confirms.
 
 **One device in the inventory.** The inventory joins by MAC, and an entry that has only an address is taken in when a MAC claims that address (`merge_one` in `inventory.rs`). mDNS knows no MAC. So:
 
@@ -138,7 +138,7 @@ A container behind Docker's bridge is seen with its host's address. It has to st
 
 - **Removed by an admin** (*Settings → Companions*, any node; it takes rights away, so there is no password step): the grant ends, and its records, the reservation and the inventory claim go in the same step. Removing the companion's entry offers this with the box ticked. An entry that becomes a link keeps its grant, because the grant is no pairing.
 - **Signed off by the companion:** `DELETE …/records` takes the records away. The grant and the reservation stay, so it can come back. `DELETE …/name-grants/{id}` gives up the grant too.
-- **Silent.** The companion sends its set every 10 minutes. After 1 hour the page says "silent since", and an alert can be set on it. After 7 days WrenDNS stops answering its records and keeps the name reserved; the next call brings them back (decision 4). It stops at once when the companion is silent for more than 20 minutes *and* the router or the DHCP server gives the address to another MAC: then the name would lead to a stranger's device. **After 90 days** without a call the grant and the reservation end, with a notice 14 days before.
+- **Silent.** The companion sends its set every 10 minutes. After 1 hour the page says "silent since", and an alert can be set on it. After 7 days WrenDNS stops answering its records and keeps the name reserved; the next call brings them back (decision 4), unless the companion states no MAC and the router gives the address to another one by now: then the admin decides. It stops at once when the companion is silent for more than 20 minutes *and* the router or the DHCP server gives the address to another MAC: then the name would lead to a stranger's device. **After 90 days** without a call the grant and the reservation end, with a notice 14 days before.
 - **After a restore.** A backup has the grants, also those that were removed after it was made, and the node can't tell which. So after a restore every grant is **on hold**: the restored records are answered, a call with the same content counts as a sign of life, and nothing is changed until an admin has confirmed the list, all at once or one by one. The page and the Health page ask for it. A companion that was approved after the backup is unknown and asks for an approval again.
 - **Two instances with one key** (a copied volume). Each start makes a random `instance` value, which goes with each call. A new value while the old one is silent is a restart. When two values take turns twice within 30 minutes, the node keeps the records of the one that was there first, answers the other with 409 `name_grant_in_use`, and shows both addresses to the admin.
 
@@ -154,11 +154,11 @@ A container behind Docker's bridge is seen with its host's address. It has to st
 | The approval | the secret has to be fetched once, safely | nothing secret is sent |
 | Cost in the companion | one header | one Ed25519 signature per call and a key file; libraries exist for every common language, and a paired companion verifies Ed25519 already |
 
-**A signed call** has a header with the grant's id, a counter, the instance and an Ed25519 signature over method, path, SHA-256 of the body, `issuer`, address, counter and instance. The counter is the time in milliseconds and always higher than the last one, so nothing has to be stored for it. The primary refuses a counter that isn't higher than the last one it took (409 `name_counter_old`, with that value), and one more than a day ahead. The last counter is published with the set, so a new primary goes on from there.
+**A signed call** has a header with the grant's id, a counter, the instance and an Ed25519 signature over method, path, SHA-256 of the body, `issuer`, address, counter and instance. The counter is the time in milliseconds and always higher than the last one, so nothing has to be stored for it. The primary refuses a counter that isn't higher than the last one it took (409 `name_counter_old`), and one that is more than 5 minutes from its own clock; the answer tells where to go on. The last counter is published with the set and at least every 6 hours, so a new primary goes on from there (ADR-1237 point 21).
 
 - **In the companion:** the private key is in its data volume, in a file that only its user can read (0600). Never in an environment variable, the image, a log or a web page.
 - **Changed:** `POST …/key` sends a new public key, signed by the old key and by the new one, and only from the registered address or by the instance that is registered. The old key stays valid until the first call with the new one. A new key that isn't used within 1 hour lapses, and the old one stays. Every change raises an alert, because a thief would do the same. An admin can ask for it with *New key*, which the companion learns from the answer to its next call.
-- **Taken away:** by an admin, by a replacement, or by the companion. It counts on the primary at once. No replica can use an ended grant to write, since the primary checks each call itself. The companion gets 401 `name_grant_removed`, deletes the key and shows "not approved".
+- **Taken away:** by an admin, by a replacement, or by the companion. It counts on the primary at once. No replica can use an ended grant to write, since the primary checks each call itself. The companion gets 401 `name_grant_removed` and shows "not approved". It deletes the key when a strict majority of the members say so themselves: one member could make it up (ADR-1237 point 27).
 - **It reads only what the admin allowed** (section 3a). The signature is accepted on the routes of its own grant only.
 - **Audit:** window opened, request, wrong code, approved, refused, records changed (old and new), signed off, silent, conflict, key changed, confirmed after a restore, removed.
 - **Older members:** the feature `companion_names`. The window opens only when every member announces it. No older member gets a grant or its records.
@@ -175,7 +175,7 @@ A new, optional section of the contract. A companion that doesn't know it change
 4. Use the members' addresses in turn. Try again on 503 and 429 as told, and never more often than once in 5 seconds.
 5. Sign off when it is stopped for good. Not at a restart.
 6. Announce itself over mDNS as it likes. WrenDNS doesn't need it.
-7. Treat 401 `name_grant_removed` as final and 409 `name_grant_in_use` as a question for its admin.
+7. Judge 401 `name_grant_removed` by the majority of the members, and treat 409 `name_grant_in_use` as a question for its admin.
 
 The conformance suite gets a stub node for the approval, the pin, the retry and the final 401, and test vectors for the code and the signature.
 

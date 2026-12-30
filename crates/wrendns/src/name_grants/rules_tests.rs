@@ -205,9 +205,16 @@ fn api_917_a_devices_name_is_the_devices() {
     let other = "02:00:5e:10:00:02";
     assert!(is(&none, vec![lease("10.20.0.9", other, Some("Films"))]));
     assert!(!is(&none, vec![lease(HERE, MAC, Some("films"))]), "itself");
+    // REQ: API-917 (ADR-1237 point 19) - the MAC is only stated: the router gives this address to nobody, or the
+    // MAC to another address.
+    assert!(is(&none, vec![lease("10.20.0.9", MAC, Some("films"))]));
+    let bound = lease(HERE, MAC, Some("x"));
     assert!(
-        !is(&none, vec![lease("10.20.0.9", MAC, Some("films"))]),
-        "it moved"
+        !is(
+            &none,
+            vec![bound.clone(), lease("10.20.0.9", MAC, Some("films"))]
+        ),
+        "one device with two addresses"
     );
     let mut old = lease("10.20.0.9", other, Some("films"));
     old.offline = true;
@@ -218,7 +225,9 @@ fn api_917_a_devices_name_is_the_devices() {
         ))
     };
     assert!(is(&named("10.20.0.9"), vec![]));
-    assert!(!is(&named(HERE), vec![]) && !is(&named(MAC), vec![]));
+    assert!(!is(&named(HERE), vec![]));
+    assert!(is(&named(MAC), vec![]), "only stated");
+    assert!(!is(&named(MAC), vec![bound]));
 }
 
 /// REQ: API-917 (section 3) - what is taken over has just the content that the companion sets.

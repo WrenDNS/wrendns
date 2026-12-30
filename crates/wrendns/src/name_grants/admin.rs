@@ -118,13 +118,26 @@ pub(crate) async fn run(
         AdminOp::Confirm(c) => confirm(src, c, by).await,
         AdminOp::Remove(id) => {
             let _turn = desk.turn.lock().await;
-            let row = row_of(src, &id).await?;
+            // One that doesn't read can be removed too.
+            let gone = id.clone();
+            let row = on_state(&auth, move |s| {
+                let h = super::store::held(s).map_err(Problem::internal)?;
+                let row = h.rows.into_iter().find(|(g, _)| *g == gone).map(|r| r.1);
+                if row.is_none() && !h.unreadable.iter().any(|(g, _)| *g == gone) {
+                    return Err(no_grant(&gone));
+                }
+                Ok(row)
+            })
+            .await?;
             end(src, &id, &by.actor.name).await?;
             auth.record(
                 &by.actor,
                 "name_grant.remove",
                 &id,
-                &json!({ "label": row.label, "records": row.set.as_ref().map(shown_records) }),
+                &json!({
+                    "label": row.as_ref().map(|r| &r.label),
+                    "records": row.as_ref().and_then(|r| r.set.as_ref()).map(shown_records),
+                }),
             );
             Ok(AdminReply::Done)
         }
@@ -196,6 +209,8 @@ async fn preview(
     let mac = r.ask.mac.as_deref();
     let held = held_rows(src).await?;
     let old = held.iter().find(|(g, _)| g == id).map(|(_, r)| r);
+    // A grant whose row doesn't read is replaced like any other.
+    let unreadable = unreadable(src).await?.iter().any(|g| g == id);
     let mut addresses = vec![r.source];
     // The old grant of a companion that was made again: its address may still be in the router's data.
     addresses.extend(
@@ -225,7 +240,7 @@ async fn preview(
             .obstacles
             .push(obstacle("address", Some(r.source.to_string()), p.detail));
     }
-    if old.is_none() && held.len() >= MAX_GRANTS {
+    if old.is_none() && !unreadable && held.len() >= MAX_GRANTS {
         found.obstacles.push(obstacle("full", None, full().detail));
     }
     let entry = entry_of(&cfg, id);
@@ -244,6 +259,9 @@ async fn preview(
             "a configuration file gives this companion a DNS record: set `record = \"own\"` there first",
         ));
     }
+    // What is known of the device goes by the address; its MAC says more only when the router or the DHCP
+    // server gives it this address.
+    let bound = around.tables.bound(Some(&r.source), mac);
     Ok(NameGrantPreview {
         request_id: r.id.clone(),
         id: id.to_owned(),
@@ -256,16 +274,17 @@ async fn preview(
             let clients = &src.pipeline.current().policy.clients;
             clients
                 .by_exact_ip(r.source)
-                .or_else(|| clients.by_exact_mac(rules::parse_mac(mac?)?))
+                .or_else(|| clients.by_exact_mac(rules::parse_mac(bound?)?))
                 .map(|c| c.name.to_string())
         }),
-        vendor: mac
+        mac_confirmed: bound.is_some(),
+        vendor: bound
             .and_then(rules::parse_mac)
             .and_then(crate::identify::oui::lookup)
             .map(str::to_owned),
         node: r.node.clone(),
         no_services: name_grant::service_id(id).err().map(str::to_owned),
-        replaces: old.is_some(),
+        replaces: old.is_some() || unreadable,
         companion: entry.is_some(),
         managed_record_ends: managed,
         existing_records: found.existing,
@@ -279,12 +298,19 @@ async fn held_rows(src: &Sources) -> Result<Vec<(String, Row)>, Problem> {
     on_state(&auth_of(src)?, stored).await
 }
 
+/// The IDs of the grants whose rows don't read.
+async fn unreadable(src: &Sources) -> Result<Vec<String>, Problem> {
+    on_state(&auth_of(src)?, |s| {
+        let h = super::store::held(s).map_err(Problem::internal)?;
+        Ok(h.unreadable.into_iter().map(|(id, _)| id).collect())
+    })
+    .await
+}
+
 async fn row_of(src: &Sources, id: &str) -> Result<Row, Problem> {
-    held_rows(src)
+    let named = id.to_owned();
+    on_state(&auth_of(src)?, move |s| super::stored_row(s, &named))
         .await?
-        .into_iter()
-        .find(|(g, _)| g == id)
-        .map(|(_, r)| r)
         .ok_or_else(|| no_grant(id))
 }
 
@@ -315,6 +341,8 @@ fn new_row(
         mac,
         instance: String::new(),
         counter: 0,
+        seen: now,
+        lease_mac: None,
         set: None,
         updated: 0,
         stopped: None,
@@ -372,8 +400,12 @@ async fn put_new(
     src.name_grants.forget(id);
     let named = id.to_owned();
     on_state(&auth_of(src)?, move |state| {
-        super::store::note_heard(state, &named, super::store::Heard { at: now, counter })
-            .map_err(Problem::internal)
+        let h = super::store::Heard {
+            at: now,
+            counter,
+            from: now,
+        };
+        super::store::note_heard(state, &named, h).map_err(Problem::internal)
     })
     .await
 }
@@ -578,6 +610,11 @@ async fn decide_address(
         }
         row.set = Some(w.set.clone());
         row.mac.clone_from(&w.mac);
+        row.lease_mac = w
+            .set
+            .addresses
+            .iter()
+            .find_map(|ip| around.tables.mac_of(*ip));
         row.stopped = None;
         row.updated = now;
     }
@@ -685,6 +722,9 @@ pub(crate) async fn pair(
                 "the companion's own address isn't a name directly in `{zone}`"
             ))
         })?;
+    // One that doesn't read: an administrator removes it first.
+    let named = id.clone();
+    on_state(&auth_of(src)?, move |s| super::stored_row(s, &named)).await?;
     let held = held_rows(src).await?;
     let old = held.iter().find(|(g, _)| *g == id).map(|(_, r)| r);
     if old.is_none() && held.len() >= MAX_GRANTS {
@@ -777,6 +817,7 @@ pub(crate) async fn list(src: &Arc<Sources>) -> Result<NameGrantList, Problem> {
     let held = held_rows(src).await?;
     let mut out = shown_list(src, &cfg, &held, &src.name_grants.all_live(), now);
     out.window = Some(src.name_grants.window(now));
+    out.unreadable = unreadable(src).await?;
     if out.blocked.is_none() && held.len() >= MAX_GRANTS {
         out.blocked = Some("full".to_owned());
         out.blocked_detail = Some(full().detail);
@@ -802,6 +843,7 @@ pub(crate) fn shown_list(
             .iter()
             .map(|(id, r)| info(id, r, live.get(id), cfg, now))
             .collect(),
+        unreadable: Vec::new(),
         max: u32::try_from(MAX_GRANTS).unwrap_or(u32::MAX),
         password_needed: false,
     }

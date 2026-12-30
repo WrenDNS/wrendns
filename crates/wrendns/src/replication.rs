@@ -3851,6 +3851,18 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
         let seq = p.last.seq;
         assert!(p.pass(epoch).await);
         assert_eq!(p.last.seq, seq, "once");
+        // Taking the last grant away doesn't wait for the bake either (ADR-1237 point 7).
+        let id = [(crate::name_grants::store::KIND, "films-app")];
+        state
+            .put_and_remove_managed(&[], &id, None, 11, "t", None)
+            .unwrap();
+        assert!(p.pass(epoch).await);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "");
+        assert_eq!(read(&new.primary.canary().unwrap().signed).1, "");
+        assert!(p.ro.active.is_some(), "the bake goes on");
+        grant(9, 12);
+        assert!(p.pass(epoch).await);
+        assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.9");
         p.promote(epoch, rollout::Readings::default(), "test")
             .unwrap();
         let (m, at) = read(&new.primary.published().unwrap());

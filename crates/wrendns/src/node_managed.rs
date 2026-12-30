@@ -210,6 +210,11 @@ fn rows_of(state: &State) -> Vec<(String, String, String)> {
         if *kind == crate::client_names::KIND || *kind == crate::assistant::store::KIND {
             continue;
         }
+        // REQ: API-917 - a grant whose row doesn't read here goes out as it last did.
+        if *kind == crate::name_grants::store::KIND {
+            rows.extend(crate::name_grants::store::export_rows(state));
+            continue;
+        }
         match state.managed(kind) {
             Ok(r) => rows.extend(r.into_iter().map(|m| (m.kind, m.name, m.body))),
             Err(e) => warn!(kind, "node-managed entries can't be read to publish: {e}"),

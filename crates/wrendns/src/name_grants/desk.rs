@@ -46,7 +46,7 @@ pub(crate) fn rfc3339(unix: u64) -> String {
 }
 
 /// What a request is counted by: an IPv4 address or an IPv6 /64.
-fn counted_by(ip: IpAddr) -> IpAddr {
+pub(crate) fn counted_by(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(a) => {
             let [a, b, c, d, ..] = a.segments();
@@ -380,13 +380,16 @@ impl State {
             .filter(|r| r.outcome == Outcome::Waiting)
     }
 
-    fn window(&self) -> NameGrantWindow {
+    fn window(&self, now: u64) -> NameGrantWindow {
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let ready = self.waiting().filter(|r| r.code.is_some()).count();
         let o = self.open.as_ref();
         NameGrantWindow {
             open: o.is_some(),
             until: o.map(|o| rfc3339(o.until)),
+            seconds_left: o.map_or(0, |o| {
+                u32::try_from(o.until.saturating_sub(now)).unwrap_or(u32::MAX)
+            }),
             only: o.and_then(|o| o.only).map(|a| a.to_string()),
             opened_by: o.map(|o| o.by.clone()),
             requests: count(self.waiting().count()),
@@ -447,16 +450,18 @@ impl Desk {
     }
 
     pub(crate) fn window(&self, now: u64) -> NameGrantWindow {
-        self.at(now).window()
+        self.at(now).window(now)
     }
 
-    /// Opens the window for 10 minutes from now; the requests of others than `only` end.
+    /// Opens the window for 10 minutes from now; the requests of others than `only` end, and what others
+    /// in its /64 used up of its tries counts no more: from here only it may ask.
     pub(crate) fn open(&self, only: Option<IpAddr>, by: &str, now: u64) -> NameGrantWindow {
         let mut s = self.at(now);
         let wrong = s.open.as_ref().map_or(0, |o| o.wrong);
         if let Some(ip) = only {
             s.requests
                 .retain(|r| r.source == ip || r.outcome != Outcome::Waiting);
+            s.asked.remove(&counted_by(ip));
         }
         s.open = Some(Open {
             until: now + WINDOW,
@@ -464,20 +469,20 @@ impl Desk {
             by: by.to_owned(),
             wrong,
         });
-        s.window()
+        s.window(now)
     }
 
     pub(crate) fn close(&self, now: u64) -> NameGrantWindow {
         let mut s = self.at(now);
         s.open = None;
         s.requests.retain(|r| r.outcome != Outcome::Waiting);
-        s.window()
+        s.window(now)
     }
 
     pub(crate) fn clear(&self, now: u64) -> NameGrantWindow {
         let mut s = self.at(now);
         s.requests.retain(|r| r.outcome != Outcome::Waiting);
-        s.window()
+        s.window(now)
     }
 
     /// Whether `source` may ask now, before anything else of its request is looked at.
@@ -519,7 +524,16 @@ impl Desk {
         if at.is_empty() && s.asked.len() >= MAX_COUNTED {
             return Err(too_many("too many devices ask at once", 60));
         }
-        // One open request for an address: a new one is the same companion, started again.
+        // One open request for an address: a new one is the same companion, started again. Another address of
+        // the /64 may be another device: it doesn't end a request whose code is shown already.
+        if s.waiting()
+            .any(|r| r.source != source && counted_by(r.source) == who && r.code.is_some())
+        {
+            return Err(
+                too_many("another device of this network waits for its approval", 30)
+                    .hint("An administrator can take only this device."),
+            );
+        }
         s.requests
             .retain(|r| counted_by(r.source) != who || r.outcome != Outcome::Waiting);
         if s.waiting().count() >= MAX_OPEN {

@@ -62,6 +62,7 @@ fn api_917_the_window_is_open_for_ten_minutes() {
     assert!(d.request(&other, NOW + 1).is_none(), "the others' end");
     assert!(d.takes(ip(3), NOW + 1).is_err());
     assert!(ask(&d, ip(4), NOW + 1).is_ok());
+    assert_eq!(d.window(NOW + 1 + 90).seconds_left, 510);
     let w = d.close(NOW + 2);
     assert_eq!((w.open, w.requests), (false, 0));
 }
@@ -87,6 +88,28 @@ fn api_917_a_flood_keeps_nobody_out() {
     let a = ask(&d, v6(1), NOW).unwrap();
     ask(&d, v6(2), NOW).unwrap();
     assert!(d.request(&a, NOW).is_none(), "one /64 is one device");
+
+    // REQ: API-917 (ADR-1237 point 23) - but another address of it doesn't end a request that shows its code.
+    let d = Desk::default();
+    d.open(None, "root", NOW);
+    let mine = ask(&d, v6(1), NOW).unwrap();
+    reveal(&d, &mine, v6(1), NOW).unwrap();
+    assert_eq!(
+        ask(&d, v6(2), NOW).unwrap_err().code,
+        Code::RateLimited,
+        "another one waits"
+    );
+    assert!(d.request(&mine, NOW).is_some());
+    // What it used up counts no more once the administrator takes only the companion.
+    let d = Desk::default();
+    d.open(None, "root", NOW);
+    for _ in 0..5 {
+        ask(&d, v6(2), NOW).unwrap();
+    }
+    assert!(ask(&d, v6(1), NOW).is_err());
+    d.open(Some(v6(1)), "root", NOW);
+    assert!(ask(&d, v6(1), NOW).is_ok());
+    assert!(d.takes(v6(2), NOW).is_err());
 
     let d = Desk::default();
     d.open(None, "root", NOW);

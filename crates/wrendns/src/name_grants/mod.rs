@@ -80,6 +80,20 @@ fn stored(state: &State) -> Result<Vec<(String, Row)>, Problem> {
     store::rows(state).map_err(Problem::internal)
 }
 
+/// REQ: API-917 (ADR-1237 point 25) - the row of `id`. One that is there and doesn't read is never told as one that
+/// is gone: the companion would give its key up.
+fn stored_row(state: &State, id: &str) -> Result<Option<Row>, Problem> {
+    let h = store::held(state).map_err(Problem::internal)?;
+    if h.unreadable.iter().any(|(g, _)| g == id) {
+        return Err(Problem::unavailable(
+            "what is stored of this companion's names can't be read; the last records are answered",
+        )
+        .hint("An administrator removes the companion's names in Settings, Companions, and approves it again.")
+        .retry_after(300));
+    }
+    Ok(h.rows.into_iter().find(|(g, _)| g == id).map(|(_, r)| r))
+}
+
 async fn on_state<T: Send + 'static>(
     auth: &Arc<Auth>,
     f: impl FnOnce(&State) -> Result<T, Problem> + Send + 'static,
@@ -238,7 +252,7 @@ fn fingerprint(key: &str) -> String {
 /// One grant as an administrator sees it. `live`: what the primary heard; `None` on another node.
 fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameGrantInfo {
     let heard = live.map(|l| l.heard.at).filter(|t| *t != 0);
-    let silent_for = heard.map(|t| now.saturating_sub(t));
+    let silent_for = live.map(|l| l.heard.quiet_for(now));
     let state = match (r.stopped, &r.set) {
         (Some(s), _) => s.as_str(),
         (None, Some(_)) => "active",
@@ -259,7 +273,9 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
         approved_by: r.by.clone(),
         changed: (r.updated != 0).then(|| rfc3339(r.updated)),
         last_heard: heard.map(rfc3339),
-        quiet: silent_for.is_some_and(|s| s > QUIET) && r.stopped != Some(Stopped::SignedOff),
+        quiet: heard.is_some()
+            && silent_for.is_some_and(|s| s > QUIET)
+            && r.stopped != Some(Stopped::SignedOff),
         ends: heard
             .filter(|t| now + NOTICE >= t + ENDS)
             .map(|t| rfc3339(t + ENDS)),

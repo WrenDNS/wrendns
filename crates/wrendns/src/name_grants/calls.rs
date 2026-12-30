@@ -23,8 +23,11 @@ use super::{Change, auth_of, commit, companion_actor, decides_here, on_state, sh
 use crate::companions::{HostsIndex, ZoneIndex};
 use crate::http::Sources;
 
-/// A counter that is further ahead than this comes from a clock that is wrong.
-const AHEAD_MS: u64 = 86_400_000;
+/// REQ: API-917 (ADR-1237 point 21) - how far a counter may be from this node's clock, before and after. A call
+/// that was held back is worth nothing after this time, also at a new primary or after a restore,
+/// which don't know the last counter. A host without a time service is wrong by less, and the answer
+/// tells the time to one that isn't. (Kerberos has the same 5 minutes for the same reason.)
+pub(crate) const NEAR_MS: u64 = 300_000;
 /// A new key that isn't used within this time lapses.
 pub(crate) const KEY_LAPSES: u64 = 3600;
 
@@ -57,20 +60,32 @@ fn bad_signature() -> Problem {
     )
 }
 
-/// REQ: API-917 (section 6) - a counter has to be higher than the last one, so no call counts twice.
+/// REQ: API-917 (section 6) - a counter has to be higher than the last one, so no call counts twice, and near
+/// this node's time, so none counts late. The reason is what the companion goes on from: the higher
+/// of the last counter and the time.
 fn check_counter(counter: u64, last: u64) -> Result<(), Problem> {
+    let now = now_ms();
+    let from = last.max(now).to_string();
     if counter <= last {
         return Err(Problem::new(
             Code::NameCounterOld,
             format!("the counter must be higher than the last one ({last})"),
         )
-        .reason(last.to_string()));
+        .reason(from));
     }
-    if counter > now_ms().saturating_add(AHEAD_MS) {
-        return Err(Problem::invalid(
-            "the counter is more than a day ahead: the companion's clock is wrong",
+    if counter < now.saturating_sub(NEAR_MS) {
+        return Err(Problem::new(
+            Code::NameCounterOld,
+            format!("the call is more than 5 minutes old; the time here is {now}"),
         )
-        .field("counter"));
+        .reason(from));
+    }
+    if counter > now.saturating_add(NEAR_MS) {
+        return Err(Problem::invalid(format!(
+            "the counter is more than 5 minutes ahead: the companion's clock is wrong; the time here is {now}"
+        ))
+        .field("counter")
+        .reason(from));
     }
     Ok(())
 }
@@ -229,10 +244,8 @@ fn result(src: &Arc<Sources>, id: &str, call: &SignedCall) -> Result<CompanionRe
         Outcome::Approved => {
             // The grant may have been removed since, or replaced.
             let state = auth_of(src)?;
-            let row = super::stored(state.state())?
-                .into_iter()
-                .find(|(g, r2)| *g == r.ask.id && r2.key == r.ask.public_key)
-                .map(|(_, r)| r)
+            let row = super::stored_row(state.state(), &r.ask.id)?
+                .filter(|r2| r2.key == r.ask.public_key)
                 .ok_or_else(removed)?;
             "approved".clone_into(&mut out.state);
             out.names = names_of(src, &r.ask.id, &row);
@@ -309,10 +322,7 @@ pub(super) async fn admit(
     let h = &call.header;
     let wanted = id.to_owned();
     let (row, kept) = on_state(&auth, move |state| {
-        let row = super::stored(state)?
-            .into_iter()
-            .find(|(g, _)| *g == wanted)
-            .map(|(_, r)| r);
+        let row = super::stored_row(state, &wanted)?;
         Ok((row, store::heard(state, &wanted)))
     })
     .await?;
@@ -321,13 +331,8 @@ pub(super) async fn admit(
         return Err(bad_signature());
     }
     let by = signer(&row, call, now)?;
-    // Without a note this node became the primary only now: silence counts from here.
-    let first = || {
-        kept.unwrap_or(Heard {
-            at: now,
-            counter: row.counter,
-        })
-    };
+    // Without a note this node became the primary only now.
+    let first = || kept.unwrap_or_else(|| row.heard_before(now));
     let last = src
         .name_grants
         .live(id, first, |l| l.heard.counter)
@@ -340,7 +345,8 @@ pub(super) async fn admit(
         let heard = l.copies.hear(&h.instance, source, now);
         if heard.is_ok() {
             l.heard.at = now;
-            if mac.is_some() {
+            // While the records are stopped, the address may be another device's.
+            if mac.is_some() && row.stopped.is_none() {
                 l.lease_mac = mac;
             }
         }
@@ -470,9 +476,11 @@ fn parse_set(id: &str, body: &str) -> Result<RecordSet, Problem> {
 pub(super) async fn save(
     src: &Arc<Sources>,
     id: &str,
-    row: Row,
+    mut row: Row,
     records: Vec<String>,
 ) -> Result<(), Problem> {
+    // The companion's own call: the row says when it was heard, for the next primary.
+    row.seen = wrendns_verdict::unix_now();
     let change = Change {
         puts: vec![(id.to_owned(), row)],
         records,
@@ -612,7 +620,17 @@ async fn set_records(
     h.instance.clone_into(&mut next.instance);
     let actor = companion_actor(id, source);
     let auth = auth_of(src)?;
-    if moved && next.ask_first {
+    // REQ: API-917 (ADR-1237 point 21) - records that stopped because of silence don't come back by a call from an
+    // address that another MAC has now, when the companion states none to compare.
+    let strangers = matches!(row.stopped, Some(Stopped::AddressLost | Stopped::Silent))
+        && mac.is_none()
+        && around.tables.mac_of(source).is_some()
+        && row
+            .mac
+            .as_deref()
+            .or(row.lease_mac.as_deref())
+            .is_some_and(|was| around.tables.bound(Some(&source), Some(was)).is_none());
+    if (moved && next.ask_first) || strangers {
         next.waiting = Some(Waiting {
             set: want.clone(),
             mac: h.mac.clone(),
@@ -627,6 +645,17 @@ async fn set_records(
             &json!({ "addresses": want.addresses, "mac": h.mac }),
         );
         return Ok(text);
+    }
+    if !moved && before.is_some() && next.mac.as_deref() != mac {
+        next.find(
+            "new_machine",
+            now,
+            format!(
+                "another MAC at the same address: {} became {}. A container that was made again looks like this, and so does another device that took the address",
+                next.mac.as_deref().unwrap_or("no MAC"),
+                mac.unwrap_or("no MAC"),
+            ),
+        );
     }
     if moved && next.mac.as_deref() != mac {
         let was = before
@@ -644,6 +673,10 @@ async fn set_records(
         );
     }
     next.mac.clone_from(&h.mac);
+    next.lease_mac = around
+        .tables
+        .mac_of(source)
+        .or_else(|| next.lease_mac.take().filter(|_| !moved));
     next.set = Some(want.clone());
     next.stopped = None;
     next.waiting = None;
@@ -690,7 +723,10 @@ async fn sign_off(
     row.stopped = Some(Stopped::SignedOff);
     row.waiting = None;
     row.counter = call.header.counter;
-    row.updated = wrendns_verdict::unix_now();
+    // Not before the first set: whether a device has the name is looked at then.
+    if before.is_some() {
+        row.updated = wrendns_verdict::unix_now();
+    }
     let text = answer(src, id, &row, "signed_off", Vec::new());
     save(src, id, row, Vec::new()).await?;
     auth_of(src)?.record(

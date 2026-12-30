@@ -6,22 +6,30 @@
 //! address back, and an older member skips the kind. A row holds a public key, never a secret.
 //!
 //! When the companion was last heard, and the last counter it used, are notes in this node's `meta`:
-//! a call that changes nothing costs the cluster nothing. A row has the counter of its last change, so
-//! a new primary goes on from there: a call that is newer than that and was already used can only
-//! have asked for what the row holds.
+//! a call that changes nothing costs the cluster nothing. The row has both at its last change, and at
+//! least every [`KEEP`], so a new primary goes on from there and silence isn't counted anew.
+//!
+//! A row that doesn't read (damaged, or of a later build) frees no name: the last good one is kept
+//! beside it in `meta`, and is what is answered and published. No call changes such a grant.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use wrendns_config::Config;
-use wrendns_config::name_grant::{NameGrant, RecordSet, Service};
+use wrendns_config::name_grant::{self, NameGrant, RecordSet, Service};
 use wrendns_store::state::State;
 
 /// The node-managed kind.
 pub(crate) const KIND: &str = "name_grant";
 const SEEN: &str = "name_grants.seen.";
+/// The last row that read, as text.
+const GOOD: &str = "name_grants.good.";
+/// How often at least the rows say when their companions were heard. The limits that count from it are
+/// 7 and 90 days, and it costs the cluster 4 small versions a day.
+pub(crate) const KEEP: u64 = 6 * 3600;
 /// The most findings that wait for an admin on one grant; the oldest go first.
 const MAX_FINDINGS: usize = 8;
 /// Ended keys that are still told that they ended.
@@ -150,6 +158,12 @@ pub(crate) struct Row {
     pub(crate) instance: String,
     #[serde(default)]
     pub(crate) counter: u64,
+    /// When the companion was heard, at most [`KEEP`] ago while it calls.
+    #[serde(default)]
+    pub(crate) seen: u64,
+    /// The MAC that the router or the DHCP server gave for the address while the companion was heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lease_mac: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) set: Option<Set>,
     #[serde(default)]
@@ -201,6 +215,21 @@ impl Row {
         self.findings.drain(..over);
     }
 
+    /// What a node that becomes the primary at `now` knows of the companion: silence goes on from the row, and
+    /// what is judged by minutes counts from now.
+    pub(crate) fn heard_before(&self, now: u64) -> Heard {
+        let at = if self.seen == 0 {
+            self.created.max(self.updated)
+        } else {
+            self.seen
+        };
+        Heard {
+            at: at.min(now),
+            counter: self.counter,
+            from: now,
+        }
+    }
+
     /// Ends the key in use, for `next`.
     pub(crate) fn end_key(&mut self, next: String) {
         self.ended.push(std::mem::replace(&mut self.key, next));
@@ -225,31 +254,116 @@ impl Row {
     }
 }
 
-/// The stored grants by ID; a row that does not read is left out, and its name is free.
-pub(crate) fn rows(state: &State) -> Result<Vec<(String, Row)>, String> {
-    Ok(state
-        .managed(KIND)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter_map(|m| match serde_json::from_str(&m.body) {
-            Ok(r) => Some((m.name, r)),
+/// The stored grants.
+#[derive(Debug, Default)]
+pub(crate) struct Held {
+    pub(crate) rows: Vec<(String, Row)>,
+    /// The IDs whose rows don't read, each with its body.
+    pub(crate) unreadable: Vec<(String, String)>,
+}
+
+pub(crate) fn held(state: &State) -> Result<Held, String> {
+    let mut out = Held::default();
+    for m in state.managed(KIND).map_err(|e| e.to_string())? {
+        match serde_json::from_str(&m.body) {
+            Ok(r) => out.rows.push((m.name, r)),
             Err(e) => {
                 warn!(id = %m.name, "a stored name grant does not read: {e}");
-                None
+                out.unreadable.push((m.name, m.body));
             }
-        })
-        .collect())
+        }
+    }
+    Ok(out)
+}
+
+/// The stored grants by ID that read; what becomes of the others is [`held`]'s.
+pub(crate) fn rows(state: &State) -> Result<Vec<(String, Row)>, String> {
+    held(state).map(|h| h.rows)
+}
+
+fn good(state: &State, id: &str) -> Option<Row> {
+    serde_json::from_str(&state.meta_get(&format!("{GOOD}{id}")).ok()??).ok()
+}
+
+/// REQ: API-917 (ADR-1237 point 25) - keeps each row that reads beside the rows, and drops what was kept of grants
+/// that are gone.
+pub(crate) fn keep_good(state: &State, h: &Held) -> Result<(), String> {
+    let mut kept: HashMap<String, String> = HashMap::new();
+    for key in state.meta_keys(GOOD).map_err(|e| e.to_string())? {
+        if let Some(text) = state.meta_get(&key).map_err(|e| e.to_string())? {
+            kept.insert(key, text);
+        }
+    }
+    let put = |key: &str, text: Option<&str>| state.meta_set(key, text).map_err(|e| e.to_string());
+    for (id, r) in &h.rows {
+        let (key, body) = (format!("{GOOD}{id}"), r.body());
+        if kept.remove(&key).as_ref() != Some(&body) {
+            put(&key, Some(&body))?;
+        }
+    }
+    for (id, _) in &h.unreadable {
+        kept.remove(&format!("{GOOD}{id}"));
+    }
+    kept.keys().try_for_each(|key| put(key, None))
+}
+
+/// What can be told of a row that doesn't read as a whole: its label, and its records unless it was stopped.
+fn salvaged(id: &str, body: &serde_json::Value) -> Option<NameGrant> {
+    let label = body.get("label")?.as_str()?;
+    name_grant::check_label(label).ok()?;
+    let stopped = body.get("stopped").is_some_and(|s| !s.is_null());
+    let set = body
+        .get("set")
+        .and_then(|s| serde_json::from_value::<Set>(s.clone()).ok())
+        .map(|s| s.records())
+        .filter(|r| !stopped && r.problem(id).is_none());
+    let mac = body.get("mac").and_then(serde_json::Value::as_str);
+    Some(NameGrant {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        records: set,
+        mac: mac.and_then(crate::name_grants::rules::parse_mac),
+    })
 }
 
 /// The grants this node keeps, for the configuration it builds.
 pub(crate) fn grants_of(state: &State) -> Vec<NameGrant> {
-    rows(state).map_or_else(
-        |e| {
-            warn!("the name grants are unavailable: {e}");
+    let h = held(state).unwrap_or_else(|e| {
+        warn!("the name grants are unavailable: {e}");
+        Held::default()
+    });
+    let lost = h.unreadable.iter().filter_map(|(id, body)| {
+        good(state, id).map(|r| r.grant(id)).or_else(|| {
+            serde_json::from_str(body)
+                .ok()
+                .and_then(|b| salvaged(id, &b))
+        })
+    });
+    h.rows
+        .iter()
+        .map(|(id, r)| r.grant(id))
+        .chain(lost)
+        .collect()
+}
+
+/// The rows as they are published: the last good one for a row that doesn't read here.
+pub(crate) fn export_rows(state: &State) -> Vec<(String, String, String)> {
+    match state.managed(KIND) {
+        Ok(all) => all
+            .into_iter()
+            .map(|m| {
+                let body = match serde_json::from_str::<Row>(&m.body) {
+                    Ok(_) => m.body,
+                    Err(_) => good(state, &m.name).map_or(m.body, |r| r.body()),
+                };
+                (m.kind, m.name, body)
+            })
+            .collect(),
+        Err(e) => {
+            warn!("the name grants can't be read to publish: {e}");
             Vec::new()
-        },
-        |all| all.iter().map(|(id, r)| r.grant(id)).collect(),
-    )
+        }
+    }
 }
 
 /// The rows among a blob's entries.
@@ -263,9 +377,15 @@ pub(crate) fn rows_of_entries(entries: &[crate::node_managed::Entry]) -> Vec<(St
 
 /// The grants of a blob's entries, for a member's configuration.
 pub(crate) fn grants_of_entries(entries: &[crate::node_managed::Entry]) -> Vec<NameGrant> {
-    rows_of_entries(entries)
+    entries
         .iter()
-        .map(|(id, r)| r.grant(id))
+        .filter(|e| e.kind == KIND)
+        .filter_map(|e| {
+            serde_json::from_value::<Row>(e.body.clone())
+                .ok()
+                .map(|r| r.grant(&e.name))
+                .or_else(|| salvaged(&e.name, &e.body))
+        })
         .collect()
 }
 
@@ -305,6 +425,16 @@ pub(crate) struct Heard {
     pub(crate) at: u64,
     /// The last counter it used.
     pub(crate) counter: u64,
+    /// Since when this node listens as the primary: before that, silence says nothing here.
+    #[serde(default)]
+    pub(crate) from: u64,
+}
+
+impl Heard {
+    /// How long the companion has been silent while this node listened.
+    pub(crate) fn quiet_for(&self, now: u64) -> u64 {
+        now.saturating_sub(self.at.max(self.from))
+    }
 }
 
 pub(crate) fn heard(state: &State, id: &str) -> Option<Heard> {
@@ -359,6 +489,7 @@ pub(crate) fn mark_restored(db: &Path, now: u64) -> Result<usize, String> {
         .map(|(id, r)| {
             let r = Row {
                 on_hold: true,
+                seen: now,
                 // Neither counts any more: both were for the companion of that time.
                 waiting: None,
                 next_key: None,
@@ -373,7 +504,12 @@ pub(crate) fn mark_restored(db: &Path, now: u64) -> Result<usize, String> {
     save(&state, &all, &[], now, "restore")?;
     for (id, r) in &all {
         let counter = heard(&state, id).map_or(r.counter, |h| h.counter.max(r.counter));
-        note_heard(&state, id, Heard { at: now, counter })?;
+        let h = Heard {
+            at: now,
+            counter,
+            from: now,
+        };
+        note_heard(&state, id, h)?;
     }
     Ok(all.len())
 }

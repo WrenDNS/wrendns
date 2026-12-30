@@ -20,6 +20,7 @@ fn at(r: &mut Row, silent: u64, holder: Option<&str>, taken: Option<&str>) -> Ne
     let heard = Heard {
         at: NOW - silent,
         counter: 1,
+        from: 0,
     };
     look(r, heard, holder, None, taken.map(str::to_owned), NOW)
 }
@@ -64,6 +65,7 @@ fn api_917_another_device_with_the_address_stops_them_at_once() {
     let heard = Heard {
         at: NOW - GONE - 1,
         counter: 1,
+        from: 0,
     };
     assert_eq!(look(&mut r, heard, Some(OTHER), Some(MAC), None, NOW), lost);
 }
@@ -99,4 +101,36 @@ fn api_917_an_unused_new_key_lapses() {
         Next::Changed("name_grant.key_lapsed")
     );
     assert!(r.next_key.is_none());
+}
+
+/// REQ: API-917, CLU-003 (ADR-1237 point 21) - a new primary counts 7 and 90 days on from the row, and what is
+/// judged by minutes from when it began to listen.
+#[test]
+fn api_917_a_new_primary_counts_silence_on() {
+    let mut r = row();
+    r.seen = NOW - SILENT;
+    let h = r.heard_before(NOW);
+    assert_eq!((h.at, h.quiet_for(NOW)), (NOW - SILENT, 0));
+    let mut early = r.clone();
+    let recent = Heard {
+        at: NOW - GONE - 1,
+        ..h
+    };
+    let other = Some(OTHER);
+    assert_eq!(
+        look(&mut early, recent, other, None, None, NOW),
+        Next::Stays,
+        "it had no chance to call here"
+    );
+    assert_eq!(
+        look(&mut early, recent, other, None, None, NOW + GONE + 1),
+        Next::Changed("name_grant.address_lost")
+    );
+    assert_eq!(
+        look(&mut r, h, Some(MAC), None, None, NOW),
+        Next::Changed("name_grant.silent")
+    );
+    r.seen = NOW - ENDS;
+    let h = r.heard_before(NOW);
+    assert_eq!(look(&mut r, h, None, None, None, NOW), Next::Ends);
 }

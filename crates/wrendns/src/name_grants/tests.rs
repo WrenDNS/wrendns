@@ -401,7 +401,9 @@ async fn api_917_a_call_can_be_neither_repeated_nor_changed() {
         (s, v["code"].as_str()),
         (StatusCode::CONFLICT, Some("name_counter_old"))
     );
-    assert_eq!(v["reason"], app.counter.to_string());
+    // The higher of the last counter and the node's time: the companion goes on from it.
+    let from: u64 = v["reason"].as_str().unwrap().parse().unwrap();
+    assert!(from >= app.counter && from < ms() + 60_000, "{v}");
     // A restart of the node forgets nothing of it.
     h.src.name_grants.reset();
     let (s, v) = send(&h, again("PUT", path, &body)).await;
@@ -956,6 +958,240 @@ async fn api_917_an_id_in_use_has_to_be_confirmed() {
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
+/// REQ: API-917 (ADR-1237 point 21) - a call that comes late counts nowhere, also not at a node that doesn't know the
+/// last counter: a new primary, or one that was restored. The answer tells the time.
+#[tokio::test]
+async fn api_917_a_late_call_counts_nowhere() {
+    let (h, root) = node("").await;
+    let mut app = App::new(1);
+    app.approved(&h, &root).await;
+    app.put(&h).await;
+    let path = "/api/v1/name-grants/films-app/records";
+    let same = app.records().to_string();
+    let replay = |app: &App, req: &Request<Body>, body: &str| {
+        let r = Request::builder().method("PUT").uri(path).header(
+            "x-wrendns-name-grant",
+            req.headers()["x-wrendns-name-grant"].clone(),
+        );
+        app.at(r, body.to_owned())
+    };
+    // The sign of life that somebody kept.
+    let kept = app.signed("PUT", path, &same);
+    assert_eq!(send(&h, replay(&app, &kept, &same)).await.0, StatusCode::OK);
+    let refused = |v: &(StatusCode, Value)| {
+        assert_eq!(
+            (v.0, v.1["code"].as_str()),
+            (StatusCode::CONFLICT, Some("name_counter_old")),
+            "{}",
+            v.1
+        );
+    };
+    refused(&send(&h, replay(&app, &kept, &same)).await);
+    // After a restart the note has it.
+    h.src.name_grants.reset();
+    refused(&send(&h, replay(&app, &kept, &same)).await);
+    // A new primary has only the row. For 5 minutes the call would be a sign of life there and change nothing;
+    // an older one is refused.
+    let before = row(&h, "films-app").unwrap();
+    let forget = || {
+        h.src.name_grants.reset();
+        store::forget_all_heard(h.auth.state());
+    };
+    forget();
+    send(&h, replay(&app, &kept, &same)).await;
+    assert_eq!(row(&h, "films-app").unwrap(), before);
+    let mut stale = App::new(1);
+    stale.issuer.clone_from(&app.issuer);
+    let set = |c: u64| {
+        let mut r = row(&h, "films-app").unwrap();
+        r.counter = c;
+        store::save(h.auth.state(), &[("films-app".into(), r)], &[], 1, "t").unwrap();
+    };
+    set(1);
+    forget();
+    stale.counter = ms() - super::calls::NEAR_MS - 2_000;
+    let late = stale.put(&h).await;
+    refused(&late);
+    let from: u64 = late.1["reason"].as_str().unwrap().parse().unwrap();
+    assert!(from + 2_000 > ms(), "the node's time: {}", late.1);
+    // With it a companion whose clock is wrong goes on.
+    stale.counter = from;
+    assert_eq!(stale.put(&h).await.0, StatusCode::OK);
+    // A restore keeps the counter that the node knew.
+    let db = h.dir_path().join("state.db");
+    let kept = stale.signed("PUT", path, &same);
+    send(&h, replay(&stale, &kept, &same)).await;
+    assert_eq!(
+        store::mark_restored(&db, crate::pipeline::unix_now()),
+        Ok(1)
+    );
+    h.src.name_grants.reset();
+    refused(&send(&h, replay(&stale, &kept, &same)).await);
+}
+
+/// REQ: API-917, CLU-003 (ADR-1237 point 21) - the row says every 6 hours when the companion was heard, so that a
+/// change of primary doesn't start the 7 and 90 days again.
+#[tokio::test]
+async fn api_917_a_change_of_primary_keeps_the_silence() {
+    let (h, root) = node("").await;
+    let mut app = App::new(1);
+    app.approved(&h, &root).await;
+    app.put(&h).await;
+    let now = crate::pipeline::unix_now();
+    let seen = |at: u64| {
+        let mut r = row(&h, "films-app").unwrap();
+        r.seen = at;
+        store::save(h.auth.state(), &[("films-app".into(), r)], &[], 1, "t").unwrap();
+    };
+    seen(now - 600);
+    upkeep::pass(&h.src, now).await.unwrap();
+    assert_eq!(row(&h, "films-app").unwrap().seen, now - 600, "not yet");
+    seen(now - store::KEEP - 60);
+    upkeep::pass(&h.src, now).await.unwrap();
+    let r = row(&h, "films-app").unwrap();
+    assert!(r.seen + 60 > now && r.counter >= app.counter - 1, "{r:?}");
+    // The new primary: 8 days silent is silent there too.
+    seen(now - 8 * 86_400);
+    h.src.name_grants.reset();
+    store::forget_all_heard(h.auth.state());
+    upkeep::pass(&h.src, now).await.unwrap();
+    assert_eq!(row(&h, "films-app").unwrap().stopped, Some(Stopped::Silent));
+}
+
+/// REQ: API-917 (ADR-1237 point 21) - without a stated MAC, records that stopped don't come back by a call from an
+/// address that another device has by now.
+#[tokio::test]
+async fn api_917_a_strangers_address_waits_for_an_administrator() {
+    let (h, root) = node("").await;
+    let mut app = App::new(1);
+    app.mac = None;
+    let leases = |mac: &str| {
+        let l = Arc::new(lease(HERE, mac, "x"));
+        h.src.pipeline.router_leases.store(l);
+    };
+    leases(MAC);
+    app.approved(&h, &root).await;
+    app.put(&h).await;
+    let now = crate::pipeline::unix_now();
+    leases(OTHER_MAC);
+    upkeep::pass(&h.src, now + 21 * 60).await.unwrap();
+    assert_eq!(
+        row(&h, "films-app").unwrap().stopped,
+        Some(Stopped::AddressLost)
+    );
+    for _ in 0..2 {
+        let (s, v) = app.put(&h).await;
+        assert_eq!(
+            (s, v["state"].as_str()),
+            (StatusCode::OK, Some("waiting_for_admin")),
+            "{v}"
+        );
+        assert!(!answers(&h, HOST, HERE));
+        h.src.name_grants.reset();
+    }
+    let decide = "/api/v1/name-grants/films-app/address";
+    let yes = json!({ "addresses": [HERE], "accept": true });
+    ok(&h, &root, "POST", decide, yes).await;
+    assert!(answers(&h, HOST, HERE));
+    // Its own MAC is back: the call is enough.
+    leases(MAC);
+    upkeep::pass(&h.src, now + 21 * 60).await.unwrap();
+    assert_eq!(
+        row(&h, "films-app").unwrap().stopped,
+        Some(Stopped::AddressLost)
+    );
+    leases(OTHER_MAC);
+    let (_, v) = app.put(&h).await;
+    assert_eq!(v["state"], "active", "{v}");
+}
+
+/// REQ: API-917, DNS-010 (ADR-1237 point 25) - a row that doesn't read frees no name, is told to no companion as an
+/// end, and can be removed.
+#[tokio::test]
+async fn api_917_a_row_that_does_not_read_frees_nothing() {
+    let (h, root) = node("").await;
+    let mut app = App::new(1);
+    app.approved(&h, &root).await;
+    app.put(&h).await;
+    let now = crate::pipeline::unix_now();
+    upkeep::pass(&h.src, now).await.unwrap();
+    let state = h.auth.state();
+    let damage = |body: &str| {
+        state
+            .put_managed(store::KIND, "films-app", body, None, None, 1, "t")
+            .unwrap();
+    };
+    let reload = || async {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        h.src.reload.send(tx).await.unwrap();
+        assert!(rx.await.unwrap());
+    };
+    // Damaged as a whole, and one that a later build wrote.
+    let mut later: Value = serde_json::from_str(&row(&h, "films-app").unwrap().body()).unwrap();
+    later["counter"] = json!({ "a": "later form" });
+    for body in ["{}".to_owned(), later.to_string()] {
+        damage(&body);
+        reload().await;
+        assert!(answers(&h, HOST, HERE), "{body}");
+        assert!(wrendns_config::name_grant::holder(&h.src.config.load(), HOST).is_some());
+        let (s, v) = app.put(&h).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+        upkeep::pass(&h.src, now).await.unwrap();
+    }
+    let published = store::export_rows(state);
+    assert!(published[0].2.contains(HERE), "{published:?}");
+    let entry = crate::node_managed::Entry {
+        kind: store::KIND.to_owned(),
+        name: "films-app".to_owned(),
+        body: later,
+    };
+    let there = store::grants_of_entries(&[entry]);
+    assert_eq!(there[0].addresses().count(), 1, "a member of this build");
+    let reasons = upkeep::health_reasons(&h.src, now);
+    assert_eq!(reasons[0].code, "companion_names_unreadable");
+    let list = ok(&h, &root, "GET", "/api/v1/name-grants", Value::Null).await;
+    assert_eq!(list["unreadable"], json!(["films-app"]), "{list}");
+
+    let uri = "/api/v1/name-grants/films-app";
+    ok(&h, &root, "DELETE", uri, Value::Null).await;
+    assert!(!answers(&h, HOST, HERE));
+    let (s, v) = app.put(&h).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("name_grant_removed")),
+        "now it is gone"
+    );
+    upkeep::pass(&h.src, now).await.unwrap();
+    assert!(state.meta_keys("name_grants.good.").unwrap().is_empty());
+}
+
+/// REQ: API-917 (ADR-1237 point 20) - another MAC at the same address is found, and signing off before the first set
+/// doesn't get round the rule about a device's name.
+#[tokio::test]
+async fn api_917_a_new_mac_is_found_and_a_sign_off_skips_no_rule() {
+    let (h, root) = node("").await;
+    let mut app = App::new(1);
+    app.approved(&h, &root).await;
+    let path = "/api/v1/name-grants/films-app/records";
+    let (s, _) = app.call(&h, "DELETE", path, &Value::Null).await;
+    assert_eq!(s, StatusCode::OK);
+    let phone = lease("10.20.0.9", OTHER_MAC, "films");
+    h.src.pipeline.router_leases.store(Arc::new(phone));
+    let (s, v) = app.put(&h).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("name_taken")),
+        "{v}"
+    );
+    h.src.pipeline.router_leases.store(Arc::default());
+    app.put(&h).await;
+    assert!(row(&h, "films-app").unwrap().findings.is_empty());
+    app.mac = Some(OTHER_MAC);
+    app.put(&h).await;
+    let f = row(&h, "films-app").unwrap().findings;
+    assert_eq!((f.len(), f[0].kind.as_str()), (1, "new_machine"));
+}
+
 // ---- the reads
 
 const DEVICES: &str = "/api/v1/name-grants/films-app/devices";
@@ -1368,6 +1604,40 @@ async fn api_917_the_primary_doubts_what_a_member_passes_on() {
     );
     let v = pass(own, HERE, json!([])).await;
     assert!(v["reply"]["answer"]["requestId"].is_string(), "{v}");
+
+    // REQ: API-917 (threat 5) - a signed call with another source than the companion's: with the header as it was
+    // signed, and with one that was changed to fit.
+    let root = sign_in(&t.primary, "root");
+    let mut app = App::new(1);
+    app.approved(&t.primary, &root).await;
+    let path = "/api/v1/name-grants/films-app/records";
+    let body = json!({ "addresses": [THERE] }).to_string();
+    let req = app.signed("PUT", path, &body);
+    let line = req.headers()["x-wrendns-name-grant"].to_str().unwrap();
+    for (line, code) in [
+        (line.to_owned(), "address_refused"),
+        (line.replace(HERE, THERE), "unauthorized"),
+    ] {
+        let passed = json!({
+            "call": { "source": THERE, "op": { "op": "records", "id": "films-app", "call": {
+                "header": SignedHeader::parse(&line).unwrap(),
+                "method": "PUT", "path": path, "body": body,
+            } } },
+            "spki": proof::text(&own), "interfaces": [],
+        });
+        let b = member
+            .call(
+                &primary,
+                cluster::KIND_CALL,
+                passed.to_string().into_bytes(),
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["refused"]["code"], code, "{v}");
+    }
+    assert!(row(&t.primary, "films-app").unwrap().set.is_none());
     t.stop();
 }
 
@@ -1387,6 +1657,23 @@ async fn api_917_an_older_member_holds_the_window_closed() {
     );
     let list = ok(&t.primary, &root, "GET", "/api/v1/name-grants", Value::Null).await;
     assert_eq!(list["blocked"], "upgrade_required", "{list}");
+    // REQ: API-917 (ADR-1237 point 26) - one that joined after an approval is told.
+    let now = crate::pipeline::unix_now();
+    assert!(upkeep::notices(&t.primary.src, now).is_empty(), "no grant");
+    let r: Row = serde_json::from_value(json!({
+        "key": "k", "issuer": "i", "label": "films", "name": "Films", "created": now, "by": "root",
+    }))
+    .unwrap();
+    store::save(
+        t.primary.auth.state(),
+        &[("films-app".into(), r)],
+        &[],
+        1,
+        "t",
+    )
+    .unwrap();
+    let reasons = upkeep::health_reasons(&t.primary.src, now);
+    assert_eq!(reasons[0].code, "companion_names_member", "{reasons:?}");
     t.stop();
 }
 

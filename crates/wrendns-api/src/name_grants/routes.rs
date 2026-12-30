@@ -528,6 +528,14 @@ fn admin_at_home(ext: &Extensions) -> Result<Principal, Problem> {
     Ok(p)
 }
 
+/// REQ: API-917 (ADR-1237 point 4) - [`admin_at_home`] before anything of the body is read.
+async fn only_admin_at_home(req: Request, next: Next) -> Response {
+    match admin_at_home(req.extensions()) {
+        Ok(_) => next.run(req).await,
+        Err(p) => p.into_response(),
+    }
+}
+
 /// Runs `op` for the administrator on the primary, which this must be. `gives`: it hands something out,
 /// so the sign-in must be of the last 10 minutes.
 async fn run(
@@ -814,6 +822,7 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
             "/api/v1/name-grants/{id}/address",
             post(decide_name_address),
         )
+        .route_layer(axum::middleware::from_fn(only_admin_at_home))
         .with_state((backend, auth))
 }
 
@@ -822,6 +831,7 @@ pub(crate) fn removal_route(backend: Shared, auth: Arc<Auth>) -> Router {
     let st = (backend, auth);
     Router::new()
         .route("/api/v1/name-grants/{id}", delete(remove_name_grant))
+        .route_layer(axum::middleware::from_fn(only_admin_at_home))
         .route_layer(axum::middleware::from_fn_with_state(
             st.clone(),
             crate::auth::routes::require_admin_guarded,

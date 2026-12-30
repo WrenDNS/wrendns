@@ -36,28 +36,45 @@ pub(crate) const KIND_VIEW: &str = "names.view";
 /// Calls of one address, and of all, that a node passes on in a minute. A companion needs about 12
 /// while it waits for its approval.
 const PER_ADDRESS: u32 = 30;
-const PER_NODE: u32 = 300;
+const PER_NODE: u32 = 200;
+/// Beside [`PER_NODE`], for the addresses that a grant has registered: nobody else can use it up. 16
+/// companions with a set over both families, a few reads and a second try stay below it.
+const FOR_REGISTERED: u32 = 200;
 const CALL: Duration = Duration::from_secs(15);
 
-/// The calls that this node took in this minute.
+/// The calls of one kind of caller in this minute.
 #[derive(Debug, Default)]
-pub(crate) struct Door(Mutex<(u64, u32, HashMap<IpAddr, u32>)>);
+struct Calls {
+    all: u32,
+    by: HashMap<IpAddr, u32>,
+}
+
+/// REQ: API-917 (ADR-1237 point 22) - the calls that this node took in this minute, before anything of them is
+/// checked. Addresses that a grant has registered are counted apart, each by itself; the others by
+/// IPv4 address or IPv6 /64, because one host can have a whole /64.
+#[derive(Debug, Default)]
+pub(crate) struct Door(Mutex<(u64, Calls, Calls)>);
 
 impl Door {
-    fn let_in(&self, source: IpAddr, now: u64) -> Result<(), Problem> {
+    fn let_in(&self, source: IpAddr, registered: bool, now: u64) -> Result<(), Problem> {
         let mut d = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if d.0 != now / 60 {
-            *d = (now / 60, 0, HashMap::new());
+            *d = (now / 60, Calls::default(), Calls::default());
         }
-        let mine = d.2.get(&source).copied().unwrap_or(0);
-        if d.1 >= PER_NODE || mine >= PER_ADDRESS {
+        let (calls, most, key) = if registered {
+            (&mut d.1, FOR_REGISTERED, source.to_canonical())
+        } else {
+            (&mut d.2, PER_NODE, super::desk::counted_by(source))
+        };
+        let mine = calls.by.get(&key).copied().unwrap_or(0);
+        if calls.all >= most || mine >= PER_ADDRESS {
             return Err(
                 Problem::new(Code::RateLimited, "too many calls: try again shortly")
                     .retry_after(60 - now % 60),
             );
         }
-        d.1 += 1;
-        d.2.insert(source, mine + 1);
+        calls.all += 1;
+        calls.by.insert(key, mine + 1);
         Ok(())
     }
 }
@@ -195,7 +212,14 @@ pub(crate) async fn call(
     call: CompanionCall,
 ) -> Result<CompanionReply, Problem> {
     let now = wrendns_verdict::unix_now();
-    src.name_door.let_in(call.source, now)?;
+    let source = call.source.to_canonical();
+    let registered = src
+        .config
+        .load()
+        .name_grant
+        .iter()
+        .any(|g| g.addresses().any(|a| a == source));
+    src.name_door.let_in(source, registered, now)?;
     let me = admin::this_node(src)?;
     let Some(c) = src.cluster.as_deref().filter(|c| !c.is_primary()) else {
         return calls::run(src, me, call).await;
@@ -343,4 +367,37 @@ pub(crate) async fn view(src: &Arc<Sources>) -> Result<NameGrantList, Problem> {
     };
     list.password_needed = true;
     Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// REQ: API-917 (ADR-1237 point 22) - calls that nobody has checked don't use up those of an approved
+    /// companion, and a host with a whole /64 counts as one.
+    #[test]
+    fn api_917_strangers_leave_the_companions_their_calls() {
+        let d = Door::default();
+        let now = 1_800_000_000;
+        let v6 = |net: u16, host: u16| -> IpAddr {
+            format!("2001:db8:0:{net:x}::{host:x}").parse().unwrap()
+        };
+        for host in 0..30 {
+            d.let_in(v6(1, host), false, now).unwrap();
+        }
+        assert!(d.let_in(v6(1, 99), false, now).is_err(), "the same /64");
+        for net in 2..8 {
+            for host in 0..30 {
+                let _ = d.let_in(v6(net, host), false, now);
+            }
+        }
+        assert!(d.let_in(v6(50, 1), false, now).is_err(), "all are used");
+        // A companion in the very /64 of the flood.
+        for _ in 0..PER_ADDRESS {
+            d.let_in(v6(1, 0x80), true, now).unwrap();
+        }
+        assert!(d.let_in(v6(1, 0x80), true, now).is_err());
+        d.let_in(v6(1, 0x81), true, now).unwrap();
+        d.let_in(v6(1, 1), false, now + 60).unwrap();
+    }
 }

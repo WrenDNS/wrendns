@@ -17,7 +17,7 @@ use super::calls::KEY_LAPSES;
 use super::desk::{GONE, rfc3339};
 use super::rules::{self, Asker, Tables};
 use super::store::{self, Heard, Row, Stopped};
-use super::{Change, ENDS, NOTICE, QUIET, SILENT, auth_of, commit, decides_here, on_state, stored};
+use super::{Change, ENDS, NOTICE, QUIET, SILENT, auth_of, commit, decides_here, on_state};
 use crate::companions::{HostsIndex, ZoneIndex};
 use crate::http::Sources;
 
@@ -147,8 +147,9 @@ fn look(
     if r.answered().is_none() {
         return next;
     }
-    let mine = r.mac.as_deref().or(known_mac);
-    if silent > GONE
+    let known = r.lease_mac.clone();
+    let mine = r.mac.as_deref().or(known_mac).or(known.as_deref());
+    if heard.quiet_for(now) > GONE
         && let (Some(h), Some(m)) = (holder, mine)
         && rules::parse_mac(h) != rules::parse_mac(m)
     {
@@ -181,15 +182,13 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
     let _turn = src.name_grants.turn.lock().await;
     let held = on_state(&auth, move |state| {
         let mut out = Vec::new();
-        for (id, r) in stored(state)? {
+        let all = store::held(state).map_err(wrendns_api::problem::Problem::internal)?;
+        store::keep_good(state, &all).map_err(wrendns_api::problem::Problem::internal)?;
+        for (id, r) in all.rows {
             let heard = store::heard(state, &id);
             if heard.is_none() {
-                // This node became the primary: from here it counts.
-                let h = Heard {
-                    at: now,
-                    counter: r.counter,
-                };
-                let _ = store::note_heard(state, &id, h);
+                // This node became the primary: silence goes on from what the row says.
+                let _ = store::note_heard(state, &id, r.heard_before(now));
             }
             out.push((id, r, heard));
         }
@@ -206,13 +205,11 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
     let tables = Tables::of(src);
     let mut change = Change::default();
     let mut done: Vec<(String, &'static str)> = Vec::new();
+    // Heard since the row was written, and whether one of them has to be written now.
+    let mut newer: Vec<(String, Row)> = Vec::new();
+    let mut due = false;
     for (id, mut r, kept) in held {
-        let first = || {
-            kept.unwrap_or(Heard {
-                at: now,
-                counter: r.counter,
-            })
-        };
+        let first = || kept.unwrap_or_else(|| r.heard_before(now));
         let (heard, known) = src
             .name_grants
             .live(&id, first, |l| (l.heard, l.lease_mac.clone()));
@@ -231,7 +228,17 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
             gone,
             now,
         ) {
-            Next::Stays => {}
+            Next::Stays => {
+                if heard.at > r.seen {
+                    due |= heard.at >= r.seen.saturating_add(store::KEEP);
+                    r.seen = heard.at;
+                    r.counter = r.counter.max(heard.counter);
+                    if r.stopped.is_none() && known.is_some() {
+                        r.lease_mac = known;
+                    }
+                    newer.push((id, r));
+                }
+            }
             Next::Changed(what) => {
                 done.push((id.clone(), what));
                 change.puts.push((id, r));
@@ -242,7 +249,11 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
             }
         }
     }
-    if done.is_empty() {
+    // All in one step, so the rows of many companions make one small version.
+    if due {
+        change.puts.append(&mut newer);
+    }
+    if done.is_empty() && change.puts.is_empty() {
         return Ok(());
     }
     let removed = change.removes.clone();
@@ -277,14 +288,36 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
     let Ok(auth) = auth_of(src) else {
         return Vec::new();
     };
-    let Ok(held) = stored(auth.state()) else {
+    let Ok(store::Held {
+        rows: held,
+        unreadable,
+    }) = store::held(auth.state())
+    else {
         return Vec::new();
     };
-    if held.is_empty() {
+    if held.is_empty() && unreadable.is_empty() {
         return Vec::new();
     }
     let live = src.name_grants.all_live();
     let mut out = Vec::new();
+    // REQ: API-917, CLU-010 (ADR-1237 point 26) - a member of an older build that joined after the approval.
+    if let Err(why) = crate::upgrade_gate::judge(
+        src.cluster.as_deref(),
+        wrendns_cluster::gate::Feature::CompanionNames,
+    ) {
+        out.push((
+            "companion_names_member",
+            "member".to_owned(),
+            format!("one node doesn't answer the names that companions set, and doesn't keep devices off them: {why}"),
+        ));
+    }
+    for (id, _) in &unreadable {
+        out.push((
+            "companion_names_unreadable",
+            format!("{id}:unreadable"),
+            format!("what is stored of the names of the companion {id} can't be read: the last ones are answered, and it can't change them. Remove it and approve it again"),
+        ));
+    }
     for (id, r) in &held {
         let name = &r.name;
         if r.on_hold {
@@ -316,10 +349,10 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
                 format!("{name}: {}", f.text),
             ));
         }
-        let Some(at) = live.get(id).map(|l| l.heard.at).filter(|t| *t != 0) else {
+        let Some(heard) = live.get(id).map(|l| l.heard).filter(|h| h.at != 0) else {
             continue;
         };
-        let silent = now.saturating_sub(at);
+        let (at, silent) = (heard.at, now.saturating_sub(heard.at));
         if silent + NOTICE >= ENDS {
             out.push((
                 "companion_names_end",
@@ -330,7 +363,10 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
                     rfc3339(at + ENDS)
                 ),
             ));
-        } else if silent > QUIET && r.stopped != Some(Stopped::SignedOff) && r.set.is_some() {
+        } else if heard.quiet_for(now) > QUIET
+            && r.stopped != Some(Stopped::SignedOff)
+            && r.set.is_some()
+        {
             out.push((
                 "companion_names_silent",
                 format!("{id}:silent"),

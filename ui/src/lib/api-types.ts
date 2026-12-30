@@ -19470,6 +19470,11 @@ export interface components {
             max: number;
             /** @description This node isn't the primary: approving asks for the administrator's password here. */
             passwordNeeded: boolean;
+            /**
+             * @description The IDs of grants whose stored rows can't be read. Their last names are still reserved and answered,
+             *     and no call changes them: remove each, and approve the companion again.
+             */
+            unreadable?: string[];
             window?: components["schemas"]["NameGrantWindow"] | null;
             /** @description The domain that the names are in. */
             zone?: string | null;
@@ -19575,6 +19580,11 @@ export interface components {
             /** @description What the companion says its MAC is. */
             mac?: string | null;
             /**
+             * @description The router or the DHCP server gives the address to this MAC now. Otherwise the MAC is only what
+             *     the companion states, and nothing is told by it.
+             */
+            macConfirmed: boolean;
+            /**
              * @description Its entry has a DNS record that WrenDNS manages. The entry changes to `record = "own"` with the
              *     approval, so that only one of the two sets the address.
              */
@@ -19592,7 +19602,7 @@ export interface components {
             /** @description A grant has this ID now, and would end. */
             replaces: boolean;
             requestId: string;
-            /** @description The maker of the network interface, by its MAC. */
+            /** @description The maker of the network interface, by a confirmed MAC. */
             vendor?: string | null;
         };
         /** @description `PUT /api/v1/name-grants/{id}/records`: everything that is to be answered. What isn't in it goes away. */
@@ -19682,6 +19692,11 @@ export interface components {
              * @description How many requests are open; which ones is never told. The most is `maxRequests`.
              */
             requests: number;
+            /**
+             * Format: int32
+             * @description The same as seconds from now, for a page whose clock is another one.
+             */
+            secondsLeft: number;
             /** @description When it closes (RFC 3339). */
             until?: string | null;
             /**

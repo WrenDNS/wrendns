@@ -87,6 +87,13 @@ impl Tables {
         !macs.is_empty() && !macs.iter().any(|m| same_mac(m, mac))
     }
 
+    /// REQ: API-917 (ADR-1237 point 19) - `mac`, when they give `ip` to it at this moment. A MAC that a companion
+    /// states is only its word: whoever asks could state any device's.
+    pub(crate) fn bound<'m>(&self, ip: Option<&IpAddr>, mac: Option<&'m str>) -> Option<&'m str> {
+        let ip = ip?;
+        mac.filter(|m| self.at(*ip).any(|l| same_mac(&l.mac, m)))
+    }
+
     /// The name that they give the device with `ip`.
     pub(crate) fn name_of(&self, ip: IpAddr) -> Option<String> {
         self.at(ip).find_map(|l| l.hostname.clone())
@@ -218,8 +225,10 @@ pub(crate) fn check_address(ip: IpAddr, mac: Option<&str>, a: &Around) -> Result
 /// Who asks for names, for the rule about devices.
 pub(crate) struct Asker<'a> {
     pub(crate) id: &'a str,
+    /// What it states. It says which device this is only while the router or the DHCP server gives the first
+    /// address to it.
     pub(crate) mac: Option<&'a str>,
-    /// The address of the call, and those that the grant has.
+    /// The address of the call first, and those that the grant has.
     pub(crate) addresses: &'a [IpAddr],
 }
 
@@ -355,6 +364,10 @@ pub(crate) fn find(
     if let Some(name) = names.first()
         && out.obstacles.is_empty()
     {
+        let a = &Asker {
+            mac: tables.bound(a.addresses.first(), a.mac),
+            ..*a
+        };
         if admins_device(cfg, label, a) {
             out.taken(name, format!("{DEVICE} that has another address"));
         } else if let Some(l) = device_with(tables, label, a) {
