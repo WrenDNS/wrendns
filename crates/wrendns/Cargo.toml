@@ -76,6 +76,10 @@ webpki-roots = "1.0.9"
 # REQ: API-016 (T23.8, ADR-120) — the console certificate's names on the Routers page; already in
 # the tree (rcgen's X.509 reader), so the image doesn't grow.
 x509-parser = { version = "0.18.1", features = ["verify"] }
+# REQ: CLD-903 (T36.10d, ADR-1085) - the ACME protocol (RFC 8555, ARI), Apache-2.0. Without its default
+# features: the node's own HTTPS client carries it (no hyper-rustls, no platform verifier), and it
+# signs with `ring`, which is in the tree.
+instant-acme = { version = "0.8.6", default-features = false, features = ["ring", "time", "x509-parser"] }
 # float_roundtrip: saved anomaly baselines reload bit-exact (OBS-013 determinism).
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 bytes = "1.12.1"

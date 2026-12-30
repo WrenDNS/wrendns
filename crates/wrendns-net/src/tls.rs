@@ -101,7 +101,25 @@ impl HostedCert {
     /// REQ: CLD-930 — as [`Self::load`], with the dates that [`Self::valid_for`] goes by.
     pub fn load_dated(&self, path: &Path, dates: Option<(i64, i64)>) -> io::Result<()> {
         let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let loaded = read(path, path, &provider)?;
+        self.put(path, read(path, path, &provider)?, dates)
+    }
+
+    /// REQ: CLD-903 — [`Self::load`] from memory, for a pair that is in no file.
+    pub fn load_pem(&self, pem: &[u8]) -> io::Result<()> {
+        let at = Path::new("the stored certificate");
+        let chain = CertificateDer::pem_slice_iter(pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| invalid(at, e))?;
+        let key = PrivateKeyDer::from_pem_slice(pem).map_err(|e| invalid(at, e))?;
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        self.put(
+            at,
+            pair(at, at, chain, key, Stamp::default(), &provider)?,
+            None,
+        )
+    }
+
+    fn put(&self, path: &Path, loaded: Loaded, dates: Option<(i64, i64)>) -> io::Result<()> {
         let leaf = loaded.key.end_entity_cert().map_err(|e| invalid(path, e))?;
         let names = webpki::EndEntityCert::try_from(leaf)
             .map_err(|e| invalid(path, e))?
@@ -176,6 +194,8 @@ impl HostedCert {
 #[derive(Debug)]
 pub struct CertStore {
     own: Option<Arc<Own>>,
+    /// REQ: CLD-903 - a certificate the cluster gets for itself, in place of files.
+    issued: Option<Arc<HostedCert>>,
     hosted: Option<Arc<HostedCert>>,
     /// REQ: CLD-931 — names that get no handshake here.
     never: Option<Arc<HostedCert>>,
@@ -238,6 +258,20 @@ impl CertStore {
     pub fn hosted_only(hosted: Arc<HostedCert>) -> Arc<Self> {
         Arc::new(Self {
             own: None,
+            issued: None,
+            hosted: Some(hosted),
+            never: None,
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        })
+    }
+
+    /// REQ: CLD-903 (ADR-1232) — a store whose own certificate is `issued`, which the node replaces while
+    /// the listener runs, and for the names of `hosted` its certificate instead. While neither has one
+    /// every handshake is refused.
+    pub fn issued(issued: Arc<HostedCert>, hosted: Arc<HostedCert>) -> Arc<Self> {
+        Arc::new(Self {
+            own: None,
+            issued: Some(issued),
             hosted: Some(hosted),
             never: None,
             provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
@@ -250,6 +284,7 @@ impl CertStore {
     pub fn beside(&self, hosted: Arc<HostedCert>) -> Arc<Self> {
         Arc::new(Self {
             own: self.own.clone(),
+            issued: self.issued.clone(),
             hosted: Some(hosted),
             never: None,
             provider: Arc::clone(&self.provider),
@@ -262,6 +297,7 @@ impl CertStore {
     pub fn never_for(&self, other: Arc<HostedCert>) -> Arc<Self> {
         Arc::new(Self {
             own: self.own.clone(),
+            issued: self.issued.clone(),
             hosted: self.hosted.clone(),
             never: Some(other),
             provider: Arc::clone(&self.provider),
@@ -277,6 +313,7 @@ impl CertStore {
         let current = RwLock::new(Arc::new(read(&cert, &key, &provider)?));
         Ok(Arc::new(Self {
             own: Some(Arc::new(Own { cert, key, current })),
+            issued: None,
             hosted,
             never: None,
             provider,
@@ -321,7 +358,9 @@ impl CertStore {
         let (label, rest) = sni.split_once('.')?;
         let below = |l: &Loaded| l.wildcard_bases.iter().any(|b| b == rest);
         let hosted = self.hosted.as_ref().and_then(|h| h.get());
+        let issued = self.issued.as_ref().and_then(|h| h.get());
         (self.own.as_ref().is_some_and(|o| below(&o.get()))
+            || issued.is_some_and(|h| below(&h.loaded))
             || hosted.is_some_and(|h| below(&h.loaded)))
         .then(|| ClientId::new(label))
         .flatten()
@@ -351,13 +390,14 @@ impl CertStore {
     /// The key and chain for a client that asks for `sni`.
     fn pick(&self, sni: Option<&str>) -> Option<Arc<CertifiedKey>> {
         let hosted = self.hosted.as_ref().and_then(|h| h.get());
-        match (&self.own, hosted) {
-            (Some(own), Some(h)) if !sni.is_some_and(|s| h.covers(s)) => {
-                Some(Arc::clone(&own.get().key))
-            }
+        let own = (self.own.as_ref().map(|o| Arc::clone(&o.get().key))).or_else(|| {
+            let issued = self.issued.as_ref()?.get()?;
+            Some(Arc::clone(&issued.loaded.key))
+        });
+        match (own, hosted) {
+            (Some(own), Some(h)) if !sni.is_some_and(|s| h.covers(s)) => Some(own),
             (_, Some(h)) => Some(Arc::clone(&h.loaded.key)),
-            (Some(own), None) => Some(Arc::clone(&own.get().key)),
-            (None, None) => None,
+            (own, None) => own,
         }
     }
 }
@@ -381,6 +421,19 @@ fn read(cert: &Path, key: &Path, provider: &CryptoProvider) -> io::Result<Loaded
         .map_err(|e| invalid(cert, e))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| invalid(cert, e))?;
+    let key_der = PrivateKeyDer::from_pem_file(key).map_err(|e| invalid(key, e))?;
+    pair(cert, key, chain, key_der, stamp, provider)
+}
+
+/// The chain and the key it is for, ready to serve; `cert` and `key` name them in an error.
+fn pair(
+    cert: &Path,
+    key: &Path,
+    chain: Vec<CertificateDer<'static>>,
+    key_der: PrivateKeyDer<'static>,
+    stamp: Stamp,
+    provider: &CryptoProvider,
+) -> io::Result<Loaded> {
     let leaf = chain
         .first()
         .ok_or_else(|| invalid(cert, "no certificate"))?;
@@ -389,7 +442,6 @@ fn read(cert: &Path, key: &Path, provider: &CryptoProvider) -> io::Result<Loaded
         .valid_dns_names()
         .filter_map(|n| n.strip_prefix("*.").map(str::to_ascii_lowercase))
         .collect();
-    let key_der = PrivateKeyDer::from_pem_file(key).map_err(|e| invalid(key, e))?;
     let certified = CertifiedKey::from_der(chain, key_der, provider).map_err(|e| {
         invalid(
             key,
@@ -494,6 +546,23 @@ pub(crate) mod tests {
     }
 
     // REQ: CLD-927 — the hosted certificate is for its own names only, beside a listener's own one.
+    /// REQ: CLD-903, CLD-931 - a listener with a certificate of the cluster keeps it when some names are
+    /// refused there (DoH3 beside the web UI), and when it is given the hosted certificate.
+    #[test]
+    fn cld_903_a_listener_keeps_the_clusters_certificate_when_names_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (issued, hosted) = (Arc::new(HostedCert::default()), Arc::default());
+        issued.load(&one_file(dir.path(), "b")).unwrap();
+        let store = CertStore::issued(Arc::clone(&issued), Arc::clone(&hosted));
+        for s in [
+            store.never_for(Arc::new(HostedCert::default())),
+            store.beside(Arc::clone(&hosted)),
+        ] {
+            let got = s.pick(Some("phone.dns.test")).unwrap();
+            assert_eq!(got.end_entity_cert().unwrap().to_vec(), leaf_of("b.crt"));
+        }
+    }
+
     #[test]
     fn cld_927_the_hosted_certificate_is_picked_by_name() {
         let dir = tempfile::tempdir().unwrap();

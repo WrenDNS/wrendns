@@ -671,6 +671,13 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "cf-home",
         &json!({"name": "cf-home", "kind": "cloudflare", "zone": "example.net", "credential_ref": "cf"}),
     );
+    // REQ: CLD-903 (T36.10d) - a certificate of the cluster.
+    put_row(
+        &a,
+        "certificate",
+        "home",
+        &json!({"name": "home", "provider": "cf-home", "agree_terms": true}),
+    );
     // REQ: DSC-917 (T36.10f) - a published name.
     put_row(
         &a,

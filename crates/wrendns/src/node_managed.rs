@@ -101,6 +101,8 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::DYNAMIC_DNS,
     // REQ: DSC-917 (T36.10f) - the published names.
     crate::managed::PUBLIC_NAME,
+    // REQ: CLD-903 (T36.10d) - the certificates' entries (never a certificate or a key).
+    crate::managed::CERTIFICATE,
     // REQ: OPS-008, DSC-919 (T51.3) - and the DHCP pools and reservations (the same skip rule).
     crate::managed::DHCP_POOL,
     crate::managed::DHCP_RESERVATION,

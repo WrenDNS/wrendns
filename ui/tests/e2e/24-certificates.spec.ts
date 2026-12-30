@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// REQ: CLD-903, CLD-920 (T36.10d; ADR-1082, ADR-1232) — the Certificates card and the listener that uses one. The entry is
+// made, checked, refused, previewed, started and removed on the suite's own server. The e2e build has no certificate
+// authority (its address answers nothing), so nothing is ordered; the states an order leads to are stubbed. Runs
+// after 1-ui.spec.ts, which creates the admin and the viewer.
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { signInSent } from './signin';
+
+const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+const VIEWER = { user: 'viewer1', pass: 'another long password' };
+const PROVIDER = 'fake-cert-e2e';
+const NAMES = ['dns.cert-e2e.example.net', '*.dot.cert-e2e.example.net'];
+const DAY = 86_400;
+const now = Math.floor(Date.now() / 1000);
+const entry = (state: Record<string, unknown>) => ({
+  items: [{ name: 'cluster', source: 'api', definition: { name: 'cluster', names: NAMES, provider: PROVIDER, agree_terms: true, enabled: true, staging: false }, names: NAMES, listeners: ['dot://192.0.2.1:853'], state }],
+});
+
+async function open(browser: Browser, user: { user: string; pass: string }): Promise<Page> {
+  const page = await browser.newPage();
+  await page.goto('/#/locations');
+  await signInSent(page, user.user, user.pass);
+  await expect(page.getByTestId('certificates')).toBeVisible({ timeout: 30_000 });
+  return page;
+}
+
+test.describe('cld_903 certificates in the UI', () => {
+  test.describe.configure({ mode: 'serial' });
+  let api: Page;
+  let headers: Record<string, string>;
+
+  test.beforeAll(async ({ browser }) => {
+    api = await browser.newPage();
+    await api.goto('/');
+    await signInSent(api, ADMIN.user, ADMIN.pass);
+    await expect(api.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+    headers = { 'x-csrf-token': (await (await api.request.get('/api/v1/auth/status')).json()).csrfToken as string };
+    for (const [path, data] of [
+      [`/api/v1/secrets/dns.${PROVIDER}`, { value: 'cert-e2e-credential', kind: 'text' }],
+      [`/api/v1/dns-providers/${PROVIDER}`, { kind: 'cloudflare', zone: 'cert-e2e.example.net', credential_ref: `dns.${PROVIDER}`, dry_run: false }],
+    ] as const) {
+      const r = await api.request.put(path, { headers, data });
+      expect(r.status(), `${path}: ${await r.text()}`).toBe(200);
+    }
+  });
+  test.afterAll(async () => {
+    for (const path of ['certificates/cluster', `dns-providers/${PROVIDER}`, `secrets/dns.${PROVIDER}`]) {
+      const r = await api.request.delete(`/api/v1/${path}`, { headers });
+      expect([200, 204, 404], path).toContain(r.status());
+    }
+    await api.close();
+  });
+
+  test('cld_903 an admin adds a certificate, tries it, starts it and stops it', async ({ browser }) => {
+    // The node looks at a new entry within 20 seconds.
+    test.setTimeout(120_000);
+    const page = await open(browser, ADMIN);
+    await expect(page.getByTestId('cert-none')).toBeVisible();
+    await page.getByTestId('cert-add').click();
+    const form = page.getByTestId('cert-form');
+    await expect(form).toContainText('public for ever');
+    await form.getByRole('combobox', { name: /^For/ }).selectOption('cluster');
+    await form.getByLabel('Names, one on each line').fill(NAMES.join('\n'));
+    await form.getByLabel(/DNS provider/).selectOption(PROVIDER);
+    await expect(form.getByLabel(/Test certificates/)).toBeChecked();
+    // Without the agreement it is refused, and Save waits for a check that passed.
+    await form.getByRole('button', { name: 'Check' }).click();
+    await expect(page.getByTestId('certificates')).toContainText('subscriber agreement (true)');
+    await expect(form.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await form.getByLabel(/I agree/).check();
+    await form.getByRole('button', { name: 'Check' }).click();
+    await expect(page.getByTestId('cert-preview')).toContainText(NAMES[0]);
+    await expect(page.getByTestId('cert-preview')).toContainText('staging service');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(form).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId('cert-entry')).toContainText('No listener of this node uses it');
+
+    await page.getByTestId('cert-try').click();
+    await expect(page.getByTestId('cert-done')).toContainText('Dry run, nothing ordered');
+    await page.getByTestId('cert-renew').click();
+    await expect(page.getByTestId('cert-done')).toContainText('Started');
+    await expect(page.getByTestId('cert-state')).toHaveText('the last order failed', { timeout: 60_000 });
+
+    await page.getByTestId('cert-delete').click();
+    await expect(page.getByTestId('cert-ask')).toContainText('serve it until it ends');
+    await page.getByTestId('cert-yes').click();
+    await expect(page.getByTestId('cert-none')).toBeVisible({ timeout: 10_000 });
+    await page.close();
+  });
+
+  test('cld_903 the card says where a certificate stands, and a viewer changes nothing', async ({ browser }) => {
+    const page = await open(browser, VIEWER);
+    let state: Record<string, unknown> = { state: 'valid', notBefore: now - DAY, notAfter: now + 89 * DAY, renewAt: now + 59 * DAY };
+    await page.route('**/api/v1/certificates', (r) => r.fulfill({ json: entry(state) }));
+    await page.reload();
+    await expect(page.getByTestId('cert-state')).toHaveText('valid');
+    await expect(page.getByTestId('cert-entry')).toContainText('dot://192.0.2.1:853');
+    await expect(page.getByTestId('cert-entry').getByRole('button')).toHaveCount(0);
+    await expect(page.getByTestId('cert-add')).toHaveCount(0);
+    state = { ...state, state: 'failed', reason: 'the proof is not at the name servers', nextTry: now + DAY };
+    await page.reload();
+    await expect(page.getByTestId('cert-reason')).toContainText('not at the name servers');
+    await expect(page.getByTestId('cert-reason')).toContainText('stays in use');
+    await page.close();
+  });
+
+  test('cld_903 a listener can use the certificate instead of files', async ({ browser }) => {
+    const page = await open(browser, ADMIN);
+    await page.route('**/api/v1/certificates', (r) => r.fulfill({ json: entry({ state: 'valid', notAfter: now + 80 * DAY }) }));
+    // The suite's server sets its listeners in a file, which locks the card; the preview is stubbed.
+    await page.route('**/api/v1/guarded', async (r) => {
+      const res = await r.fetch();
+      const j = await res.json();
+      for (const x of j.nodes[0].settings) if (x.id === 'listen') x.setByFile = false;
+      await r.fulfill({ response: res, json: j });
+    });
+    let sent: { listeners: { proto: string; tls: unknown }[] } | undefined;
+    await page.route('**/api/v1/guarded/listen/preview', (r) => {
+      sent = r.request().postDataJSON().value;
+      return r.fulfill({ status: 422, json: { code: 'invalid_config', title: 'x', status: 422, detail: 'stubbed' } });
+    });
+    await page.goto('/#/settings?tab=system');
+    const card = page.getByTestId('listeners-card');
+    await card.getByTestId('listeners-add').click();
+    await card.getByTestId('listeners-issued').selectOption('cluster');
+    await expect(card.getByTestId('listeners-cert')).toHaveCount(0);
+    await card.getByTestId('listeners-issued').selectOption('');
+    await expect(card.getByTestId('listeners-cert')).toHaveCount(1);
+    await card.getByTestId('listeners-issued').selectOption('cluster');
+    expect(sent, 'nothing is sent before Review').toBeUndefined();
+    await card.getByTestId('guarded-start-listen').click();
+    await expect.poll(() => sent?.listeners.at(-1)).toMatchObject({ proto: 'dot', tls: { certificate: 'cluster' } });
+    await page.close();
+  });
+});

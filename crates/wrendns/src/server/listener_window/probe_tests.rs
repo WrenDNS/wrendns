@@ -17,6 +17,7 @@ fn udp(addr: SocketAddr) -> Listener {
         proto: ListenProto::Udp,
         addr,
         path: None,
+        certificate: None,
         tls: None,
         proxy_protocol: false,
         max_connections: None,
