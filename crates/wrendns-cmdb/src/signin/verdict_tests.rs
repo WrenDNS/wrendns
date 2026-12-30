@@ -95,3 +95,33 @@ fn dsc_918_a_word_outlives_one_missed_round() {
     round(&mut v, 1300, &[b]);
     assert_eq!(v.judge(1300), Judgement::Fine, "the refusing one is too");
 }
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - a member that refused the token and went silent counts
+/// as neither, and gets no sign-in until it accepts the token, is gone, or another token is in use.
+#[test]
+fn dsc_918_silence_does_not_end_a_refusal() {
+    let silent = || {
+        let mut v = Verdicts::default();
+        v.note("a", Said::Refuses);
+        v.note("b", Said::Accepts);
+        for now in [1000, 1060, 1120] {
+            v.begin_round();
+            v.note("b", Said::Accepts);
+            v.end_round(now);
+        }
+        assert_eq!(v.judge(1120), Judgement::Fine, "neither");
+        assert!(v.refusing().contains("a"));
+        v
+    };
+    let mut v = silent();
+    v.same_token_again();
+    assert!(v.refusing().contains("a"));
+    v.note("a", Said::Accepts);
+    assert!(v.refusing().is_empty());
+    let mut v = silent();
+    v.keep(&BTreeSet::from(["b".to_owned()]));
+    assert!(v.refusing().is_empty());
+    let mut v = silent();
+    v.new_token(false, 1120);
+    assert!(v.refusing().is_empty());
+}

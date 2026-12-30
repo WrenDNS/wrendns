@@ -35,6 +35,8 @@ struct Node {
     slow: bool,
     /// Somebody else has pulled the rotated token.
     pulled: bool,
+    /// Calls of the pull.
+    pulls: usize,
 }
 
 type Shared = Arc<Mutex<Node>>;
@@ -81,6 +83,7 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
         refusal(&s, &h).unwrap_or_else(|| s.lock().unwrap().name.clone().into_response())
     }
     async fn pull(State(s): State<Shared>) -> Response {
+        s.lock().unwrap().pulls += 1;
         if s.lock().unwrap().pulled {
             let body = axum::Json(json!({"code": "token_already_pulled"}));
             return (StatusCode::CONFLICT, body).into_response();
@@ -96,6 +99,7 @@ async fn node(name: &str, key: &NodeKey) -> (SocketAddr, Shared) {
         calls: 0,
         slow: false,
         pulled: false,
+        pulls: 0,
     }));
     let app = Router::new()
         .route("/api/v1/companions/self/keys", get(keys))
@@ -344,13 +348,18 @@ async fn dsc_918_the_same_token_is_tried_again() {
     let late = 15 * 60;
     r.say(0, INVALID);
     r.say(1, INVALID);
+    r.sign_in(2, now).await.unwrap();
     r.signin.refresh_keys(now).await;
     assert!(r.signin.pairing_needed());
     r.say(0, None);
     let calls = || r.nodes[0].lock().unwrap().calls;
-    let before = calls();
+    let all = || -> usize { r.nodes.iter().map(|n| n.lock().unwrap().calls).sum() };
+    let (before, everybody) = (calls(), all());
+    r.signin.poll_once(now + 60).await;
+    let agent = format!("tt_{}_{}", "A".repeat(16), "a".repeat(43));
+    assert!(r.signin.introspect(&agent, now).await.is_err());
     r.signin.recheck(now + 299).await;
-    assert_eq!(calls(), before, "not yet");
+    assert_eq!(all(), everybody, "nothing is called meanwhile");
     // One of three isn't enough, and neither is a node that knows the token without naming itself.
     r.say(0, Some("companion_disabled"));
     r.signin.recheck(now + late).await;
@@ -408,4 +417,62 @@ async fn dsc_918_patience_after_a_pull_by_another_instance() {
     assert!(!r.signin.pairing_needed() && r.signin.token_refused());
     r.signin.refresh_keys(now + 700).await;
     assert!(r.signin.pairing_needed());
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - a node that refuses the token and then goes silent gets
+/// no sign-in, from the refusal until it accepts the token: no gap before the 15-minute rule.
+#[tokio::test]
+async fn dsc_918_a_silent_node_that_refused_gets_no_sign_in() {
+    let r = rig(3, false).await;
+    let now = now_secs();
+    r.sign_in(0, now).await.unwrap();
+    r.signin.poll_once(now).await;
+    r.say(0, INVALID);
+    r.signin.poll_once(now + 60).await;
+    r.say(0, Some("down"));
+    for minute in 2..=16 {
+        r.signin.poll_once(now + minute * 60).await;
+        let got = r.sign_in(0, now).await;
+        assert_eq!(got, Err("poll_failing"), "minute {minute}");
+    }
+    assert!(!r.signin.pairing_needed() && r.signin.token_refused());
+    r.say(0, None);
+    r.signin.poll_once(now + 17 * 60).await;
+    r.sign_in(0, now).await.unwrap();
+    assert!(!r.signin.token_refused());
+}
+
+/// REQ: DSC-918, API-906 (contract v1 section 6.2) - while a pairing is needed, most nodes say that the token
+/// was rotated: it is pulled once, as always, and the companion goes on with the new one. One of three is
+/// not enough, and a pull that somebody else made ends the later tries.
+#[tokio::test]
+async fn dsc_918_a_token_rotated_meanwhile_is_pulled() {
+    let late = 15 * 60;
+    for pulled in [false, true] {
+        let r = rig(3, false).await;
+        let now = now_secs();
+        for i in 0..3 {
+            r.say(i, INVALID);
+            r.nodes[i].lock().unwrap().pulled = pulled;
+        }
+        r.signin.refresh_keys(now).await;
+        assert!(r.signin.pairing_needed());
+        r.say(0, Some("token_rotated"));
+        r.signin.recheck(now + late).await;
+        assert!(r.signin.pairing_needed(), "one of three");
+        r.say(1, Some("token_rotated"));
+        r.signin.recheck(now + 2 * late).await;
+        assert_eq!(r.signin.pairing_needed(), pulled);
+        let stored = std::fs::read_to_string(r.dir.path().join(crate::signin::FILE_NAME)).unwrap();
+        assert_eq!(stored.contains(&rotated_cred()), !pulled);
+        let pulls: usize = r.nodes.iter().map(|n| n.lock().unwrap().pulls).sum();
+        assert_eq!(pulls, 1);
+        if pulled {
+            r.signin.recheck(now + 86_400).await;
+            let again: usize = r.nodes.iter().map(|n| n.lock().unwrap().pulls).sum();
+            assert_eq!(again, 1, "final");
+        } else {
+            r.sign_in(0, now).await.unwrap();
+        }
+    }
 }

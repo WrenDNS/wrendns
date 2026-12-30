@@ -217,6 +217,13 @@ struct Inner {
     last_primary: Option<String>,
 }
 
+impl Inner {
+    /// The ticket checks refuse the members that refuse the token.
+    fn follow_refusing(&mut self) {
+        self.state.refusing.clone_from(self.verdicts.refusing());
+    }
+}
+
 /// The sign-in.
 pub struct Signin {
     path: PathBuf,
@@ -635,7 +642,8 @@ impl Signin {
     /// Whether some member refuses the companion token while the others keep it going.
     pub fn token_refused(&self) -> bool {
         let g = self.inner();
-        !g.pairing_needed && g.verdicts.judge(now_secs()) != Judgement::Fine
+        let standing = !g.verdicts.refusing().is_empty();
+        !g.pairing_needed && (standing || g.verdicts.judge(now_secs()) != Judgement::Fine)
     }
 
     /// Records what `node` said of the token `used`; a word on a token that is no longer the one in use
@@ -646,7 +654,7 @@ impl Signin {
         }
         let mut g = self.inner();
         g.verdicts.note(node, said);
-        g.state.refusing = g.verdicts.refusing();
+        g.follow_refusing();
     }
 
     /// Runs `calls`, one to each member, as a round of [`Verdicts`]. The caller holds `round`.
@@ -655,7 +663,7 @@ impl Signin {
         let _ = tokio::time::timeout(REFRESH_TIMEOUT, futures_join(calls)).await;
         let mut g = self.inner();
         g.verdicts.end_round(now);
-        g.state.refusing = g.verdicts.refusing();
+        g.follow_refusing();
     }
 
     /// Judges the refusals that stand, by the words of all members: asks them first, unless that was
@@ -683,7 +691,7 @@ impl Signin {
         g.verdicts.open = false;
         let judged = g.verdicts.judge(now);
         let first = !std::mem::replace(&mut g.verdicts.told, true);
-        let refusing = g.verdicts.refusing();
+        let refusing = g.verdicts.refusing().clone();
         drop(g);
         match judged {
             Judgement::Refused if first => {
@@ -699,7 +707,8 @@ impl Signin {
 
     /// REQ: DSC-918, API-906 (contract v1 section 6.2, ADR-1234) - while a pairing is needed: one round
     /// with the same token when it is due. A strict majority of the members that accept it, each in an
-    /// answer that names it, ends the state. The token is not pulled, and nothing else is called.
+    /// answer that names it, ends the state. A strict majority that says `token_rotated`, each at an
+    /// address of its own, lets the usual single pull run. Nothing else is called.
     pub async fn recheck(&self, now: i64) {
         let due = |g: &Inner| g.pairing_needed && g.recheck_at.is_some_and(|at| at <= now);
         if !due(&self.inner()) {
@@ -713,34 +722,62 @@ impl Signin {
                 .ask(m, &used, "GET", KEYS_PATH, None, CALL_TIMEOUT);
             tokio::time::timeout(REFRESH_MEMBER_TIMEOUT, call)
         });
-        let said: Vec<Option<Said>> = futures_join(calls)
-            .await
-            .into_iter()
-            .map(|r| r.ok()?.ok())
-            .map(|a| match a? {
-                a if a.status.is_success() => Some(Said::Accepts),
-                a => said_of(&a).filter(|s| *s != Said::Accepts),
-            })
-            .collect();
-        let count = |want| said.iter().filter(|s| **s == Some(want)).count();
+        let (mut said, mut rotated) = (Vec::new(), Vec::new());
+        for (m, r) in members.iter().zip(futures_join(calls).await) {
+            let Ok(Ok(a)) = r else { continue };
+            if a.status.is_success() {
+                said.push((m, Said::Accepts));
+            } else if a.own && a.status.as_u16() == 401 && code_of(&a.body) == "token_rotated" {
+                rotated.push(m);
+            } else if let Some(s) = said_of(&a).filter(|s| *s != Said::Accepts) {
+                said.push((m, s));
+            }
+        }
+        let count = |want| said.iter().filter(|(_, s)| *s == want).count();
         let most = members.len() / 2 + 1;
+        if rotated.len() >= most {
+            self.inner().recheck_at = Some(next_recheck(now));
+            self.pull_again(&rotated, &used).await;
+            return;
+        }
         let mut g = self.inner();
         if count(Said::Accepts) >= most && self.token().as_str() == used.as_str() {
             g.pairing_needed = false;
             g.recheck_at = None;
             g.keys_at = 0; // the keys and members may be old
-            g.verdicts.new_token(false, now);
-            for (m, s) in members.iter().zip(&said) {
-                if let Some(s) = s {
-                    g.verdicts.note(&m.node, *s);
-                }
+            g.verdicts.same_token_again();
+            for (m, s) in &said {
+                g.verdicts.note(&m.node, *s);
             }
-            g.state.refusing = g.verdicts.refusing();
+            g.follow_refusing();
             tracing::info!("the nodes accept the companion token again: no new pairing is needed");
         } else if count(Said::Removed) >= most {
             g.recheck_at = None;
         } else {
             g.recheck_at = Some(next_recheck(now));
+        }
+    }
+
+    /// The pull of the rotated token while a pairing is needed, at the first of `members` that hands it
+    /// out. `token_already_pulled` makes the state final ([`Self::fresh_token`]).
+    async fn pull_again(&self, members: &[&Member], used: &str) {
+        for m in members {
+            match self.fresh_token(m, used).await {
+                Ok(_) => {
+                    let mut g = self.inner();
+                    g.pairing_needed = false;
+                    g.recheck_at = None;
+                    g.keys_at = 0;
+                    drop(g);
+                    tracing::info!(
+                        "the companion token was rotated and pulled: no new pairing is needed"
+                    );
+                    return;
+                }
+                // Nothing was handed out: another member may do it.
+                Err(CallError::Status(503, _)) => {}
+                Err(_) => return,
+            }
         }
     }
 
@@ -961,7 +998,7 @@ impl Signin {
                 .member_names();
             let mut g = self.inner();
             g.verdicts.keep(&names);
-            g.state.refusing = g.verdicts.refusing();
+            g.follow_refusing();
         }
         changed
     }
@@ -1122,14 +1159,17 @@ impl Signin {
         Some(t)
     }
 
-    /// `recheck`: now, when the same token may be tried again later ([`Self::recheck`]).
+    /// `recheck`: now, when the same token may be tried again later ([`Self::recheck`]). A state that is
+    /// final stays so, whatever another call that was on its way found.
     fn stop_calls(&self, why: &str, recheck: Option<i64>) {
         let mut g = self.inner();
         if !g.pairing_needed {
             tracing::warn!("{why}: the companion needs a new pairing bundle (wrendns-cmdb pair)");
+            g.recheck_at = recheck.map(next_recheck);
+        } else if recheck.is_none() {
+            g.recheck_at = None;
         }
         g.pairing_needed = true;
-        g.recheck_at = recheck.map(next_recheck);
     }
 
     /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - whether `url` is one of the paired node's
@@ -1521,8 +1561,13 @@ impl Signin {
                 g.poll.remove(&node);
                 continue;
             };
-            let ok = self.poll_member(m, now).await;
+            // While a pairing is needed nothing is called: the 15 minutes run on.
+            let ok = !self.pairing_needed() && self.poll_member(m, now).await;
             let mut g = self.inner();
+            // The 15 minutes are for a member with sessions; one that is asked only because it refused
+            // the token takes no sign-ins anyway.
+            let live = |s: &Session| s.node == node && s.expires_at > now;
+            let holds_sessions = g.sessions.values().any(live);
             let p = g.poll.entry(node.clone()).or_default();
             if ok {
                 p.last_ok = now;
@@ -1532,7 +1577,10 @@ impl Signin {
                 if g.state.failing.remove(&node) {
                     tracing::info!(node = %node, "the node answers the sign-out poll again: its sign-ins are accepted again");
                 }
-            } else if !g.state.failing.contains(&node) && now - quiet_since >= FAILING_SECS {
+            } else if holds_sessions
+                && !g.state.failing.contains(&node)
+                && now - quiet_since >= FAILING_SECS
+            {
                 g.state.failing.insert(node.clone());
                 tracing::warn!(node = %node, "the node has not answered the sign-out poll for 15 minutes: its sessions end and its sign-ins are refused until it answers");
                 g.sessions.retain(|_, s| s.node != node);
@@ -1631,6 +1679,9 @@ impl Signin {
     pub async fn introspect(&self, token: &str, now: i64) -> Result<Option<Principal>, Unchecked> {
         if token.len() > MAX_TOKEN || !node_token_shape(token) {
             return Ok(None);
+        }
+        if self.pairing_needed() {
+            return Err(Unchecked::NodeUnreachable);
         }
         let h = hash(token);
         if let Some(c) = self.cached(&h, now) {
