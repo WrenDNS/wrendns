@@ -1573,9 +1573,12 @@ impl Primary {
     /// node-managed rows with the device keys and the sign-in providers of now. `None`: this node's
     /// own rows can't be read, and nothing must go out in their place.
     async fn with_rows_of_now(&mut self, pinned: Option<Vec<u8>>) -> Option<Option<Vec<u8>>> {
-        if let Some(m) = &self.inherited {
-            // A promoted primary: its own rows start as those it inherited.
-            seed_node_managed(&self.sources.config.load_full(), m);
+        if let Some(m) = &self.inherited
+            && !seed_node_managed(&self.sources.config.load_full(), m)
+        {
+            // A promoted primary's own rows start as those it inherited. Until that worked they are
+            // empty, and going out like that would take every provider away.
+            return None;
         }
         export_node_managed(&self.sources, &mut self.nm_cache).await?;
         let (_, now, _) = self.nm_cache.as_ref()?;
