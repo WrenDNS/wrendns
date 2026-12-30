@@ -462,7 +462,8 @@ Every call to a node carries `Authorization: Bearer <token>`:
 |---|---|
 | `401 token_rotated` | Call `POST /api/v1/companions/self/token/rotated` once with the old token on a member of the current/new list, persist the returned `token` as a secret, and retry. Also do this after accepting a member list that dropped a member. A `503` to that call means that no token was handed out: try again, also on another member. After no answer or a `504`, try again too: if the token was handed out, the answer is `409`. |
 | `409 token_already_pulled` | Old token was raced by a removed node. If another instance of the companion pulled the new token, use that one, as after a pull of your own. Otherwise stop calling the node and enter `pairing_needed` for good. |
-| `401 token_invalid` | This member refuses the token: it was replaced, or the member does not have it. Judge it by all members, as described below. |
+| `401 token_invalid` | This member refuses the token: it was replaced, or the cluster's primary does not know it. Judge it by all members, as described below. |
+| `503 unavailable` | This member can't check the token now: it is behind, or the cluster's primary gives no answer. It says nothing about the token, so it is not a refusal. Try again after `Retry-After`, also on another member. The 15-minute rule of [Section 7.3](#73-session-lifetime-and-ended-sessions-poll-duty) goes on as with a member that doesn't answer. |
 | `401 companion_disabled` | Companion is disabled in WrenDNS (pairing token is kept so re-enabling restores access without re-pairing). Do not enter `pairing_needed` or stop polling permanently. |
 | `401 companion_removed` | When a majority of reachable members answer `companion_removed`: set `frame-ancestors 'none'`, end all ticket-made sessions, drop pending records, refuse `handoff` with `403 not_registered`, stop polling, and keep companion data. |
 
