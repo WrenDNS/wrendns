@@ -19913,9 +19913,9 @@ export interface components {
             approved: string;
             approvedBy: string;
             askFirst: boolean;
-            certificate?: components["schemas"]["NameGrantCertificateInfo"] | null;
             /** @description Where its calls come from, when the administrator confirmed that it is reached somewhere else. */
             callsFrom?: string | null;
+            certificate?: components["schemas"]["NameGrantCertificateInfo"] | null;
             /** @description When the records changed last (RFC 3339). */
             changed?: string | null;
             /** @description A `[[companion]]` entry has the same ID. */
@@ -20066,7 +20066,6 @@ export interface components {
              *     came from, unless `callsFrom` says another.
              */
             address: string;
-            certificate?: components["schemas"]["NameGrantCertificateOffer"] | null;
             /**
              * @description The address that the request came from, when the companion asks to be reached at another one. It isn't
              *     part of the code.
@@ -20074,6 +20073,7 @@ export interface components {
             callsFrom?: string | null;
             /** @description What the node's own data calls the device with that address. */
             callsFromDeviceName?: string | null;
+            certificate?: components["schemas"]["NameGrantCertificateOffer"] | null;
             /** @description A registered companion has this ID: confirm that it is the same app. */
             companion: boolean;
             /** @description What the node's own data calls the device with that address. */

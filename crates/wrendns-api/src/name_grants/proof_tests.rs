@@ -125,6 +125,7 @@ fn made() -> Value {
             mac: None,
             commit: text(&commit(&nonces[0])),
             reads: Vec::new(),
+            certificate: None,
         },
         "callsFrom": ADDRESS,
         "code": code(&separate),

@@ -56249,6 +56249,13 @@
           "askFirst": {
             "type": "boolean"
           },
+          "callsFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where its calls come from, when the administrator confirmed that it is reached somewhere else."
+          },
           "certificate": {
             "oneOf": [
               {
@@ -56259,13 +56266,6 @@
                 "type": "null"
               }
             ]
-          },
-          "callsFrom": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Where its calls come from, when the administrator confirmed that it is reached somewhere else."
           },
           "changed": {
             "type": [
