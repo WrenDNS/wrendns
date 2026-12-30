@@ -354,8 +354,8 @@ impl Order<'_> {
     {
         loop {
             let r = call().await;
-            let (Err(EngineError::Limited { retry_after, .. })
-            | Err(EngineError::Backoff(retry_after))) = &r
+            let Err(EngineError::Limited { retry_after, .. } | EngineError::Backoff(retry_after)) =
+                &r
             else {
                 return r;
             };

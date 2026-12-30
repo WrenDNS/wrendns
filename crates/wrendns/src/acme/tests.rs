@@ -489,7 +489,7 @@ async fn cld_903_the_weekly_count_survives_a_failover() {
     assert!(e.detail.contains("last 7 days"), "{}", e.detail);
     // A replica keeps no row of its own.
     crate::node_managed::clear_stale(&state, &dir);
-    assert!(super::orders::made(&new.h.src, "count").unwrap().is_empty());
+    assert_eq!(super::orders::made(&new.h.src, "count"), Ok(Vec::new()));
 
     // A count that can't be read stops the order.
     let state = new.h.auth.state();
@@ -534,7 +534,7 @@ async fn cld_903_a_test_certificate_never_replaces_a_trusted_one() {
     r.change(|c| {
         c.certificate[0].names = names
             .map(|n| wrendns_config::SafeString::new(n).unwrap())
-            .to_vec()
+            .to_vec();
     });
     r.at(63 * DAY).await;
     assert_eq!(r.stored(), have);
@@ -642,7 +642,7 @@ async fn cld_903_only_an_admin_makes_a_change_of_names_an_order() {
     r.at(0).await;
     let asked = || -> Vec<_> { r.ca.orders().into_iter().map(|o| o.0).collect() };
     assert_eq!(asked(), [old.to_vec()]);
-    assert!(r.health(0).is_empty());
+    assert_eq!(r.health(0), Vec::new());
 
     let op = token(&r.h, "olive-pins", Role::Operator, None);
     let there = place("lab.example.net");
@@ -677,7 +677,7 @@ async fn cld_903_only_an_admin_makes_a_change_of_names_an_order() {
     assert_eq!(s, StatusCode::OK, "{v}");
     r.at(61 * DAY + 20).await;
     assert_eq!(asked()[2..], [new.to_vec()], "an admin's yes orders them");
-    assert!(r.health(61 * DAY + 20).is_empty());
+    assert_eq!(r.health(61 * DAY + 20), Vec::new());
 }
 
 /// An entry in a file is ordered only when it has its names, and "renew now" does not stand in for them.
@@ -1177,8 +1177,7 @@ async fn cld_903_the_entry_is_a_managed_audited_write() {
 }
 
 /// AC 5, CLD-920: no key (the account's or a certificate's) is in any answer of the API, an MCP result,
-/// an audit entry, a health reason or a support package, and no route offers one. `ctl` prints the
-/// API's answers.
+/// an audit entry, a health reason, a support package or what `ctl` prints, and no route offers one.
 #[tokio::test]
 async fn cld_920_no_key_is_in_any_answer() {
     let r = rig("keys", LIVE).await;
@@ -1226,6 +1225,37 @@ async fn cld_920_no_key_is_in_any_answer() {
     let (s, _, text) = h.send(h.request("POST", "/mcp", Some(&call))).await;
     assert!(s == StatusCode::OK && text.contains("keys"), "{s} {text}");
     seen.push(text);
+    // `wrendns ctl` against the running API, as text and as JSON.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let app = (h.app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    for json_out in [false, true] {
+        use crate::ctl::{CtlCommand, SecretsCmd};
+        let get = |path: &str| CtlCommand::Get {
+            path: path.to_owned(),
+            params: Vec::new(),
+        };
+        for (cmd, says) in [
+            (CtlCommand::Status, ""),
+            (CtlCommand::Secrets(SecretsCmd::List), "cert.keys.key"),
+            (get("certificates"), "keys"),
+            (get("secrets"), "cert.keys.key"),
+            (get("config/entries"), ""),
+        ] {
+            let out = crate::ctl::run(&base, None, &h.bearer, cmd, json_out).await;
+            let out = out.unwrap();
+            assert!(out.contains(says), "{says}: {out}");
+            seen.push(out);
+        }
+        for path in ["secrets/cert.keys.key", "certificates/keys/key"] {
+            let out = crate::ctl::run(&base, None, &h.bearer, get(path), json_out).await;
+            seen.push(out.unwrap_or_else(|e| e));
+        }
+    }
+    server.abort();
     let req = wrendns_api::model::SupportPackageRequest {
         level: Some("none".into()),
         reveal: Vec::new(),
@@ -1312,6 +1342,19 @@ async fn cld_903_no_test_build_can_reach_the_real_authority() {
     assert!(store::stored_chain(&h.src, "alone").is_none());
 }
 
+/// A resolver that gives these addresses for every name.
+struct Fixed(Vec<std::net::IpAddr>);
+
+impl wrendns_filter::fetch::Resolve for Fixed {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<std::net::IpAddr>, String>> + Send + 'a>>
+    {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+}
+
 /// The authority's answers name the next address. The node calls it at the directory's own origin, or over
 /// HTTPS at a public host, and nowhere else: not a machine in the home network, and nothing in clear.
 #[tokio::test]
@@ -1339,17 +1382,6 @@ async fn cld_903_the_authority_can_send_the_node_to_public_hosts_only() {
         assert!(see(bad).is_err(), "{bad}");
     }
     // A name counts by the addresses it has.
-    struct Fixed(Vec<std::net::IpAddr>);
-    impl Resolve for Fixed {
-        fn resolve<'a>(
-            &'a self,
-            _: &'a str,
-        ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<Vec<std::net::IpAddr>, String>> + Send + 'a>,
-        > {
-            Box::pin(async { Ok(self.0.clone()) })
-        }
-    }
     let home: std::net::IpAddr = "192.0.2.1".parse().unwrap();
     let public: std::net::IpAddr = "1.1.1.1".parse().unwrap();
     let e = PublicOnly(Arc::new(Fixed(vec![home]))).resolve("a").await;

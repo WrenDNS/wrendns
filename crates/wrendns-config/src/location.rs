@@ -136,7 +136,7 @@ pub fn device_label(name: &str) -> Option<String> {
     (!label.is_empty()).then(|| label.to_owned())
 }
 
-fn slug_ok(s: &str) -> bool {
+pub(crate) fn slug_ok(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= 32

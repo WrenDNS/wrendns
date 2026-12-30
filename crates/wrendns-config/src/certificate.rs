@@ -224,10 +224,17 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
         }
     }
     for (i, l) in cfg.listen.iter().enumerate() {
-        if l.certificate.is_none() {
+        let Some(name) = &l.certificate else {
             continue;
-        }
+        };
         let at = format!("listen[{i}].certificate");
+        // It is the name of a file of the node too.
+        if name.as_str() != CLUSTER && !crate::location::slug_ok(name) {
+            err(
+                at.clone(),
+                format!("a location's slug, or `{CLUSTER}`: the name of a [[certificate]] entry"),
+            );
+        }
         if !l.proto.needs_tls() {
             err(at, "only for dot, doh, doh3 and doq listeners".into());
         } else if l.tls.is_some() {
@@ -442,6 +449,16 @@ delegated_to = "main"
                 format!("{}{}", entry("home", "main", ""), entry("home", "main", "")),
                 "certificate[1].name",
                 "used twice",
+            ),
+            (
+                listener("certificate = \"../home\""),
+                "listen[0].certificate",
+                "a location's slug",
+            ),
+            (
+                listener("certificate = \"Home\""),
+                "listen[0].certificate",
+                "a location's slug",
             ),
             (
                 listener("certificate = \"home\"").replace("dot", "tcp"),

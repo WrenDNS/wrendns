@@ -46,22 +46,17 @@ pub(super) fn allowed(orders: &[i64], now: i64, staging: bool) -> Result<(), Str
     }
 }
 
-fn rows(src: &Sources) -> Result<Vec<(String, Row)>, String> {
-    let auth = src.auth.get().ok_or("the node is starting")?;
-    let all = auth.state().managed(KIND).map_err(|e| e.to_string())?;
-    all.into_iter()
-        .map(|m| {
-            let row = serde_json::from_str(&m.body)
-                .map_err(|e| format!("the count of the orders can't be read: {e}"))?;
-            Ok((m.name, row))
-        })
-        .collect()
+fn read(body: &str) -> Result<Vec<i64>, String> {
+    serde_json::from_str(body)
+        .map(|r: Row| r.orders)
+        .map_err(|e| format!("the count of the orders can't be read: {e}"))
 }
 
 /// The orders that were made for the entry `name`.
 pub(super) fn made(src: &Sources, name: &str) -> Result<Vec<i64>, String> {
-    let mine = rows(src)?.into_iter().find(|(n, _)| n == name);
-    Ok(mine.map(|(_, r)| r.orders).unwrap_or_default())
+    let auth = src.auth.get().ok_or("the node is starting")?;
+    let all = auth.state().managed(KIND).map_err(|e| e.to_string())?;
+    (all.iter().find(|m| m.name == name)).map_or(Ok(Vec::new()), |m| read(&m.body))
 }
 
 /// Whether one more order for `e` is allowed now.
@@ -73,12 +68,12 @@ pub(super) fn may(src: &Sources, e: &CertificateConfig, now: i64) -> Result<(), 
 /// when none is allowed, or when it can't be kept. Rows that count for nothing any more go.
 pub(super) fn count(src: &Sources, e: &CertificateConfig, now: i64) -> Result<(), String> {
     let auth = src.auth.get().ok_or("the node is starting")?;
-    let mut orders = Vec::new();
-    for (name, row) in rows(src)? {
-        if name == e.name.as_str() {
-            orders = row.orders;
-        } else if !row.orders.iter().any(|t| counts(*t, now)) {
-            let _ = auth.state().delete_managed(KIND, &name, None);
+    let mut orders = made(src, e.name.as_str())?;
+    for m in auth.state().managed(KIND).unwrap_or_default() {
+        if m.name != e.name.as_str()
+            && read(&m.body).is_ok_and(|o| !o.iter().any(|t| counts(*t, now)))
+        {
+            let _ = auth.state().delete_managed(KIND, &m.name, None);
         }
     }
     allowed(&orders, now, e.staging)?;
