@@ -28,7 +28,7 @@ A companion can run on several sites that work together: one primary and some se
 | `schema` | required, exactly this text |
 | `time` | required, the reporter's clock when it made the report |
 | `sites` | required, 1 to 32 |
-| `more_sites` | optional, how many further sites the reporter knows and leaves out, 1 to 10,000. It leaves out sites that are `ok` first |
+| `more_sites` | optional, how many further sites the reporter knows and leaves out, 1 to 10,000. It leaves out sites that are `ok` first, and never a `primary` or itself |
 | `complete` | optional, `false` when the reporter can't know all sites, for example a secondary that knows only its primary. Absent means `true` |
 | `sites[].name` | required, 1 to 64 characters, no control, bidirectional or invisible characters, unique in the report without regard to case. The companion makes empty or equal names distinct; a duplicate gets `400` |
 | `sites[].place` | required, `on_premises` or `cloud` |
@@ -36,7 +36,7 @@ A companion can run on several sites that work together: one primary and some se
 | `sites[].state` | required, `ok`, `degraded`, `down`, `unreachable` or `paused`, as the reporter sees it. `paused` means that somebody stopped the link on purpose |
 | `sites[].detail` | optional, a short sentence for people, at most 160 characters, same character rules as `name` |
 | `sites[].version` | optional, as in `health`. Absent or `null` means unknown. It must differ between builds that behave differently, or WrenDNS can't see a difference |
-| `sites[].last_contact` | optional, the last good exchange with this site, by the reporter's clock. Required when `state` is `unreachable`, `null` if there never was one |
+| `sites[].last_contact` | optional, the last good exchange with this site, by the reporter's clock. For an `unreachable` site, absent or `null` means that there never was one, so a companion that knows the time must send it |
 | `sites[].reporter` | `true` on exactly one site: the one that sends the report |
 
 **An unknown value** of `place`, `role` or `state` is shown as "unknown" and doesn't refuse the report, so a later version can add values. A report with an unknown role gives no warning about primaries. Unknown fields are ignored. The body has at most 32 KiB.
