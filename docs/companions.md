@@ -193,7 +193,7 @@ Any companion may be granted the opt-in **`block:write`** scope (never granted b
 
 An app with an address of its own, such as a container on a macvlan network, can set its own DNS names and set them again when its address changes. You approve it once with a short code. You make no API token, type no address, and nothing waits for the router.
 
-**What it may do.** It sets `<name>.<your domain>` and its own two service names (`_<id>._tcp` and `_<id>._udp`), and only with the address that it calls from. It changes nothing else, and it reads only what you allow (below). The names go directly into the domain for the home's devices (`[local] device_domain`), so that has to be set.
+**What it may do.** It sets `<name>.<your domain>` and its own two service names (`_<id>._tcp` and `_<id>._udp`), and only with the address that it calls from, or with one that you confirm beside it (below). It changes nothing else, and it reads only what you allow (below). The names go directly into the domain for the home's devices (`[local] device_domain`), so that has to be set.
 
 **Approving it.** An administrator does this at home, in **Settings → Companions**, on any node:
 
@@ -224,9 +224,17 @@ With these a companion needs no API token any more. Revoke the old one in **Sett
 - **Removing it** works on any node and counts at once. The companion asks the other nodes too before it believes that it was removed, so it can go on asking for some minutes.
 - **"Can't be read"** beside a companion: its stored entry is damaged. The last names are still answered. Remove it and approve it again.
 
+**Reached at another address than it calls from.** A container behind Docker's bridge, or an app behind NAT, calls from one address (its host's main one) and can be reached at another (the one that its ports are published on). Set the address where people reach it in the companion, leave the MAC out, and turn on the companion's setting for a separate address. The approval then shows both, such as "It calls from `192.0.2.10` (Office PC) and asks to be reached at `192.0.2.41`", with a box that isn't ticked: **Yes, this app is reached at another address.** Without it nothing is approved.
+
+- The address beside the code is the one where it is reached. **The address that it calls from isn't part of the code**, so compare it on the page.
+- Every program on that computer calls from the same address. A copied approval key works from any program there, but not from another machine, and it can't move the name.
+- The two addresses are fixed. When either changes, the new pair waits for you, also without **Ask me first**, and the old records stay.
+- The second address has to pass the same checks as any other, and can't be one that another companion has.
+- It works once every node of the cluster knows it.
+
 **Good to know.**
 
-- A container behind Docker's bridge has the address of its host. Set that address in the companion, and leave the MAC out.
+- A container behind Docker's bridge calls with the address of its host: see above when it is reached at another one.
 - A Docker host can't reach its own macvlan containers. When a WrenDNS node runs on that host, the companion has to call another node.
 - Without a primary the last names stay as they are, and nothing changes until it is back.
 - A paired companion doesn't need a code: give its entry the scope `names:own`.
