@@ -78,7 +78,7 @@ impl Tables {
     }
 
     /// REQ: API-917 (section 3) - `ip` is given to another MAC than `mac` at this moment.
-    fn others(&self, ip: IpAddr, mac: &str) -> bool {
+    pub(crate) fn others(&self, ip: IpAddr, mac: &str) -> bool {
         let macs: Vec<&str> = self
             .at(ip)
             .map(|l| l.mac.as_str())

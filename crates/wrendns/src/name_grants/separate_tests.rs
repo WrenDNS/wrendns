@@ -120,7 +120,10 @@ async fn api_917_both_addresses_are_shown_and_confirmed() {
 #[tokio::test]
 async fn api_917_another_pair_waits_for_an_administrator() {
     let (h, root, mut app) = set_up("").await;
-    assert!(!row(&h, "films-app").unwrap().ask_first);
+    // *Ask me first* is on for a pair, and has no say in it.
+    assert!(row(&h, "films-app").unwrap().ask_first);
+    let uri = "/api/v1/name-grants/films-app";
+    ok(&h, &root, "PATCH", uri, json!({ "askFirst": false })).await;
     let new_to = "10.20.0.42";
     for (from, to) in [(THERE, AT), (HERE, new_to), (THERE, new_to)] {
         app.address = from.parse().unwrap();
@@ -143,6 +146,26 @@ async fn api_917_another_pair_waits_for_an_administrator() {
         let w = &list["grants"][0]["waiting"];
         assert_eq!(w["callsFrom"], from, "{list}");
         assert_eq!(w["addresses"], json!([to]));
+        assert_eq!(
+            (&w["callsFromBefore"], &w["addressBefore"]),
+            (&json!(HERE), &json!(AT)),
+            "{list}"
+        );
+        // The notice says of each of the two whether it changed.
+        let told = upkeep::notices(&h.src, crate::pipeline::unix_now());
+        let text = &told
+            .iter()
+            .find(|n| n.0 == "companion_names_address")
+            .unwrap()
+            .2;
+        for (now, was) in [(from, HERE), (to, AT)] {
+            let part = if now == was {
+                format!("{now} as before")
+            } else {
+                format!("{now} now, not {was}")
+            };
+            assert!(text.contains(&part), "{text}");
+        }
         app.counter += 61_000;
     }
     assert!(answers(&h, HOST, AT));
@@ -158,6 +181,14 @@ async fn api_917_another_pair_waits_for_an_administrator() {
     assert_eq!(app.put(&h).await.1["state"], "active");
 
     // It moves to an address of its own: once that is accepted, it is a companion like any other.
+    let uri = "/api/v1/name-grants/films-app";
+    let reads = json!({ "reads": ["devices"] });
+    let v = ok(&h, &root, "PATCH", uri, reads).await;
+    assert_eq!(
+        v["reads"],
+        json!(["devices"]),
+        "no word of its own is shown"
+    );
     app.address = AT.parse().unwrap();
     app.reached = None;
     assert_eq!(app.put(&h).await.1["state"], "waiting_for_admin");
@@ -291,16 +322,166 @@ async fn api_917_a_pair_goes_through_a_replica_and_is_lost_by_an_older_build() {
     );
     assert!(answers(&t.primary, HOST, AT));
 
+    // What an older build does: it writes the row again, with every field that it knows.
     let mut r = row(&t.primary, "films-app").unwrap();
+    assert!(r.ask_first, "which that build honours");
     r.pair = None;
     let state = t.primary.auth.state();
     store::save(state, &[("films-app".into(), r)], &[], 1, "t").unwrap();
+    // Neither the companion nor a copy of its key somewhere else gets anything done, also not by taking
+    // the address that was the second one as one of its own.
+    for (from, stated) in [(HERE, AT), (THERE, THERE), (AT, AT)] {
+        app.address = from.parse().unwrap();
+        app.reached = (from != stated).then(|| stated.parse().unwrap());
+        app.counter += 61_000;
+        let body = json!({ "addresses": [stated, AT] });
+        for (method, body) in [("PUT", &body), ("DELETE", &Value::Null)] {
+            let (s, v) = app.call(&t.replica, method, RECORDS, body).await;
+            assert_eq!(
+                (s, v["reason"].as_str()),
+                (StatusCode::UNPROCESSABLE_ENTITY, Some("pair_lost")),
+                "{from} {method}: {v}"
+            );
+        }
+    }
+    assert!(answers(&t.primary, HOST, AT) && !answers(&t.primary, HOST, THERE));
+    upkeep::pass(&t.primary.src, crate::pipeline::unix_now())
+        .await
+        .unwrap();
+    let r = row(&t.primary, "films-app").unwrap();
+    assert_eq!(r.findings[0].kind, "pair_lost", "{:?}", r.findings);
+    t.stop();
+}
+
+/// Rule 6 - no call comes from the second address: another device that gets it stops the names, also while
+/// the companion is heard.
+#[tokio::test]
+async fn api_917_a_second_address_of_another_device_stops_the_names_while_it_calls() {
+    let (h, root) = node("").await;
+    let leases = |mac| {
+        h.src
+            .pipeline
+            .router_leases
+            .store(Arc::new(lease(AT, mac, "box")));
+    };
+    leases(MAC);
+    let mut app = behind(1);
+    app.approved(&h, &root).await;
+    app.put(&h).await;
+
+    // A call with the same set says so, and the MAC that was kept stays.
+    leases(OTHER_MAC);
     app.counter += 61_000;
-    let (s, v) = app.put(&t.replica).await;
+    let (s, v) = app.put(&h).await;
     assert_eq!(
-        (s, v["reason"].as_str()),
-        (StatusCode::UNPROCESSABLE_ENTITY, Some("not_the_source")),
+        (s, v["state"].as_str()),
+        (StatusCode::OK, Some("waiting_for_admin")),
         "{v}"
     );
-    t.stop();
+    let r = row(&h, "films-app").unwrap();
+    assert_eq!(r.stopped, Some(Stopped::AddressLost));
+    assert_eq!(r.pair.unwrap().to_mac.as_deref(), Some(MAC));
+    assert!(!answers(&h, HOST, AT));
+    // An administrator takes it: from then on the new device is the one.
+    let yes = json!({ "addresses": [AT], "callsFrom": HERE, "accept": true });
+    ok(&h, &root, "POST", DECIDE, yes).await;
+    assert!(answers(&h, HOST, AT));
+    let pair = row(&h, "films-app").unwrap().pair.unwrap();
+    assert_eq!(pair.to_mac.as_deref(), Some(OTHER_MAC));
+
+    // The look stops them without a call, and the device that comes back gets them again.
+    leases(MAC);
+    upkeep::pass(&h.src, crate::pipeline::unix_now())
+        .await
+        .unwrap();
+    assert_eq!(
+        row(&h, "films-app").unwrap().stopped,
+        Some(Stopped::AddressLost)
+    );
+    assert!(!answers(&h, HOST, AT));
+    leases(OTHER_MAC);
+    app.counter += 61_000;
+    assert_eq!(app.put(&h).await.1["state"], "active");
+    assert!(answers(&h, HOST, AT));
+}
+
+/// A MAC that the router learns of between two calls is kept at once.
+#[tokio::test]
+async fn api_917_the_mac_of_a_second_address_is_kept_when_it_is_learned() {
+    let (h, _root, _app) = set_up("").await;
+    let mut r = row(&h, "films-app").unwrap();
+    assert_eq!(r.pair.as_ref().unwrap().to_mac, None);
+    r.seen = 1;
+    store::save(h.auth.state(), &[("films-app".into(), r)], &[], 1, "t").unwrap();
+    h.src
+        .pipeline
+        .router_leases
+        .store(Arc::new(lease(AT, MAC, "box")));
+    upkeep::pass(&h.src, crate::pipeline::unix_now())
+        .await
+        .unwrap();
+    let pair = row(&h, "films-app").unwrap().pair.unwrap();
+    assert_eq!(pair.to_mac.as_deref(), Some(MAC));
+}
+
+/// A new key by companion token is bound to the same two addresses.
+#[tokio::test]
+#[allow(clippy::many_single_char_names)] // a status and a body for each step
+async fn api_917_a_new_key_by_token_keeps_the_pair() {
+    let (h, root) = node("").await;
+    let entry = json!({
+        "id": "films-app", "upstream": format!("https://{HOST}"), "address": [HERE],
+        "record": "own", "label": "Films", "scopes": ["companion:self", "names:own"],
+        "tls_pin": ["webpki"],
+    });
+    h.auth
+        .state()
+        .put_managed(
+            crate::managed::COMPANION,
+            "films-app",
+            &entry.to_string(),
+            None,
+            None,
+            1,
+            "t",
+        )
+        .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    h.src.reload.send(tx).await.unwrap();
+    assert!(rx.await.unwrap());
+    let mut first = behind(1);
+    first.approved(&h, &root).await;
+    first.put(&h).await;
+
+    let mut app = behind(2);
+    let p = crate::name_grants::admin::pair(&h.src, "films-app".into(), app.public())
+        .await
+        .unwrap();
+    app.issuer = p.issuer;
+    let r = row(&h, "films-app").unwrap();
+    let pair = r.pair.clone().unwrap();
+    assert_eq!(
+        (pair.from, pair.to),
+        (HERE.parse().unwrap(), AT.parse().unwrap())
+    );
+    // From another machine the new key moves nothing.
+    app.address = THERE.parse().unwrap();
+    app.reached = None;
+    let (_, v) = app.put(&h).await;
+    assert_eq!(v["state"], "waiting_for_admin", "{v}");
+    assert!(!answers(&h, HOST, THERE));
+    // From the confirmed two it sets the names at once.
+    app.address = HERE.parse().unwrap();
+    app.reached = Some(AT.parse().unwrap());
+    app.counter += 61_000;
+    assert_eq!(app.put(&h).await.1["state"], "active");
+    assert!(answers(&h, HOST, AT));
+    // A grant whose pair was lost gets no key by token.
+    let mut r = row(&h, "films-app").unwrap();
+    r.pair = None;
+    store::save(h.auth.state(), &[("films-app".into(), r)], &[], 1, "t").unwrap();
+    let e = crate::name_grants::admin::pair(&h.src, "films-app".into(), behind(3).public())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::Conflict);
 }

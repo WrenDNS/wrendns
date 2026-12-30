@@ -289,6 +289,9 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
             addresses: w.set.addresses.iter().map(ToString::to_string).collect(),
             mac: w.mac.clone(),
             calls_from: w.pair.as_ref().map(|p| p.from.to_string()),
+            calls_from_device_name: None,
+            calls_from_before: r.pair.as_ref().map(|p| p.from.to_string()),
+            address_before: r.pair.as_ref().map(|p| p.to.to_string()),
             at: rfc3339(w.at),
         }),
         conflict: live

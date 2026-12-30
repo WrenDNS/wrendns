@@ -13,7 +13,7 @@ use wrendns_cluster::gate::Feature;
 
 use super::desk::Request;
 use super::rules::{self, Around, Tables};
-use super::store::{Row, Stopped};
+use super::store::{Row, Stopped, Waiting};
 use crate::http::Sources;
 
 /// What the 422 says to a companion that states another address than its call comes from.
@@ -65,6 +65,38 @@ pub(crate) fn every_member_knows(src: &Sources) -> Result<(), Problem> {
                 .hint("Upgrade the member named, then try again. DNS is unaffected.")
         },
     )
+}
+
+/// REQ: API-917 (ADR-1243 point 16) - a word among a row's reads that names no read: an administrator confirmed
+/// two addresses. A build without pairs writes the word again and drops the pair, so the loss is seen.
+const CONFIRMED: &str = "confirmed_pair";
+
+/// What a grant is told when its pair was lost.
+const LOST: &str = "a node of an older build wrote this companion's approval, and the two confirmed addresses were lost. It can't change its names until it is approved again";
+
+/// Sets the pair that an administrator confirmed, or ends it.
+pub(crate) fn confirm(r: &mut Row, pair: Option<Pair>) {
+    r.reads.retain(|w| w != CONFIRMED);
+    if pair.is_some() {
+        r.reads.push(CONFIRMED.to_owned());
+    }
+    r.pair = pair;
+}
+
+/// The reads of a grant change: the word stays.
+pub(crate) fn keep_mark(before: &Row, r: &mut Row) {
+    if before.reads.iter().any(|w| w == CONFIRMED) {
+        r.reads.push(CONFIRMED.to_owned());
+    }
+}
+
+pub(crate) fn pair_lost(r: &Row) -> bool {
+    r.pair.is_none() && r.reads.iter().any(|w| w == CONFIRMED)
+}
+
+/// Why the companion token can't give such a grant another key.
+pub(crate) fn no_new_key() -> Problem {
+    Problem::new(Code::Conflict, LOST).hint("Approve it again by its code, or remove it.")
 }
 
 /// Brings a request into one form: with `separateAddress`, `address` is another one than the call's, in its
@@ -144,6 +176,9 @@ pub(crate) fn check_waiting(
 /// with another one, which only an administrator takes.
 pub(crate) fn stated(r: &Row, stated: IpAddr, source: IpAddr) -> Result<Option<Pair>, Problem> {
     let stated = stated.to_canonical();
+    if pair_lost(r) {
+        return Err(refused(LOST, "pair_lost").hint("Ask for a new approval."));
+    }
     match &r.pair {
         None if stated == source => Ok(None),
         None => Err(not_the_source()),
@@ -168,11 +203,10 @@ pub(crate) fn only_the_pair(changed: Option<&Pair>) -> Result<(), Problem> {
     }
 }
 
-/// Whether the router or the DHCP server gives `ip` to another MAC than `was`.
+/// The MAC that the router or the DHCP server gives `ip` to now, when `was` is none of those.
 fn moved_on(tables: &Tables, ip: IpAddr, was: Option<&str>) -> Option<String> {
-    let now = tables.mac_of(ip)?;
-    was.filter(|w| rules::parse_mac(w) != rules::parse_mac(&now))?;
-    Some(now)
+    was.filter(|w| tables.others(ip, w))?;
+    tables.mac_of(ip)
 }
 
 /// REQ: API-917 (rule 6) - for a grant with a pair: the MAC that has one of its two addresses now although
@@ -187,9 +221,64 @@ pub(crate) fn holder(r: &Row, tables: &Tables, known: Option<&str>) -> Option<(S
     .find_map(|(ip, was)| Some((moved_on(tables, ip, was)?, was?.to_owned())))
 }
 
+/// REQ: API-917 (rule 6) - the MAC that has the address where the companion is reached, when it was another
+/// one. No call comes from that address, so nothing else says that it is still the companion's.
+pub(crate) fn taken_over(r: &Row, tables: &Tables) -> Option<String> {
+    let p = r.pair.as_ref()?;
+    moved_on(tables, p.to, p.to_mac.as_deref())
+}
+
+/// Stops the records, because `by` has the address where the companion is reached.
+pub(crate) fn stop_taken(r: &mut Row, by: &str, now: u64) {
+    r.stopped = Some(Stopped::AddressLost);
+    r.find(
+        "address_lost",
+        now,
+        format!(
+            "not answered any more: another device ({by}) has the address where the companion is reached"
+        ),
+    );
+}
+
+/// REQ: API-917 - what a look at a grant with a pair finds before anything else, also while it is heard.
+pub(crate) fn lose(r: &mut Row, tables: &Tables, now: u64) -> Option<&'static str> {
+    if pair_lost(r) && !r.findings.iter().any(|f| f.kind == "pair_lost") {
+        r.find("pair_lost", now, LOST.to_owned());
+        return Some("name_grant.pair_lost");
+    }
+    r.answered()?;
+    let by = taken_over(r, tables)?;
+    stop_taken(r, &by, now);
+    Some("name_grant.address_lost")
+}
+
 /// REQ: API-917 (ADR-1237 point 21) - records of a pair that stopped because of silence don't come back by a call
 /// when one of the two addresses is another device's by now.
 pub(crate) fn strangers(r: &Row, tables: &Tables) -> bool {
     matches!(r.stopped, Some(Stopped::AddressLost | Stopped::Silent))
         && holder(r, tables, None).is_some()
+}
+
+/// What the notice says of a change that waits. Of a pair it says each of the two addresses, changed or not.
+pub(crate) fn waiting_notice(r: &Row, w: &Waiting) -> String {
+    let name = &r.name;
+    let (Some(was), Some(now)) = (&r.pair, &w.pair) else {
+        let ips: Vec<String> = w.set.addresses.iter().map(ToString::to_string).collect();
+        return format!(
+            "{name} has a new address ({}) that waits for you",
+            ips.join(", ")
+        );
+    };
+    let part = |what: &str, was: IpAddr, now: IpAddr| {
+        if was == now {
+            format!("{what} {now} as before")
+        } else {
+            format!("{what} {now} now, not {was}")
+        }
+    };
+    format!(
+        "{name} waits for you: it {} and {}",
+        part("calls from", was.from, now.from),
+        part("is reached at", was.to, now.to)
+    )
 }
