@@ -95,10 +95,9 @@ impl Found {
         self.data.answer(q, out, edns)
     }
 
-    /// Whether `peer` is at home, or on this very machine.
+    /// Whether `peer` is at home. This very machine isn't let in: a forwarder on it hides who asks.
     fn lets(&self, peer: IpAddr) -> bool {
-        let peer = peer.to_canonical();
-        peer.is_loopback() || at_home(peer, &self.interfaces)
+        at_home(peer.to_canonical(), &self.interfaces)
     }
 }
 
@@ -132,30 +131,43 @@ fn https_of(url: &str) -> Option<(String, u16)> {
     (!host.is_empty()).then_some((host, port))
 }
 
-fn usable(ip: IpAddr) -> bool {
-    !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast()
+/// Whether clients at home can use `ip`: one of the home's, and not in a network that this host has for
+/// containers or an overlay.
+fn near(ip: IpAddr, interfaces: &[wrendns_net::IfAddr]) -> bool {
+    let own: Vec<OnInterface> = interfaces.iter().map(|a| (a.ip, a.prefix)).collect();
+    let contained = crate::own_networks::has_marker();
+    at_home(ip, &own)
+        && !interfaces
+            .iter()
+            .filter(|a| crate::cloud::hosted_names::of_containers(a, contained))
+            .any(|a| {
+                wrendns_config::Cidr {
+                    addr: a.ip,
+                    prefix: a.prefix,
+                }
+                .contains(ip)
+            })
 }
 
 impl Node {
-    /// A member by the URL of its API and the URLs that the others reach it at.
-    fn of(url: &str, advertise: &[String]) -> Option<Self> {
+    /// A member by the URL of its API and the URLs that the others reach it at. `near`: whether a client at
+    /// home can use an address. The one of the API's listener comes first; the others are looked at
+    /// only when it is none or no use.
+    fn of(url: &str, advertise: &[String], near: impl Fn(IpAddr) -> bool) -> Option<Self> {
         let (host, port) = https_of(url)?;
-        let at: Vec<IpAddr> = advertise
-            .iter()
-            .filter_map(|a| https_of(a)?.0.parse().ok())
-            .filter(|ip| usable(*ip))
-            .collect();
-        Some(match host.parse::<IpAddr>() {
-            Ok(ip) => Self {
-                name: None,
-                port,
-                addresses: usable(ip).then_some(ip).into_iter().collect(),
-            },
-            Err(_) => Self {
-                name: Some(host),
-                port,
-                addresses: at,
-            },
+        let at = host.parse::<IpAddr>().ok();
+        let mut addresses: Vec<IpAddr> = at.into_iter().filter(|ip| near(*ip)).collect();
+        if addresses.is_empty() {
+            addresses = advertise
+                .iter()
+                .filter_map(|a| https_of(a)?.0.parse().ok())
+                .filter(|ip| near(*ip))
+                .collect();
+        }
+        Some(Self {
+            name: at.is_none().then_some(host),
+            port,
+            addresses,
         })
     }
 }
@@ -169,9 +181,10 @@ fn nodes(src: &Sources, cfg: &Config, interfaces: &[wrendns_net::IfAddr]) -> Vec
         .map(|c| c.identity.meta.advertise.clone())
         .unwrap_or_default();
     let url = crate::api_url::announced(cfg, &mine);
+    let near = |ip| near(ip, interfaces);
     let ip = cfg.api.listen.ip();
     if !url.is_empty() {
-        out.extend(Node::of(&url, &mine).map(|n| {
+        out.extend(Node::of(&url, &mine, near).map(|n| {
             if n.addresses.is_empty() {
                 Node {
                     addresses: own_addresses(cfg, interfaces),
@@ -200,7 +213,7 @@ fn nodes(src: &Sources, cfg: &Config, interfaces: &[wrendns_net::IfAddr]) -> Vec
         out.extend(
             others
                 .iter()
-                .filter_map(|m| Node::of(&m.api_url, &m.advertise)),
+                .filter_map(|m| Node::of(&m.api_url, &m.advertise, near)),
         );
     }
     out
@@ -209,13 +222,10 @@ fn nodes(src: &Sources, cfg: &Config, interfaces: &[wrendns_net::IfAddr]) -> Vec
 /// This host's addresses in the home, for a node that announces none: not those of containers.
 fn own_addresses(cfg: &Config, interfaces: &[wrendns_net::IfAddr]) -> Vec<IpAddr> {
     let at = cfg.api.listen.ip();
-    let contained = crate::own_networks::has_marker();
-    let own: Vec<OnInterface> = interfaces.iter().map(|a| (a.ip, a.prefix)).collect();
     interfaces
         .iter()
         .filter(|a| at == a.ip || (at.is_unspecified() && (at.is_ipv6() || a.ip.is_ipv4())))
-        .filter(|a| a.up && at_home(a.ip, &own))
-        .filter(|a| !crate::cloud::hosted_names::of_containers(a, contained))
+        .filter(|a| a.up && near(a.ip, interfaces))
         .map(|a| a.ip)
         .collect()
 }
@@ -225,6 +235,8 @@ struct Home<'a> {
     local: &'a LocalData,
     zones: Vec<&'a LocalData>,
     devices: &'a LocalData,
+    /// The published names that have an address now, whichever table they come from.
+    published: &'a [(String, IpAddr)],
 }
 
 impl Home<'_> {
@@ -271,13 +283,18 @@ fn own_records(cfg: &Config, home: &Home<'_>, zone: &str) -> Vec<String> {
             format!("{}.{}", l.slug, parent.trim_end_matches('.')).eq_ignore_ascii_case(n)
         })
     };
+    let same = |a: &str, n: &str| a.trim_end_matches('.').eq_ignore_ascii_case(n);
+    let published = |n: &str| {
+        cfg.public_name.iter().any(|p| same(p.name.as_str(), n))
+            || home.published.iter().any(|(p, _)| same(p, n))
+    };
     [
         companion_name(zone),
         wrendns_service(zone),
         service_types(zone),
     ]
     .into_iter()
-    .filter(|n| home.has_own(n) || location(n))
+    .filter(|n| home.has_own(n) || location(n) || published(n))
     .collect()
 }
 
@@ -329,7 +346,13 @@ fn state(word: &str) -> NameGrantDiscovery {
 }
 
 /// What `companion.<zone>` answers: the shared address, or the nodes'.
-fn addresses(cfg: &Config, home: &Home<'_>, nodes: &[Node], shared: Option<&str>) -> Vec<IpAddr> {
+fn addresses(
+    cfg: &Config,
+    home: &Home<'_>,
+    nodes: &[Node],
+    interfaces: &[OnInterface],
+    shared: Option<&str>,
+) -> Vec<IpAddr> {
     let mut out: Vec<IpAddr> = shared.iter().flat_map(|n| home.addresses(n)).collect();
     if out.is_empty() {
         let set = &cfg.cloud.home_addresses;
@@ -339,7 +362,8 @@ fn addresses(cfg: &Config, home: &Home<'_>, nodes: &[Node], shared: Option<&str>
         // One name has one port: a node with another one isn't reached by it.
         let port = nodes.first().map(|n| n.port);
         for n in nodes.iter().filter(|n| Some(n.port) == port) {
-            let named: Vec<IpAddr> = n.name.iter().flat_map(|h| home.addresses(h)).collect();
+            let named = n.name.iter().flat_map(|h| home.addresses(h));
+            let named: Vec<IpAddr> = named.filter(|ip| at_home(*ip, interfaces)).collect();
             out.extend(if named.is_empty() {
                 &n.addresses
             } else {
@@ -442,7 +466,7 @@ fn work_out(
         .map(|n| n.trim_end_matches('.').to_ascii_lowercase());
     let shared = set.clone().filter(|n| leads(n));
 
-    let addresses = addresses(cfg, home, nodes, shared.as_deref());
+    let addresses = addresses(cfg, home, nodes, &interfaces, shared.as_deref());
 
     // The name that this record leads to, for each listener.
     let reached = home.has_own(&companion) || !addresses.is_empty();
@@ -487,6 +511,7 @@ fn work_out(
             state: "on".to_owned(),
             names: vec![companion, wrendns_service(&zone), service_types(&zone)],
             own_records: own,
+            over_wildcard: home.local.has_after(),
             targets: targets.iter().map(|(h, p)| format!("{h}:{p}")).collect(),
             addresses: addresses.iter().map(ToString::to_string).collect(),
             shared_name_unknown: set.is_some() && shared.is_none(),
@@ -499,9 +524,13 @@ fn work_out(
 /// Works it out for this node, and stores it when it changed.
 pub(crate) async fn refresh(src: &Arc<Sources>) {
     let cfg = src.config.load_full();
-    let ifaces = tokio::task::spawn_blocking(|| wrendns_net::local_addrs().unwrap_or_default())
-        .await
-        .unwrap_or_default();
+    let ifaces = if name_grant::discovery_names(&cfg).is_empty() {
+        Vec::new() // nothing is answered: nobody has to be told from anybody
+    } else {
+        tokio::task::spawn_blocking(|| wrendns_net::local_addrs().unwrap_or_default())
+            .await
+            .unwrap_or_default()
+    };
     let approval = crate::upgrade_gate::judge(
         src.cluster.as_deref(),
         wrendns_cluster::gate::Feature::CompanionNames,
@@ -510,10 +539,12 @@ pub(crate) async fn refresh(src: &Arc<Sources>) {
     let now = {
         let state = src.pipeline.current();
         let devices = src.pipeline.device_names.load();
+        let published = src.pipeline.published_names.load();
         let home = Home {
             local: &state.policy.local,
             zones: state.policy.zones.iter().map(|z| &z.data).collect(),
             devices: &devices.data,
+            published: &published,
         };
         let nodes = nodes(src, &cfg, &ifaces);
         let interfaces = ifaces
@@ -582,9 +613,7 @@ impl Askers {
 pub(crate) fn document(src: &Sources, source: IpAddr) -> Result<Arc<str>, Problem> {
     let found = src.pipeline.companion_discovery.load();
     // A stranger is told the same as when it is off, and uses up nobody's calls.
-    // This very machine isn't let in here: a forwarder on it would hide who calls.
-    let at_home = !source.to_canonical().is_loopback() && found.lets(source);
-    let Some(text) = found.document.as_ref().filter(|_| at_home) else {
+    let Some(text) = found.document.as_ref().filter(|_| found.lets(source)) else {
         return Err(nothing_here());
     };
     src.discovery_askers

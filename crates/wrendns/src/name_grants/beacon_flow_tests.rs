@@ -14,9 +14,16 @@ const LOCAL: &str = "/api/v1/local-settings/default";
 
 /// A node whose administrator lets everybody ask it.
 fn open_to_all() -> Harness {
+    open_with("")
+}
+
+/// The same with `more`: fields of `[local]` first, then tables.
+fn open_with(more: &str) -> Harness {
     let settings = SETTINGS.split("[access]").next().unwrap();
+    let (local, tables) = more.split_at(more.find('[').unwrap_or(more.len()));
+    let settings = settings.replace("[api.tls]", &format!("{local}[api.tls]"));
     let all = "[access]\nallowed_networks = [\"0.0.0.0/0\"]\n";
-    let h = harness_in(&format!("{settings}{all}{API}"), None);
+    let h = harness_in(&format!("{settings}{all}{API}{tables}"), None);
     ready(&h);
     h
 }
@@ -189,34 +196,51 @@ fn api_919_a_row_without_the_choice_is_not_listed() {
     assert!(!r.body().contains("findable"), "an older build reads it");
 }
 
-/// REQ: API-919, DNS-010 - the names through the whole query path: a client at home is answered, one away
-/// isn't, and no device gets the companions' name.
-#[tokio::test]
-async fn api_919_the_names_are_answered_on_the_query_path() {
-    let h = open_to_all();
-    let p = &h.src.pipeline;
-    p.router_leases
-        .store(Arc::new(lease("10.20.0.66", OTHER_MAC, "companion")));
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let table = tokio::spawn(crate::device_dns::run(Arc::clone(p), false, stopped));
-    refreshed(&h).await;
-    let taken_over = || *p.device_names.load().companions != beacon::Found::default();
-    for _ in 0..100 {
-        if taken_over() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(taken_over());
-    let reserved = "companion.home.example.net";
-    let names = p.device_names.load().named.clone();
-    assert!(names.iter().all(|n| n.name != reserved), "{names:?}");
+/// A node with `more` settings that lets everybody ask, and the task that takes the names over.
+struct Asked {
+    h: Harness,
+    stop: tokio::sync::watch::Sender<bool>,
+}
 
-    let ask = |name: &str, peer: &str| {
+impl Asked {
+    async fn of(more: &str) -> Self {
+        let h = open_with(more);
+        let p = Arc::clone(&h.src.pipeline);
+        p.router_leases
+            .store(Arc::new(lease("10.20.0.66", OTHER_MAC, "companion")));
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        tokio::spawn(crate::device_dns::run(Arc::clone(&p), false, stopped));
+        refreshed(&h).await;
+        for _ in 0..100 {
+            let found = p.companion_discovery.load_full();
+            if Arc::ptr_eq(&p.device_names.load().companions, &found) {
+                return Self { h, stop };
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the table never took the names over");
+    }
+
+    fn query(name: &str, qtype: u16) -> Vec<u8> {
         let mut req = [0u8; 512];
         let name = wrendns_proto::NameBuf::from_presentation(name).unwrap();
-        let qtype = wrendns_proto::rtype::SRV;
         let len = wrendns_proto::build_query(&mut req, 1, &name, qtype, 1, true, None).unwrap();
+        req[..len].to_vec()
+    }
+
+    /// The code and the answers' data; `None` when nothing here answers.
+    fn read(r: &Response, out: &[u8]) -> Option<(u16, Vec<Vec<u8>>)> {
+        let Response::Ready(len) = r else { return None };
+        let out = &out[..*len];
+        let all = wrendns_proto::records(out).unwrap().map(Result::unwrap);
+        let answers = all.filter(|r| r.section == wrendns_proto::Section::Answer);
+        Some((
+            wrendns_proto::summarize(out).unwrap().rcode,
+            answers.map(|r| r.rdata(out).to_vec()).collect(),
+        ))
+    }
+
+    fn ask(&self, name: &str, qtype: u16, peer: &str) -> Option<(u16, Vec<Vec<u8>>)> {
         let meta = RequestMeta {
             peer: SocketAddr::new(peer.parse().unwrap(), 1000),
             local: None,
@@ -225,16 +249,113 @@ async fn api_919_the_names_are_answered_on_the_query_path() {
             gated: false,
         };
         let mut out = [0u8; 4096];
-        match crate::pipeline::Handler(Arc::clone(p)).handle(&req[..len], &meta, &mut out) {
-            Response::Ready(len) => wrendns_proto::summarize(&out[..len]).unwrap().answers,
-            _ => 0,
-        }
-    };
-    let service = "_wrendns._tcp.home.example.net";
-    assert_eq!(ask(service, HERE), 1);
-    assert_eq!(ask(service, "198.51.100.7"), 0, "away");
-    let _ = stop.send(true);
-    let _ = table.await;
+        let handler = crate::pipeline::Handler(Arc::clone(&self.h.src.pipeline));
+        let r = handler.handle(&Self::query(name, qtype), &meta, &mut out);
+        Self::read(&r, &out)
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+    }
+}
+
+const COMPANION: &str = "companion.home.example.net";
+const SERVICE: &str = "_wrendns._tcp.home.example.net";
+const AWAY: &str = "198.51.100.7";
+
+/// Records of the administrator's own.
+fn own(name: &str, address: &str) -> String {
+    format!("[[record]]\nname = \"{name}\"\ntype = \"A\"\nvalue = \"{address}\"\n")
+}
+
+/// REQ: API-919, DNS-010 - the names through the whole query path: a client at home is answered, one away
+/// isn't, a type without a record is no data, and no device gets the companions' name.
+#[tokio::test]
+async fn api_919_the_names_are_answered_on_the_query_path() {
+    use wrendns_proto::rtype;
+    let shared = own("dns.home.example.net", "10.20.0.53");
+    let a = Asked::of(&format!("shared_name = \"dns.home.example.net\"\n{shared}")).await;
+    let names = a.h.src.pipeline.device_names.load().named.clone();
+    assert!(names.iter().all(|n| n.name != COMPANION), "{names:?}");
+    assert_eq!(
+        a.ask(COMPANION, rtype::A, HERE),
+        Some((0, vec![vec![10, 20, 0, 53]]))
+    );
+    // 65: HTTPS.
+    for t in [rtype::AAAA, 65] {
+        assert_eq!(a.ask(COMPANION, t, HERE), Some((0, vec![])), "type {t}");
+    }
+    // ANY is answered for every name alike, before the names are looked at.
+    let any = a.ask(COMPANION, 255, HERE);
+    assert_eq!(any, a.ask("dns.home.example.net", 255, HERE));
+    assert_eq!(a.ask(SERVICE, rtype::SRV, HERE).unwrap().1.len(), 1);
+    for (n, t) in [(COMPANION, rtype::A), (SERVICE, rtype::SRV)] {
+        assert!(a.ask(n, t, AWAY).is_none_or(|(_, r)| r.is_empty()), "{n}");
+        // A relayed query has no address that counts.
+        let q = Asked::query(n, t);
+        let q = wrendns_proto::parse_query(&q).unwrap();
+        let names = a.h.src.pipeline.device_names.load();
+        assert_eq!(names.answer(&q, None, &mut [0; 1500], None), None, "{n}");
+    }
+}
+
+/// REQ: API-919 - an administrator's own record is what everybody gets.
+#[tokio::test]
+async fn api_919_an_own_record_wins_on_the_query_path() {
+    let a = Asked::of(&own(COMPANION, "10.20.0.99")).await;
+    for peer in [HERE, AWAY] {
+        let got = a.ask(COMPANION, wrendns_proto::rtype::A, peer);
+        assert_eq!(got, Some((0, vec![vec![10, 20, 0, 99]])), "{peer}");
+    }
+}
+
+/// REQ: API-919 (ADR-1242 point 6) - a wildcard stays the answer for whom WrenDNS has none: a client away, and
+/// everybody while nothing is known that could be called.
+#[tokio::test]
+async fn api_919_a_wildcard_stays_the_answer_where_wrendns_gives_none() {
+    use wrendns_proto::rtype;
+    let wild = own("*.home.example.net", "10.20.0.99");
+    let shared = own("dns.home.example.net", "10.20.0.53");
+    let a = Asked::of(&format!(
+        "shared_name = \"dns.home.example.net\"\n{shared}{wild}"
+    ))
+    .await;
+    let wildcard = Some((0, vec![vec![10, 20, 0, 99]]));
+    let ours = Some((0, vec![vec![10, 20, 0, 53]]));
+    assert_eq!(a.ask(COMPANION, rtype::A, HERE), ours);
+    assert_eq!(a.ask(COMPANION, rtype::A, AWAY), wildcard);
+    assert_eq!(a.ask("other.home.example.net", rtype::A, HERE), wildcard);
+    assert_eq!(a.ask(SERVICE, rtype::SRV, HERE).unwrap().1.len(), 1);
+    assert_eq!(a.ask(SERVICE, rtype::A, AWAY), wildcard);
+
+    // Nothing to call: the API listens on this machine only.
+    let h = harness_in(
+        &format!("{SETTINGS}[api]\nlisten = \"127.0.0.1:8053\"\n{wild}"),
+        None,
+    );
+    refreshed(&h).await;
+    assert_eq!(beacon::shown(&h.src).state, "no_address");
+    let (stop, _) = tokio::sync::watch::channel(false);
+    let a = Asked { h, stop };
+    assert_eq!(a.ask(COMPANION, rtype::A, "127.0.0.1"), wildcard);
+}
+
+/// REQ: API-919 - a request that leaves the two settings out keeps them: another page has the other fields.
+#[tokio::test]
+async fn api_919_a_request_without_the_settings_keeps_them() {
+    let (h, root) = node(API).await;
+    let body = json!({ "companion_discovery": false, "shared_name": "dns.home.example.net" });
+    ok(&h, &root, "PUT", LOCAL, body).await;
+    let v = ok(&h, &root, "PUT", LOCAL, json!({ "device_ttl": 30 })).await;
+    assert_eq!(v["after"]["device_ttl"], 30);
+    assert_eq!(v["after"]["companion_discovery"], false);
+    assert_eq!(v["after"]["shared_name"], "dns.home.example.net");
+    let body = json!({ "companion_discovery": true, "shared_name": null });
+    let v = ok(&h, &root, "PUT", LOCAL, body).await;
+    assert_eq!(v["after"]["shared_name"], Value::Null);
+    assert_eq!(v["after"]["companion_discovery"], true);
 }
 
 /// REQ: API-919 - the two settings, through the API: on is left out of what is stored, and an address is no name.

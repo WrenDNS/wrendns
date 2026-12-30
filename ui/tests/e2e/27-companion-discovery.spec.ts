@@ -89,17 +89,18 @@ test('api_919 the real server: the state in words, and both settings', async () 
 });
 
 test('api_919 where companions are sent, an own record, and a shared name without one', async () => {
-  await stand({ ...ON, ownRecords: ['companion.home.example.net'], sharedNameUnknown: true });
+  await stand({ ...ON, ownRecords: ['companion.home.example.net'], sharedNameUnknown: true, overWildcard: true });
   await expect(box().getByTestId('discovery-state')).toHaveText('On');
   await expect(box().getByTestId('discovery-facts')).toContainText('companion.home.example.net (192.0.2.53)');
   await expect(box().getByTestId('discovery-facts')).toContainText('dns.home.example.net:443');
   await expect(box().getByTestId('discovery-facts')).toContainText('films-app');
   await expect(box().getByTestId('discovery-own')).toContainText('Your own record is answered');
+  await expect(box().getByTestId('discovery-wildcard')).toContainText('A wildcard record of yours');
   await expect(box().getByTestId('discovery-unknown')).toContainText('has no record');
 });
 
 test('api_919 an approved companion can be listed, and taken off the list', async () => {
-  const grant: Json = { id: 'films-app', displayName: 'Films', label: 'films', names: ['films.home.example.net'], state: 'active', key: '0123456789abcdef', approved: new Date().toISOString(), approvedBy: 'admin', quiet: false, askFirst: false, onHold: false, newKeyWanted: false, companion: false, findable: false };
+  const grant: Json = { id: 'films-app', displayName: 'Films', label: 'films', names: ['films.home.example.net', '_films-app._tcp.home.example.net', '_films-app._udp.home.example.net'], state: 'active', key: '0123456789abcdef', approved: new Date().toISOString(), approvedBy: 'admin', quiet: false, askFirst: false, onHold: false, newKeyWanted: false, companion: false, findable: false };
   const sent = await stand(ON, [grant]);
   const row = page.getByTestId('names-row-films-app');
   await row.getByTestId('names-may').click();
@@ -110,6 +111,12 @@ test('api_919 an approved companion can be listed, and taken off the list', asyn
   await findable.click();
   await expect(findable).not.toBeChecked();
   expect(sent).toEqual([{ findable: true }, { findable: false }]);
+  // Without service names there is nothing to find.
+  await page.unrouteAll({ behavior: 'wait' });
+  await stand(ON, [{ ...grant, names: ['films.home.example.net'] }]);
+  await row.getByTestId('names-may').click();
+  await expect(row.getByTestId('names-ask-first')).toBeVisible();
+  await expect(findable).toHaveCount(0);
 });
 
 test('api_919 the certificate form offers the name that its names leave out', async () => {

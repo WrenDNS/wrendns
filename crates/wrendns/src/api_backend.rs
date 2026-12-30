@@ -9308,6 +9308,7 @@ fn plan_settings(
                 o.insert(other.to_owned(), before[other].clone());
             }
         }
+        crate::settings_kinds::keep_discovery(w.kind, &file, &before, &mut v);
         let s = crate::settings_kinds::prepare(w.kind, &v, &file_section, &file)?;
         // REQ: DSC-004 (review of T25.6, ADR-903 §4) - an SNMP credential's files are held to the
         // path rules as every credential file is.

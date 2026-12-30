@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: API-919 (ADR-1242; contract section 17.7) - how a companion finds WrenDNS and which services there are,
+//! REQ: API-919 (ADR-1242; contract section 17.9) - how a companion finds WrenDNS and which services there are,
 //! over HTTPS. Nobody is signed in, so the answer has only what the DNS names of the home say too: the
 //! approved companions that an administrator lets be found. It is a hint and proves nothing.
 
@@ -73,6 +73,10 @@ pub struct NameGrantDiscovery {
     /// Those of the names that have a record of your own, which is answered instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_records: Vec<String>,
+    /// A wildcard record of your own covers one of the names. Clients at home get WrenDNS's answer; the
+    /// others get the wildcard's, as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_wildcard: bool,
     /// Where companions are sent: `host:port`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<String>,

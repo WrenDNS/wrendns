@@ -14,6 +14,7 @@
   const words = $derived(uiData.companionNames.discovery ?? {});
   const writable = $derived(can('operator'));
   let entry = $state<S['ConfigEntry'] | null>(null);
+  let etag: string | undefined;
   let shared = $state('');
   let error = $state<unknown>(null);
   let saved = $state(false);
@@ -25,7 +26,9 @@
 
   async function load() {
     try {
-      entry = (await api.configEntries('local')).items[0] ?? null;
+      const r = await api.configEntriesVersioned('local');
+      entry = r.items[0] ?? null;
+      etag = r.etag;
       shared = nameNow;
     } catch (e) {
       error = e;
@@ -40,11 +43,11 @@
     error = null;
     saved = false;
     try {
-      // Read again: the card for device names writes the same entry.
+      // Read again, and refused when somebody writes in between: the card for device names has the same entry.
       await load();
       const body = { ...defs, ...change };
       for (const k of entry?.setByFile ?? []) delete body[k];
-      await api.putEntry('local-settings', 'default', body);
+      await api.putEntry('local-settings', 'default', body, false, undefined, etag);
       await load();
       saved = true;
     } catch (e) {
@@ -73,6 +76,9 @@
   {/if}
   {#if d.ownRecords?.length}
     <p class="notice small" data-testid="discovery-own"><strong>Your own record is answered for</strong> <code>{d.ownRecords.join(', ')}</code>. {words.own}</p>
+  {/if}
+  {#if d.overWildcard && d.state === 'on'}
+    <p class="small muted" data-testid="discovery-wildcard">{words.wildcard}</p>
   {/if}
   {#if d.sharedNameUnknown}
     <p class="notice warn small" data-testid="discovery-unknown"><strong>The shared name has no record.</strong> {words.unknown} <a href="#/local-dns">Local DNS</a></p>

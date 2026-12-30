@@ -809,6 +809,18 @@ pub(crate) fn answered_early(
             if policy.local.answer(q, &mut out, None).is_some() {
                 return Err((Outcome::Local, "answered from local records".into()));
             }
+            // REQ: API-919 - a wildcard after WrenDNS's own answer (the pipeline's `companions_or_wildcard`).
+            if policy.local.comes_after(&q.qname) {
+                let ours = devices
+                    .and_then(|d| d.companions.answer(q, Some(client), &mut out, None))
+                    .is_some();
+                let words = if ours {
+                    device_words(crate::device_dns::Hit::Companions)
+                } else {
+                    "answered from local records".to_owned()
+                };
+                return Err((Outcome::Local, words));
+            }
             // REQ: DNS-018 — an authoritative zone this client's groups see answers before
             // any filtering (the pipeline's `zone_answer`).
             let zone = policy.zones.iter().find(|z| {

@@ -81,9 +81,6 @@
       device_mdns: f.device_mdns,
       auto_ptr: f.auto_ptr,
       default_ttl: Number(f.default_ttl),
-      // REQ: API-919 — fields of the same entry that Settings, Companions edits: they stay.
-      companion_discovery: defs.companion_discovery !== false,
-      shared_name: defs.shared_name ?? null,
     };
     for (const k of fileSet) delete all[k];
     return all;

@@ -100,7 +100,7 @@ pub fn service_types(zone: &str) -> String {
 }
 
 /// REQ: API-919 - the names by which companions find WrenDNS, when this node can answer them: no device
-/// gets one, and a wildcard record doesn't cover them.
+/// gets one, and a wildcard record answers them only where WrenDNS doesn't.
 #[must_use]
 pub fn discovery_names(cfg: &Config) -> Vec<String> {
     match zone(cfg) {

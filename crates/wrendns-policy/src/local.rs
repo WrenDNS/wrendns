@@ -50,8 +50,10 @@ pub struct LocalData {
     exact: HashMap<Box<[u8]>, Vec<Rr>>,
     /// Keyed by the parent name of `*.parent`.
     wildcard: HashMap<Box<[u8]>, Vec<Rr>>,
-    /// REQ: API-919 - names that no wildcard covers: the ones by which companions find WrenDNS.
-    uncovered: Vec<Box<[u8]>>,
+    /// REQ: API-919 - names that a wildcard covers and that are asked for elsewhere first: the ones by which
+    /// companions find WrenDNS. The wildcard answers them when nothing else does
+    /// ([`Self::answer_after`]). Empty without such a wildcard.
+    after: Vec<Box<[u8]>>,
     count: usize,
 }
 
@@ -269,9 +271,11 @@ impl LocalData {
         for (ip, host, ttl) in data.add_grants(cfg, &mut report) {
             data.add_ptr_if_free(ip, &host, ttl);
         }
-        data.uncovered = wrendns_config::name_grant::discovery_names(cfg)
+        data.after = wrendns_config::name_grant::discovery_names(cfg)
             .iter()
-            .filter_map(|n| Some(parse_name(n).ok()?.as_wire().into()))
+            .filter_map(|n| parse_name(n).ok())
+            .filter(|n| !data.exact.contains_key(n.as_wire()) && data.wild(n.as_wire()).is_some())
+            .map(|n| n.as_wire().into())
             .collect();
         (data, report)
     }
@@ -528,6 +532,12 @@ impl LocalData {
         Vec::new()
     }
 
+    /// REQ: API-919 - whether a wildcard covers a name that something else answers first.
+    #[must_use]
+    pub fn has_after(&self) -> bool {
+        !self.after.is_empty()
+    }
+
     pub fn len(&self) -> usize {
         self.count
     }
@@ -545,9 +555,22 @@ impl LocalData {
         if let Some(v) = self.exact.get(wire) {
             return Some(v);
         }
-        if self.wildcard.is_empty() || self.uncovered.iter().any(|n| **n == *wire) {
+        if self.wildcard.is_empty() || self.comes_after(name) {
             return None;
         }
+        self.wild(wire)
+    }
+
+    /// REQ: API-919 - whether only a wildcard has `name`, and something else is asked for it first.
+    /// Allocation-free; without such a wildcard it is one branch.
+    #[inline]
+    #[must_use]
+    pub fn comes_after(&self, name: &NameBuf) -> bool {
+        !self.after.is_empty() && self.after.iter().any(|n| **n == *name.as_wire())
+    }
+
+    /// The closest wildcard's records.
+    fn wild(&self, wire: &[u8]) -> Option<&[Rr]> {
         // Walk parents: a.b.c → b.c → c → root.
         let mut pos = 0;
         while pos < wire.len() && wire[pos] != 0 {
@@ -584,7 +607,27 @@ impl LocalData {
         out: &mut [u8],
         edns: Option<EdnsOut<'_>>,
     ) -> Option<usize> {
-        let rrs = self.lookup(&q.qname)?;
+        self.answer_with(self.lookup(&q.qname)?, q, out, edns)
+    }
+
+    /// REQ: API-919 - the wildcard's answer for a name that [`Self::comes_after`].
+    pub fn answer_after(
+        &self,
+        q: &Query<'_>,
+        out: &mut [u8],
+        edns: Option<EdnsOut<'_>>,
+    ) -> Option<usize> {
+        self.answer_with(self.wild(q.qname.as_wire())?, q, out, edns)
+    }
+
+    #[inline]
+    fn answer_with(
+        &self,
+        rrs: &[Rr],
+        q: &Query<'_>,
+        out: &mut [u8],
+        edns: Option<EdnsOut<'_>>,
+    ) -> Option<usize> {
         let mut b = ResponseBuilder::new(q, out, rcode::NOERROR).ok()?;
         b.authoritative(true);
         let mut wrote = false;

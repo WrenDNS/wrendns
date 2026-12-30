@@ -114,7 +114,10 @@
         on: now.includes(r.id),
         set: (on: boolean) => ({ reads: on ? [...now, r.id] : now.filter((x) => x !== r.id) }),
       })),
-      { id: 'findable', label: 'Can be found on the network', on: !!g.findable, set: (findable) => ({ findable }) },
+      // Without service names there is nothing to find. One that is on can still be turned off.
+      ...(g.names.length > 1 || g.findable
+        ? [{ id: 'findable', label: 'Can be found on the network', on: !!g.findable, set: (findable: boolean) => ({ findable }) }]
+        : []),
       { id: 'ask-first', label: 'Ask me first when its address changes', on: g.askFirst, set: (askFirst) => ({ askFirst }) },
     ];
   };

@@ -1008,7 +1008,7 @@ A companion MAY ask for two narrow reads in its request: `"reads": ["devices", "
 
 A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones. It gets no read with it: an administrator gives one in WrenDNS. When it sends another public key later, the reads of the old key end, and the change is told to the administrators.
 
-### 17.7 Finding WrenDNS and Other Companions (Optional)
+### 17.9 Finding WrenDNS and Other Companions (Optional)
 
 *(REQ: API-919, ADR-1242.)* A companion that nobody told an address can look for WrenDNS, in the home's domain `<zone>`:
 

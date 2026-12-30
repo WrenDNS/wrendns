@@ -22,6 +22,7 @@
     "discovery": {
       "own": "WrenDNS leaves these names to it. If it doesn't lead to a node, companions don't find WrenDNS by it.",
       "unknown": "So it isn't used, and companions are sent to each node. Add a record for it, with the address that your nodes share, in",
+      "wildcard": "A wildcard record of yours covers these names too. Devices in your home get WrenDNS's answer instead of it.",
       "shared": "The name of the address that your nodes share, if they have one. Companions are then sent there, and not to each node.",
       "states": {
         "on": "A new companion finds WrenDNS with nothing typed. Only devices in your home get an answer. It is a hint: the approval's code still proves that it is this WrenDNS.",

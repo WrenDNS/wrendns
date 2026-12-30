@@ -747,6 +747,25 @@ pub(crate) fn prepare(
     Ok(stored)
 }
 
+/// REQ: API-919 (ADR-1242) - the two settings by which companions find WrenDNS stand in the `[local]` entry beside
+/// the device names, and another page has them. A request that leaves one out keeps what is in force: a
+/// page or a client that doesn't know them would otherwise switch them back.
+pub(crate) fn keep_discovery(kind: ManagedKind, own: &Config, before: &Value, body: &mut Value) {
+    if kind != ManagedKind::Local {
+        return;
+    }
+    if let Value::Object(o) = body {
+        for k in ["companion_discovery", "shared_name"] {
+            if !o.contains_key(k)
+                && !file_set(kind, own, k)
+                && let Some(v) = before.get(k)
+            {
+                o.insert(k.to_owned(), v.clone());
+            }
+        }
+    }
+}
+
 /// The stored section's fields laid over the files' (`cfg` is the files' configuration until
 /// this runs): a field the files set keeps the file's value (ADR-040). Returns the problems
 /// with the stored values (merge errors, which make the node fall back to the files alone).

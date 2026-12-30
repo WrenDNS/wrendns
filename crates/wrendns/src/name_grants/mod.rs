@@ -179,6 +179,8 @@ async fn commit(src: &Arc<Sources>, change: Change, by: &str) -> Result<(), Prob
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
     if src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false) {
+        // REQ: API-919 - a companion that was removed or stopped is off the lists at once here.
+        beacon::refresh(src).await;
         return Ok(());
     }
     on_state(&auth, move |state| {

@@ -52,7 +52,7 @@ fn grant(id: &str, findable: bool, ports: &[u16]) -> NameGrant {
 }
 
 fn node(url: &str, advertise: &str) -> Node {
-    Node::of(url, &[advertise.to_owned()]).unwrap()
+    Node::of(url, &[advertise.to_owned()], |ip| near(ip, &[])).unwrap()
 }
 
 fn two() -> Vec<Node> {
@@ -71,6 +71,7 @@ fn found(cfg: &Config, nodes: &[Node]) -> (LocalData, Found) {
         local: &data,
         zones: Vec::new(),
         devices: &none,
+        published: &[],
     };
     let v6 = vec![("2001:db8:7::1".parse().unwrap(), 64)];
     let f = work_out(cfg, &home, nodes, v6, true);
@@ -252,7 +253,7 @@ fn api_919_off_means_no_answer() {
         }
     }
     // A member that answers plain HTTP only can't be called by a companion.
-    assert_eq!(Node::of("http://10.20.0.11:8053", &[]), None);
+    assert_eq!(Node::of("http://10.20.0.11:8053", &[], |_| true), None);
 }
 
 /// Only a client at home gets an answer: a private address, the home's own IPv6, or this machine.
@@ -266,7 +267,6 @@ fn api_919_nobody_outside_the_home_gets_an_answer() {
         "172.17.0.2",
         "2001:db8:7::99",
         "fd00::9",
-        "127.0.0.1",
         "::ffff:10.20.0.9",
     ] {
         assert!(
@@ -279,6 +279,8 @@ fn api_919_nobody_outside_the_home_gets_an_answer() {
         Some("2001:db8:8::99"),
         Some("100.64.0.9"),
         Some("169.254.1.1"),
+        Some("127.0.0.1"),
+        Some("::1"),
         None,
     ] {
         for (n, t) in [
@@ -321,6 +323,7 @@ fn api_919_an_own_record_wins_and_a_wildcard_does_not() {
     let c = cfg(all);
     let (d, f) = found(&c, &two());
     assert_eq!(ask_local(&d, "companion.home.example.net", rtype::A), None);
+    assert!(f.shown.over_wildcard);
     assert_eq!(ask_local(&d, name, rtype::SRV), None);
     let instance = "wrendns._wrendns._tcp.home.example.net";
     assert_eq!(ask_local(&d, instance, rtype::SRV), None);
@@ -333,6 +336,60 @@ fn api_919_an_own_record_wins_and_a_wildcard_does_not() {
     c.local.companion_discovery = false;
     let (d, _) = found(&c, &two());
     assert!(ask_local(&d, "companion.home.example.net", rtype::A).is_some());
+}
+
+/// Only addresses of the home are told of a member: not one of an overlay, and the API listener's first.
+#[test]
+fn api_919_an_overlay_address_of_a_member_is_not_told() {
+    let iface = |name: &str, ip: &str| wrendns_net::IfAddr {
+        iface: name.into(),
+        ip: ip.parse().unwrap(),
+        prefix: 24,
+        up: true,
+    };
+    let ifaces = [iface("eth0", "10.20.0.11"), iface("wg0", "10.99.0.1")];
+    let of = |url: &str, adv: &[&str]| {
+        let adv: Vec<String> = adv.iter().map(|a| (*a).to_owned()).collect();
+        Node::of(url, &adv, |ip| near(ip, &ifaces))
+            .unwrap()
+            .addresses
+    };
+    let ip = |s: &str| vec![s.parse::<IpAddr>().unwrap()];
+    let all = [
+        "https://100.64.0.12:1",
+        "https://10.99.0.12:1",
+        "https://198.51.100.12:1",
+        "https://10.20.0.12:1",
+    ];
+    assert_eq!(of("https://100.64.0.12", &all), ip("10.20.0.12"));
+    assert_eq!(of("https://10.99.0.12", &all), ip("10.20.0.12"));
+    assert_eq!(of("https://10.20.0.13", &all), ip("10.20.0.13"));
+    assert_eq!(
+        of("https://pi-b.example.org", &all[..3]),
+        Vec::<IpAddr>::new()
+    );
+}
+
+/// A published name is an administrator's too.
+#[test]
+fn api_919_a_published_name_wins() {
+    let c = cfg("");
+    let (data, _) = LocalData::from_config(&c);
+    let none = LocalData::default();
+    let published = [(
+        "Companion.home.example.net.".to_owned(),
+        "198.51.100.9".parse().unwrap(),
+    )];
+    let home = Home {
+        local: &data,
+        zones: Vec::new(),
+        devices: &none,
+        published: &published,
+    };
+    let f = work_out(&c, &home, &two(), Vec::new(), true);
+    let name = "companion.home.example.net";
+    assert_eq!(f.shown.own_records, [name]);
+    assert_eq!(ask(&f, name, rtype::A, Some(HOME)), None);
 }
 
 /// Both lists have the same companions: only those that can be found and that answer now.
