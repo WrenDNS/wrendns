@@ -91,6 +91,7 @@ Not in this task, with reasons:
   references, and ADR-914 keeps key material off the API).
 - **Certificates WrenDNS issues itself** (ACME, T36.10d, ADR-1082). When that lands it adds a third
   source, "the cluster's certificate", to this same field. Until then the field holds paths only.
+  *(Built 2026-12-26, ADR-1232: the field takes the name of a `[[certificate]]` entry.)*
 
 ### 1.3 What stays file-only, with reasons (decision)
 

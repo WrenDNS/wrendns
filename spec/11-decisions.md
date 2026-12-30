@@ -6338,7 +6338,7 @@ Still open for the owner: the runner variables for the window, `sha_pinning_requ
 
 **Consequences:** Devices on a location's network get new names only once locations are configured; nothing changes without them. The private rule follows the source address the client sends, so a device that reaches the node through another network is not treated as part of that location. Rejected: the VIP or the serving node as the test for private names (the VIP is the same on every network, and the owner chose the source network); a separate configuration per location (it duplicates `device_domain` and its settings); `deny_unknown_fields` on the table (it would break a rolling upgrade); a silent winner on a collision (a name would point at the wrong device with no sign of it).
 
-## ADR-1082 — Certificates for a cluster's own names: one issuer node completes ACME for the shared names, which replicate as stored secrets, and each node issues its own name (Proposed 2026-11-20; CLD-903; cloud #2; T36.10d)
+## ADR-1082 — Certificates for a cluster's own names: one issuer node completes ACME for the shared names, which replicate as stored secrets, and each node issues its own name (Accepted 2026-12-26, owner decision; CLD-903; cloud #2; T36.10d)
 
 **Context:** A self-hosted cluster has its certificates made by hand with lego today (#110). Let's Encrypt allows 5 new certificates per exact set of names per 7 days; renewals through ARI are exempt and first issuances are not. If every node asks for the shared names, the cluster asks several times for one set and several nodes write one `_acme-challenge` record set. Stored secrets replicate to full members (ADR-917). ADR-1051 point 1 keeps the key on the node for hosted names and rejects replicating one; this ADR answers the self-hosted question only and does not amend ADR-1051.
 
@@ -6395,7 +6395,7 @@ Still open for the owner: the runner variables for the window, `sha_pinning_requ
 
 **Consequences:** Self-hosters get the four first providers and CNAME delegation, with each credential held as a stored secret and scoped as narrowly as the provider allows. Every full member holds the provider credential as it holds other stored secrets (ADR-1082), so the narrow scope limits what a leak can do. Rejected: DNS credentials on customer hardware for hosted names (ADR-1051 point 1 and point 7); a write tool for agents (writes are never for agents, ADR-1051 point 7); plain credential values in configuration (they would sit in files and could reach support bundles); a provider SDK per vendor (more dependencies against the 25 MiB image gate, ADR-916).
 
-## ADR-1085 — The on-node ACME client is a permissive crate after cargo-deny, its image and memory deltas reported against the gates, with Let's Encrypt staging on the first run (Proposed 2026-11-20; CLD-903; cloud #2; T36.10d)
+## ADR-1085 — The on-node ACME client is a permissive crate after cargo-deny, its image and memory deltas reported against the gates, with Let's Encrypt staging on the first run (Accepted 2026-12-26, owner decision; CLD-903; cloud #2; T36.10d)
 
 **Context:** ADR-1051 point 7 names the on-node ACME client as a permissive crate, for example `instant-acme`, taken after `cargo-deny` with its image delta reported. The plan's two candidates are that crate and an own implementation of the ACME protocol, as lego-style tools do. The node is held to a 25 MiB compressed image per architecture (ADR-916) and to memory gates of 32 MiB idle and 128 MiB loaded (ADR-1031). Let's Encrypt lifetimes fall to 64 days on 2027-02-10 and 45 days on 2028-02-16 (ADR-1051 context). DNS-PERSIST-01 is announced for staging only (ADR-1051 point 3). Neither candidate has a `cargo-deny` run or an image measurement yet, so this ADR records no numbers.
 
@@ -8677,6 +8677,33 @@ Known from excerpts of the operator's own API page (2026-12-25): `match_wildcard
 
 **Requirements:** DSC-917, DSC-915; CLD-919 for the ledger.
 
+## ADR-1232 — The on-node certificate client as built: an admin-only `[[certificate]]` table, one issuer, test certificates first, and listeners that name the certificate (Accepted 2026-12-26, owner decision; CLD-903, CLD-920, CLU-004; T36.10d; #110; completes ADR-1082 and ADR-1085)
+
+**Context.** ADR-1082 fixes who orders and how the certificates reach the members, ADR-1085 the client, ADR-1097 point 1 that the key never leaves WrenDNS, and ADR-1180 point 6 the health levels. They leave open where an admin turns it on, how a listener uses the result, how often a node tries, and what is checked before a certificate is used. These points were the design's own, and the owner accepted them.
+
+**Decision.**
+1. **A table of its own.** `[[certificate]]`, admin only and never an agent, empty by default, shared by the cluster and gated by the feature `certificates`. It is not a switch on `[[location]]`, as the design note had it: operators and scoped agents may write locations, and an order writes to a public zone and puts names in public logs for ever. An entry is named after a location's slug, or `cluster`.
+2. **The names.** For a location `*.<slug>.<domain>` and `<slug>.<domain>`, nothing else, so no device's name reaches the public logs. For `cluster` one to ten names that the admin writes, inside the provider's zone. **What is ordered is what the entry's `names` say.** For a location they are its two names as an admin confirmed them: the API fills them in when an admin writes the entry, and a file has to have them (nothing is ordered without). Operators and scoped agents may change a location's domain or `[local] device_domain`; that change is not refused, and it orders nothing: the certificate stays, and is renewed, for the confirmed names, and the card, the preview of the change and health (`certificate_unconfirmed`) show the difference until an admin confirms the new names. *(Added 2026-12-30 after a security review, to hold point 1. Pinning the names in the entry is the smaller design: it needs no state of its own, replicates and is backed up with the entry, and is in its history. Rejected: refusing the change of the location, and stopping the renewal of the confirmed names, which would let an operator end a certificate.)*
+3. **Consent and staging.** Nothing is ordered until the entry says `agree_terms = true`. `staging` is true by default. A certificate of the staging service never replaces a trusted one that is still valid: not at its renewal, not for other names, and not with "Renew now", because a listener of any member may use it. The card and health say that it is not renewed while staging is on. Leaving staging orders a trusted one at once.
+4. **The issuer** is the primary while it holds its lease, or a standalone node; never an emergency primary. A name for another issuer (ADR-1082 point 1) is not built. The account key and the certificates are the reserved stored secrets, so a new primary goes on with them. The key is stored before the chain, and a member uses a pair only when both fit.
+5. **When.** When there is none, when the names changed, when staging was left, at a moment inside the window the authority suggests (ARI, asked every 6 hours), and at the latest with a sixth of the life left. Without ARI: a third of the life left, which is 15 days for a certificate of 45. A renewal names the certificate it replaces, unless the last try failed.
+6. **How often.** One order at a time. After a failure 1 day, doubling to 7 (staging: 1 hour, doubling to 1 day). At most 5 orders in 7 days for an entry (staging: 30), counted before the order is made (a second request too, which is made only when the authority refuses the certificate that a renewal names) and kept across a restart and a change of the entry. The count is a node-managed kind (`acme_orders`), replicated as the ledger of ADR-1112 is, so a promoted replica counts on; an order that can't be counted is not made. The wait after a failure is the node's own, and a new primary starts without one. An admin's "Renew now" skips the wait and not the limit.
+7. **The proof** goes through the write engine of ADR-1112 only, so a record that the node does not own is never changed. An authority that asks about a name that was not ordered gets nothing. Its answers also name the next address to call: the node calls it at the directory's own origin, or over HTTPS at a host with a public address, and nowhere else. Every name server of the zone must show the proof before the authority is told to look. It is removed whatever the outcome. The entry's write limits (5 a minute by default, where a certificate may need ten records) hold the order up and do not end it: writing waits for them up to 15 minutes in all, and so does the clean-up. An order takes minutes, so whether the node is still the issuer is asked again before each write, before the authority is told to look and before the request is sent. A node that is not stops there and leaves its proofs: the authority may give the same account the same order again, so the new issuer's proof can have the very same value, and an old issuer's clean-up would take it away. What stays is replaced by the next order for the name.
+8. **The answer is judged before it is stored:** for the key that was made for it, exactly the names, valid now, and leading to a public root (not for staging). When the entry, its names or the primary changed during the order, the result is thrown away. Each member looks at a stored pair again before it serves it: the key fits, the names can be the entry's (whatever domain its location has now), and it is valid now. The path to a root is judged by the issuer only.
+9. **Listeners** take `certificate = "<name>"` instead of `tls` (DoT, DoH, DoH3, DoQ). One that has none yet waits, as with the hosted certificate (ADR-1180 point 7), and answers when it comes. Every full member has the stored pairs ready in memory, so a listener tried in the confirm window (ADR-956) can use one at once; it writes a pair into `<data_dir>/acme/<name>.pem` (mode 0600), for its next start, only while one of its listeners names it.
+10. **Renew now is no agent's and no MCP write.** This differs from the task's text, which asks for an MCP guarded write and an `Idempotency-Key`. The write engine lets no agent write to a public zone (ADR-1084, ADR-1230), and a renewal is such a write. A repeated call while an order runs starts no second one, so no key is needed. MCP has the read tool `get_certificate_status`.
+11. **Removing an entry** stops the renewal. The stored pair stays until the certificate has ended, because a listener may serve it; then the issuer deletes it.
+12. **No build that runs tests can reach Let's Encrypt.** Test builds use an authority on the loopback address, and the browser tests' build has an address that nothing answers.
+13. **After a restore an admin says when.** *(Added 2026-12-30 after a security review.)* A backup holds neither the account key nor a certificate (ADR-1082, amendment of 2026-11-26), so a restored node would order at its first start, beside a machine that may still run. `wrendns backup restore` leaves a note in the data directory, and while it is there the node orders nothing and asks nobody at the authority. An admin's "Renew now" on any entry removes it, for all entries. It also goes when the node has no entry, and when the account key arrives, which only a cluster's primary can send. A data directory or a disk image that was copied by other means has no note and does hold the certificates: that case is not covered.
+
+**The image.** `instant-acme` was accepted on the condition that the image stays inside its gate (ADR-1085). `main` was at 24.92 of 25 MiB on amd64 and this change adds about 0.21 MiB, so the owner raised the gate to 27 MiB (ADR-1233). The numbers are in `spec/10`, T36.10d.
+
+**Left out, each for a later task.** A name for each node (ADR-1082 point 4), use by the web page's own listener (`[api.tls]`; its pins are ADR-1224's), DNS-PERSIST-01 (ADR-1085 point 6; Let's Encrypt has it in staging only), and a download of the key (ADR-1097 point 1).
+
+**Consequences.** Every full member holds the wildcard key of every entry, as ADR-1082 point 3 says. A wildcard on a DNS listener makes the first label of a name a possible device key (DNS-901), as any wildcard certificate does. Rejected: ordering for each device (public logs), an ACME sidecar (ADR-1085), and counting only orders that succeeded (a zone that fails each time would use up the authority's limit).
+
+**Requirements:** CLD-903, CLD-920; CLD-919 for the proofs.
+
 ## ADR-1181 — T31.14 CMDB definitive sources, precedence, silence, conflicts, and RBAC test seam (Proposed 2026-12-25; DSC-904; M31, T31.14; ADR-1004 §§5–6, ADR-1118)
 
 **Context.** `T31.14` implements `T31.3` steps 1–5 & 7 and ACs 1–9 & 11 inside `wrendns-cmdb` and `ui/src/cmdb/` (with step 6 / AC 10 conditional on `T25.18`, which is not built yet). Six implementation details were not fixed verbatim by `ADR-1004` or `docs/design/cmdb.md`; this record documents the conservative choices for owner confirmation.
@@ -8887,6 +8914,36 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **Decision.** The gate is **27 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). It stays hard, and every task still reports its delta. The condition of ADR-1085 point 2 is read against this gate. The companion's 12 MiB and the memory gates of ADR-1031 do not change.
 
 **Consequences.** There are about 1.8 MiB of room on amd64. The download is a little larger for a user only as features use the room. Rejected: holding features back until the space is found, since `main` was over the gate already. On an upstream sync, keep `LIMIT` at 27 MiB.
+
+**Measured 2026-12-26, and left as it is (owner decision, 2026-12-26).** Three ways to a smaller image were measured. None is taken now; the owner looks again when the image gets close to 27 MiB. All figures are for x86-64, at commit 4482201a unless they say otherwise. The program is a native build (glibc, fat LTO, stripped), not the image's own.
+
+1. **What fills it.** 24.8 MiB compressed, of which 20.4 MiB is code: the crate `wrendns` 6.05, Rust's `core`, `alloc` and `std` as copied into their callers 3.8, `wrendns-api` 1.6, `tokio` 1.0, `serde_json` 0.7, `wrendns-config` 0.65, `serde_path_to_error` 0.5. The unwind tables are 0.86, the web UI 0.57, the vendor list 0.36 and the OpenAPI document 0.26.
+2. **zstd layers.** BuildKit 0.17.3 packs the program's layer in 25.54 MiB with gzip (its default), 25.48 with gzip level 9, 24.42 with zstd at its default level and 21.51 with zstd level 19 (which BuildKit maps to about level 11). BuildKit keeps a layer it has already packed when only the level changes, so a level is compared with an empty cache.
+
+   | Engine | zstd layer | Known from |
+   |---|---|---|
+   | Docker 20.10.3, 20.10.24 (overlay2) | refused | pulled |
+   | Docker 23.0.0, 24.0.2 (overlay2) | works | pulled |
+   | Docker 29.10.2 (overlay2, and the containerd store) | works | pulled |
+   | containerd 1.4.13 | refused | pulled |
+   | containerd 1.5.0 | works | pulled |
+   | k3s from v1.22.2+k3s1; Podman from 1.6.2; skopeo from 0.1.40; CRI-O from 1.16.0 | should work | their `go.mod` |
+   | balenaEngine; OpenWrt 22.03 (Docker 20.10.22) | should be refused | their source |
+   | Synology Container Manager with Docker 24.0.2 | should work | a search summary |
+   | Synology DSM 7.1 and older, Debian 11 and 12 `docker.io` (all Docker 20.10) | should be refused | a search summary |
+   | QNAP Container Station | not known | |
+
+   The refusal is `archive/tar: invalid tar header`, after the download. On Docker 20.10 the tag then still names the old image, which still runs; a new installation gets nothing. An index with both layers, gzip first, works on the old engines, but Docker 24 and 29 take gzip too, so it gains nothing; with zstd first the old engines are refused. A test has to start from an empty store: both images have the same content, so an engine that holds the gzip one does not unpack the zstd one.
+3. **The crate `wrendns` at `opt-level = "s"`,** with packed relative relocations (`-z pack-relative-relocs`, about 0.14 MiB of it): 3.54 MiB less. It costs the query path (`scripts/callgrind-per-query.sh`, median of 3 runs, `bench-fast` test builds at 663e1fe9, because the release test build needs more than 15 GiB of memory):
+
+   | Instructions for one query | speed | size | |
+   |---|---|---|---|
+   | cache hit | 4,519 | 4,912 | +8.7 % |
+   | cache hit, a filter loaded | 6,482 | 6,886 | +6.2 % |
+   | cache miss | 132,047 | 135,218 | +2.4 % |
+
+   Six pairs of the smoke benchmark did not show it: they vary by far more. Moving the query path into a crate of its own, so that only the rest is built for size, was not tried.
+4. **Not worth it.** 39 more crates off the DNS path at `"s"`: 0.07 MiB. `ring` beside `aws-lc-rs`: about 0.05 MiB. `-C force-unwind-tables=no`: nothing, and the watchdog's stacks (ADR-163) need the tables.
 
 ## ADR-1209 — An upstream group keeps its cache view by its name (Accepted 2026-12-26, owner decision; DNS-006, UPS-007, DNS-009, OPS-009)
 

@@ -61,6 +61,10 @@ pub struct ListenerAccess {
     /// above are admin only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_cert_name: Option<String>,
+    /// REQ: CLD-903 (T36.10d) - the certificate of the cluster that it serves instead of files: the name
+    /// of a `[[certificate]]` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
     /// REQ: CLD-931 — a `doh` listener that also opens the web UI at home by its hosted names (`ui`).
     #[serde(default)]
     pub ui: bool,
@@ -1674,6 +1678,82 @@ pub struct DynamicDnsEntry {
     pub provider_dry_run: bool,
     /// One for each address family that is on. Empty when the state could not be read.
     pub records: Vec<DynamicDnsRecord>,
+}
+
+/// REQ: CLD-903 (T36.10d) - the cluster's own certificates (`GET /api/v1/certificates`). Never a key.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateList {
+    pub items: Vec<CertificateEntry>,
+    /// Why nothing is ordered now, whatever the entries say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// REQ: CLD-903 (T36.10d) - one certificate of the cluster.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateEntry {
+    /// A location's slug, or `cluster`.
+    pub name: String,
+    /// `file` (read-only here) or `api`.
+    pub source: String,
+    /// The settings in effect: the `[[certificate]]` fields as JSON.
+    #[schema(value_type = Object)]
+    pub definition: serde_json::Value,
+    /// The names it is ordered for: the ones an admin confirmed. Empty when nobody did yet, and then
+    /// nothing is ordered.
+    pub names: Vec<String>,
+    /// The names its location has now, when an admin has not confirmed them. They are not ordered
+    /// until an admin does, with a `PUT` of the entry that has them in `names`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_names: Vec<String>,
+    /// The listeners of the answering node that use it, as `proto://address`.
+    #[serde(default)]
+    pub listeners: Vec<String>,
+    /// Absent when the primary could not be asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<CertificateState>,
+}
+
+/// REQ: CLD-903 (T36.10d) - where a certificate stands.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateState {
+    /// `off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts
+    /// it), `failed` (the last order; one in use stays in use) or `ended`.
+    pub state: String,
+    /// Why the last order failed, in a sentence. Never a credential or a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Why nothing is ordered until an admin acts, and what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+    /// When it is to be renewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_at: Option<i64>,
+    /// After a failure: when the node tries again by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<i64>,
+}
+
+/// REQ: CLD-903 (T36.10d) - the answer of "renew now".
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateRenewal {
+    pub dry_run: bool,
+    /// The order was started (or runs already): its end is in the state. It takes some minutes.
+    pub started: bool,
+    pub staging: bool,
+    pub names: Vec<String>,
+    /// Why the node would order by itself now, if it would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
 }
 
 /// REQ: DSC-917 (T36.10f) - the local names published in a public zone (`GET /api/v1/public-names`).
@@ -4705,6 +4785,7 @@ pub struct HealthReason {
     /// `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
     /// `hosted_certificate_overdue`, `hosted_certificate_expiring`, `hosted_ui_certificate_overdue`,
     /// `hosted_ui_certificate_expiring`, `hosted_ui_not_served`, `ct_watch_off`, `ct_watch_failing`,
+    /// `certificate_overdue`, `certificate_expiring`, `certificate_unconfirmed`,
     /// `cloud_certificate_unknown`, `upgrade_gate_holding`,
     /// `locations_held`.
     #[schema(example = "upstream_down")]

@@ -255,6 +255,9 @@ features! {
     /// unknown field, and with it the shared configuration. The first link waits until every member
     /// announces this, so no member ever takes a link for a full companion.
     CompanionLinks: "companion_links", "companions that are only a link";
+    /// REQ: CLD-903, CLU-010 (T36.10d, ADR-1232) - the `[[certificate]]` table and its forwarded actions: an
+    /// older member refuses the unknown table and does not know the actions.
+    Certificates: "certificates", "certificates";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -444,6 +447,7 @@ mod tests {
                 "companion_tokens".to_owned(),
                 "provider_changes".to_owned(),
                 "companion_links".to_owned(),
+                "certificates".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

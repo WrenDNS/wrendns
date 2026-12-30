@@ -92,7 +92,7 @@ pub(crate) fn host_name_ok(d: &str) -> bool {
         })
 }
 
-fn inside(name: &str, zone: &str) -> bool {
+pub(crate) fn inside(name: &str, zone: &str) -> bool {
     name == zone
         || name
             .strip_suffix(zone)
