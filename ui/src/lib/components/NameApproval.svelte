@@ -5,7 +5,7 @@
   // comes from the companion is shown as text. The codes of open requests are never shown here.
   import { onDestroy, tick } from 'svelte';
   import { api, type PasswordKept, type S } from '../api';
-  import { minutes, READS, type LinkDraft } from '../companion-names';
+  import { blockedText, minutes, READS, type LinkDraft } from '../companion-names';
   import CertConsent from './CertConsent.svelte';
   import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
@@ -325,7 +325,7 @@
         <HelpButton id="companion-certificates" />
         {#if offer.blocked}
           <p class="notice warn small" data-testid="names-certificate-blocked">
-            {offer.blockedDetail ?? (offer.blocked === 'no_provider' ? words.cert?.noProvider : offer.blocked === 'domain_not_public' ? words.cert?.private : words.cert?.upgrade)}
+            {blockedText(offer, words.cert)}
             {#if offer.blocked === 'no_provider'}<a href="#/settings?tab=dns-providers">Add one under Settings, DNS providers</a>.{/if}
           </p>
         {:else if consent}

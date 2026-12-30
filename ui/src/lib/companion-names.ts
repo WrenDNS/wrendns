@@ -93,6 +93,12 @@ export function detailLines(detail: string): { text: string; command: boolean }[
     });
 }
 
+/** Why the certificate box is off: the server's sentence, or ours for its reason. */
+export function blockedText(offer: S['NameGrantCertificateOffer'], words: { private?: string; noProvider?: string; upgrade?: string } | undefined) {
+  const ours = offer.blocked === 'no_provider' ? words?.noProvider : offer.blocked === 'domain_not_public' ? words?.private : words?.upgrade;
+  return offer.blockedDetail ?? ours;
+}
+
 /** The most TLS pins of a menu entry. */
 const MAX_PINS = 2;
 

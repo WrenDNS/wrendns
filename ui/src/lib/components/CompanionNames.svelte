@@ -210,6 +210,8 @@
     <div class="notice warn" data-testid="names-held">
       <strong>Confirm the companions of the backup.</strong>
       <p class="small">{words.held}</p>
+      <!-- REQ: API-918 (design companion-certificates, section 3) - a restore drops the right to a certificate. -->
+      {#if list?.grants.some((g) => g.onHold && g.certificate)}<p class="small" data-testid="names-held-cert">{words.cert?.held}</p>{/if}
       <button class="small" disabled={busy} onclick={() => confirm(held)} data-testid="names-confirm-all">Confirm all {held.length}</button>
     </div>
   {/if}

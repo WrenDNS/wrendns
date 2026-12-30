@@ -215,7 +215,7 @@
         {/if}
       </div>
     {:else}
-      <p class="empty small" data-testid="cert-none">None: no certificate is ordered.</p>
+      {#if !theirs && !list.companions?.names?.length}<p class="empty small" data-testid="cert-none">None: no certificate is ordered.</p>{/if}
     {/each}
     {#if admin}<div class="row"><button type="button" disabled={busy} onclick={() => edit(null)} data-testid="cert-add">Add a certificate</button></div>{/if}
     {#if theirs || list.companions}
@@ -238,7 +238,7 @@
             {#if n.detail}<div class="notice warn small"><CertDetail detail={n.detail} /></div>{/if}
             {#if revoking === n.name}
               <div class="notice warn small" role="alert" data-testid="cert-revoke-ask">
-                <p>Revoke the certificate for <code>{n.name}</code>? {uiData.companionNames.cert?.revokeNow} {uiData.companionNames.cert?.revoke}{#if theirs?.state?.waits} {uiData.companionNames.cert?.restored}{/if}</p>
+                <p>Revoke the certificate for <code>{n.name}</code>? {uiData.companionNames.cert?.revokeNow}{#if n.grant}{' '}{uiData.companionNames.cert?.revokeNewKey}{/if} {uiData.companionNames.cert?.revoke}{#if theirs?.state?.waits} {uiData.companionNames.cert?.restored}{/if}</p>
                 <div class="row">
                   <button type="button" class="danger" disabled={busy} onclick={() => revoke(n.name)} data-testid="cert-revoke-yes">Revoke</button>
                   <button type="button" onclick={() => (revoking = null)}>Keep</button>
