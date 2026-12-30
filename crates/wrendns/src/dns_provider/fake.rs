@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{Change, DnsProvider, Fut, ProviderError, RecordSet, RecordType, Scope};
+use super::{Change, DnsProvider, Fut, ProviderError, RecordSet, RecordType, Scope, Steps};
 
 /// One call the fake received.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +147,7 @@ impl FakeProvider {
             record_sets: None,
             broader_than_needed: true,
             notes: vec!["This is the test provider: nothing is sent anywhere.".to_owned()],
+            txt_only: false,
         }
     }
 }
@@ -164,6 +165,12 @@ impl DnsProvider for FakeProvider {
                 .clone()
                 .unwrap_or_else(|| self.default_scope()))
         })
+    }
+
+    fn steps(&self, record: &str) -> Steps {
+        Steps::sentence(format!(
+            "The test provider needs a right to write TXT at `{record}`."
+        ))
     }
 
     fn list(&self) -> Fut<'_, Vec<RecordSet>> {
