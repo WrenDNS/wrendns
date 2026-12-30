@@ -9323,6 +9323,45 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Open.** The tries in section 11 of the design. The forwarded domain was tried on a real gateway on 2026-12-30 and works while the gateway intercepts DNS (section 11).
 
+## ADR-1241 — A certificate for an approved companion: a box of its own, the companion's key, and WrenDNS orders, renews and revokes (Accepted 2026-12-30, owner decisions on the two points of section 14 of the design; the points marked Proposed are the builder's; API-918, API-906, API-917, CLD-903, CLD-919, CLU-003, CLU-010; T31.30, T31.36 to T31.41; issue #577; design `docs/design/companion-certificates.md`; amends ADR-1232 points 2 and 3, ADR-1112 point 5 and ADR-1121 point 4)
+
+**Context.** An approved companion has a name of the home's domain, but its page has a self-signed certificate: browsers warn, and an app that trusts only the system's authorities can't connect. WrenDNS already orders certificates from Let's Encrypt for its own names (ADR-1232).
+
+**Decision (owner, 2026-12-30).**
+1. **WrenDNS has a public zone of its own for the home's domain to write to** (way C of the design's section 4) as the way the guide leads with: at the DNS provider a right for TXT records on that zone, which needs nothing for a new companion and keeps mail and web out of reach. A role for TXT records on the parent zone, or on each challenge record, works with the same build.
+2. **The box at the approval is ticked,** and says that the name becomes public.
+3. The design is the decision for everything else. What an administrator allowed once runs by itself (requests, renewals, new chains); WrenDNS asks only when something doesn't fit, and what ends a right or revokes a certificate has a confirmation. The private key never leaves the companion.
+
+**What it amends.**
+- **ADR-1232 point 2 (the names).** A third kind of entry, `_companions`, has no `names`. It is the cluster's consent: what is ordered for a companion is the one name that an administrator allowed for it (`<label>.<device_domain>`), kept in its grant and never read from the request. So a companion's name does reach the public logs, and every place that orders one for the first time says so before. When the home's domain changes, nothing is ordered until an administrator allows the new name. Point 1's rule that only an administrator decides stays: the right and the entry are an administrator's, never an agent's, MCP's or a token's.
+- **ADR-1232 point 3 (staging).** `_companions` must say `staging = false`: an entry without it is refused and the message says what to write. There are no test certificates for companions; the trial write finds the usual mistakes.
+- **ADR-1232 points 6 and 8, for companions only.** No key is made or stored: the answer is judged against the public key of the companion's request. The counts are 3 orders in 7 days for a name (counted by the name, so a new approval doesn't start it again) and 20 for all companions; the cluster's own entries keep their count and go first. A certificate that was signed is noted before it is judged, and one that isn't kept is revoked.
+- **ADR-1112 point 5 (ownership).** A TXT record at `_acme-challenge.*` whose values are all `wrendns-check-<digits>` counts as the node's own, with or without a row in the ledger. Only a trial write and `delete` use this; a plain `ensure` still refuses the record, and so does a record with any other value. So a trial value never stays, also when the node stops between the write and the ledger.
+- **ADR-1121 point 4 and T31.30.** The calls are the signed ones of ADR-1237, not a companion token's, and no scope `companion:certificate` is made. A paired companion with `names:own` uses the same calls.
+
+**Rules that matter (the design has all).**
+1. **A request has one form,** compared byte for byte with what WrenDNS builds itself from the allowed name and the public key, so no parser of ours can see something else than the authority's.
+2. **Every key without a certificate** is ordered without a question only from a confirmed address, with the same MAC as far as both are known, and without an unseen finding. With ADR-1243 a confirmed address is the confirmed pair: the call comes from the confirmed calling address and states the confirmed address.
+3. **The check of the right is made again immediately before the request is sent** to the authority. What is signed all the same is noted and, when it isn't wanted, revoked.
+4. **A trial write** comes before an order, through the write engine, so a missing right costs no order.
+5. **A restore drops the right and the request.** An old backup brings back neither a right that was taken away nor a revoked key.
+6. **Older members:** the feature `companion_certificates` holds back `_companions`, and only it; a build without the feature drops the grant's `certificate` object, which means no right.
+
+**Choices of the builder (Proposed).**
+7. When the order fails after the request was sent, the order is read back at the authority, because the certificate may have been signed.
+8. A refused trial write is told from a refused read: only a refused write shows the commands and leaves the provider's own health alone. A refused read of the zone says what the provider says.
+9. The two admin routes (the grant's actions, and *Revoke* for a name) need a sign-in of the last 10 minutes, and the password on a node that isn't the primary, also for a preview.
+10. The certificates card lists the companions that wait, are being ordered or failed, not only those with a valid certificate.
+11. While only `_companions` is held for an older member, it is published in a form that older builds skip, and the other entries are released.
+
+**Threats.** The design's section 11. The two that are left: a thief of the approval key who takes over the confirmed address itself while the companion is off, where WrenDNS knows no MAC; and a copied data volume, which has the certificate's key too, against which only *Revoke* helps.
+
+**Rejected.** WrenDNS making and handing out the key. Ordering for a wildcard of the home's domain, which every companion would share. A check of the right without a write: no provider reports rights on single records. A CAA record written or required by WrenDNS: a rebuilt node has a new account.
+
+**Consequences.** DNS answering depends on none of this. Every name that gets a certificate is public for ever. `rcgen` marks `subjectAltName` critical when the subject is empty, so a companion that uses it adds the name as a custom extension (contract 17.8). No new crate.
+
+**Tests.** `api_918_*` in `crates/wrendns/src/acme/`, `crates/wrendns/src/name_grants/`, `crates/wrendns-api/`, `crates/wrendns-config/` and `crates/wrendns-cluster/`; the vectors in `docs/companions/vectors/name-grant-vectors.json`; the conformance suite's check of the request's template.
+
 ## ADR-1243 — An administrator may confirm a second address, for a companion that is reached at another one than it calls from (Accepted 2026-12-30, owner decision; the points marked Proposed are the builder's; API-917, CLU-010; T31.35; issue #595; design `docs/design/companion-own-names.md`; amends ADR-1237 point 3 of the decision)
 
 **Context.** ADR-1237 takes only the address that a call comes from. An app behind a container bridge or NAT calls with one address (measured under Docker Desktop: the host's main address) and is reached at another (where its ports are published), which it can't bind either. It got 422 `address_refused` and could have no name for the address where people reach it.
