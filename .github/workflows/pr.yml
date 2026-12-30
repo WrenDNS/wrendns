@@ -208,6 +208,7 @@ jobs:
       # REQ: OPS-004, NFR-005 (ADR-1080) — actions pinned by commit SHA, checkouts without kept credentials,
       # job-level permissions, no untrusted expression in a script body.
       - run: python3 scripts/test_check_workflows.py
+      - run: python3 scripts/test_flood_verdict.py
       - run: python3 scripts/check-workflows.py
       # REQ: OPS-001, DSC-918 (T31.11c) — each image has its own size gate (size.py --image).
       - run: python3 deploy/image/test_size.py
