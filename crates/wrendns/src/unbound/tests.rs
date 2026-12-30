@@ -392,6 +392,90 @@ fn api_903_a_refused_network_inside_an_allowed_one_stays_refused() {
     );
 }
 
+/// REQ: API-903, DNS-908 — cookies, padding and keepalive in answers.
+#[test]
+fn api_903_cookies_padding_and_keepalive_are_mapped() {
+    let edns = |body: &str| {
+        let (c, im) = server(body);
+        ((c.edns.cookies, c.edns.padding, c.edns.keepalive), im)
+    };
+    let (e, im) = edns("answer-cookie: yes\npad-responses: yes\nedns-tcp-keepalive: yes");
+    assert_eq!(e, (true, true, true));
+    assert!(!im.notes.iter().any(|n| n.contains("no equivalent")));
+    assert_eq!(edns("pad-queries: yes").0, (false, true, false));
+    let (e, _) = edns("answer-cookie: no\npad-responses: no\npad-queries: no");
+    assert_eq!(e, (false, false, false));
+    // One switch here: the answer that says yes wins, and the report says so.
+    let (e, im) = edns("pad-responses: yes\npad-queries: no\npad-queries-block-size: 256");
+    assert_eq!(e, (false, true, false));
+    let has = |s: &str| im.notes.iter().any(|n| n.contains(s));
+    assert!(has("pad-queries no: one switch") && has("those of RFC 8467"));
+}
+
+/// REQ: API-903, DNS-909 — an `auth-zone` for the root is the local copy of the root zone.
+#[test]
+fn api_903_a_root_auth_zone_is_the_local_root() {
+    let zone = |rest: &str| {
+        let im = import(&[(
+            "u.conf",
+            &format!(
+                "server:\n do-ip6: yes\nauth-zone:\n name: \".\"\n url: \"https://www.example/root.zone\"\n fallback-enabled: yes\n{rest}"
+            ),
+        )]);
+        (load(&im), im)
+    };
+    let (c, im) = zone("stub-zone:\n name: s.example\n stub-addr: 192.0.2.1\n");
+    let up = |n: &str| c.upstream.iter().find(|u| u.name.as_str() == n).unwrap();
+    let own = &up("unbound-recursive").recursive;
+    assert!(own.local_root && own.ipv6);
+    assert!(!up("unbound-stub-s-example").recursive.local_root);
+    assert!(
+        im.notes
+            .iter()
+            .any(|n| n.contains("a verified copy of the root zone"))
+    );
+    // Not used for lookups, or every query is forwarded: nothing to copy for.
+    let (c, _) = zone(" for-upstream: no\n");
+    assert!(!c.upstream[0].recursive.local_root);
+    let (c, im) = zone("forward-zone:\n name: \".\"\n forward-addr: 192.0.2.1\n");
+    assert!(!c.upstream.iter().any(|u| u.recursive.local_root));
+    assert!(
+        im.notes
+            .iter()
+            .any(|n| n.contains("every query goes to the forwarders"))
+    );
+    // A forwarder that is left out does not count as one.
+    let (c, _) = zone("forward-zone:\n name: \".\"\n forward-host: dns.example\n");
+    assert!(c.upstream[0].recursive.local_root);
+    // Another zone is still named as what it is.
+    let im = import(&[("u.conf", "server:\nauth-zone:\n name: a.example\n")]);
+    assert!(
+        im.notes
+            .iter()
+            .any(|n| n.contains("a.example: not imported; see `[[zone]]`"))
+    );
+}
+
+/// REQ: API-903 — a secret in the file is in no note and not in the written configuration.
+#[test]
+fn api_903_a_secret_is_not_repeated() {
+    let secret = "00112233445566778899aabbccddeeff";
+    let (_, im) = server(&format!(
+        "answer-cookie: yes\ncookie-secret: \"{secret}\"\nother-secret: {secret}\nsome-password: {secret}"
+    ));
+    assert!(!im.toml.contains(secret), "{}", im.toml);
+    assert!(
+        !im.notes.iter().any(|n| n.contains(secret)),
+        "{:?}",
+        im.notes
+    );
+    assert!(
+        im.notes
+            .iter()
+            .any(|n| n.contains("other-secret (not shown)"))
+    );
+}
+
 /// REQ: API-903 — values can't break out of the TOML or of a rule.
 #[test]
 fn api_903_hostile_values_stay_values() {
