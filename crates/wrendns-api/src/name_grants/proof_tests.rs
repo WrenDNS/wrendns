@@ -34,6 +34,7 @@ fn request_key() -> String {
     let hash = ring::digest::digest(&ring::digest::SHA256, &der[at..at + 91]);
     format!("spki_sha256:{}", text(hash.as_ref()))
 }
+const REACHED: &str = "192.0.2.41";
 
 /// The key pairs of the vectors: the seeds are public, and are for tests only.
 fn pair(seed: u8) -> Ed25519KeyPair {
@@ -100,6 +101,44 @@ fn made() -> Value {
         port: 443,
     })
     .unwrap();
+    // REQ: API-917 (ADR-1243) - reached at another address than it calls from: the code and the call have
+    // the address where it is reached, and nothing of the other one.
+    let separate = CodeParts {
+        address: REACHED.parse().unwrap(),
+        ..parts(&key, &nonces)
+    };
+    let reached = SignedHeader {
+        address: REACHED.parse().unwrap(),
+        mac: None,
+        ..header(1_767_100_000_005)
+    };
+    let set = r#"{"addresses":["192.0.2.41"]}"#;
+    let message = reached.message("PUT", path, set.as_bytes(), ISSUER);
+    let separate_address = json!({
+        "request": NameGrantAsk {
+            public_key: text(&key),
+            id: "films-app".into(),
+            label: "films".into(),
+            display_name: "Films".into(),
+            address: REACHED.into(),
+            separate_address: true,
+            mac: None,
+            commit: text(&commit(&nonces[0])),
+            reads: Vec::new(),
+        },
+        "callsFrom": ADDRESS,
+        "code": code(&separate),
+        "call": {
+            "method": "PUT",
+            "path": path,
+            "body": set,
+            "messageHex": hex(&message),
+            "header": format!(
+                "id={};address={REACHED};counter={};instance={};sig={}",
+                reached.id, reached.counter, reached.instance, text(old.sign(&message).as_ref())
+            ),
+        },
+    });
     let new_public = text(&public(&new));
     let new_message = new_key_message(ISSUER, "films-app", &new_public, 1_767_100_000_002);
     json!({
@@ -133,6 +172,7 @@ fn made() -> Value {
             label: "films".into(),
             display_name: "Films".into(),
             address: ADDRESS.into(),
+            separate_address: false,
             mac: header(0).mac,
             commit: text(&commit(&nonces[0])),
             reads: READS.map(str::to_owned).into(),
@@ -182,6 +222,7 @@ fn made() -> Value {
                 }],
             },
         },
+        "separateAddress": separate_address,
         "newKey": {
             "seed": text(&[2; 32]),
             "publicKey": new_public,

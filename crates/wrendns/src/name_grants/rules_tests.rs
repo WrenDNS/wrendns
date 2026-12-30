@@ -178,6 +178,7 @@ fn api_917_names_that_belong_to_others() {
     }
     let mut other = cfg("");
     other.name_grant = vec![NameGrant {
+        calls_from: None,
         id: "other".into(),
         label: "films".into(),
         records: None,

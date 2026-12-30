@@ -51,6 +51,7 @@
   let replace = $state(false);
   let sameApp = $state(false);
   let asLink = $state(false);
+  let elsewhere = $state(false);
   let heading = $state<HTMLElement>();
 
   /** A change of the window, whose answer is the window. */
@@ -72,7 +73,7 @@
       label = p.label;
       // Both are ticked at first (owner decision, 2026-12-30). A read that this page can't name isn't given.
       reads = READS.map((r) => r.id).filter((r) => p.reads?.includes(r));
-      replace = sameApp = asLink = false;
+      replace = sameApp = asLink = elsewhere = false;
       code = '';
       await tick();
       heading?.focus();
@@ -83,6 +84,7 @@
     act(async () => {
       pv = await api.matchNameCode({ code: used, label: label.trim().toLowerCase() }, keep);
       label = pv.label;
+      elsewhere = false;
     });
 
   const blocked = $derived(!!pv?.obstacles?.length);
@@ -90,7 +92,10 @@
     act(async () => {
       const p = pv;
       if (!p) return;
-      const g = await api.approveNames({ code: used, label: p.label, replace, sameApp, ...(p.reads?.length ? { reads } : {}) }, keep);
+      const g = await api.approveNames(
+        { code: used, label: p.label, replace, sameApp, ...(p.reads?.length ? { reads } : {}), ...(p.callsFrom ? { separateAddress: elsewhere } : {}) },
+        keep,
+      );
       const link = asLink && !p.companion ? { id: p.id, label: p.displayName, upstream: `https://${p.names[0]}`, address: p.address } : null;
       pv = null;
       onApproved(g, link);
@@ -99,9 +104,19 @@
   const facts = $derived<[string, string, boolean, string?][]>(
     pv
       ? [
-          ['Address', pv.address, true],
-          ['MAC', pv.mac ?? 'not stated', true, pv.mac && !pv.macConfirmed ? "(stated by the companion; your router doesn't confirm it)" : ''],
-          ['Known as', pv.deviceName ?? 'nothing', false],
+          // REQ: API-917 (ADR-1243) — a companion with a second address states no MAC.
+          ...(pv.callsFrom
+            ? ([
+                ['Reached at', pv.address, true],
+                ['Known there as', pv.deviceName ?? 'nothing', false],
+                ['Calls from', pv.callsFrom, true],
+                ['Known as', pv.callsFromDeviceName ?? 'nothing', false],
+              ] as [string, string, boolean, string?][])
+            : ([
+                ['Address', pv.address, true],
+                ['MAC', pv.mac ?? 'not stated', true, pv.mac && !pv.macConfirmed ? "(stated by the companion; your router doesn't confirm it)" : ''],
+                ['Known as', pv.deviceName ?? 'nothing', false],
+              ] as [string, string, boolean, string?][])),
           ['Maker', pv.vendor ?? 'unknown', false],
           ['Asked at', pv.node, false],
         ]
@@ -110,6 +125,9 @@
   type Box = { id: string; title: string; text?: string; need?: boolean; on: boolean; set: (on: boolean) => unknown };
   // What goes with the approval, a box each. One with `need` has to be ticked: it says what else ends.
   const boxes = $derived<Box[]>([
+    ...(pv?.callsFrom
+      ? [{ id: 'separate-address', title: 'Yes, this app is reached at another address.', text: words.separate, need: true, on: elsewhere, set: (on: boolean) => (elsewhere = on) }]
+      : []),
     ...(pv?.replaces
       ? [{ id: 'replace', title: `Replace the approved companion ${pv.id}.`, text: words.replace, need: true, on: replace, set: (on: boolean) => (replace = on) }]
       : []),
@@ -207,7 +225,19 @@
         <dd><bdi class:mono>{v}</bdi> <span class="muted">{note}</span></dd>
       {/each}
     </dl>
-    <p class="small"><strong>Compare them with the ones beside the code.</strong> If one is different, refuse the request.</p>
+    {#if pv.callsFrom}
+      <p class="small" data-testid="names-two-addresses">
+        It calls from <code>{pv.callsFrom}</code>{#if pv.callsFromDeviceName}{' '}(<bdi>{pv.callsFromDeviceName}</bdi>){/if} and asks to be reached at
+        <code>{pv.address}</code>{#if pv.deviceName}{' '}(<bdi>{pv.deviceName}</bdi>){/if}.
+        <HelpButton id="companion-names-separate" />
+      </p>
+      <p class="small">
+        <strong>Compare the address that it is reached at with the one beside the code.</strong> The one that it calls from isn't part of the code: check here that it is that computer. If one is wrong,
+        refuse the request.
+      </p>
+    {:else}
+      <p class="small"><strong>Compare them with the ones beside the code.</strong> If one is different, refuse the request.</p>
+    {/if}
 
     <form
       class="row-end"

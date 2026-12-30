@@ -22,6 +22,7 @@ use wrendns_config::{CompanionConfig, CompanionRecord, Config};
 use super::calls::{TakenBy, end};
 use super::desk::{Outcome, Request, Wrong, rfc3339};
 use super::rules::{self, Around, Asker};
+use super::separate::{self, Pair};
 use super::store::Row;
 use super::{
     Change, auth_of, commit, decides_here, full, info, no_grant, on_state, shown_records, stored,
@@ -195,6 +196,7 @@ fn obstacle(kind: &str, subject: Option<String>, text: impl Into<String>) -> Nam
 }
 
 /// REQ: API-917 (section 2 step 5) - the request, and everything that approving it with `label` would do.
+#[allow(clippy::too_many_lines)] // one thing after the other that the page shows
 async fn preview(
     src: &Arc<Sources>,
     r: &Request,
@@ -209,11 +211,18 @@ async fn preview(
     let around = Around::of(src, &[], &hosts, &zones);
     let id = r.ask.id.as_str();
     let mac = r.ask.mac.as_deref();
+    // REQ: API-917 (ADR-1243) - where it is reached, and with a second address where it calls from.
+    let reached = separate::reached(r);
+    let calls_from = r.ask.separate_address.then_some(r.source);
+    if calls_from.is_some() {
+        separate::every_member_knows(src)?;
+    }
     let held = held_rows(src).await?;
     let old = held.iter().find(|(g, _)| g == id).map(|(_, r)| r);
     // A grant whose row doesn't read is replaced like any other.
     let unreadable = unreadable(src).await?.iter().any(|g| g == id);
-    let mut addresses = vec![r.source];
+    let mut addresses = vec![reached];
+    addresses.extend(calls_from);
     // The old grant of a companion that was made again: its address may still be in the router's data.
     addresses.extend(
         old.and_then(|o| o.set.as_ref())
@@ -241,6 +250,14 @@ async fn preview(
         found
             .obstacles
             .push(obstacle("address", Some(r.source.to_string()), p.detail));
+    }
+    if calls_from.is_some()
+        && let Err(p) = separate::check_second(reached, &around, &held, id)
+        && p.reason_of() != Some("not_local")
+    {
+        found
+            .obstacles
+            .push(obstacle("address", Some(reached.to_string()), p.detail));
     }
     if old.is_none() && !unreadable && held.len() >= MAX_GRANTS {
         found.obstacles.push(obstacle("full", None, full().detail));
@@ -270,15 +287,11 @@ async fn preview(
         display_name: r.ask.display_name.clone(),
         names: name_grant::names(id, &label, &zone),
         label,
-        address: r.source.to_string(),
+        address: reached.to_string(),
         mac: r.ask.mac.clone(),
-        device_name: around.tables.name_of(r.source).or_else(|| {
-            let clients = &src.pipeline.current().policy.clients;
-            clients
-                .by_exact_ip(r.source)
-                .or_else(|| clients.by_exact_mac(rules::parse_mac(bound?)?))
-                .map(|c| c.name.to_string())
-        }),
+        device_name: device_at(src, &around, reached, bound),
+        calls_from: calls_from.map(|a| a.to_string()),
+        calls_from_device_name: calls_from.and_then(|a| device_at(src, &around, a, None)),
         mac_confirmed: bound.is_some(),
         vendor: bound
             .and_then(rules::parse_mac)
@@ -295,6 +308,31 @@ async fn preview(
         // REQ: API-918 - no box while this node can't give the right.
         certificate: None,
         expires: rfc3339(r.expires),
+    })
+}
+
+/// What the node's own data calls the device at `ip`: the router's or the DHCP server's name, the admin's, or
+/// the inventory's. `mac`: the companion's, when the router gives `ip` to it.
+fn device_at(src: &Sources, around: &Around, ip: IpAddr, mac: Option<&str>) -> Option<String> {
+    around.tables.name_of(ip).or_else(|| {
+        let clients = &src.pipeline.current().policy.clients;
+        clients
+            .by_exact_ip(ip)
+            .or_else(|| clients.by_exact_mac(rules::parse_mac(mac?)?))
+            .map(|c| c.name.to_string())
+            .or_else(|| {
+                let inventory = src.discovery.inventory()?;
+                let entry = super::reads::entry_of(
+                    &inventory,
+                    ip,
+                    around
+                        .tables
+                        .mac_of(ip)
+                        .as_deref()
+                        .and_then(rules::parse_mac),
+                )?;
+                Some(entry.display_name()?.label.clone())
+            })
     })
 }
 
@@ -358,6 +396,7 @@ fn new_row(
         ended: Vec::new(),
         findings: Vec::new(),
         reads: Vec::new(),
+        pair: None,
     }
 }
 
@@ -430,6 +469,15 @@ async fn approve(
         return Err(refused);
     }
     let id = r.ask.id.clone();
+    // REQ: API-917 (ADR-1243, rule 3) - nothing is approved without the box for the second address.
+    if p.calls_from.is_some() && !a.separate_address {
+        return Err(Problem::new(
+            Code::Conflict,
+            "the companion is reached at another address than it calls from",
+        )
+        .reason("separate_address")
+        .hint("Compare both addresses, and confirm it (`separateAddress`)."));
+    }
     let reads = reads_of(&a.reads, &p.reads, "the companion didn't ask for it")?;
     if p.replaces && !a.replace {
         return Err(Problem::new(
@@ -461,6 +509,11 @@ async fn approve(
     row.counter = r.counter;
     // Only what was ticked for this request: a grant that it replaces leaves none.
     row.reads.clone_from(&reads);
+    if p.calls_from.is_some() {
+        let tables = rules::Tables::of(src);
+        row.pair = Some(Pair::new(r.source, separate::reached(&r), &tables));
+        row.lease_mac = tables.mac_of(r.source);
+    }
     put_new(src, &id, row, old, &by.actor.name).await?;
     // The reservation stands. Now the entry gives up its record, so that only one sets the address.
     if p.managed_record_ends
@@ -482,7 +535,8 @@ async fn approve(
         &json!({
             "displayName": r.ask.display_name,
             "names": p.names,
-            "address": r.source,
+            "address": separate::reached(&r),
+            "callsFrom": p.calls_from,
             "mac": r.ask.mac,
             "node": r.node,
             "replaces": p.replaces,
@@ -596,8 +650,10 @@ async fn decide_address(
         ));
     }
     let saw: Vec<Option<IpAddr>> = a.addresses.iter().map(|x| x.parse().ok()).collect();
+    let saw_from: Option<IpAddr> = a.calls_from.as_deref().and_then(|x| x.parse().ok());
     let Some(w) = row.waiting.take().filter(|w| {
-        w.set.addresses.len() == saw.len()
+        w.pair.as_ref().map(|p| p.from) == saw_from
+            && w.set.addresses.len() == saw.len()
             && w.set.addresses.iter().all(|ip| saw.contains(&Some(*ip)))
     }) else {
         return Err(Problem::new(
@@ -620,17 +676,34 @@ async fn decide_address(
                 return Err(p);
             }
         }
+        // REQ: API-917 (ADR-1243) - both addresses of a pair pass the checks, and are what counts from now.
+        if let Some(pair) = &w.pair {
+            let held = held_rows(src).await?;
+            separate::check_waiting(src, pair, &around, &held, &id)?;
+        }
         row.set = Some(w.set.clone());
         row.mac.clone_from(&w.mac);
-        row.lease_mac = w
-            .set
-            .addresses
-            .iter()
-            .find_map(|ip| around.tables.mac_of(*ip));
+        row.pair = w
+            .pair
+            .as_ref()
+            .filter(|p| p.from != p.to)
+            .map(|p| Pair::new(p.from, p.to, &around.tables));
+        row.lease_mac = match &w.pair {
+            Some(p) => around.tables.mac_of(p.from),
+            None => w
+                .set
+                .addresses
+                .iter()
+                .find_map(|ip| around.tables.mac_of(*ip)),
+        };
         row.stopped = None;
         row.updated = now;
     }
-    put_row(src, &id, row, &by.actor.name).await?;
+    if a.accept && w.pair.is_some() {
+        put_heard(src, &id, row, &by.actor.name, now).await?;
+    } else {
+        put_row(src, &id, row, &by.actor.name).await?;
+    }
     auth_of(src)?.record(
         &by.actor,
         if a.accept {
@@ -639,9 +712,36 @@ async fn decide_address(
             "name_grant.address_refuse"
         },
         &id,
-        &json!({ "from": from.as_ref().map(shown_records), "waited": shown_records(&w.set) }),
+        &json!({ "from": from.as_ref().map(shown_records), "waited": shown_records(&w.set), "callsFrom": saw_from }),
     );
     shown(src, &id).await
+}
+
+/// REQ: API-917 (ADR-1243) - stores a row whose new pair was accepted. Its calls from the new address counted as
+/// none, so silence starts again.
+async fn put_heard(
+    src: &Arc<Sources>,
+    id: &str,
+    mut row: Row,
+    by: &str,
+    now: u64,
+) -> Result<(), Problem> {
+    row.seen = now;
+    let first = row.heard_before(now);
+    put_row(src, id, row, by).await?;
+    let note = src.name_grants.live(
+        id,
+        || first,
+        |l| {
+            l.heard.at = now;
+            l.heard
+        },
+    );
+    let named = id.to_owned();
+    on_state(&auth_of(src)?, move |state| {
+        super::store::note_heard(state, &named, note).map_err(Problem::internal)
+    })
+    .await
 }
 
 async fn confirm(

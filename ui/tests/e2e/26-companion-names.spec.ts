@@ -306,6 +306,32 @@ test('api_917 a replaced companion and a registered one have to be confirmed', a
   expect(n.sent.at(-1)?.body).toEqual({ code: ' k7qd 9mxa ', label: 'films', replace: true, sameApp: true });
 });
 
+test('api_917 reached at another address: both are shown, and nothing is approved without the box', async () => {
+  const two = preview({ address: '192.0.2.41', mac: undefined, callsFrom: '192.0.2.10', callsFromDeviceName: 'Office PC', deviceName: undefined, reads: undefined });
+  const n = await stand({ preview: two });
+  await look();
+  await expect(card().getByTestId('names-two-addresses')).toContainText('It calls from 192.0.2.10 (Office PC) and asks to be reached at 192.0.2.41.');
+  await expect(card().getByTestId('names-window')).toContainText("isn't part of the code");
+  await expect(card().getByTestId('names-window')).toContainText('works from any program there, but not from another machine');
+  const box = card().getByTestId('names-separate-address');
+  await expect(box).not.toBeChecked();
+  await expect(card().getByTestId('names-approve')).toBeDisabled();
+  await box.check();
+  await card().getByTestId('names-approve').click();
+  await expect(card().getByTestId('names-done')).toContainText('is approved');
+  expect(n.sent.at(-1)?.body?.separateAddress).toBe(true);
+});
+
+test('api_917 a new pair waits, and accepting it says where it calls from', async () => {
+  const waiting = { addresses: ['192.0.2.42'], callsFrom: '192.0.2.11', at: iso(60) };
+  const n = await stand({ grants: [grant({ callsFrom: '192.0.2.10', records: { addresses: ['192.0.2.41'], ttl: 60 }, waiting })] });
+  await expect(row('films-app').getByTestId('names-facts')).toContainText('192.0.2.10');
+  await expect(row('films-app').getByTestId('names-waiting')).toContainText('calling from 192.0.2.11');
+  await row('films-app').getByRole('button', { name: 'Accept the new address' }).click();
+  await expect(row('films-app').getByTestId('names-waiting')).toHaveCount(0);
+  expect(n.sent.at(-1)?.body).toEqual({ addresses: ['192.0.2.42'], callsFrom: '192.0.2.11', accept: true });
+});
+
 test('api_917 the menu entry goes on as a guarded change of its own', async () => {
   await stand();
   await look();

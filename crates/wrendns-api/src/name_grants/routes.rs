@@ -63,7 +63,7 @@ fn same_address(stated: IpAddr, source: IpAddr) -> Result<(), Problem> {
         ),
     )
     .reason("not_the_source")
-    .hint("Behind a container bridge the address is the host's: set that one in the companion."))
+    .hint("A companion that is reached at another address than it calls from (a container bridge or NAT) asks with `separateAddress: true`, and an administrator confirms both."))
 }
 
 fn small(body: &Bytes) -> Result<&str, Problem> {
@@ -119,7 +119,7 @@ impl Arrived<'_> {
         Ok(source)
     }
 
-    /// The signed call, not yet checked against a key: only the primary knows the keys.
+    /// The signed call, not yet checked against a key or its address: only the primary knows the keys.
     fn signed(
         &self,
         method: &str,
@@ -142,7 +142,7 @@ impl Arrived<'_> {
                 )
             })?;
         let header = SignedHeader::parse(value)?;
-        same_address(header.address, source)?;
+        // What it states is judged by the primary, which knows whether the grant has a second address.
         let call = SignedCall {
             header,
             method: method.to_owned(),
@@ -211,7 +211,9 @@ pub(crate) async fn ask_for_names(
         .address
         .parse()
         .map_err(|_| Problem::invalid("`address` is no IP address"))?;
-    same_address(stated, source)?;
+    if !ask.separate_address {
+        same_address(stated, source)?;
+    }
     match ask_backend(&backend, source, CompanionOp::Ask { ask }).await? {
         CompanionReply::Asked(a) => Ok(Json(a)),
         _ => Err(mixed_up()),

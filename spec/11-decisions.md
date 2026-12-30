@@ -9322,3 +9322,29 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **Owner decisions (2026-12-30).** All eight questions in section 10 of the design were answered as recommended. The owner accepted that the account for the writes can probably change the whole gateway; the existing credential is used by default, and an admin can give a separate one.
 
 **Open.** The tries in section 11 of the design. The forwarded domain was tried on a real gateway on 2026-12-30 and works while the gateway intercepts DNS (section 11).
+
+## ADR-1243 — An administrator may confirm a second address, for a companion that is reached at another one than it calls from (Accepted 2026-12-30, owner decision; the points marked Proposed are the builder's; API-917, CLU-010; T31.35; issue #595; design `docs/design/companion-own-names.md`; amends ADR-1237 point 3 of the decision)
+
+**Context.** ADR-1237 takes only the address that a call comes from. An app behind a container bridge or NAT calls with one address (measured under Docker Desktop: the host's main address) and is reached at another (where its ports are published), which it can't bind either. It got 422 `address_refused` and could have no name for the address where people reach it.
+
+**Decision (owner, 2026-12-30: option (b) of decision 3 of the design).**
+1. **The companion says it:** `"separateAddress": true` and, as `address`, where it is reached. Without the field nothing changes, and the 422 says what the field is for.
+2. **The code covers the stated address** and the key of the node's certificate. The calling address is not part of it; the guide says so, and the administrator compares it on the page.
+3. **The approval shows both,** each with the device's name when it is known, and needs a box that isn't ticked. Without it nothing is approved (409 `conflict`, reason `separate_address`).
+4. **Both are fixed.** A call comes from the first and states the second. Any other two wait for an administrator and the old records stay, whatever *Ask me first* says.
+5. **The second address passes every check** and is not one that another grant has. A device that the router knows there is named on the page and is no refusal.
+6. **Reads and silence go by the first address.** "Another device has its address" looks at both.
+7. **An address that WrenDNS chose (#576) replaces the second one without a question.** Not built: there are no reservations yet (ADR-1240).
+8. **Older members** don't take such a request: the gate is `companion_separate_address`, and a row that an older build wrote has no pair.
+
+**Threat.** Every program on that host calls from the same address. A copied approval key works from any program there, but not from another machine, and it can't move the name.
+
+**Choices of the builder (Proposed).**
+9. A signed call states the second address in `address=`; the node that takes it no longer compares it with the source, the primary does, which knows the grant.
+10. A grant with a pair keeps no MAC: what the companion states belongs to neither address. Its records have the second address only.
+11. With another pair only `PUT …/records` does something (it waits); signing off, giving up, a new key and the reads answer 422 `address_refused` with the reason `not_the_pair`.
+12. The first address passes the same checks as before, so an app on a node's own host still can't ask: its calls come with a node's address.
+13. A waiting pair whose two addresses are equal ends the pair once accepted: the companion moved to an address of its own.
+14. One pair per grant: a companion that calls over IPv4 and IPv6 in turn would wait each time, so it calls over one family.
+15. A member that joins after an approval and doesn't know the feature refuses such a companion's calls; it uses another member. No notice of its own is raised.
+

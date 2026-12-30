@@ -697,6 +697,7 @@ label = "Own"
         cfg.local.device_domain =
             Some(wrendns_config::SafeString::new("home.example.net").unwrap());
         cfg.name_grant = vec![wrendns_config::name_grant::NameGrant {
+            calls_from: None,
             id: "films-app".into(),
             label: "films".into(),
             records,

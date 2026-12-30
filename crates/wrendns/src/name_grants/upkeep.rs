@@ -16,6 +16,7 @@ use wrendns_config::name_grant;
 use super::calls::KEY_LAPSES;
 use super::desk::{GONE, rfc3339};
 use super::rules::{self, Asker, Tables};
+use super::separate;
 use super::store::{self, Heard, Row, Stopped};
 use super::{Change, ENDS, NOTICE, QUIET, SILENT, auth_of, commit, decides_here, on_state};
 use crate::companions::{HostsIndex, ZoneIndex};
@@ -78,11 +79,12 @@ fn taken(
     (id, r): (&str, &Row),
 ) -> Option<String> {
     let zone = name_grant::zone(cfg)?;
-    let addresses = r
+    let mut addresses = r
         .set
         .as_ref()
         .map(|s| s.addresses.clone())
         .unwrap_or_default();
+    addresses.extend(r.pair.as_ref().map(|p| p.from));
     let found = rules::find(
         cfg,
         &src.file_config.load(),
@@ -220,15 +222,14 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
             .iter()
             .flat_map(|s| s.addresses.iter())
             .find_map(|ip| tables.mac_of(*ip));
+        // REQ: API-917 (ADR-1243) - "another device has its address" looks at both of a pair.
+        let (holder, was) = match separate::holder(&r, &tables, known.as_deref()) {
+            Some((h, was)) => (Some(h), Some(was)),
+            None if r.pair.is_some() => (None, known.clone()),
+            None => (holder, known.clone()),
+        };
         let gone = taken(src, &cfg, &tables, (&hosts, &zones), (&id, &r));
-        match look(
-            &mut r,
-            heard,
-            holder.as_deref(),
-            known.as_deref(),
-            gone,
-            now,
-        ) {
+        match look(&mut r, heard, holder.as_deref(), was.as_deref(), gone, now) {
             Next::Stays => {
                 if heard.at > r.seen {
                     due |= heard.at >= r.seen.saturating_add(store::KEEP);
@@ -236,6 +237,10 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
                     r.counter = r.counter.max(heard.counter);
                     if r.stopped.is_none() && known.is_some() {
                         r.lease_mac = known;
+                    }
+                    // A second address that the router learns of only now.
+                    if let Some(p) = r.pair.as_mut().filter(|p| p.to_mac.is_none()) {
+                        p.to_mac = tables.mac_of(p.to);
                     }
                     newer.push((id, r));
                 }
@@ -330,11 +335,15 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
         }
         if let Some(w) = &r.waiting {
             let ips: Vec<String> = w.set.addresses.iter().map(ToString::to_string).collect();
+            let from = w
+                .pair
+                .as_ref()
+                .map_or_else(String::new, |p| format!(", called from {}", p.from));
             out.push((
                 "companion_names_address",
                 format!("{id}:address"),
                 format!(
-                    "{name} has a new address ({}) that waits for you",
+                    "{name} has a new address ({}{from}) that waits for you",
                     ips.join(", ")
                 ),
             ));

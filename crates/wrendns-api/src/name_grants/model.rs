@@ -42,9 +42,14 @@ pub struct NameGrantAsk {
     pub label: String,
     /// Its name for people, at most 64 characters.
     pub display_name: String,
-    /// Its own address, which must be the one that the call comes from.
+    /// Its own address, which must be the one that the call comes from; with `separateAddress`, the address
+    /// where it is reached.
     #[schema(example = "192.0.2.80")]
     pub address: String,
+    /// It is reached at `address` and calls from another one (a container behind a bridge, or NAT). The
+    /// administrator sees both and confirms them. The code covers `address`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separate_address: bool,
     /// The MAC of the interface with that address, lowercase; left out when it can't be read, and by a
     /// container behind a bridge, whose address is its host's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -571,6 +576,9 @@ pub struct NameGrantApprove {
     /// REQ: API-918 - the right to a certificate. Left out: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<NameGrantCertificateAllow>,
+    /// *Yes, this app is reached at another address.* Required when the preview has `callsFrom`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separate_address: bool,
 }
 
 /// REQ: API-918 - an administrator's word about the right to a certificate.
@@ -640,7 +648,8 @@ pub struct NameGrantPreview {
     /// What the companion calls itself. WrenDNS cannot check who this is.
     pub display_name: String,
     pub label: String,
-    /// The address that the request came from: compare it with the one beside the code.
+    /// Where the companion is reached: compare it with the one beside the code. The address that the request
+    /// came from, unless `callsFrom` says another.
     pub address: String,
     /// What the companion says its MAC is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -648,6 +657,13 @@ pub struct NameGrantPreview {
     /// What the node's own data calls the device with that address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    /// The address that the request came from, when the companion asks to be reached at another one. It isn't
+    /// part of the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_from: Option<String>,
+    /// What the node's own data calls the device with that address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_from_device_name: Option<String>,
     /// The router or the DHCP server gives the address to this MAC now. Otherwise the MAC is only what
     /// the companion states, and nothing is told by it.
     pub mac_confirmed: bool,
@@ -715,6 +731,9 @@ pub struct NameGrantPatch {
 pub struct NameGrantAddress {
     /// The addresses that the administrator saw waiting. When others wait by now, nothing is changed.
     pub addresses: Vec<String>,
+    /// `waiting.callsFrom` as the administrator saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_from: Option<String>,
     pub accept: bool,
 }
 
@@ -745,6 +764,9 @@ pub struct NameGrantWaiting {
     pub addresses: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    /// The address that the call came from, for a companion that was confirmed with two: the new pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_from: Option<String>,
     pub at: String,
 }
 
@@ -776,6 +798,9 @@ pub struct NameGrantInfo {
     pub records: Option<NameGrantRecords>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    /// Where its calls come from, when the administrator confirmed that it is reached somewhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_from: Option<String>,
     /// SHA-256 of the public key, its first 16 hexadecimal digits.
     pub key: String,
     /// RFC 3339.
