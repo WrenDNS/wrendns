@@ -302,6 +302,7 @@ trusted_proxies = ["10.0.0.0/8"]   # e.g. the Kubernetes pod network your ingres
   <p><b>Users and tokens are the primary's, everywhere.</b> Users (passwords, roles, two-factor settings, recovery codes) and API and agent tokens are kept on the primary, and every node takes them within seconds. You sign in to any node with the same account, and a token works against any node. The nodes copy only hashes, over the cluster's encrypted channel.</p>
   <ul>
     <li>You can change users, passwords, two-factor settings, tokens, wall displays and roles on any node: a replica sends the change to the primary, which checks you again and answers.</li>
+    <li>On a replica, a change that gives admin rights or changes an admin's sign-in also asks for <b>your password</b>, and the primary checks it. If you sign in through a provider and have no password, make that change on the primary.</li>
     <li>If the message says that the change <b>may have been applied</b>, the primary did not answer in time. Look at the list before you try again.</li>
     <li>Sessions stay per node: signing in to a second node is a second sign-in (with SSO, a silent redirect).</li>
     <li>Users that exist only on a replica (an admin made before it joined) keep working there. If the primary has a user of the same name, the primary's account and password take over on every node.</li>
