@@ -2,6 +2,7 @@
 <script lang="ts">
   // REQ: API-004 (T36.3; ADR-1049 points 5, 6, 8) — manage custom RBAC roles (admin only).
   import { api, type S } from '../api';
+  import { afterChange, mayBeApplied } from '../after-change';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
@@ -76,8 +77,9 @@
         await api.updateRole(editing.name, { description, permissions });
       }
       editing = null;
-      await load();
+      await afterChange(load);
     } catch (err) {
+      if (mayBeApplied(err)) await load();
       error = err;
     } finally {
       busy = false;
@@ -95,8 +97,9 @@
     try {
       await api.deleteRole(name);
       if (editing?.name === name) editing = null;
-      await load();
+      await afterChange(load);
     } catch (err) {
+      if (mayBeApplied(err)) await load();
       error = err;
     } finally {
       busy = false;

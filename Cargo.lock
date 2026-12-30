@@ -3439,6 +3439,7 @@ dependencies = [
  "blake3",
  "futures-util",
  "miniz_oxide",
+ "percent-encoding",
  "proc-macro2",
  "rand",
  "ring",
@@ -3496,6 +3497,7 @@ dependencies = [
  "tracing",
  "wrendns-cluster",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
@@ -3796,6 +3798,7 @@ dependencies = [
  "toml",
  "tracing",
  "wrendns-config",
+ "x25519-dalek",
  "x509-parser",
 ]
 

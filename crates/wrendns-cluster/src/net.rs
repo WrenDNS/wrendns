@@ -901,7 +901,7 @@ type PendingCalls = HashMap<
     u64,
     (
         String,
-        tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
+        tokio::sync::oneshot::Sender<Result<RpcResponse, String>>,
     ),
 >;
 
@@ -952,6 +952,12 @@ const ORDER_BUSY_BACKOFF: Duration = Duration::from_millis(100);
 const HANDLER_LIMIT: Duration = Duration::from_secs(120);
 const HANDLER_LIMIT_LONG: Duration = Duration::from_mins(15);
 
+/// REQ: CLU-003 (ADR-045 amended 2026-12-19) — how long an entry node waits for the primary's answer
+/// to a forwarded identity change, and how long the primary's handler may run. The handler's limit is
+/// the shorter one, so a slow primary still answers before its caller gives up.
+pub const IDENTITY_DEADLINE: Duration = Duration::from_secs(25);
+const HANDLER_LIMIT_IDENTITY: Duration = Duration::from_secs(20);
+
 /// The longest `kind`'s handler may run (see [`HANDLER_LIMIT`]).
 fn handler_limit(kind: &str) -> Duration {
     if kind.starts_with("update.")
@@ -961,6 +967,8 @@ fn handler_limit(kind: &str) -> Duration {
         || kind == "api.read"
     {
         HANDLER_LIMIT_LONG
+    } else if kind == wire::IDENTITY_KIND {
+        HANDLER_LIMIT_IDENTITY
     } else {
         HANDLER_LIMIT
     }
@@ -972,6 +980,7 @@ fn handler_limit(kind: &str) -> Duration {
 /// this list.
 pub const ORDER_KINDS: &[&str] = &[
     "api.write",
+    "api.identity",
     "guarded.forward",
     "guarded.entry",
     "companions.write",
@@ -1017,6 +1026,27 @@ pub const RPC_BUSY: &str = "this node is busy answering other requests; try agai
 /// handled and may be sent again shortly.
 pub fn is_rpc_busy(error: &str) -> bool {
     error == RPC_BUSY
+}
+
+/// REQ: CLU-002, CLU-003 — why a call got no usable answer, and so what is known of the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallError {
+    /// The request never went onto a stream: the peer has not seen it.
+    NotSent(String),
+    /// The peer answered with this error ([`is_rpc_busy`]: it did not handle the request).
+    Refused(String),
+    /// The request was on its way and no answer came (a timeout, a stream that closed): the peer
+    /// may or may not have handled it.
+    NoAnswer(String),
+}
+
+impl CallError {
+    /// The error as text, for the callers that treat every failure alike.
+    pub fn into_text(self) -> String {
+        match self {
+            Self::NotSent(e) | Self::Refused(e) | Self::NoAnswer(e) => e,
+        }
+    }
 }
 
 /// REQ: CLU-002, CLU-005 (ADR-1141) — whether `kind` is the election's (a vote or lease request, a
@@ -2509,16 +2539,49 @@ impl Cluster {
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
         if !is_order_kind(kind) {
-            return self.call_once(peer, kind, body, timeout).await;
+            return self
+                .call_once(peer, kind, body, timeout)
+                .await
+                .map(|mut r| std::mem::take(&mut r.body))
+                .map_err(CallError::into_text);
         }
+        self.call_order(peer, kind, &body, timeout)
+            .await
+            .map(|mut r| std::mem::take(&mut r.body))
+            .map_err(CallError::into_text)
+    }
+
+    /// REQ: CLU-003 (ADR-045 amended 2026-12-19) — [`Self::call`] for a request that carries
+    /// secrets ([`wire::IDENTITY_KIND`]): the body stays the caller's to wipe, every copy sent
+    /// (retries too) and the answer are wiped when dropped, and the error tells a request that
+    /// never reached a handler from one whose outcome isn't known.
+    pub async fn call_secret(
+        &self,
+        peer: &str,
+        body: &zeroize::Zeroizing<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, CallError> {
+        self.call_order(peer, wire::IDENTITY_KIND, body, timeout)
+            .await
+            .map(|mut r| zeroize::Zeroizing::new(std::mem::take(&mut r.body)))
+    }
+
+    /// An order, sent again while the peer answers "busy" (see [`Self::call`]).
+    async fn call_order(
+        &self,
+        peer: &str,
+        kind: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<RpcResponse, CallError> {
         let end = tokio::time::Instant::now() + timeout;
         let mut wait = ORDER_BUSY_BACKOFF;
         let mut tries = 0;
         loop {
             let left = end.saturating_duration_since(tokio::time::Instant::now());
-            let r = self.call_once(peer, kind, body.clone(), left).await;
+            let r = self.call_once(peer, kind, body.to_vec(), left).await;
             match r {
-                Err(e)
+                Err(CallError::Refused(e))
                     if is_rpc_busy(&e)
                         && tries < ORDER_BUSY_RETRIES
                         && end.saturating_duration_since(tokio::time::Instant::now()) > wait =>
@@ -2545,20 +2608,11 @@ impl Cluster {
         kind: &str,
         body: Vec<u8>,
         timeout: Duration,
-    ) -> Result<Vec<u8>, String> {
-        // REQ: CLU-005 (ADR-1141) — a vote or a lease renewal goes out on the stream's control
-        // channel: it doesn't wait behind the frames of a read's answers.
-        let tx = self
-            .rpc_lane_sender(peer, is_control_kind(kind))
-            .ok_or_else(|| format!("no stream to {peer}"))?;
+    ) -> Result<RpcResponse, CallError> {
         let id = self
             .next_rpc
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (done, answer) = tokio::sync::oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, (peer.to_owned(), done));
+        // Made first: a request that can't be sent is wiped like one that was.
         let frame = Frame {
             body: Some(Body::RpcRequest(RpcRequest {
                 id,
@@ -2566,20 +2620,41 @@ impl Cluster {
                 body,
             })),
         };
+        // REQ: CLU-005 (ADR-1141) — a vote or a lease renewal goes out on the stream's control
+        // channel: it doesn't wait behind the frames of a read's answers.
+        let tx = self
+            .rpc_lane_sender(peer, is_control_kind(kind))
+            .ok_or_else(|| CallError::NotSent(format!("no stream to {peer}")))?;
+        let (done, answer) = tokio::sync::oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, (peer.to_owned(), done));
+        // REQ: CLU-003 — once the frame is on the stream's queue the peer may handle it.
+        let mut queued = false;
         let result = async {
             tx.send(frame)
                 .await
-                .map_err(|_| format!("the stream to {peer} closed"))?;
+                .map_err(|_| CallError::NotSent(format!("the stream to {peer} closed")))?;
+            queued = true;
             answer
                 .await
-                .map_err(|_| format!("the stream to {peer} closed"))?
+                .map_err(|_| CallError::NoAnswer(format!("the stream to {peer} closed")))?
+                .map_err(CallError::Refused)
         };
         let r = tokio::time::timeout(timeout, result).await;
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        r.unwrap_or_else(|_| Err(format!("{peer} didn't answer within {timeout:?}")))
+        r.unwrap_or_else(|_| {
+            let e = format!("{peer} didn't answer within {timeout:?}");
+            Err(if queued {
+                CallError::NoAnswer(e)
+            } else {
+                CallError::NotSent(e)
+            })
+        })
     }
 
     /// Calls `kind` on every reachable peer at once: `(peer, answer)` per peer.
@@ -2624,7 +2699,7 @@ impl Cluster {
     /// started for it. The stream's room is given back once the answer is on the stream (or has
     /// waited [`RPC_ANSWER_WAIT`] for room there), the node's as soon as the handler is done, so a
     /// stream whose peer doesn't read holds only its own room.
-    fn on_rpc(self: &Arc<Self>, peer: &str, req: RpcRequest, stream: &RpcLanes) {
+    fn on_rpc(self: &Arc<Self>, peer: &str, mut req: RpcRequest, stream: &RpcLanes) {
         let lane = RpcLane::of(&req.kind);
         let Some(tx) = self.rpc_lane_sender(peer, lane == RpcLane::Control) else {
             return;
@@ -2641,6 +2716,7 @@ impl Cluster {
                     id: req.id,
                     error: RPC_BUSY.to_owned(),
                     body: Vec::new(),
+                    secret: false,
                 })),
             });
             return;
@@ -2660,7 +2736,7 @@ impl Cluster {
             } else {
                 match handler {
                     // REQ: CLU-004 (ADR-1141) — a handler that hangs gives its places back.
-                    Some(h) => tokio::time::timeout(limit, h(peer, req.kind, req.body))
+                    Some(h) => tokio::time::timeout(limit, h(peer, std::mem::take(&mut req.kind), std::mem::take(&mut req.body)))
                         .await
                         .unwrap_or_else(|_| {
                             warn!(kind, "cluster: a request's handler ran past {limit:?}; its places are given back");
@@ -2682,6 +2758,8 @@ impl Cluster {
                         id: req.id,
                         error,
                         body,
+                        // REQ: CLU-003 — an identity change's answer (a new token, recovery codes).
+                        secret: kind == wire::IDENTITY_KIND,
                     })),
                 }),
             )
@@ -4135,7 +4213,7 @@ impl Cluster {
                 self.on_rpc(&id, r, &lanes);
                 return Ok(());
             }
-            Some(Body::RpcResponse(r)) => {
+            Some(Body::RpcResponse(mut r)) => {
                 drop(members);
                 // REQ: CLU-002 (T10.7) — an answer counts only on the stream of the peer that
                 // was asked: another member can't answer (or fail) a call made to someone else,
@@ -4148,10 +4226,11 @@ impl Cluster {
                     if ours { pending.remove(&r.id) } else { None }
                 };
                 if let Some((_, done)) = done {
+                    // The whole answer goes along: one nobody waits for any more is wiped by its drop.
                     let _ = done.send(if r.error.is_empty() {
-                        Ok(r.body)
+                        Ok(r)
                     } else {
-                        Err(r.error)
+                        Err(std::mem::take(&mut r.error))
                     });
                 }
                 return Ok(());

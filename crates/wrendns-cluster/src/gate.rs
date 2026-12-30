@@ -237,6 +237,11 @@ features! {
     /// REQ: API-912, CLU-010 (T55.2, ADR-1160) — the `block:write` companion scope and companion block
     /// entries: older members refuse the unknown scope on `[[companion]]`.
     CompanionBlocks: "companion_blocks", "companion block entries (block:write scope)";
+    /// REQ: CLU-003, CLU-010 (ADR-045 amended 2026-12-19) — identity changes made on a replica
+    /// (users, passwords, two-factor settings, tokens, wall displays, custom roles) that the
+    /// replica forwards to the primary. An older primary does not know the call: while any member
+    /// lacks this, the replica keeps the 409 that says to make the change on the primary.
+    IdentityForward: "identity_forward", "identity changes from any node";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -421,7 +426,8 @@ mod tests {
                 "device_link_settings".to_owned(),
                 "public_wan_names".to_owned(),
                 "cloud_sync".to_owned(),
-                "companion_blocks".to_owned()
+                "companion_blocks".to_owned(),
+                "identity_forward".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

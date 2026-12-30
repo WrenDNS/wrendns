@@ -658,13 +658,13 @@ pub(crate) fn reset_in(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no user named `{username}`"))?;
     let hash = crypto::hash_password(password)?;
-    auth.state()
-        .set_password(user.id, &hash, now)
-        .map_err(|e| e.to_string())?;
     let ended = auth
         .state()
-        .delete_user_sessions(user.id, None)
-        .map_err(|e| e.to_string())?;
+        .change_password(user.id, None, &hash, now, None)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no user named `{username}`"))?
+        .ended
+        .len() as u64;
     // REQ: API-003 (ADR-972) — the entry is written before the command returns. A failed write
     // is an error (the command exits non-zero), not a silent gap: the password has changed, and
     // the message says so.

@@ -1,0 +1,2990 @@
+{
+  "description": "Policies as cloud views, queries, and the verdict of the cloud resolver for each (spec/14 6.4, 14.10).",
+  "format": 1,
+  "frame": "(policy)",
+  "note": "Test data for WrenDNS Cloud's resolver (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every credential is a fixed test-only value.",
+  "policies": [
+    {
+      "description": "The view that a node makes of a home with four groups beside default. What may not leave the home is counted in omitted.",
+      "devices": [
+        {
+          "device_id": "dev_00000000000000000000000000000001",
+          "groups": [
+            "kids"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "1146b3ee909fe059559fb2b810590e8d4f887b1cf34e610ddcdc50691a488618",
+              "dot_label": "",
+              "key_id": "11111111111111111111111111111111"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzb",
+              "key_id": "21212121212121212121212121212121"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000002",
+          "groups": [],
+          "keys": [
+            {
+              "doh_sha256": "ab70a0378a9a99b017a7706632ffb6e332c74fd3ebebc438c64ca36aff21bdb1",
+              "dot_label": "",
+              "key_id": "12121212121212121212121212121212"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzc",
+              "key_id": "22222222222222222222222222222222"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000003",
+          "groups": [
+            "open"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "fdb8a81855447fafc83168d49c851ba6e1c0b28b1929651d98b7a1ac229cf654",
+              "dot_label": "",
+              "key_id": "13131313131313131313131313131313"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzd",
+              "key_id": "23232323232323232323232323232323"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000004",
+          "groups": [
+            "strict"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "65a8a29a0e2a7ed6a18a096ffeae6f42e9171601a7a7ad83ad2cd5c77ab0857e",
+              "dot_label": "",
+              "key_id": "14141414141414141414141414141414"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyze",
+              "key_id": "24242424242424242424242424242424"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000005",
+          "groups": [
+            "strict",
+            "kids"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "da29a1f5dcc9acac9a1fa705feccb37f15e280e6a24b8881e4a853c99d357a4b",
+              "dot_label": "",
+              "key_id": "15151515151515151515151515151515"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzf",
+              "key_id": "25252525252525252525252525252525"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000006",
+          "groups": [
+            "quiet"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "538a16d7ee4b64ea3e8eb194aad8be77b5abf8a425385275408571811e034429",
+              "dot_label": "",
+              "key_id": "16161616161616161616161616161616"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzg",
+              "key_id": "26262626262626262626262626262626"
+            }
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "body": {
+            "max_regexes": 1000
+          },
+          "kind": "filter",
+          "name": "filter",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [],
+            "block_mode": "null_ip",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": false,
+            "lists": null,
+            "priority": 0,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "default",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [
+              "198.51.100.0/24"
+            ],
+            "block_ips": [],
+            "block_mode": "nxdomain",
+            "block_ttl": 120,
+            "blocked_services": [
+              "tiktok"
+            ],
+            "category_lists": [],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": false,
+            "lists": [
+              "ads"
+            ],
+            "priority": 10,
+            "rebinding_protection": true,
+            "rewrite": [
+              {
+                "answer": "203.0.113.9",
+                "domain": "play.example"
+              },
+              {
+                "answer": "calm.example.net",
+                "domain": "calm.example"
+              }
+            ],
+            "safe_search": true,
+            "safe_search_engines": [
+              "google"
+            ],
+            "schedules": [
+              "bedtime",
+              "homework time"
+            ],
+            "youtube_restrict": "moderate"
+          },
+          "kind": "group",
+          "name": "kids",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [
+              "203.0.113.80",
+              "2001:db8::80"
+            ],
+            "block_mode": "custom_ip",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": false,
+            "lists": [],
+            "priority": 0,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "open",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [],
+            "block_mode": "nodata",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [
+              {
+                "category": "Gambling",
+                "list": "cat-hagezi-gambling-medium"
+              }
+            ],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": true,
+            "lists": [
+              "ads"
+            ],
+            "priority": 0,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "quiet",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [],
+            "block_mode": "refused",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [],
+            "ede": "filtered",
+            "ede_text": false,
+            "filter_aaaa": false,
+            "lists": [
+              "ads",
+              "exact"
+            ],
+            "priority": 5,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "strict",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "^cdn[0-9]+\\.example$",
+            "expires": null,
+            "groups": [],
+            "match": "regex"
+          },
+          "kind": "rule",
+          "name": "cdn",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "games.example",
+            "expires": null,
+            "groups": [
+              "kids"
+            ],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "games",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "later.example",
+            "expires": "2999-01-01T00:00:00Z",
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "later",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "old.example",
+            "expires": "2020-01-01T00:00:00Z",
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "old",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "only.example",
+            "expires": null,
+            "groups": [],
+            "match": "exact"
+          },
+          "kind": "rule",
+          "name": "only",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "allow",
+            "devices": [],
+            "domain": "school.ads.example",
+            "expires": null,
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "school",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [
+              "dev_00000000000000000000000000000003"
+            ],
+            "domain": "solo.example",
+            "expires": null,
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "solo",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block_all",
+            "lists": [],
+            "services": [],
+            "tz": "Europe/Berlin",
+            "window": [
+              {
+                "days": [
+                  "daily"
+                ],
+                "end": "07:00",
+                "start": "21:00"
+              }
+            ]
+          },
+          "kind": "schedule",
+          "name": "bedtime",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "enable_lists",
+            "lists": [
+              "homework"
+            ],
+            "services": [],
+            "tz": "Europe/Berlin",
+            "window": [
+              {
+                "days": [
+                  "mon",
+                  "tue",
+                  "wed",
+                  "thu",
+                  "fri"
+                ],
+                "end": "18:00",
+                "start": "15:00"
+              }
+            ]
+          },
+          "kind": "schedule",
+          "name": "homework time",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_firefox_canary": true,
+            "block_icloud_private_relay": true,
+            "localhost": true,
+            "private_ptr_nxdomain": true,
+            "refuse_chaos": true,
+            "single_label_nxdomain": false
+          },
+          "kind": "special",
+          "name": "special",
+          "origin": 2
+        }
+      ],
+      "id": "home",
+      "lists": [
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "ads",
+          "size": 268,
+          "source_sha256": "a73510333ef725806af60ef6bd1e6ee10db71138f1ff4e0db1071bf9f83b2d80",
+          "text": "||ads.example^\n@@||good.ads.example^\n/^tracker[0-9]+\\.example$/\n||v6only.example^$dnstype=AAAA\n||track.example^\n|pinned.example^$dnsrewrite=203.0.113.8\n|moved.example^$dnsrewrite=NOERROR;CNAME;safe.example.net\n|inside.example^$dnsrewrite=192.168.7.4\n||inside.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "cat-hagezi-gambling-medium",
+          "size": 16,
+          "source_sha256": "780c00931c2148a473fb4a498ddf496bd82b763b7c1a319f013608e5879d45a9",
+          "text": "||bets.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "exact",
+          "mode": "enforce",
+          "name": "exact",
+          "size": 12,
+          "source_sha256": "a6ceab197d52482aec09930fdb1d4a6447d7c3035dc55850bcaec528c8edc980",
+          "text": "one.example\n"
+        },
+        {
+          "format": "auto",
+          "kind": "allow",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "friends",
+          "size": 21,
+          "source_sha256": "d91ed90d284ebef1b114a09ffd15b22ed8442e16d5d56db6323a7d341d19669c",
+          "text": "friend.track.example\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "homework",
+          "size": 18,
+          "source_sha256": "4eb63846568660bed25f6c40ad86efc926c9683a8c604d647d9f3ea4313badc2",
+          "text": "||videos.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "svc-tiktok",
+          "size": 18,
+          "source_sha256": "bbd810f024f85fd18d4962f74c17e6fdc4944ef7f046f222fd4deb9ee613ea7f",
+          "text": "||tiktok.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "shadow",
+          "name": "trial",
+          "size": 17,
+          "source_sha256": "6c4130ca05e372b6ed0762f306237fae6ad34cadd355788f10fb43e6f8c84494",
+          "text": "||trial.example^\n"
+        },
+        {
+          "format": "rpz",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "zone",
+          "size": 102,
+          "source_sha256": "71bcd22e6f24441115590f6b96efb2bdc3a076aa9e880832ec143192f60cba70",
+          "text": "$TTL 60\n@ IN SOA localhost. root.localhost. 1 3600 600 86400 60\n@ IN NS localhost.\nnx.example CNAME .\n"
+        }
+      ],
+      "omitted": [
+        {
+          "code": "private_address",
+          "count": 1,
+          "groups": [
+            "open"
+          ],
+          "kind": "group"
+        },
+        {
+          "code": "internal_name",
+          "count": 1,
+          "groups": [
+            "kids"
+          ],
+          "kind": "rewrite"
+        },
+        {
+          "code": "private_address",
+          "count": 1,
+          "groups": [
+            "kids"
+          ],
+          "kind": "rewrite"
+        },
+        {
+          "code": "address_match",
+          "count": 1,
+          "groups": [],
+          "kind": "rule"
+        }
+      ],
+      "revision": 1,
+      "safe_search": [
+        {
+          "domains": [
+            "google.*",
+            "www.google.*"
+          ],
+          "id": "google",
+          "moderate": "",
+          "name": "Google Search",
+          "target": "forcesafesearch.google.com"
+        },
+        {
+          "domains": [
+            "www.youtube.com",
+            "m.youtube.com",
+            "youtubei.googleapis.com",
+            "youtube.googleapis.com",
+            "www.youtube-nocookie.com"
+          ],
+          "id": "youtube",
+          "moderate": "restrictmoderate.youtube.com",
+          "name": "YouTube",
+          "target": "restrict.youtube.com"
+        }
+      ],
+      "timezone": "Europe/Berlin",
+      "view_hex": "08011210101112131415161718191a1b1c1d1e1f1a080123456789abcdef2080a4a7da06280330293880a4a7da064205312e322e304a0d4575726f70652f4265726c696e5001624a0a0666696c746572120666696c746572180222147b226d61785f72656765786573223a313030307d2a20936f9d8163f4b871a6eeebbd1ec943bf247a067ab9d3c55cf025910b1e507ffc62fd020a0567726f7570120764656661756c74180222c6027b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a226e756c6c5f6970222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a66616c73652c226c69737473223a6e756c6c2c227072696f72697479223a302c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a20fa3d3a9648f0bb83b25c35a4677ca52468c31ee686bdb039f4e6d85084f1df4462a0040a0567726f757012046b696473180222ec037b22626c6f636b5f616e737765725f697073223a5b223139382e35312e3130302e302f3234225d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a226e78646f6d61696e222c22626c6f636b5f74746c223a3132302c22626c6f636b65645f7365727669636573223a5b2274696b746f6b225d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a66616c73652c226c69737473223a5b22616473225d2c227072696f72697479223a31302c22726562696e64696e675f70726f74656374696f6e223a747275652c2272657772697465223a5b7b22616e73776572223a223230332e302e3131332e39222c22646f6d61696e223a22706c61792e6578616d706c65227d2c7b22616e73776572223a2263616c6d2e6578616d706c652e6e6574222c22646f6d61696e223a2263616c6d2e6578616d706c65227d5d2c22736166655f736561726368223a747275652c22736166655f7365617263685f656e67696e6573223a5b22676f6f676c65225d2c227363686564756c6573223a5b2262656474696d65222c22686f6d65776f726b2074696d65225d2c22796f75747562655f7265737472696374223a226d6f646572617465227d2a20641689f67edf6eebe6991dc1c4b8710cc5e22fa9c64789136ff64cf25d3bb1246297030a0567726f757012046f70656e180222e3027b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b223230332e302e3131332e3830222c22323030313a6462383a3a3830225d2c22626c6f636b5f6d6f6465223a22637573746f6d5f6970222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a66616c73652c226c69737473223a5b5d2c227072696f72697479223a302c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a207bd125f98ac2faee9dea1f4ae61e328f74bce11d5dcb8337ae26d03a7b3b08db62b7030a0567726f75701205717569657418022282037b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a226e6f64617461222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b7b2263617465676f7279223a2247616d626c696e67222c226c697374223a226361742d686167657a692d67616d626c696e672d6d656469756d227d5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a747275652c226c69737473223a5b22616473225d2c227072696f72697479223a302c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a20e3b02836ac2f33ca9822e5ebfd261c395d29ff3ddaf14d83c2b599ad704c97746289030a0567726f75701206737472696374180222d3027b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a2272656675736564222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a2266696c7465726564222c226564655f74657874223a66616c73652c2266696c7465725f61616161223a66616c73652c226c69737473223a5b22616473222c226578616374225d2c227072696f72697479223a352c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a205e99dcaf4fb8d641ae3f4913f3cdbb3bc4aa70f861008b7bb08c3fc7f1fefe91629c010a0472756c65120363646e1802226b7b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a225e63646e5b302d395d2b5c5c2e6578616d706c6524222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a227265676578227d2a20b1412ad8912a1e73500ae687da38f2dca5d73212e175c8f7bee9a29cdf467ada62a1010a0472756c65120567616d65731802226e7b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a2267616d65732e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b226b696473225d2c226d61746368223a22737562646f6d61696e73227d2a207638482437cd19a6b8be8413c51b04d35dd2dda669d8a0d5ae1ac078dd3dd96362ad010a0472756c6512056c617465721802227a7b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a226c617465722e6578616d706c65222c2265787069726573223a22323939392d30312d30315430303a30303a30305a222c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a204634c3beb7ce8126effec28ad589f299c843d99e0e6e74756d9aa865c40d283e62a9010a0472756c6512036f6c64180222787b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a226f6c642e6578616d706c65222c2265787069726573223a22323032302d30312d30315430303a30303a30305a222c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a209d14275279fec2a2921992aa591aa592e164088174c047924e16f3e17ac97f606294010a0472756c6512046f6e6c79180222627b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a226f6e6c792e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a226578616374227d2a2096f0b026a554c11504c6a6512e5738bd8b0fb65eab44d581ae711b06433cb40762a1010a0472756c6512067363686f6f6c1802226d7b22616374696f6e223a22616c6c6f77222c2264657669636573223a5b5d2c22646f6d61696e223a227363686f6f6c2e6164732e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a202f1ef208e04498fad0f1a74fa36c401785e89488523c4960b07e42c835111c9462c0010a0472756c651204736f6c6f1802228d017b22616374696f6e223a22626c6f636b222c2264657669636573223a5b226465765f3030303030303030303030303030303030303030303030303030303030303033225d2c22646f6d61696e223a22736f6c6f2e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a20d2b42c76e5f53f7b8bb3da154fdc70ec06415438825c5f1c745437542aad108162ba010a087363686564756c65120762656474696d6518022280017b22616374696f6e223a22626c6f636b5f616c6c222c226c69737473223a5b5d2c227365727669636573223a5b5d2c22747a223a224575726f70652f4265726c696e222c2277696e646f77223a5b7b2264617973223a5b226461696c79225d2c22656e64223a2230373a3030222c227374617274223a2232313a3030227d5d7d2a2050d08da56bb1a7d6aabaea1913aa2af7ff8c7006cc27faaa5ea07746fd06252362e3010a087363686564756c65120d686f6d65776f726b2074696d65180222a3017b22616374696f6e223a22656e61626c655f6c69737473222c226c69737473223a5b22686f6d65776f726b225d2c227365727669636573223a5b5d2c22747a223a224575726f70652f4265726c696e222c2277696e646f77223a5b7b2264617973223a5b226d6f6e222c22747565222c22776564222c22746875222c22667269225d2c22656e64223a2231383a3030222c227374617274223a2231353a3030227d5d7d2a209f52354ef2e4c992b20cac8068830d8fb2ef87ee3caf3e8df30c847f5e0ddfcc62d7010a077370656369616c12077370656369616c1802229e017b22626c6f636b5f66697265666f785f63616e617279223a747275652c22626c6f636b5f69636c6f75645f707269766174655f72656c6179223a747275652c226c6f63616c686f7374223a747275652c22707269766174655f7074725f6e78646f6d61696e223a747275652c227265667573655f6368616f73223a747275652c2273696e676c655f6c6162656c5f6e78646f6d61696e223a66616c73657d2a20f4aab367e3d9ecdef01c1c56cd7d5a22202aa4023e801926ead29a782c5862a26a490a036164731205626c6f636b1a077375627472656522046175746f2a07656e666f7263653220a73510333ef725806af60ef6bd1e6ee10db71138f1ff4e0db1071bf9f83b2d80388c026a5f0a1a6361742d686167657a692d67616d626c696e672d6d656469756d1205626c6f636b1a077375627472656522046175746f2a07656e666f7263653220780c00931c2148a473fb4a498ddf496bd82b763b7c1a319f013608e5879d45a938106a480a0565786163741205626c6f636b1a05657861637422046175746f2a07656e666f7263653220a6ceab197d52482aec09930fdb1d4a6447d7c3035dc55850bcaec528c8edc980380c6a4c0a07667269656e64731205616c6c6f771a077375627472656522046175746f2a07656e666f7263653220d91ed90d284ebef1b114a09ffd15b22ed8442e16d5d56db6323a7d341d19669c38156a4d0a08686f6d65776f726b1205626c6f636b1a077375627472656522046175746f2a07656e666f72636532204eb63846568660bed25f6c40ad86efc926c9683a8c604d647d9f3ea4313badc238126a4f0a0a7376632d74696b746f6b1205626c6f636b1a077375627472656522046175746f2a07656e666f7263653220bbd810f024f85fd18d4962f74c17e6fdc4944ef7f046f222fd4deb9ee613ea7f38126a490a05747269616c1205626c6f636b1a077375627472656522046175746f2a06736861646f7732206c4130ca05e372b6ed0762f306237fae6ad34cadd355788f10fb43e6f8c8449438116a480a047a6f6e651205626c6f636b1a0773756274726565220372707a2a07656e666f726365322071bcd22e6f24441115590f6b96efb2bdc3a076aa9e880832ec143192f60cba7038667292010a246465765f303030303030303030303030303030303030303030303030303030303030303112046b6964731a340a10111111111111111111111111111111111a201146b3ee909fe059559fb2b810590e8d4f887b1cf34e610ddcdc50691a4886181a2e0a1021212121212121212121212121212121121a746162636465666768696a6b6d6e707172737475767778797a62728c010a246465765f30303030303030303030303030303030303030303030303030303030303030321a340a10121212121212121212121212121212121a20ab70a0378a9a99b017a7706632ffb6e332c74fd3ebebc438c64ca36aff21bdb11a2e0a1022222222222222222222222222222222121a746162636465666768696a6b6d6e707172737475767778797a637292010a246465765f303030303030303030303030303030303030303030303030303030303030303312046f70656e1a340a10131313131313131313131313131313131a20fdb8a81855447fafc83168d49c851ba6e1c0b28b1929651d98b7a1ac229cf6541a2e0a1023232323232323232323232323232323121a746162636465666768696a6b6d6e707172737475767778797a647294010a246465765f303030303030303030303030303030303030303030303030303030303030303412067374726963741a340a10141414141414141414141414141414141a2065a8a29a0e2a7ed6a18a096ffeae6f42e9171601a7a7ad83ad2cd5c77ab0857e1a2e0a1024242424242424242424242424242424121a746162636465666768696a6b6d6e707172737475767778797a65729a010a246465765f3030303030303030303030303030303030303030303030303030303030303035120673747269637412046b6964731a340a10151515151515151515151515151515151a20da29a1f5dcc9acac9a1fa705feccb37f15e280e6a24b8881e4a853c99d357a4b1a2e0a1025252525252525252525252525252525121a746162636465666768696a6b6d6e707172737475767778797a667293010a246465765f3030303030303030303030303030303030303030303030303030303030303036120571756965741a340a10161616161616161616161616161616161a20538a16d7ee4b64ea3e8eb194aad8be77b5abf8a425385275408571811e0344291a2e0a1026262626262626262626262626262626121a746162636465666768696a6b6d6e707172737475767778797a677a200a0567726f7570120f707269766174655f61646472657373180122046f70656e7a200a0772657772697465120d696e7465726e616c5f6e616d65180122046b6964737a220a0772657772697465120f707269766174655f61646472657373180122046b6964737a170a0472756c65120d616464726573735f6d6174636818018a014b0a06676f6f676c65120d476f6f676c65205365617263681a1a666f726365736166657365617263682e676f6f676c652e636f6d2a08676f6f676c652e2a2a0c7777772e676f6f676c652e2a8a01b1010a07796f75747562651207596f75547562651a1472657374726963742e796f75747562652e636f6d221c72657374726963746d6f6465726174652e796f75747562652e636f6d2a0f7777772e796f75747562652e636f6d2a0d6d2e796f75747562652e636f6d2a17796f7574756265692e676f6f676c65617069732e636f6d2a16796f75747562652e676f6f676c65617069732e636f6d2a187777772e796f75747562652d6e6f636f6f6b69652e636f6d900101"
+    },
+    {
+      "description": "The same with a rewrite of nas.example to 192.168.7.3 in the group kids. No node sends that; the receiver does not rely on it.",
+      "devices": [
+        {
+          "device_id": "dev_00000000000000000000000000000001",
+          "groups": [
+            "kids"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "1146b3ee909fe059559fb2b810590e8d4f887b1cf34e610ddcdc50691a488618",
+              "dot_label": "",
+              "key_id": "11111111111111111111111111111111"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzb",
+              "key_id": "21212121212121212121212121212121"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000002",
+          "groups": [],
+          "keys": [
+            {
+              "doh_sha256": "ab70a0378a9a99b017a7706632ffb6e332c74fd3ebebc438c64ca36aff21bdb1",
+              "dot_label": "",
+              "key_id": "12121212121212121212121212121212"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzc",
+              "key_id": "22222222222222222222222222222222"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000003",
+          "groups": [
+            "open"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "fdb8a81855447fafc83168d49c851ba6e1c0b28b1929651d98b7a1ac229cf654",
+              "dot_label": "",
+              "key_id": "13131313131313131313131313131313"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzd",
+              "key_id": "23232323232323232323232323232323"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000004",
+          "groups": [
+            "strict"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "65a8a29a0e2a7ed6a18a096ffeae6f42e9171601a7a7ad83ad2cd5c77ab0857e",
+              "dot_label": "",
+              "key_id": "14141414141414141414141414141414"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyze",
+              "key_id": "24242424242424242424242424242424"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000005",
+          "groups": [
+            "strict",
+            "kids"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "da29a1f5dcc9acac9a1fa705feccb37f15e280e6a24b8881e4a853c99d357a4b",
+              "dot_label": "",
+              "key_id": "15151515151515151515151515151515"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzf",
+              "key_id": "25252525252525252525252525252525"
+            }
+          ]
+        },
+        {
+          "device_id": "dev_00000000000000000000000000000006",
+          "groups": [
+            "quiet"
+          ],
+          "keys": [
+            {
+              "doh_sha256": "538a16d7ee4b64ea3e8eb194aad8be77b5abf8a425385275408571811e034429",
+              "dot_label": "",
+              "key_id": "16161616161616161616161616161616"
+            },
+            {
+              "doh_sha256": "",
+              "dot_label": "tabcdefghijkmnpqrstuvwxyzg",
+              "key_id": "26262626262626262626262626262626"
+            }
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "body": {
+            "max_regexes": 1000
+          },
+          "kind": "filter",
+          "name": "filter",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [],
+            "block_mode": "null_ip",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": false,
+            "lists": null,
+            "priority": 0,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "default",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [
+              "198.51.100.0/24"
+            ],
+            "block_ips": [],
+            "block_mode": "nxdomain",
+            "block_ttl": 120,
+            "blocked_services": [
+              "tiktok"
+            ],
+            "category_lists": [],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": false,
+            "lists": [
+              "ads"
+            ],
+            "priority": 10,
+            "rebinding_protection": true,
+            "rewrite": [
+              {
+                "answer": "203.0.113.9",
+                "domain": "play.example"
+              },
+              {
+                "answer": "calm.example.net",
+                "domain": "calm.example"
+              },
+              {
+                "answer": "192.168.7.3",
+                "domain": "nas.example"
+              }
+            ],
+            "safe_search": true,
+            "safe_search_engines": [
+              "google"
+            ],
+            "schedules": [
+              "bedtime",
+              "homework time"
+            ],
+            "youtube_restrict": "moderate"
+          },
+          "kind": "group",
+          "name": "kids",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [
+              "203.0.113.80",
+              "2001:db8::80"
+            ],
+            "block_mode": "custom_ip",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": false,
+            "lists": [],
+            "priority": 0,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "open",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [],
+            "block_mode": "nodata",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [
+              {
+                "category": "Gambling",
+                "list": "cat-hagezi-gambling-medium"
+              }
+            ],
+            "ede": "blocked",
+            "ede_text": true,
+            "filter_aaaa": true,
+            "lists": [
+              "ads"
+            ],
+            "priority": 0,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "quiet",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_answer_ips": [],
+            "block_ips": [],
+            "block_mode": "refused",
+            "block_ttl": 60,
+            "blocked_services": [],
+            "category_lists": [],
+            "ede": "filtered",
+            "ede_text": false,
+            "filter_aaaa": false,
+            "lists": [
+              "ads",
+              "exact"
+            ],
+            "priority": 5,
+            "rebinding_protection": false,
+            "rewrite": [],
+            "safe_search": false,
+            "safe_search_engines": [],
+            "schedules": [],
+            "youtube_restrict": "strict"
+          },
+          "kind": "group",
+          "name": "strict",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "^cdn[0-9]+\\.example$",
+            "expires": null,
+            "groups": [],
+            "match": "regex"
+          },
+          "kind": "rule",
+          "name": "cdn",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "games.example",
+            "expires": null,
+            "groups": [
+              "kids"
+            ],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "games",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "later.example",
+            "expires": "2999-01-01T00:00:00Z",
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "later",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "old.example",
+            "expires": "2020-01-01T00:00:00Z",
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "old",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [],
+            "domain": "only.example",
+            "expires": null,
+            "groups": [],
+            "match": "exact"
+          },
+          "kind": "rule",
+          "name": "only",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "allow",
+            "devices": [],
+            "domain": "school.ads.example",
+            "expires": null,
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "school",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block",
+            "devices": [
+              "dev_00000000000000000000000000000003"
+            ],
+            "domain": "solo.example",
+            "expires": null,
+            "groups": [],
+            "match": "subdomains"
+          },
+          "kind": "rule",
+          "name": "solo",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "block_all",
+            "lists": [],
+            "services": [],
+            "tz": "Europe/Berlin",
+            "window": [
+              {
+                "days": [
+                  "daily"
+                ],
+                "end": "07:00",
+                "start": "21:00"
+              }
+            ]
+          },
+          "kind": "schedule",
+          "name": "bedtime",
+          "origin": 2
+        },
+        {
+          "body": {
+            "action": "enable_lists",
+            "lists": [
+              "homework"
+            ],
+            "services": [],
+            "tz": "Europe/Berlin",
+            "window": [
+              {
+                "days": [
+                  "mon",
+                  "tue",
+                  "wed",
+                  "thu",
+                  "fri"
+                ],
+                "end": "18:00",
+                "start": "15:00"
+              }
+            ]
+          },
+          "kind": "schedule",
+          "name": "homework time",
+          "origin": 2
+        },
+        {
+          "body": {
+            "block_firefox_canary": true,
+            "block_icloud_private_relay": true,
+            "localhost": true,
+            "private_ptr_nxdomain": true,
+            "refuse_chaos": true,
+            "single_label_nxdomain": false
+          },
+          "kind": "special",
+          "name": "special",
+          "origin": 2
+        }
+      ],
+      "id": "private_rewrite",
+      "lists": [
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "ads",
+          "size": 268,
+          "source_sha256": "a73510333ef725806af60ef6bd1e6ee10db71138f1ff4e0db1071bf9f83b2d80",
+          "text": "||ads.example^\n@@||good.ads.example^\n/^tracker[0-9]+\\.example$/\n||v6only.example^$dnstype=AAAA\n||track.example^\n|pinned.example^$dnsrewrite=203.0.113.8\n|moved.example^$dnsrewrite=NOERROR;CNAME;safe.example.net\n|inside.example^$dnsrewrite=192.168.7.4\n||inside.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "cat-hagezi-gambling-medium",
+          "size": 16,
+          "source_sha256": "780c00931c2148a473fb4a498ddf496bd82b763b7c1a319f013608e5879d45a9",
+          "text": "||bets.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "exact",
+          "mode": "enforce",
+          "name": "exact",
+          "size": 12,
+          "source_sha256": "a6ceab197d52482aec09930fdb1d4a6447d7c3035dc55850bcaec528c8edc980",
+          "text": "one.example\n"
+        },
+        {
+          "format": "auto",
+          "kind": "allow",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "friends",
+          "size": 21,
+          "source_sha256": "d91ed90d284ebef1b114a09ffd15b22ed8442e16d5d56db6323a7d341d19669c",
+          "text": "friend.track.example\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "homework",
+          "size": 18,
+          "source_sha256": "4eb63846568660bed25f6c40ad86efc926c9683a8c604d647d9f3ea4313badc2",
+          "text": "||videos.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "svc-tiktok",
+          "size": 18,
+          "source_sha256": "bbd810f024f85fd18d4962f74c17e6fdc4944ef7f046f222fd4deb9ee613ea7f",
+          "text": "||tiktok.example^\n"
+        },
+        {
+          "format": "auto",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "shadow",
+          "name": "trial",
+          "size": 17,
+          "source_sha256": "6c4130ca05e372b6ed0762f306237fae6ad34cadd355788f10fb43e6f8c84494",
+          "text": "||trial.example^\n"
+        },
+        {
+          "format": "rpz",
+          "kind": "block",
+          "match_mode": "subtree",
+          "mode": "enforce",
+          "name": "zone",
+          "size": 102,
+          "source_sha256": "71bcd22e6f24441115590f6b96efb2bdc3a076aa9e880832ec143192f60cba70",
+          "text": "$TTL 60\n@ IN SOA localhost. root.localhost. 1 3600 600 86400 60\n@ IN NS localhost.\nnx.example CNAME .\n"
+        }
+      ],
+      "omitted": [
+        {
+          "code": "private_address",
+          "count": 1,
+          "groups": [
+            "open"
+          ],
+          "kind": "group"
+        },
+        {
+          "code": "internal_name",
+          "count": 1,
+          "groups": [
+            "kids"
+          ],
+          "kind": "rewrite"
+        },
+        {
+          "code": "private_address",
+          "count": 1,
+          "groups": [
+            "kids"
+          ],
+          "kind": "rewrite"
+        },
+        {
+          "code": "address_match",
+          "count": 1,
+          "groups": [],
+          "kind": "rule"
+        }
+      ],
+      "revision": 1,
+      "safe_search": [
+        {
+          "domains": [
+            "google.*",
+            "www.google.*"
+          ],
+          "id": "google",
+          "moderate": "",
+          "name": "Google Search",
+          "target": "forcesafesearch.google.com"
+        },
+        {
+          "domains": [
+            "www.youtube.com",
+            "m.youtube.com",
+            "youtubei.googleapis.com",
+            "youtube.googleapis.com",
+            "www.youtube-nocookie.com"
+          ],
+          "id": "youtube",
+          "moderate": "restrictmoderate.youtube.com",
+          "name": "YouTube",
+          "target": "restrict.youtube.com"
+        }
+      ],
+      "timezone": "Europe/Berlin",
+      "view_hex": "08011210101112131415161718191a1b1c1d1e1f1a080123456789abcdef2080a4a7da062803302a3880a4a7da064205312e322e304a0d4575726f70652f4265726c696e5001624a0a0666696c746572120666696c746572180222147b226d61785f72656765786573223a313030307d2a20936f9d8163f4b871a6eeebbd1ec943bf247a067ab9d3c55cf025910b1e507ffc62fd020a0567726f7570120764656661756c74180222c6027b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a226e756c6c5f6970222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a66616c73652c226c69737473223a6e756c6c2c227072696f72697479223a302c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a20fa3d3a9648f0bb83b25c35a4677ca52468c31ee686bdb039f4e6d85084f1df4462d0040a0567726f757012046b6964731802229c047b22626c6f636b5f616e737765725f697073223a5b223139382e35312e3130302e302f3234225d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a226e78646f6d61696e222c22626c6f636b5f74746c223a3132302c22626c6f636b65645f7365727669636573223a5b2274696b746f6b225d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a66616c73652c226c69737473223a5b22616473225d2c227072696f72697479223a31302c22726562696e64696e675f70726f74656374696f6e223a747275652c2272657772697465223a5b7b22616e73776572223a223230332e302e3131332e39222c22646f6d61696e223a22706c61792e6578616d706c65227d2c7b22616e73776572223a2263616c6d2e6578616d706c652e6e6574222c22646f6d61696e223a2263616c6d2e6578616d706c65227d2c7b22616e73776572223a223139322e3136382e372e33222c22646f6d61696e223a226e61732e6578616d706c65227d5d2c22736166655f736561726368223a747275652c22736166655f7365617263685f656e67696e6573223a5b22676f6f676c65225d2c227363686564756c6573223a5b2262656474696d65222c22686f6d65776f726b2074696d65225d2c22796f75747562655f7265737472696374223a226d6f646572617465227d2a20338b2445d0880b54c77b1b877c7d9b13efafa4fa134d2800c5cf0f7da9eee0d76297030a0567726f757012046f70656e180222e3027b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b223230332e302e3131332e3830222c22323030313a6462383a3a3830225d2c22626c6f636b5f6d6f6465223a22637573746f6d5f6970222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a66616c73652c226c69737473223a5b5d2c227072696f72697479223a302c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a207bd125f98ac2faee9dea1f4ae61e328f74bce11d5dcb8337ae26d03a7b3b08db62b7030a0567726f75701205717569657418022282037b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a226e6f64617461222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b7b2263617465676f7279223a2247616d626c696e67222c226c697374223a226361742d686167657a692d67616d626c696e672d6d656469756d227d5d2c22656465223a22626c6f636b6564222c226564655f74657874223a747275652c2266696c7465725f61616161223a747275652c226c69737473223a5b22616473225d2c227072696f72697479223a302c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a20e3b02836ac2f33ca9822e5ebfd261c395d29ff3ddaf14d83c2b599ad704c97746289030a0567726f75701206737472696374180222d3027b22626c6f636b5f616e737765725f697073223a5b5d2c22626c6f636b5f697073223a5b5d2c22626c6f636b5f6d6f6465223a2272656675736564222c22626c6f636b5f74746c223a36302c22626c6f636b65645f7365727669636573223a5b5d2c2263617465676f72795f6c69737473223a5b5d2c22656465223a2266696c7465726564222c226564655f74657874223a66616c73652c2266696c7465725f61616161223a66616c73652c226c69737473223a5b22616473222c226578616374225d2c227072696f72697479223a352c22726562696e64696e675f70726f74656374696f6e223a66616c73652c2272657772697465223a5b5d2c22736166655f736561726368223a66616c73652c22736166655f7365617263685f656e67696e6573223a5b5d2c227363686564756c6573223a5b5d2c22796f75747562655f7265737472696374223a22737472696374227d2a205e99dcaf4fb8d641ae3f4913f3cdbb3bc4aa70f861008b7bb08c3fc7f1fefe91629c010a0472756c65120363646e1802226b7b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a225e63646e5b302d395d2b5c5c2e6578616d706c6524222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a227265676578227d2a20b1412ad8912a1e73500ae687da38f2dca5d73212e175c8f7bee9a29cdf467ada62a1010a0472756c65120567616d65731802226e7b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a2267616d65732e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b226b696473225d2c226d61746368223a22737562646f6d61696e73227d2a207638482437cd19a6b8be8413c51b04d35dd2dda669d8a0d5ae1ac078dd3dd96362ad010a0472756c6512056c617465721802227a7b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a226c617465722e6578616d706c65222c2265787069726573223a22323939392d30312d30315430303a30303a30305a222c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a204634c3beb7ce8126effec28ad589f299c843d99e0e6e74756d9aa865c40d283e62a9010a0472756c6512036f6c64180222787b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a226f6c642e6578616d706c65222c2265787069726573223a22323032302d30312d30315430303a30303a30305a222c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a209d14275279fec2a2921992aa591aa592e164088174c047924e16f3e17ac97f606294010a0472756c6512046f6e6c79180222627b22616374696f6e223a22626c6f636b222c2264657669636573223a5b5d2c22646f6d61696e223a226f6e6c792e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a226578616374227d2a2096f0b026a554c11504c6a6512e5738bd8b0fb65eab44d581ae711b06433cb40762a1010a0472756c6512067363686f6f6c1802226d7b22616374696f6e223a22616c6c6f77222c2264657669636573223a5b5d2c22646f6d61696e223a227363686f6f6c2e6164732e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a202f1ef208e04498fad0f1a74fa36c401785e89488523c4960b07e42c835111c9462c0010a0472756c651204736f6c6f1802228d017b22616374696f6e223a22626c6f636b222c2264657669636573223a5b226465765f3030303030303030303030303030303030303030303030303030303030303033225d2c22646f6d61696e223a22736f6c6f2e6578616d706c65222c2265787069726573223a6e756c6c2c2267726f757073223a5b5d2c226d61746368223a22737562646f6d61696e73227d2a20d2b42c76e5f53f7b8bb3da154fdc70ec06415438825c5f1c745437542aad108162ba010a087363686564756c65120762656474696d6518022280017b22616374696f6e223a22626c6f636b5f616c6c222c226c69737473223a5b5d2c227365727669636573223a5b5d2c22747a223a224575726f70652f4265726c696e222c2277696e646f77223a5b7b2264617973223a5b226461696c79225d2c22656e64223a2230373a3030222c227374617274223a2232313a3030227d5d7d2a2050d08da56bb1a7d6aabaea1913aa2af7ff8c7006cc27faaa5ea07746fd06252362e3010a087363686564756c65120d686f6d65776f726b2074696d65180222a3017b22616374696f6e223a22656e61626c655f6c69737473222c226c69737473223a5b22686f6d65776f726b225d2c227365727669636573223a5b5d2c22747a223a224575726f70652f4265726c696e222c2277696e646f77223a5b7b2264617973223a5b226d6f6e222c22747565222c22776564222c22746875222c22667269225d2c22656e64223a2231383a3030222c227374617274223a2231353a3030227d5d7d2a209f52354ef2e4c992b20cac8068830d8fb2ef87ee3caf3e8df30c847f5e0ddfcc62d7010a077370656369616c12077370656369616c1802229e017b22626c6f636b5f66697265666f785f63616e617279223a747275652c22626c6f636b5f69636c6f75645f707269766174655f72656c6179223a747275652c226c6f63616c686f7374223a747275652c22707269766174655f7074725f6e78646f6d61696e223a747275652c227265667573655f6368616f73223a747275652c2273696e676c655f6c6162656c5f6e78646f6d61696e223a66616c73657d2a20f4aab367e3d9ecdef01c1c56cd7d5a22202aa4023e801926ead29a782c5862a26a490a036164731205626c6f636b1a077375627472656522046175746f2a07656e666f7263653220a73510333ef725806af60ef6bd1e6ee10db71138f1ff4e0db1071bf9f83b2d80388c026a5f0a1a6361742d686167657a692d67616d626c696e672d6d656469756d1205626c6f636b1a077375627472656522046175746f2a07656e666f7263653220780c00931c2148a473fb4a498ddf496bd82b763b7c1a319f013608e5879d45a938106a480a0565786163741205626c6f636b1a05657861637422046175746f2a07656e666f7263653220a6ceab197d52482aec09930fdb1d4a6447d7c3035dc55850bcaec528c8edc980380c6a4c0a07667269656e64731205616c6c6f771a077375627472656522046175746f2a07656e666f7263653220d91ed90d284ebef1b114a09ffd15b22ed8442e16d5d56db6323a7d341d19669c38156a4d0a08686f6d65776f726b1205626c6f636b1a077375627472656522046175746f2a07656e666f72636532204eb63846568660bed25f6c40ad86efc926c9683a8c604d647d9f3ea4313badc238126a4f0a0a7376632d74696b746f6b1205626c6f636b1a077375627472656522046175746f2a07656e666f7263653220bbd810f024f85fd18d4962f74c17e6fdc4944ef7f046f222fd4deb9ee613ea7f38126a490a05747269616c1205626c6f636b1a077375627472656522046175746f2a06736861646f7732206c4130ca05e372b6ed0762f306237fae6ad34cadd355788f10fb43e6f8c8449438116a480a047a6f6e651205626c6f636b1a0773756274726565220372707a2a07656e666f726365322071bcd22e6f24441115590f6b96efb2bdc3a076aa9e880832ec143192f60cba7038667292010a246465765f303030303030303030303030303030303030303030303030303030303030303112046b6964731a340a10111111111111111111111111111111111a201146b3ee909fe059559fb2b810590e8d4f887b1cf34e610ddcdc50691a4886181a2e0a1021212121212121212121212121212121121a746162636465666768696a6b6d6e707172737475767778797a62728c010a246465765f30303030303030303030303030303030303030303030303030303030303030321a340a10121212121212121212121212121212121a20ab70a0378a9a99b017a7706632ffb6e332c74fd3ebebc438c64ca36aff21bdb11a2e0a1022222222222222222222222222222222121a746162636465666768696a6b6d6e707172737475767778797a637292010a246465765f303030303030303030303030303030303030303030303030303030303030303312046f70656e1a340a10131313131313131313131313131313131a20fdb8a81855447fafc83168d49c851ba6e1c0b28b1929651d98b7a1ac229cf6541a2e0a1023232323232323232323232323232323121a746162636465666768696a6b6d6e707172737475767778797a647294010a246465765f303030303030303030303030303030303030303030303030303030303030303412067374726963741a340a10141414141414141414141414141414141a2065a8a29a0e2a7ed6a18a096ffeae6f42e9171601a7a7ad83ad2cd5c77ab0857e1a2e0a1024242424242424242424242424242424121a746162636465666768696a6b6d6e707172737475767778797a65729a010a246465765f3030303030303030303030303030303030303030303030303030303030303035120673747269637412046b6964731a340a10151515151515151515151515151515151a20da29a1f5dcc9acac9a1fa705feccb37f15e280e6a24b8881e4a853c99d357a4b1a2e0a1025252525252525252525252525252525121a746162636465666768696a6b6d6e707172737475767778797a667293010a246465765f3030303030303030303030303030303030303030303030303030303030303036120571756965741a340a10161616161616161616161616161616161a20538a16d7ee4b64ea3e8eb194aad8be77b5abf8a425385275408571811e0344291a2e0a1026262626262626262626262626262626121a746162636465666768696a6b6d6e707172737475767778797a677a200a0567726f7570120f707269766174655f61646472657373180122046f70656e7a200a0772657772697465120d696e7465726e616c5f6e616d65180122046b6964737a220a0772657772697465120f707269766174655f61646472657373180122046b6964737a170a0472756c65120d616464726573735f6d6174636818018a014b0a06676f6f676c65120d476f6f676c65205365617263681a1a666f726365736166657365617263682e676f6f676c652e636f6d2a08676f6f676c652e2a2a0c7777772e676f6f676c652e2a8a01b1010a07796f75747562651207596f75547562651a1472657374726963742e796f75747562652e636f6d221c72657374726963746d6f6465726174652e796f75747562652e636f6d2a0f7777772e796f75747562652e636f6d2a0d6d2e796f75747562652e636f6d2a17796f7574756265692e676f6f676c65617069732e636f6d2a16796f75747562652e676f6f676c65617069732e636f6d2a187777772e796f75747562652d6e6f636f6f6b69652e636f6d900101"
+    }
+  ],
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "No rule has an opinion.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/nothing",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A list blocks a name and what is under it; the group answers NXDOMAIN.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/list_nxdomain",
+      "key_id": "11111111111111111111111111111111",
+      "name": "x.ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "lists null is every ordinary list; null_ip answers 0.0.0.0.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "0.0.0.0"
+        ],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 60
+      },
+      "id": "verdict/list_null_ip",
+      "key_id": "12121212121212121212121212121212",
+      "name": "ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "null_ip for AAAA is ::.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "::"
+        ],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 60
+      },
+      "id": "verdict/list_null_ip_aaaa",
+      "key_id": "12121212121212121212121212121212",
+      "name": "ads.example",
+      "policy": "home",
+      "qtype": 28,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyze",
+      "description": "refused, with EDE 17 and no text.",
+      "device_id": "dev_00000000000000000000000000000004",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 17,
+        "ede_text": "",
+        "group": "strict",
+        "rcode": 5,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 60
+      },
+      "id": "verdict/list_refused",
+      "key_id": "14141414141414141414141414141414",
+      "name": "ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzg",
+      "description": "nodata.",
+      "device_id": "dev_00000000000000000000000000000006",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "quiet",
+        "rcode": 0,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 60
+      },
+      "id": "verdict/list_nodata",
+      "key_id": "16161616161616161616161616161616",
+      "name": "ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzd",
+      "description": "An empty lists is no list, not every list.",
+      "device_id": "dev_00000000000000000000000000000003",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/no_lists",
+      "key_id": "13131313131313131313131313131313",
+      "name": "ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "Names compare without regard to case.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/name_in_capitals",
+      "key_id": "11111111111111111111111111111111",
+      "name": "WWW.Ads.EXAMPLE",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "An exception inside the list.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve",
+        "rule_kind": "domain",
+        "rule_ref": "ads"
+      },
+      "id": "verdict/list_exception",
+      "key_id": "11111111111111111111111111111111",
+      "name": "good.ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A list of the kind allow, for a group that uses every list.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve",
+        "rule_kind": "domain",
+        "rule_ref": "friends"
+      },
+      "id": "verdict/list_of_kind_allow",
+      "key_id": "12121212121212121212121212121212",
+      "name": "friend.track.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "The same name in a group that does not use that list.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/list_of_kind_allow_not_used",
+      "key_id": "11111111111111111111111111111111",
+      "name": "friend.track.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A regular expression in a list.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "regex",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/list_regex",
+      "key_id": "11111111111111111111111111111111",
+      "name": "tracker12.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A list rule for AAAA only does not block A.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/list_dnstype_a",
+      "key_id": "11111111111111111111111111111111",
+      "name": "v6only.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "The same rule for AAAA.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "modifier",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/list_dnstype_aaaa",
+      "key_id": "11111111111111111111111111111111",
+      "name": "v6only.example",
+      "policy": "home",
+      "qtype": 28,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyze",
+      "description": "match exact: the name itself.",
+      "device_id": "dev_00000000000000000000000000000004",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 17,
+        "ede_text": "",
+        "group": "strict",
+        "rcode": 5,
+        "rule_kind": "domain",
+        "rule_ref": "exact",
+        "ttl": 60
+      },
+      "id": "verdict/list_match_exact",
+      "key_id": "14141414141414141414141414141414",
+      "name": "one.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyze",
+      "description": "match exact: not what is under it.",
+      "device_id": "dev_00000000000000000000000000000004",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/list_match_exact_under",
+      "key_id": "14141414141414141414141414141414",
+      "name": "www.one.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "format rpz: CNAME . is NXDOMAIN for the name.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "list_rewrite",
+        "rcode": 3,
+        "rule_kind": "modifier",
+        "rule_ref": "zone"
+      },
+      "id": "verdict/list_rpz",
+      "key_id": "12121212121212121212121212121212",
+      "name": "nx.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "mode shadow never decides.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/list_shadow",
+      "key_id": "12121212121212121212121212121212",
+      "name": "trial.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A blocked service, by its list svc-tiktok.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked service TikTok",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "svc-tiktok",
+        "ttl": 120
+      },
+      "id": "verdict/service",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.tiktok.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A service's list is for the groups that name the service, also where lists is null.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/service_other_group",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.tiktok.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzg",
+      "description": "A category's list; the reason names the category that the view gives.",
+      "device_id": "dev_00000000000000000000000000000006",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by category Gambling (list cat-hagezi-gambling-medium)",
+        "group": "quiet",
+        "rcode": 0,
+        "rule_kind": "domain",
+        "rule_ref": "cat-hagezi-gambling-medium",
+        "ttl": 60
+      },
+      "id": "verdict/category",
+      "key_id": "16161616161616161616161616161616",
+      "name": "bets.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A category's list is for the groups that name it in category_lists.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/category_other_group",
+      "key_id": "12121212121212121212121212121212",
+      "name": "bets.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A rule for the group kids decides before the lists.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "quick rule",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "quick",
+        "rule_ref": "games",
+        "ttl": 120
+      },
+      "id": "verdict/rule_of_a_group",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.games.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "The same name in another group.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rule_of_another_group",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.games.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "block",
+          "addresses": [
+            "203.0.113.80",
+            "192.168.7.2"
+          ],
+          "ede": 15,
+          "ede_text": "quick rule",
+          "group": "open",
+          "rcode": 0,
+          "rule_kind": "quick",
+          "rule_ref": "solo",
+          "ttl": 60
+        },
+        "why": "The view holds no private block address."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzd",
+      "description": "A rule for one device, which the view names by its ID. The group's custom_ip answers; its private address is not in the view.",
+      "device_id": "dev_00000000000000000000000000000003",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "203.0.113.80"
+        ],
+        "ede": 15,
+        "ede_text": "quick rule",
+        "group": "open",
+        "rcode": 0,
+        "rule_kind": "quick",
+        "rule_ref": "solo",
+        "ttl": 60
+      },
+      "id": "verdict/rule_of_a_device",
+      "key_id": "13131313131313131313131313131313",
+      "name": "solo.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzd",
+      "description": "custom_ip for AAAA.",
+      "device_id": "dev_00000000000000000000000000000003",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "2001:db8::80"
+        ],
+        "ede": 15,
+        "ede_text": "quick rule",
+        "group": "open",
+        "rcode": 0,
+        "rule_kind": "quick",
+        "rule_ref": "solo",
+        "ttl": 60
+      },
+      "id": "verdict/rule_of_a_device_aaaa",
+      "key_id": "13131313131313131313131313131313",
+      "name": "solo.example",
+      "policy": "home",
+      "qtype": 28,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "The same name from another device.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rule_of_another_device",
+      "key_id": "11111111111111111111111111111111",
+      "name": "solo.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "An allow rule wins over the list.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve",
+        "rule_kind": "quick",
+        "rule_ref": "school"
+      },
+      "id": "verdict/rule_allows",
+      "key_id": "11111111111111111111111111111111",
+      "name": "school.ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "match exact: the name itself.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "0.0.0.0"
+        ],
+        "ede": 15,
+        "ede_text": "quick rule",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "quick",
+        "rule_ref": "only",
+        "ttl": 60
+      },
+      "id": "verdict/rule_exact",
+      "key_id": "12121212121212121212121212121212",
+      "name": "only.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "match exact: not what is under it.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rule_exact_under",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.only.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "match regex.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "0.0.0.0"
+        ],
+        "ede": 15,
+        "ede_text": "quick rule",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "quick",
+        "rule_ref": "cdn",
+        "ttl": 60
+      },
+      "id": "verdict/rule_regex",
+      "key_id": "12121212121212121212121212121212",
+      "name": "cdn7.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A rule whose end is past.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rule_expired",
+      "key_id": "12121212121212121212121212121212",
+      "name": "old.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A rule whose end is to come.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "0.0.0.0"
+        ],
+        "ede": 15,
+        "ede_text": "quick rule",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "quick",
+        "rule_ref": "later",
+        "ttl": 60
+      },
+      "id": "verdict/rule_not_expired",
+      "key_id": "12121212121212121212121212121212",
+      "name": "later.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A rule for an address of the home is not in the view (omitted: address_match).",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rule_by_address",
+      "key_id": "12121212121212121212121212121212",
+      "name": "printer.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800050400,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "22:00 UTC is 23:00 in Berlin: everything is blocked.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by schedule bedtime",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "schedule",
+        "rule_ref": "bedtime",
+        "ttl": 120
+      },
+      "id": "verdict/bedtime",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800043200,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "21:00:00 in Berlin.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by schedule bedtime",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "schedule",
+        "rule_ref": "bedtime",
+        "ttl": 120
+      },
+      "id": "verdict/bedtime_starts",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800043199,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "20:59:59 in Berlin.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/bedtime_not_yet",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1799992799,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "06:59:59 in Berlin: the window goes over midnight.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by schedule bedtime",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "schedule",
+        "rule_ref": "bedtime",
+        "ttl": 120
+      },
+      "id": "verdict/bedtime_last_second",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1799992800,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "07:00:00 in Berlin.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/bedtime_ends",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1815678000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "19:00 UTC in July is 21:00 in Berlin.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by schedule bedtime",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "schedule",
+        "rule_ref": "bedtime",
+        "ttl": 120
+      },
+      "id": "verdict/bedtime_in_summer",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800050400,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "The schedule is the group's that names it.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/bedtime_other_group",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800050400,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "An allow rule skips the schedule.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve",
+        "rule_kind": "quick",
+        "rule_ref": "school"
+      },
+      "id": "verdict/bedtime_and_an_allow_rule",
+      "key_id": "11111111111111111111111111111111",
+      "name": "school.ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800025200,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A list that a schedule turns on, on a Friday at 16:00 in Berlin.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list homework",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "homework",
+        "ttl": 120
+      },
+      "id": "verdict/scheduled_list_on",
+      "key_id": "11111111111111111111111111111111",
+      "name": "videos.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "The same list outside its window.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/scheduled_list_off",
+      "key_id": "11111111111111111111111111111111",
+      "name": "videos.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800111600,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "The window names the days.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/scheduled_list_on_a_saturday",
+      "key_id": "11111111111111111111111111111111",
+      "name": "videos.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800025200,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "lists null does not take in a list that a schedule turns on.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/scheduled_list_not_every_list",
+      "key_id": "12121212121212121212121212121212",
+      "name": "videos.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzf",
+      "description": "A device in strict and kids: the group with the higher priority answers.",
+      "device_id": "dev_00000000000000000000000000000005",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/two_groups_priority",
+      "key_id": "15151515151515151515151515151515",
+      "name": "ads.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzf",
+      "description": "The lists of both groups apply.",
+      "device_id": "dev_00000000000000000000000000000005",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list exact",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "exact",
+        "ttl": 120
+      },
+      "id": "verdict/two_groups_lists",
+      "key_id": "15151515151515151515151515151515",
+      "name": "one.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "The engine's safe name, from the view's table.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "alias",
+        "target": "forcesafesearch.google.com"
+      },
+      "id": "verdict/safe_search",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.google.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "www.google.* covers the country names.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "alias",
+        "target": "forcesafesearch.google.com"
+      },
+      "id": "verdict/safe_search_country",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.google.de",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A group without safe search.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/safe_search_other_group",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.google.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "youtube_restrict moderate, for the engine whose id is youtube.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "alias",
+        "target": "restrictmoderate.youtube.com"
+      },
+      "id": "verdict/youtube_moderate",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.youtube.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzg",
+      "description": "filter_aaaa: no data for AAAA.",
+      "device_id": "dev_00000000000000000000000000000006",
+      "expect": {
+        "action": "no_data"
+      },
+      "id": "verdict/filter_aaaa",
+      "key_id": "16161616161616161616161616161616",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 28,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzg",
+      "description": "filter_aaaa changes nothing for A.",
+      "device_id": "dev_00000000000000000000000000000006",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/filter_aaaa_a",
+      "key_id": "16161616161616161616161616161616",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A group's rewrite to a public address is given to a DoH key.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "address",
+        "addresses": [
+          "203.0.113.9"
+        ]
+      },
+      "id": "verdict/rewrite_address_doh",
+      "key_id": "11111111111111111111111111111111",
+      "name": "play.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "sent_in_clear",
+      "at": 1800000000,
+      "credential": "tabcdefghijkmnpqrstuvwxyzb",
+      "description": "It is not given to a DoT label, which is sent in clear.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rewrite_address_dot",
+      "key_id": "21212121212121212121212121212121",
+      "name": "play.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "dot"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "sent_in_clear",
+      "at": 1800000000,
+      "credential": "tabcdefghijkmnpqrstuvwxyzb",
+      "description": "A group's rewrite to a name is given to both.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "alias",
+        "target": "calm.example.net"
+      },
+      "id": "verdict/rewrite_name_dot",
+      "key_id": "21212121212121212121212121212121",
+      "name": "calm.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "dot"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "The same for a DoH key.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "alias",
+        "target": "calm.example.net"
+      },
+      "id": "verdict/rewrite_name_doh",
+      "key_id": "11111111111111111111111111111111",
+      "name": "calm.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "address",
+          "addresses": [
+            "192.168.7.3"
+          ]
+        },
+        "why": "Home gives its own address to a device that proved itself with a DoH key."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A rewrite to a private address is not in the node's view (omitted: private_address).",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rewrite_private_left_out",
+      "key_id": "11111111111111111111111111111111",
+      "name": "nas.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "address",
+          "addresses": [
+            "192.168.7.3"
+          ]
+        },
+        "why": "Home gives its own address to a device that proved itself with a DoH key."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "Where a view has one all the same, the receiver passes over it.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rewrite_private_in_the_view",
+      "key_id": "11111111111111111111111111111111",
+      "name": "nas.example",
+      "policy": "private_rewrite",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "sent_in_clear",
+      "at": 1800000000,
+      "credential": "tabcdefghijkmnpqrstuvwxyzb",
+      "description": "The same for a DoT label.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rewrite_private_in_the_view_dot",
+      "key_id": "21212121212121212121212121212121",
+      "name": "nas.example",
+      "policy": "private_rewrite",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "dot"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "alias",
+          "target": "wiki.hearth.example"
+        },
+        "why": "The name exists only at home."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A rewrite to a name that exists only at home is not in the view (omitted: internal_name).",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/rewrite_internal_name",
+      "key_id": "11111111111111111111111111111111",
+      "name": "wiki.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A list's rewrite to a public address.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "list_rewrite",
+        "addresses": [
+          "203.0.113.8"
+        ],
+        "rule_kind": "modifier",
+        "rule_ref": "ads"
+      },
+      "id": "verdict/list_rewrite_public_doh",
+      "key_id": "11111111111111111111111111111111",
+      "name": "pinned.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "sent_in_clear",
+      "at": 1800000000,
+      "credential": "tabcdefghijkmnpqrstuvwxyzb",
+      "description": "A list's rewrite to a public address is given to a DoT label too.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "list_rewrite",
+        "addresses": [
+          "203.0.113.8"
+        ],
+        "rule_kind": "modifier",
+        "rule_ref": "ads"
+      },
+      "id": "verdict/list_rewrite_public_dot",
+      "key_id": "21212121212121212121212121212121",
+      "name": "pinned.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "dot"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A list's rewrite to a name.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "list_rewrite",
+        "rule_kind": "modifier",
+        "rule_ref": "ads",
+        "target": "safe.example.net"
+      },
+      "id": "verdict/list_rewrite_name",
+      "key_id": "11111111111111111111111111111111",
+      "name": "moved.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "list_rewrite",
+          "addresses": [
+            "192.168.7.4"
+          ],
+          "rule_kind": "modifier",
+          "rule_ref": "ads"
+        },
+        "why": "Home gives it to a device that proved itself with a DoH key."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A list's rewrite to a private address is passed over, and the list's own block decides.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/list_rewrite_private",
+      "key_id": "11111111111111111111111111111111",
+      "name": "inside.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "sent_in_clear",
+      "at": 1800000000,
+      "credential": "tabcdefghijkmnpqrstuvwxyzb",
+      "description": "The same for a DoT label.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "domain",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/list_rewrite_private_dot",
+      "key_id": "21212121212121212121212121212121",
+      "name": "inside.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "dot"
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A public answer.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/upstream_public",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "203.0.113.50"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A private address for a public name, in a group with rebinding_protection.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "private address for a public name (rebinding protection)",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "answer_ip",
+        "rule_ref": "",
+        "ttl": 120
+      },
+      "id": "verdict/upstream_private_protection_on",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "192.168.7.9"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "resolve"
+        },
+        "why": "The cloud refuses such an answer for every group; at home the group's rebinding_protection is off."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "The same in a group without it: the cloud refuses it for every group.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "0.0.0.0"
+        ],
+        "ede": 15,
+        "ede_text": "private address for a public name (rebinding protection)",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "answer_ip",
+        "rule_ref": "",
+        "ttl": 60
+      },
+      "id": "verdict/upstream_private_protection_off",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "192.168.7.9"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "sent_in_clear",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "resolve"
+        },
+        "why": "The cloud refuses such an answer for every group; at home the group's rebinding_protection is off."
+      },
+      "credential": "tabcdefghijkmnpqrstuvwxyzd",
+      "description": "The same for a DoT label.",
+      "device_id": "dev_00000000000000000000000000000003",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "203.0.113.80"
+        ],
+        "ede": 15,
+        "ede_text": "private address for a public name (rebinding protection)",
+        "group": "open",
+        "rcode": 0,
+        "rule_kind": "answer_ip",
+        "rule_ref": "",
+        "ttl": 60
+      },
+      "id": "verdict/upstream_private_dot",
+      "key_id": "23232323232323232323232323232323",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "dot",
+      "upstream": [
+        "192.168.7.9"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "resolve"
+        },
+        "why": "The cloud refuses such an answer for every group; at home the group's rebinding_protection is off."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "A unique local IPv6 address.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "::"
+        ],
+        "ede": 15,
+        "ede_text": "private address for a public name (rebinding protection)",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "answer_ip",
+        "rule_ref": "",
+        "ttl": 60
+      },
+      "id": "verdict/upstream_private_aaaa",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 28,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "fd00::9"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "at_home": {
+        "expect": {
+          "action": "resolve"
+        },
+        "why": "The cloud refuses such an answer for every group; at home the group's rebinding_protection is off."
+      },
+      "credential": "habcdefghijkmnpqrstuvwxyzc",
+      "description": "One private address among public ones is enough.",
+      "device_id": "dev_00000000000000000000000000000002",
+      "expect": {
+        "action": "block",
+        "addresses": [
+          "0.0.0.0"
+        ],
+        "ede": 15,
+        "ede_text": "private address for a public name (rebinding protection)",
+        "group": "default",
+        "rcode": 0,
+        "rule_kind": "answer_ip",
+        "rule_ref": "",
+        "ttl": 60
+      },
+      "id": "verdict/upstream_one_private",
+      "key_id": "12121212121212121212121212121212",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "203.0.113.50",
+        "10.0.0.9"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "An address in the group's block_answer_ips.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "answer address blocked",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "answer_ip",
+        "rule_ref": "",
+        "ttl": 120
+      },
+      "id": "verdict/upstream_blocked_range",
+      "key_id": "11111111111111111111111111111111",
+      "name": "www.example.com",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "198.51.100.7"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A CNAME target that a list blocks.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "CNAME target blocked by list ads",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "cname",
+        "rule_ref": "ads",
+        "ttl": 120
+      },
+      "id": "verdict/upstream_cname_blocked",
+      "key_id": "11111111111111111111111111111111",
+      "name": "shop.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "x.track.example",
+        "203.0.113.50"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A CNAME target that a rule blocks.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "block",
+        "addresses": [],
+        "ede": 15,
+        "ede_text": "quick rule",
+        "group": "kids",
+        "rcode": 3,
+        "rule_kind": "quick",
+        "rule_ref": "games",
+        "ttl": 120
+      },
+      "id": "verdict/upstream_cname_rule",
+      "key_id": "11111111111111111111111111111111",
+      "name": "shop.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "games.example",
+        "203.0.113.50"
+      ]
+    },
+    {
+      "adr": "ADR-1173",
+      "answers": "public_only",
+      "at": 1800000000,
+      "credential": "habcdefghijkmnpqrstuvwxyzb",
+      "description": "A CNAME target that a list allows.",
+      "device_id": "dev_00000000000000000000000000000001",
+      "expect": {
+        "action": "resolve"
+      },
+      "id": "verdict/upstream_cname_allowed",
+      "key_id": "11111111111111111111111111111111",
+      "name": "shop.example",
+      "policy": "home",
+      "qtype": 1,
+      "spec": "6.4",
+      "transport": "doh",
+      "upstream": [
+        "good.ads.example",
+        "203.0.113.50"
+      ]
+    }
+  ]
+}

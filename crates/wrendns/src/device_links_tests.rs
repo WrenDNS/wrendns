@@ -382,7 +382,11 @@ async fn clu_901_a_member_forwards_and_the_primary_decides() {
         LinkOp::Unlink {
             token: mine.clone(),
         },
-        LinkOp::Report { token: mine },
+        LinkOp::Report {
+            token: mine,
+            install: None,
+            report: Box::default(),
+        },
     ] {
         let p = b.write(op, caller.clone()).await.unwrap_err();
         assert_eq!((p.status, p.reason_of()), (401, None));
@@ -415,6 +419,88 @@ async fn clu_901_a_member_forwards_and_the_primary_decides() {
         keys(&c) == keys(&a) && !c.accepts(&token)
     })
     .await;
+}
+
+// REQ: DSC-922, CLU-901 (T42.7; ADR-1123 points 4 and 9) - a report sent to one member is kept by the primary, which
+// decides, and is read on another; every member has its time, none its text. A member that wrongly holds
+// a link cannot make the primary take its report, and without the primary nobody shows an older one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dsc_922_a_report_is_kept_by_the_primary_and_read_anywhere() {
+    use wrendns_api::device_link::report;
+    let [a, b, c] = three().await;
+    let token = a.link("l1");
+    a.auth
+        .links()
+        .change(a.auth.state(), epoch(Some(&a.cluster)).unwrap(), |r| {
+            r.links.get_mut("l1").unwrap().install = Some("aa11".into());
+            Ok(())
+        })
+        .unwrap();
+    a.cluster.set_links_head(head(a.auth.links()));
+    until("the member has the link", 30, || b.accepts(&token)).await;
+    let send = async |n: &Node, link: &str| {
+        let mut t = TokenOf::from(&b.auth.links().authenticate(&token).unwrap());
+        t.link = link.into();
+        let body = br#"{"schema":1,"hostName":{"value":"PLANTED-HOST"}}"#;
+        let caller = Caller::Device {
+            name: device_actor(DEVICE, link),
+        };
+        let op = LinkOp::Report {
+            token: t,
+            install: Some("aa11".into()),
+            report: Box::new(report::read(body).unwrap()),
+        };
+        n.write(op, caller).await
+    };
+    assert_eq!(send(&b, "l9").await.unwrap_err().status, 401);
+    send(&b, "l1").await.unwrap();
+    let p = send(&b, "l1").await.unwrap_err();
+    assert_eq!(p.status, 429);
+    assert!(p.retry_after.is_some_and(|s| (1..=60).contains(&s)));
+
+    let read =
+        async |n: &Node, device: &str| n.api.device_link_report(device.into(), "l1".into()).await;
+    for n in [&a, &b, &c] {
+        until("the member has the report's time", 30, || {
+            let held = n.auth.links().held().unwrap();
+            held.rows
+                .links
+                .get("l1")
+                .is_some_and(|l| l.report.is_some())
+        })
+        .await;
+        let r = read(n, DEVICE).await.unwrap().unwrap();
+        assert_eq!(r.report.host_name.unwrap().value.unwrap(), "PLANTED-HOST");
+        assert!(read(n, "dev_other").await.unwrap().is_none());
+        assert!(!n.auth.links().held().unwrap().text().contains("PLANTED"));
+        let kept = n.auth.state().meta_keys("device_links.report.").unwrap();
+        assert_eq!(kept.len(), usize::from(n.id() == a.id()));
+    }
+    assert!(!audit(&a).contains("PLANTED"));
+    // Only a full member may ask, and only the primary answers.
+    let ask = serde_json::to_vec(&(DEVICE, "l1")).unwrap();
+    assert!(
+        answer_report(&a.src, &a.cluster, "stranger", ask.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        answer_report(&b.src, &b.cluster, &c.id(), ask)
+            .await
+            .is_err()
+    );
+    a.down();
+    let gone = Instant::now();
+    loop {
+        match read(&b, DEVICE).await {
+            Err(p) => {
+                assert_eq!((p.status, p.reason_of()), (503, Some(NO_PRIMARY)));
+                break;
+            }
+            Ok(_) => assert!(gone.elapsed() < Duration::from_secs(30), "still read"),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 // REQ: CLU-901 (AC 6; ADR-1123 point 16) - under a GitOps authority a replica forwards a link write and the

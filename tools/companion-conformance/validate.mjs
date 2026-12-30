@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // REQ: API-906 (T31.23, ADR-1121): Zero-dependency JSON Schema Draft 2020-12 validator for
 // validating all Contract v1 schemas and live conformance stub payloads.
 

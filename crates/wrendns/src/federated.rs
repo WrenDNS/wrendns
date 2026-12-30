@@ -725,6 +725,10 @@ pub(crate) fn rpc_handler(
             if kind == crate::forward::KIND {
                 return crate::forward::handle(src, local, cluster, peer, body).await;
             }
+            if kind == crate::identity_forward::KIND {
+                // REQ: CLU-003 (ADR-045 amended 2026-12-19) — a replica's identity change.
+                return crate::identity_forward::handle(src, local, cluster, peer, body).await;
+            }
             if kind == crate::guarded::prod::KIND_FORWARD
                 || kind == crate::guarded::prod::KIND_ENTRY
             {
@@ -848,6 +852,13 @@ pub(crate) fn rpc_handler(
             if kind == crate::device_blocks::KIND_BLOCKED {
                 // REQ: API-908 (T42.6) - what this node logged as blocked for one device.
                 return crate::device_blocks::answer(&src, &body).await;
+            }
+            if kind == crate::device_links::KIND_REPORT {
+                // REQ: DSC-922 (T42.7) - a full member reads a linked computer's report from the primary.
+                if ephemeral {
+                    return Err("an ephemeral member reads no device report".into());
+                }
+                return crate::device_links::answer_report(&src, &cluster, &peer, body).await;
             }
             if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
                 // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
@@ -4647,6 +4658,14 @@ impl Backend for Federated {
     ) -> Result<Vec<String>, Problem> {
         self.local.api_key_change(op)
     }
+    fn device_link_report(
+        &self,
+        device: String,
+        link: String,
+    ) -> BoxFuture<Result<Option<wrendns_api::device_link::report::Stored>, Problem>> {
+        self.local.device_link_report(device, link)
+    }
+
     fn device_link_self(
         &self,
         device: String,
@@ -5593,6 +5612,7 @@ mod bounded_tests {
         use wrendns_cluster::net::is_order_kind;
         let orders = [
             crate::forward::KIND,
+            crate::identity_forward::KIND,
             crate::guarded::prod::KIND_FORWARD,
             crate::guarded::prod::KIND_ENTRY,
             crate::companions::KIND_WRITE,
@@ -5639,6 +5659,7 @@ mod bounded_tests {
             crate::device_links::KIND_SEEN,
             crate::device_blocks::KIND_BLOCKED,
             crate::device_links::KIND_PASS_ON,
+            crate::device_links::KIND_REPORT,
             wrendns_cluster::wire::CLOUD_KEY_QUERY,
         ] {
             assert!(!is_order_kind(k), "{k} is a read");

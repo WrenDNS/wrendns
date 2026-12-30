@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // REQ: API-906 (T31.23, ADR-1121): Conformance test runner for WrenDNS Companion Contract v1.
 // Verifies AC 1 (JSON Schemas), AC 2 (ticket & assertion test vectors in exact check order),
 // AC 2a (every §7.14.3 endpoint and §7.14.6 P1/P2/P4/P5/poll/cookie rule), and AC 3

@@ -236,6 +236,7 @@ impl LinkStore {
         state
             .meta_set(KEY, Some(&text))
             .map_err(|e| Problem::internal(e.to_string()))?;
+        forget_reports(state, &old.rows, &rows);
         self.held.store(Some(Arc::new(Held::of(rows, text))));
         *line = Some(id);
         Ok(out)
@@ -265,6 +266,9 @@ impl LinkStore {
         state
             .meta_set(KEY, Some(&new.text))
             .map_err(|e| e.to_string())?;
+        if let Some(old) = self.held.load_full() {
+            forget_reports(state, &old.rows, &new.rows);
+        }
         self.held.store(Some(Arc::new(new)));
         Ok(true)
     }
@@ -402,6 +406,16 @@ impl LinkStore {
     /// Resolves when a link has to be ended soon ([`Self::expose`]).
     pub async fn woken(&self) {
         self.wake.notified().await;
+    }
+}
+
+/// REQ: DSC-922 (T42.7) - when a link that had reported ends, its report goes with it.
+fn forget_reports(state: &State, old: &Rows, new: &Rows) {
+    let ended = |(id, l): (&String, &Link)| {
+        l.report.is_some() && new.links.get(id).is_none_or(|n| n.report.is_none())
+    };
+    if old.links.iter().any(ended) {
+        super::report::sweep(state, new);
     }
 }
 

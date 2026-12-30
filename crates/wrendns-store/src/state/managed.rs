@@ -82,6 +82,15 @@ impl State {
         })
     }
 
+    /// The keys of the node-local notes that start with `prefix`, without their values.
+    pub fn meta_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            c.prepare("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?
+                .query_map([prefix], |r| r.get(0))?
+                .collect()
+        })
+    }
+
     /// Sets (or, with `None`, removes) a node-local note in `meta`.
     pub fn meta_set(&self, key: &str, value: Option<&str>) -> Result<()> {
         self.with(|c| {
