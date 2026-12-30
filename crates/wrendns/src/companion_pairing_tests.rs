@@ -401,6 +401,42 @@ async fn api_906_older_removals_rotate_nothing() {
     t.stop();
 }
 
+/// REQ: API-906 (ADR-1234) — the removed nodes are on record before the first companion is: a removal that
+/// is still owed when it has been paired rotates its token.
+#[tokio::test]
+async fn api_906_removals_are_recorded_without_a_companion() {
+    let t = Two::new().await;
+    let identity = &t.nodes.primary.identity;
+    assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+    assert!(stored(&t.primary).unwrap().contains("\"rotated_for\":[]"));
+    identity.add_removed("0011").unwrap();
+    assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+    assert!(
+        stored(&t.primary)
+            .unwrap()
+            .contains("\"rotated_for\":[\"0011\"]")
+    );
+
+    let mut cfg = (*t.primary.src.config.load_full()).clone();
+    cfg.companion =
+        crate::credential_tests::config(&crate::credential_tests::planted_toml(HUB)).companion;
+    t.primary.src.config.store(Arc::new(cfg));
+    let now = crate::companion_keys::now_secs();
+    let scopes = ["companion:self".to_owned()];
+    let token = t.primary.auth.issue_companion_token("hub", &scopes, now);
+    let token = token.unwrap();
+    assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+    assert!(
+        works(&t.primary, &token).await,
+        "the earlier removal is done"
+    );
+    identity.add_removed("0022").unwrap();
+    assert!(crate::companion_keys::rotate_owed(&t.primary.src));
+    let (_, v) = call(&t.primary, &token, "GET", KEYS).await;
+    assert_eq!(v["code"], "token_rotated");
+    t.stop();
+}
+
 /// REQ: CLU-003, API-906 (ADR-1234) — the running replication: a demoted node changes no identity from that
 /// moment, though it has followed nobody yet; promoted again it does. The publisher makes up an owed
 /// rotation by itself.
