@@ -129,6 +129,12 @@ await test('AC 1: manifest, health, revoke, self, keys, ended-sessions, pairing-
     roles: { viewer: 'viewer', operator: 'analyst', admin: 'admin' },
     product: 'example-xdr',
   }, 'manifest');
+  const film = {
+    schema: 'wrendns.companion.manifest/1', contract: 1, id: 'films', name: 'Films', version: '1', publisher: 'P',
+    pages: [{ id: 'home', label: 'Home', path: '/' }], icon_hint: 'film', open_hint: 'link',
+  };
+  assertValid(SCHEMAS.manifest, film, 'manifest of an app that is only a link');
+  assert.ok(validateSchema(SCHEMAS.manifest, { ...film, open_hint: 'frame' }).length > 0, 'no other open_hint');
   assert.ok(validateSchema(SCHEMAS.manifest, { schema: 'wrendns.companion.manifest/1', contract: 1, id: 'BAD_ID', name: 'X', version: '1', publisher: 'P', pages: [] }).length > 0);
 
   assertValid(SCHEMAS.health, { status: 'ok', version: '1.0.0', time: '2026-11-29T10:00:00Z' }, 'health ok');

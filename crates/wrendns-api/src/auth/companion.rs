@@ -115,7 +115,52 @@ impl StoredTokens {
         self.entries.insert(companion_id.to_owned(), entry);
         Some(raw)
     }
+
+    /// Takes a companion's token away and keeps its hash (and that of one that waits for its pull) for
+    /// 30 days, so that a caller who still holds it is told `companion_removed`. Whether it had one.
+    fn end(&mut self, companion_id: &str, now: u64) -> bool {
+        self.tombstones.retain(|t| t.expires_at > now);
+        let expires_at = now.saturating_add(TOMBSTONE_TTL_SECS);
+        let Some(entry) = self.entries.remove(companion_id) else {
+            return false;
+        };
+        self.tombstones.push(StoredTombstone {
+            token_id: entry.token_id,
+            secret_hash: entry.secret_hash,
+            expires_at,
+        });
+        if let (Some(old_id), Some(old_hash)) = (entry.rotated_old_id, entry.rotated_old_hash) {
+            self.tombstones.push(StoredTombstone {
+                token_id: old_id,
+                secret_hash: old_hash,
+                expires_at,
+            });
+        }
+        if self.tombstones.len() > 256 {
+            let excess = self.tombstones.len() - 256;
+            self.tombstones.drain(0..excess);
+        }
+        true
+    }
 }
+
+/// REQ: API-906, CLU-003 (ADR-1236 point 9) — what this node may conclude when its configuration has no
+/// entry for the companion of a stored token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Entries {
+    /// No configuration was read yet: nothing.
+    Unread = 0,
+    /// A replica whose tokens are newer than its configuration, or of unknown age: nothing. The token
+    /// counts as unknown, and the primary is asked.
+    Behind = 1,
+    /// The configuration is at least as new as the tokens: there is no such companion.
+    InStep = 2,
+}
+
+/// Meta key: the primary's identities (the hash of the published document) that the stored companion
+/// tokens came with. None on a node that makes the tokens itself.
+const TOKENS_FROM_KEY: &str = "companion.tokens_from";
 
 /// Live per-companion token policy pushed from the active configuration (including file-defined
 /// companions) so disabling a companion refuses calls immediately on every node (#389).
@@ -123,6 +168,8 @@ impl StoredTokens {
 pub struct CompanionTokenPolicy {
     pub enabled: bool,
     pub scopes: Vec<String>,
+    /// The entry is only a link (ADR-1236): it can hold no token, and one from before is refused.
+    pub link: bool,
 }
 
 /// Pairing lifecycle state of a companion's active token (#397).
@@ -345,6 +392,8 @@ pub(crate) struct CompanionAuthStore {
     session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
     live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
+    /// What it means that `live_policies` doesn't name a stored token's companion: an [`Entries`].
+    entries: std::sync::atomic::AtomicU8,
     /// REQ: API-906, CLU-003 — a replica's side of asking the primary about a token
     /// ([`super::companion_ask`]).
     pub(super) ask: super::companion_ask::AskStore,
@@ -474,6 +523,30 @@ pub(super) fn companion_disabled() -> Problem {
     .hint("Re-enable the companion in Settings -> Companions.")
 }
 
+/// Whose configuration the policies come from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PolicySource<'a> {
+    /// This node's own: it makes the tokens, or it has no cluster.
+    Own,
+    /// The primary's version that this replica has adopted, by the hash of the identities that came
+    /// with it. `None`: no such version is in force.
+    Primary(Option<&'a str>),
+}
+
+pub(crate) fn tokens_from(state: &State) -> Result<Option<String>, Problem> {
+    state
+        .meta_get(TOKENS_FROM_KEY)
+        .map_err(|e| Problem::internal(e.to_string()))
+}
+
+fn companion_not_in_force() -> Problem {
+    Problem::new(
+        Code::CompanionDisabled,
+        "this companion isn't in the configuration that this node uses now",
+    )
+    .hint("Look at Settings -> Companions, the configuration files and the Health page.")
+}
+
 pub(super) fn companion_removed() -> Problem {
     Problem::new(
         Code::CompanionRemoved,
@@ -529,6 +602,19 @@ impl CompanionAuthStore {
             .tokens_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // REQ: API-906 (ADR-1236) — the last word, under the lock: the entry may have become a link since
+        // the caller looked.
+        if self
+            .live_policies
+            .load()
+            .get(companion_id)
+            .is_some_and(|p| p.link)
+        {
+            return Err(Problem::new(
+                Code::CompanionIsLink,
+                format!("companion `{companion_id}` is only a link: it can hold no token"),
+            ));
+        }
         let mut stored = load_tokens(state)?;
         stored.tombstones.retain(|t| t.expires_at > now);
         let token_id = crypto::random_id();
@@ -599,19 +685,45 @@ impl CompanionAuthStore {
         state: &State,
         policies: BTreeMap<String, CompanionTokenPolicy>,
         replica: bool,
+        source: PolicySource<'_>,
+        now: u64,
     ) -> Result<(), Problem> {
-        self.live_policies
-            .store(std::sync::Arc::new(policies.clone()));
-        if replica {
-            return Ok(());
-        }
         let _g = self
             .tokens_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let from = tokens_from(state)?;
+        let in_step = match source {
+            PolicySource::Own => true,
+            PolicySource::Primary(with) => with.is_some() && with == from.as_deref(),
+        };
+        if !in_step {
+            self.set_entries(Entries::Behind);
+        }
+        self.live_policies
+            .store(std::sync::Arc::new(policies.clone()));
+        if in_step {
+            self.set_entries(Entries::InStep);
+        }
+        if replica {
+            return Ok(());
+        }
+        if matches!(source, PolicySource::Own) && from.is_some() {
+            // The tokens are this node's own from here on. After a demotion the old mark would pass
+            // them for as old as the version that the node had adopted before.
+            state
+                .meta_set(TOKENS_FROM_KEY, None)
+                .map_err(|e| Problem::internal(e.to_string()))?;
+        }
         let mut stored = load_tokens(state)?;
         let mut changed = false;
         for (comp_id, policy) in policies {
+            // REQ: API-906 (issue #555, ADR-1236) — a link holds no token. This also covers an entry of
+            // the files, which no API write goes with.
+            if policy.link {
+                changed |= stored.end(&comp_id, now);
+                continue;
+            }
             if let Some(entry) = stored.entries.get_mut(&comp_id) {
                 let norm = normalize_scopes(&policy.scopes);
                 let disabled = !policy.enabled;
@@ -682,7 +794,7 @@ impl CompanionAuthStore {
         stored.rotated_for = Some(list);
         if owed {
             stored.tombstones.retain(|t| t.expires_at > now);
-            for (id, policy) in policies {
+            for (id, policy) in policies.iter().filter(|(_, p)| !p.link) {
                 let _ = stored.rotate(id, &policy.scopes, now);
             }
         }
@@ -755,25 +867,7 @@ impl CompanionAuthStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut stored = load_tokens(state)?;
-        stored.tombstones.retain(|t| t.expires_at > now);
-        let expires_at = now.saturating_add(TOMBSTONE_TTL_SECS);
-        if let Some(entry) = stored.entries.remove(companion_id) {
-            stored.tombstones.push(StoredTombstone {
-                token_id: entry.token_id,
-                secret_hash: entry.secret_hash,
-                expires_at,
-            });
-            if let (Some(old_id), Some(old_hash)) = (entry.rotated_old_id, entry.rotated_old_hash) {
-                stored.tombstones.push(StoredTombstone {
-                    token_id: old_id,
-                    secret_hash: old_hash,
-                    expires_at,
-                });
-            }
-            if stored.tombstones.len() > 256 {
-                let excess = stored.tombstones.len() - 256;
-                stored.tombstones.drain(0..excess);
-            }
+        if stored.end(companion_id, now) {
             save_tokens(state, &stored)?;
         }
         Ok(())
@@ -811,12 +905,41 @@ impl CompanionAuthStore {
         Ok(Self::companion_principal(&q.token_id, grant))
     }
 
-    /// Whether the configuration in force here has switched the companion off.
-    pub(super) fn disabled_here(&self, companion_id: &str) -> bool {
-        self.live_policies
-            .load()
-            .get(companion_id)
-            .is_some_and(|p| !p.enabled)
+    fn entries(&self) -> Entries {
+        match self.entries.load(std::sync::atomic::Ordering::Acquire) {
+            2 => Entries::InStep,
+            1 => Entries::Behind,
+            _ => Entries::Unread,
+        }
+    }
+
+    fn set_entries(&self, to: Entries) {
+        self.entries
+            .store(to as u8, std::sync::atomic::Ordering::Release);
+    }
+
+    /// REQ: API-906, CLU-003 (ADR-1236 point 9) — the primary's identities with the hash `from` are
+    /// about to be stored here. Until a configuration that goes with them is in force, a missing entry
+    /// says nothing. Kept in the store too, so that it also holds after a restart in between.
+    pub(crate) fn tokens_coming(&self, state: &State, from: &str) -> Result<(), Problem> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.set_entries(Entries::Behind);
+        state
+            .meta_set(TOKENS_FROM_KEY, Some(from))
+            .map_err(|e| Problem::internal(e.to_string()))
+    }
+
+    /// Why the configuration in force here refuses the companion's token: the entry is only a link, or
+    /// it is switched off.
+    pub(super) fn refused_here(&self, companion_id: &str) -> Option<Problem> {
+        match self.live_policies.load().get(companion_id) {
+            Some(p) if p.link => Some(companion_removed()),
+            Some(p) if !p.enabled => Some(companion_disabled()),
+            _ => None,
+        }
     }
 
     /// What this node's records say of a presented token. The first use of a token marks its
@@ -836,14 +959,27 @@ impl CompanionAuthStore {
             .unwrap_or_else(PoisonError::into_inner);
         let mut stored = load_tokens(state)?;
         let live = self.live_policies.load();
-        let disabled = |comp_id: &str, entry: &StoredTokenEntry| {
-            entry.disabled || live.get(comp_id).is_some_and(|p| !p.enabled)
+        let refused = |comp_id: &str, entry: &StoredTokenEntry| {
+            self.refused_here(comp_id)
+                .or_else(|| entry.disabled.then(companion_disabled))
+                .or_else(|| {
+                    // REQ: API-906 (ADR-1236 point 9) — no such entry in the configuration in force: taken
+                    // out of the files, or kept back by the start-up hold. The token stays stored,
+                    // because the entry can come back, so the answer isn't `companion_removed`. A
+                    // replica that isn't in step can't tell: the token is unknown to it.
+                    match self.entries() {
+                        _ if live.contains_key(comp_id) => None,
+                        Entries::Unread => None,
+                        Entries::Behind => Some(token_invalid()),
+                        Entries::InStep => Some(companion_not_in_force()),
+                    }
+                })
         };
         let mut matched_active: Option<(String, BTreeSet<String>, bool)> = None;
         for (comp_id, entry) in &stored.entries {
             if entry.token_id == id && crypto::ct_eq(hash, &entry.secret_hash) {
-                if disabled(comp_id, entry) {
-                    return Err(companion_disabled());
+                if let Some(why) = refused(comp_id, entry) {
+                    return Err(why);
                 }
                 // The configuration in force counts: a replica's stored copy can be behind it.
                 let scopes = live.get(comp_id).map_or_else(
@@ -863,8 +999,8 @@ impl CompanionAuthStore {
                     .as_deref()
                     .is_some_and(|h| crypto::ct_eq(hash, h))
             {
-                if disabled(comp_id, entry) {
-                    return Err(companion_disabled());
+                if let Some(why) = refused(comp_id, entry) {
+                    return Err(why);
                 }
                 if entry.rotated_expires > now {
                     // Within 24h window: allow reaching `POST /self/token/rotated` (which handles

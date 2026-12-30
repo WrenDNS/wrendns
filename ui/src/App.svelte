@@ -305,6 +305,30 @@
     {/if}
     <nav class="side" aria-label="Main">
       <a class="brand" href="#/" onclick={closeMenu} aria-label="WrenDNS, home"><span class="full"><Logo /></span><span class="mini"><Logo variant="mark" /></span></a>
+      <!-- REQ: API-906 (issue #555, ADR-1236) — a companion that is only a link opens its own address in a new tab.
+           Over the remote connection that address leads nowhere, so the entry goes to a page that says so. -->
+      {#snippet companionLink(c: S['CompanionEntry'])}
+        {@const away = c.open === 'home_only'}
+        <a
+          class="nav"
+          href={away ? companionShellHash(c.id, { path: '/', query: '', fragment: '' }) : c.origin}
+          target={away ? undefined : '_blank'}
+          rel="noopener noreferrer"
+          title={away ? undefined : `Opens ${c.origin} in a new tab`}
+          data-testid={`nav-companion-${c.id}`}
+          onclick={closeMenu}
+        >
+          <Icon name={c.icon} />
+          <span>{c.label}</span>
+          {#if away}
+            <b class="count" title="Available at home">Home</b>
+          {:else if c.state !== 'available'}
+            <b class="count alert" title="Its address does not answer">!</b>
+          {:else}
+            <span class="sr-only">(opens in a new tab)</span>
+          {/if}
+        </a>
+      {/snippet}
       {#snippet companionEntries(c: S['CompanionEntry'])}
         {@const cPages = c.pages.slice(0, 16)}
         {@const navPath = companionsState.activeId === c.id ? companionsState.activePath : companionTarget?.id === c.id ? companionTarget.route.path : ''}
@@ -346,7 +370,7 @@
           {/if}
         {/each}
         {#each enabledCompanions.filter((c) => c.section === sec && !(cmdbInSlot && c.id === 'cmdb')) as c (c.id)}
-          {@render companionEntries(c)}
+          {#if c.link}{@render companionLink(c)}{:else}{@render companionEntries(c)}{/if}
         {/each}
       {/each}
       <!-- On phones the header has no room: the detail level lives in the menu. -->
@@ -446,7 +470,16 @@
         </div>
       {/if}
       {#if companionTarget}
-        {#if activeCompanion}
+        {#if activeCompanion?.link}
+          <div class="card notice" data-testid="companion-link-page">
+            {#if activeCompanion.open === 'home_only'}
+              <p><strong>Available at home.</strong> {activeCompanion.label} is a link to an address on your home network.</p>
+            {:else}
+              <p>{activeCompanion.label} opens in a tab of its own.</p>
+              <a href={activeCompanion.origin} target="_blank" rel="noopener noreferrer">Open {activeCompanion.label} in a new tab</a>
+            {/if}
+          </div>
+        {:else if activeCompanion}
           {#key activeCompanion.id}
             <CompanionPane
               companion={activeCompanion}

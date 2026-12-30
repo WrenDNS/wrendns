@@ -18,6 +18,7 @@ fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
         label: id.to_ascii_uppercase(),
         icon: "inventory".into(),
         section: "Companions".into(),
+        link: false,
         pages: vec![CompanionPageInfo {
             id: "home".into(),
             label: "Overview".into(),
@@ -645,6 +646,7 @@ async fn api_906_disabled_companion_refuses_active_and_rotated_tokens() {
         auth::CompanionTokenPolicy {
             enabled: false,
             scopes: vec!["companion:self".into()],
+            link: false,
         },
     );
     app.auth.sync_companion_tokens(disabled_map).unwrap();
@@ -683,6 +685,7 @@ async fn api_906_disabled_companion_refuses_active_and_rotated_tokens() {
         auth::CompanionTokenPolicy {
             enabled: true,
             scopes: vec!["companion:self".into()],
+            link: false,
         },
     );
     app.auth.sync_companion_tokens(enabled_map).unwrap();

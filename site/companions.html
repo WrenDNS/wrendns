@@ -19,6 +19,7 @@
   <p class="lede">Companions run as separate HTTPS services and show their pages inside the WrenDNS shell without shipping companion code in the WrenDNS binary or UI bundle. WrenDNS vets and lists nothing: any companion implementing Contract v1 can be registered by an administrator.</p>
   <ul class="onpage">
     <li><a href="#how">How v1 works</a></li>
+    <li><a href="#links">An app that is only a link</a></li>
     <li><a href="#endpoints">Endpoints</a></li>
     <li><a href="#handoff">Tickets &amp; sessions</a></li>
     <li><a href="#messages">Messages &amp; theme</a></li>
@@ -38,9 +39,21 @@
       <tr><td>HTTPS, cross-site (IP such as <code>https://192.0.2.11:8053</code> or <code>.local</code>)</td><td><code>tab_signin</code></td><td>New tab; single-use ticket delivered in a form <code>POST</code> body to <code>callback</code>, never in a URL.</td></tr>
       <tr><td>Plain HTTP shell or untrusted companion certificate</td><td><code>tab</code></td><td>New tab to the companion's own address and sign-in; no ticket is issued.</td></tr>
       <tr><td>WrenDNS Cloud relay (away from home)</td><td><code>home_only</code></td><td>Menu shows "Available at home". Remote pass-through (Stage 2, Option B4) is not in version 1.</td></tr>
+      <tr><td>Any, for an app registered as a link</td><td><code>link</code></td><td>The menu entry opens the app's own address in a new tab, with its own sign-in. No token, scopes or ticket.</td></tr>
     </tbody>
   </table></div>
   <div class="callout"><p><b>Same-site protections on the node.</b> Enabling a same-site companion enforces mandatory node-side controls: <code>__Host-wrendns_session</code> on HTTPS, duplicate-cookie refusal and clearing, a Fetch Metadata and <code>Origin</code> gate on <code>/api/v1</code> and <code>/mcp</code>, <code>Cross-Origin-Resource-Policy: same-origin</code>, and <code>Cross-Origin-Opener-Policy: same-origin</code> on UI documents.</p></div>
+</section>
+
+<section id="links">
+  <h2>An app that is only a link</h2>
+  <p>An app that isn't a companion can still have a menu entry. Tick <b>Only a link</b> in <b>Settings &rarr; Companions</b>, or set <code>link = true</code> on the <code>[[companion]]</code> entry, and choose the menu section and an icon (<code>film</code> suits a media server).</p>
+  <ul>
+    <li><b>Nothing goes with it.</b> No token, pairing, scopes, claims, ticket or frame. WrenDNS refuses the entry if one of them is set.</li>
+    <li><b>Its state</b> comes from <code>HEAD /</code> at its own address, every 30 seconds. Any answer below 500, and 501, counts as available: something answers there, which doesn't prove that the app works. A redirect isn't followed.</li>
+    <li><b>Changing it later is guarded.</b> A paired companion that becomes a link loses its pairing at once. A link that becomes a full companion needs a new pairing bundle.</li>
+    <li><b>An app can ask for it</b> with <code>"open_hint": "link"</code> in its manifest. The administrator decides.</li>
+  </ul>
 </section>
 
 <section id="endpoints">

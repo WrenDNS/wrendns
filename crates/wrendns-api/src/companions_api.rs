@@ -69,6 +69,9 @@ pub struct CompanionEntry {
     pub label: String,
     pub icon: String,
     pub section: String,
+    /// Only a link: it opens `origin` in a new tab and has no token, scopes, ticket or frame.
+    #[serde(default)]
+    pub link: bool,
     pub pages: Vec<CompanionPageInfo>,
     pub origin: String,
     /// Computed by the node for the requesting shell origin: `frame`, `tab_signin`, `tab`, or
@@ -235,6 +238,11 @@ pub struct CompanionDiscovery {
     pub proposed_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_holder: Option<CompanionNameHolder>,
+    /// Why this app fits a link better than a full companion: `no_manifest`, `no_sign_in` (it has a
+    /// manifest and not the contract's sign-in part) or `manifest` (its manifest asks for it). An offer
+    /// only: the admin decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_hint: Option<String>,
 }
 
 #[allow(clippy::option_option)]
@@ -295,6 +303,8 @@ pub struct CompanionPatch {
     pub request_headers: Option<serde_json::Value>,
     #[serde(default)]
     pub product: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<serde_json::Value>,
 }
 
 impl CompanionPatch {
@@ -336,6 +346,9 @@ impl CompanionPatch {
         }
         if self.product.is_some() {
             return Some("product");
+        }
+        if self.link.is_some() {
+            return Some("link");
         }
         None
     }
@@ -746,6 +759,12 @@ pub fn open_mode_with_relay(
     }
 }
 
+/// REQ: API-906 (issue #555, ADR-1236) — how a link opens: `link`, or `home_only` over the remote
+/// connection, where its home address leads nowhere. Never a frame, a ticket or a pass.
+fn link_open_mode(through_tunnel: bool) -> String {
+    if through_tunnel { "home_only" } else { "link" }.to_owned()
+}
+
 fn role_allows(user: Role, min_role: Option<&str>) -> bool {
     let min = match min_role.unwrap_or("viewer") {
         "admin" => Role::Admin,
@@ -923,7 +942,11 @@ pub(crate) async fn list_companions(
         }
         let upstream_str = entry.upstream.as_deref().unwrap_or(&entry.origin);
         let allow_relay = entry.allow_relay.unwrap_or(false);
-        entry.open = open_mode_with_relay(https, &host, through_tunnel, upstream_str, allow_relay);
+        entry.open = if entry.link {
+            link_open_mode(through_tunnel)
+        } else {
+            open_mode_with_relay(https, &host, through_tunnel, upstream_str, allow_relay)
+        };
         if !is_admin {
             entry.upstream = None;
             entry.address = None;
@@ -1097,6 +1120,7 @@ pub(crate) async fn companion_origins_status(
         (status = 200, body = CompanionPairingBundle, description = "Fresh version 1 pairing bundle (shown once)."),
         (status = 403, body = Problem, description = "Admin session required; refused to agents and over the relay."),
         (status = 404, body = Problem, description = "No companion with that ID."),
+        (status = 409, body = Problem, description = "The companion is only a link (`companion_is_link`). Or, on a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names."),
         (status = 503, body = Problem, description = "The node's secrets store is locked, or the primary can't be reached or didn't take the request. No token was made.")
     ))]
 pub(crate) async fn issue_companion_token(

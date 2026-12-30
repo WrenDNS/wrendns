@@ -141,6 +141,9 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_companions(&v) {
         out.push(Feature::Companions);
     }
+    if shared_uses_companion_links(&v) {
+        out.push(Feature::CompanionLinks);
+    }
     out
 }
 
@@ -149,6 +152,16 @@ fn shared_uses_companions(v: &serde_json::Value) -> bool {
     v.get("companion")
         .and_then(|a| a.as_array())
         .is_some_and(|a| !a.is_empty())
+}
+
+/// REQ: API-906 (issue #555, ADR-1236) — whether one of them is only a link.
+fn shared_uses_companion_links(v: &serde_json::Value) -> bool {
+    v.get("companion")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| {
+            a.iter()
+                .any(|c| c.get("link").and_then(serde_json::Value::as_bool) == Some(true))
+        })
 }
 
 /// Whether a shared configuration (as JSON) has a `[cloud]` section: it is left out at its defaults.
@@ -727,7 +740,7 @@ async fn supervise(
                     && !cluster.is_ephemeral()
                 {
                     a.set_identity_primary(if first {
-                        identity_primary_at_start(&sources.config.load())
+                        identity_primary_at_start(&sources.config.load(), a)
                     } else {
                         Some(primary_now(&cluster))
                     });
@@ -1071,9 +1084,54 @@ pub(crate) fn last_identity_primary(cfg: &Config) -> Option<String> {
 /// REQ: CLU-003 — [`last_identity_primary`] for a node that starts as a replica. One that was a primary
 /// and was demoted just before has an unnamed one (empty): it must not change identities either. A
 /// node that has never been in step with the cluster has none.
-pub(crate) fn identity_primary_at_start(cfg: &Config) -> Option<String> {
+/// A store that holds a primary's companion tokens is a replica's too, whatever became of the version
+/// that they came with (a restored backup).
+pub(crate) fn identity_primary_at_start(
+    cfg: &Config,
+    auth: &wrendns_api::auth::Auth,
+) -> Option<String> {
     let was_primary = || node::dir_of(data_dir(cfg)).join(PUBLISHED).is_file();
-    last_identity_primary(cfg).or_else(|| was_primary().then(String::new))
+    last_identity_primary(cfg)
+        .or_else(|| (was_primary() || auth.has_primarys_companion_tokens()).then(String::new))
+}
+
+/// REQ: API-906, CLU-003 (ADR-1236 point 9) — gives the companions of `cfg`, which is now in force, to the
+/// token check. On a replica together with the identities that this configuration goes with.
+pub(crate) fn sync_companion_tokens(
+    cluster: Option<&Cluster>,
+    auth: &wrendns_api::auth::Auth,
+    cfg: &Config,
+) {
+    let policies = crate::companion_keys::token_policies(cfg);
+    let done = if cluster.is_some_and(|c| !c.is_primary()) {
+        auth.sync_companion_tokens_on_replica(policies, identities_of(cfg).as_deref())
+    } else {
+        auth.sync_companion_tokens(policies)
+    };
+    if let Err(p) = done {
+        warn!(
+            "the companion tokens can't be brought in line with the configuration: {}",
+            p.detail
+        );
+    }
+}
+
+/// The hash of the identities that came with the last applied version, when `cfg` was built from that
+/// version: it has each companion of it. (A node that can't merge the version falls back to its files.)
+pub(crate) fn identities_of(cfg: &Config) -> Option<String> {
+    let m = last_applied(cfg)?;
+    let bytes = BlobStore::open(data_dir(cfg)).ok()?.read(&m.config).ok()?;
+    let v = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    let entries = v.get("companion").and_then(serde_json::Value::as_array);
+    let whole = entries.into_iter().flatten().all(|e| {
+        let id = e.get("id").and_then(serde_json::Value::as_str);
+        id.is_some_and(|id| cfg.companion.iter().any(|c| c.id.as_str() == id))
+    });
+    if whole {
+        Some(m.identities?.hash)
+    } else {
+        None
+    }
 }
 
 /// The primary that this node is connected to, as [`primary_label`] names it; empty when there is none.
@@ -1160,6 +1218,10 @@ async fn import_identities(
     let bytes = store.read(b)?;
     let doc: wrendns_store::state::Identities =
         serde_json::from_slice(&bytes).map_err(|e| format!("identities: {e}"))?;
+    // REQ: API-906 (ADR-1236 point 9) — the tokens are stored before the configuration that they came
+    // with is in force, and that reload can fail.
+    auth.companion_tokens_coming(&b.hash)
+        .map_err(|p| format!("identities: {}", p.detail))?;
     let state = Arc::clone(auth.state());
     let rep = tokio::task::spawn_blocking(move || state.import_identities(&doc))
         .await

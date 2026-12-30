@@ -25,12 +25,12 @@ address = ["192.0.2.40"]
 scopes = ["companion:self", "dns:queries:read"]
 pages = [{ id = "home", label = "Overview", path = "/" }]
 "#;
-const ISSUE: &str = "/api/v1/companions/hub/token";
-const KEYS: &str = "/api/v1/companions/self/keys";
+pub(crate) const ISSUE: &str = "/api/v1/companions/hub/token";
+pub(crate) const KEYS: &str = "/api/v1/companions/self/keys";
 const PULL: &str = "/api/v1/companions/self/token/rotated";
 const TOKENS: &str = "companion.tokens";
 
-async fn two() -> Two {
+pub(crate) async fn two() -> Two {
     let t = Two::with(
         pair("1.2.0", "1.2.0").await,
         HUB,
@@ -221,6 +221,7 @@ async fn api_906_the_first_call_marks_the_companion_as_paired_everywhere() {
     let policy = wrendns_api::auth::CompanionTokenPolicy {
         enabled: false,
         scopes: vec!["companion:self".into()],
+        link: false,
     };
     t.replica
         .auth
@@ -517,13 +518,19 @@ fn clu_003_a_restarted_replica_knows_its_primary() {
         .unwrap();
     };
     write(&m);
-    assert_eq!(crate::replication::identity_primary_at_start(&cfg), None);
+    let state = wrendns_store::state::State::open(&dir.path().join("state.db")).unwrap();
+    let auth =
+        wrendns_api::auth::Auth::new(Arc::new(state), wrendns_api::auth::Settings::default());
+    let at_start = || crate::replication::identity_primary_at_start(&cfg, &auth);
+    assert_eq!(at_start(), None);
+    // REQ: API-906 (ADR-1236 point 9) — a restored store with a primary's tokens, without a version.
+    auth.companion_tokens_coming("a hash").unwrap();
+    assert_eq!(at_start().as_deref(), Some(""));
+    auth.sync_companion_tokens([].into()).unwrap();
+    assert_eq!(at_start(), None, "the tokens are its own again");
     // A primary that was demoted and restarted before it followed anybody.
     std::fs::write(cluster.join("published.json"), "{}").unwrap();
-    assert_eq!(
-        crate::replication::identity_primary_at_start(&cfg).as_deref(),
-        Some("")
-    );
+    assert_eq!(at_start().as_deref(), Some(""));
     m.identities = Some(wrendns_cluster::sync::blob_ref("identities.json", b"{}"));
     write(&m);
     assert_eq!(

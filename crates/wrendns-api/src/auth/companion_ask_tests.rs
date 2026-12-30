@@ -95,6 +95,7 @@ async fn api_906_a_replica_asks_about_a_token_it_does_not_know() {
     let policy = |enabled| super::super::CompanionTokenPolicy {
         enabled,
         scopes: scopes(),
+        link: false,
     };
     replica
         .sync_companion_tokens([("xdr".to_owned(), policy(false))].into())

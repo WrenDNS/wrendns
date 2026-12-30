@@ -446,8 +446,14 @@ pub(crate) fn uses_companion_blocks(cfg: &wrendns_config::Config) -> bool {
         .any(|c| c.scopes.iter().any(|s| s.as_str() == "block:write"))
 }
 
-/// REQ: API-906, API-912, CLU-010 (T31.20, T55.2; ADR-1121 point 2, ADR-1139) - the gate for the
-/// first companion entry and for newly granted `block:write` scopes. Used by the guarded/API write
+/// REQ: API-906, CLU-010 (issue #555, ADR-1236) - whether any companion is only a link, a field that an
+/// older member refuses.
+pub(crate) fn uses_companion_links(cfg: &wrendns_config::Config) -> bool {
+    cfg.companion.iter().any(|c| c.link)
+}
+
+/// REQ: API-906, API-912, CLU-010 (T31.20, T55.2; ADR-1121 point 2, ADR-1139, ADR-1236) - the gate for
+/// the first companion entry, the first link and for newly granted `block:write` scopes. Used by the guarded/API write
 /// path and by the file loader on reload.
 pub(crate) fn enforce_companions(
     cluster: Option<&Cluster>,
@@ -459,6 +465,9 @@ pub(crate) fn enforce_companions(
     }
     if uses_companion_blocks(after) && !uses_companion_blocks(before) {
         enforce(cluster, Feature::CompanionBlocks)?;
+    }
+    if uses_companion_links(after) && !uses_companion_links(before) {
+        enforce(cluster, Feature::CompanionLinks)?;
     }
     Ok(())
 }
@@ -609,7 +618,7 @@ pub(crate) fn enforce_cmdb_companion(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 9] = [
+pub(crate) const HOLDABLE: [Feature; 10] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
@@ -619,6 +628,7 @@ pub(crate) const HOLDABLE: [Feature; 9] = [
     Feature::CloudHomeAddresses,
     Feature::PublicNames,
     Feature::CloudSync,
+    Feature::CompanionLinks,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -631,6 +641,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::CloudHomeAddresses => uses_home_addresses(cfg),
         Feature::CloudSync => uses_cloud_sync(cfg),
         Feature::Companions => uses_companions(cfg),
+        Feature::CompanionLinks => uses_companion_links(cfg),
         Feature::DynamicDns => uses_dynamic_dns(cfg),
         Feature::PublicNames => uses_public_names(cfg),
         _ => false,
@@ -664,13 +675,14 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
         Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
         Feature::CloudSync => cfg.cloud.sync = wrendns_config::CloudSync::default(),
         Feature::Companions => cfg.companion.clear(),
+        Feature::CompanionLinks => cfg.companion.retain(|c| !c.link),
         _ => {}
     }
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
 /// companions 16, dynamic DNS 32, the home address 64, published names 128, the policy sync
-/// 256). The set is this process's own and is never stored or sent.
+/// 256, companions that are only a link 512). The set is this process's own and is never stored or sent.
 const fn bit(f: Feature) -> u16 {
     match f {
         Feature::Locations => 1,
@@ -682,6 +694,7 @@ const fn bit(f: Feature) -> u16 {
         Feature::CloudHomeAddresses => 64,
         Feature::PublicNames => 128,
         Feature::CloudSync => 256,
+        Feature::CompanionLinks => 512,
         _ => 0,
     }
 }

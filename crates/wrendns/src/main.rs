@@ -49,7 +49,11 @@ mod companion_alerts_tests;
 mod companion_blocks;
 #[cfg(test)]
 mod companion_blocks_tests;
+#[cfg(test)]
+mod companion_in_step_tests;
 mod companion_keys;
+#[cfg(test)]
+mod companion_links_tests;
 #[cfg(test)]
 mod companion_origins_tests;
 #[cfg(test)]

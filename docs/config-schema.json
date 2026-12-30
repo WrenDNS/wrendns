@@ -2158,6 +2158,10 @@
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
+        "link": {
+          "description": "Only a link (ADR-1236): the menu opens `upstream` in a new tab. The entry has no token, pairing\nbundle, scopes, claims, ticket, frame or `/c/` proxy, and none of the settings for them may be\nset. Its state is whether its own address answers.",
+          "type": "boolean"
+        },
         "min_role": {
           "description": "Minimum WrenDNS role required to see and open this companion.",
           "$ref": "#/$defs/CompanionRole"

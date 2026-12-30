@@ -1121,6 +1121,38 @@ async fn apply_delete_all_local(
     })
 }
 
+/// REQ: API-906, API-912 (issue #555, ADR-1236) — deletes the stored block entries of the companions that
+/// are only a link in `cfg`, so that they don't come back when the entry is a full companion again.
+/// For an entry of the files, at the start and after a reload; an API write has done it already. The
+/// configuration leaves them out by itself. Blocking.
+pub(crate) fn clear_links(auth: &wrendns_api::auth::Auth, cfg: &Config) {
+    if auth.identity_primary().is_some() || !cfg.companion.iter().any(|c| c.link) {
+        return;
+    }
+    let state = auth.state();
+    let rules = crate::managed::entries(state).rules;
+    for c in cfg.companion.iter().filter(|c| c.link) {
+        let id = c.id.as_str();
+        let gone = rules
+            .iter()
+            .filter(|r| owned_by_companion(r, id))
+            .filter(|r| {
+                state
+                    .delete_managed(crate::managed::RULE, r.id.as_str(), None)
+                    .is_ok()
+            })
+            .count();
+        if gone > 0 {
+            auth.record(
+                &wrendns_api::auth::Actor::system("companion made a link"),
+                "companion.block.remove",
+                &format!("companion:{id}"),
+                &serde_json::json!({ "companion": id, "via": "companion.link", "removed": gone }),
+            );
+        }
+    }
+}
+
 /// Primary RPC handler for `KIND_BLOCKS`.
 pub(crate) async fn handle_cluster_blocks(
     src: Arc<Sources>,

@@ -35,6 +35,22 @@
   let product = $state('');
   let allowRelay = $state(false);
   let allowBlockWrite = $state(false);
+  // REQ: API-906 (issue #555, ADR-1236) — only a link: no pairing, scopes, claims, pages or relay go with it.
+  let asLink = $state(false);
+  const LINK_OFFER: Record<string, string> = {
+    no_manifest: 'This app has no companion manifest.',
+    no_sign_in: 'This app has a companion manifest, and not the pages for the sign-in through WrenDNS.',
+    manifest: 'This app asks to be added as a link.',
+  };
+  const REASONS: Record<string, string> = {
+    pairing_needed: 'needs pairing',
+    http_error: 'its address answers with a server error',
+    bad_answer: 'its address does not answer like a web server',
+  };
+  const why = (r: string) => REASONS[r] ?? r;
+  /** The fixed icon names that the node accepts (`ALLOWED_ICONS`). */
+  const ICONS =
+    'analyze anomalies bell book cache clients cluster cmdb dashboard explain film flow groups heatmap inbox inventory lists map names networks queries router rules search settings traffic upstreams wall workload world wrench'.split(' ');
   let adoptExisting = $state(false);
   let blocksFor = $state<string | null>(null);
   let blocksList = $state<S['CompanionBlocksList'] | null>(null);
@@ -85,9 +101,33 @@
       enabled: enable || o.enabled,
     };
   }
-  const draft = $derived.by(() => {
+  // A link that becomes a full companion starts with the defaults of a new one.
+  function setEditLink(on: boolean) {
+    ed.link = on;
+    if (!on && editing?.link) {
+      ed.claims = ['name'];
+      ed.pg = 'home | Overview | /';
+    }
+  }
+  const draft = $derived.by((): Item | null => {
     if (!editing) return null;
+    if (ed.link) {
+      return linkItem({
+        id: ed.id,
+        upstream: ed.upstream.trim(),
+        address: words(ed.addr),
+        record: ed.record,
+        tls_pin: words(ed.pin),
+        label: ed.label.trim(),
+        icon: ed.icon.trim(),
+        section: ed.section,
+        min_role: ed.min_role,
+        enabled: ed.enabled,
+        ...(String(ed.days).trim() ? { cert_warn_days: Number(ed.days) } : {}),
+      });
+    }
     const scopes = ed.scopes.filter((x: string) => x !== 'dns:queries:read' && x !== 'block:write');
+    if (!scopes.includes('companion:self')) scopes.unshift('companion:self');
     if (ed.dns) scopes.push('dns:queries:read');
     if (ed.blockWrite) scopes.push('block:write');
     const n: Record<string, unknown> = {
@@ -104,7 +144,7 @@
         .filter((p: string[]) => p.length === 3 && p[0])
         .map(([id, label, path]: string[]) => ({ id, label, path })),
     };
-    for (const k of ['addr', 'pin', 'pg', 'dns', 'blockWrite', 'days']) delete n[k];
+    for (const k of ['addr', 'pin', 'pg', 'dns', 'blockWrite', 'days', 'link']) delete n[k];
     if (String(ed.days).trim()) n.cert_warn_days = Number(ed.days);
     else delete n.cert_warn_days;
     return n as Item;
@@ -115,6 +155,7 @@
     const n = draft;
     if (!o || !n) return {} as Record<string, boolean>;
     return {
+      link: !!n.link !== !!o.link,
       upstream: n.upstream !== o.upstream,
       address: !same(n.address, o.address),
       tls_pin: !same(n.tls_pin, o.tls_pin),
@@ -219,8 +260,24 @@
       .filter(Boolean),
   );
 
+  // What a link sends for the settings that it can't have.
+  function linkItem<T extends object>(base: T) {
+    return {
+      ...base,
+      link: true,
+      pages: [],
+      claims: [],
+      scopes: [],
+      allow_relay: false,
+      header_timeout_s: 30,
+      blocked_paths: [],
+      request_headers: [],
+    };
+  }
+
   function toConfigItem(c: S['CompanionEntry']) {
     return {
+      ...(c.link ? { link: true } : {}),
       id: c.id,
       upstream: c.upstream ?? c.origin,
       address: c.address ?? [],
@@ -245,15 +302,28 @@
 
   const guardedValue = $derived.by(() => {
     const existing = (list?.companions ?? []).map(toConfigItem).filter((c) => c.id !== id.trim());
+    const pins = tlsPin.split(/[\s,]+/).filter(Boolean);
+    if (asLink) {
+      const link = linkItem({
+        id: id.trim(),
+        upstream: upstream.trim(),
+        address: parsedAddresses,
+        record: recordMode,
+        tls_pin: pins,
+        label: label.trim(),
+        icon,
+        section,
+        min_role: minRole,
+        enabled: true,
+      });
+      return { companion: [...existing, link] };
+    }
     const draft = {
       id: id.trim(),
       upstream: upstream.trim(),
       address: parsedAddresses,
       record: recordMode,
-      tls_pin: tlsPin
-        .split(/[\s,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
+      tls_pin: pins,
       label: label.trim(),
       icon,
       section,
@@ -393,7 +463,9 @@
     upstream = addressText = id = label = product = '';
     cmdbPreset = false;
     allowBlockWrite = false;
+    asLink = false;
     adoptExisting = false;
+    icon = 'inventory';
     pages = [{ id: 'home', label: 'Overview', path: '/' }];
   }
 
@@ -461,7 +533,8 @@
     </button>
   </div>
   <p class="muted small">
-    Registered companions appear in the navigation and open under their own trusted HTTPS hostname. DNS never waits on a companion.
+    Registered companions appear in the navigation and open under their own trusted HTTPS hostname. An app that is no companion can be
+    added as a link. DNS never waits on either.
   </p>
   <ErrorNote {error} />
   {#if origins && window.location.protocol === 'https:' && (!origins.consoleOrigins.some((o) => o.origin === window.location.origin) || !origins.consoleOrigins.some((o) => o.resolves))}
@@ -564,10 +637,29 @@
             {#each SECTIONS as sec (sec)}<option>{sec}</option>{/each}
           </select>
         </label>
-        <label class="small">Icon <input bind:value={ed.icon} /></label>
+        <label class="small">
+          Icon
+          <select bind:value={ed.icon} data-testid="companion-edit-icon">{#each ICONS as i (i)}<option>{i}</option>{/each}</select>
+        </label>
         <label class="small">Cert warn (days) <input bind:value={ed.days} placeholder="default" />{#if daysBad}<span class="badge bad">1 to 60</span>{/if}</label>
       </div>
-      <label class="small">Pages (id | label | /path)<textarea rows="3" bind:value={ed.pg}></textarea></label>
+      <label class="small">
+        <input type="checkbox" checked={!!ed.link} onchange={(e) => setEditLink(e.currentTarget.checked)} data-testid="companion-edit-link" />
+        Only a link, which opens in a new tab <HelpButton id="companion-links" />
+        {@render mark('link')}
+      </label>
+      {#if marks.link}
+        <p class="notice warn small" data-testid="companion-edit-link-note">
+          {#if ed.link}
+            {editing.label} loses its pairing at once: its token stops working on every node for good, and its DNS block entries are removed.
+          {:else}
+            {editing.label} becomes a full companion without a pairing. Make a pairing bundle after this change and import it there.
+          {/if}
+        </p>
+      {/if}
+      {#if !ed.link}
+        <label class="small">Pages (id | label | /path)<textarea rows="3" bind:value={ed.pg}></textarea></label>
+      {/if}
       <div class="row">
         <label class="small">Upstream {@render mark('upstream')}<input bind:value={ed.upstream} /></label>
         <label class="small">Address(es) {@render mark('address')}<input bind:value={ed.addr} data-testid="companion-edit-address" /></label>
@@ -582,22 +674,24 @@
         </label>
       </div>
       <div class="row small">
-        {#each ['name', 'email', 'address'] as cl (cl)}
-          <label>
-            <input
-              type="checkbox"
-              checked={ed.claims.includes(cl)}
-              onchange={(e) => (ed.claims = e.currentTarget.checked ? [...ed.claims, cl] : ed.claims.filter((x: string) => x !== cl))}
-            />
-            Claim: {cl}
-          </label>
-        {/each}
-        {@render mark('claims')}
-        <label><input type="checkbox" bind:checked={ed.dns} data-testid="companion-edit-dns" /> Token reads the query log</label>
-        <label><input type="checkbox" bind:checked={ed.blockWrite} data-testid="companion-edit-block-write" /> Allow adding DNS block rules (block:write) <HelpButton id="companion-blocks" /></label>
-        {@render mark('scopes')}
-        <label><input type="checkbox" bind:checked={ed.allow_relay} /> Allow through WrenDNS Cloud relay</label>
-        {@render mark('allow_relay')}
+        {#if !ed.link}
+          {#each ['name', 'email', 'address'] as cl (cl)}
+            <label>
+              <input
+                type="checkbox"
+                checked={ed.claims.includes(cl)}
+                onchange={(e) => (ed.claims = e.currentTarget.checked ? [...ed.claims, cl] : ed.claims.filter((x: string) => x !== cl))}
+              />
+              Claim: {cl}
+            </label>
+          {/each}
+          {@render mark('claims')}
+          <label><input type="checkbox" bind:checked={ed.dns} data-testid="companion-edit-dns" /> Token reads the query log</label>
+          <label><input type="checkbox" bind:checked={ed.blockWrite} data-testid="companion-edit-block-write" /> Allow adding DNS block rules (block:write) <HelpButton id="companion-blocks" /></label>
+          {@render mark('scopes')}
+          <label><input type="checkbox" bind:checked={ed.allow_relay} /> Allow through WrenDNS Cloud relay</label>
+          {@render mark('allow_relay')}
+        {/if}
         <label><input type="checkbox" bind:checked={ed.enabled} /> Enabled</label>
         {@render mark('enabled')}
       </div>
@@ -664,6 +758,12 @@
           {#if discovery.manifestErrors?.length}
             <p class="muted">Manifest warnings: {discovery.manifestErrors.join('; ')}</p>
           {/if}
+          {#if discovery.linkHint && !asLink}
+            <p class="notice" data-testid="companion-link-offer">
+              {LINK_OFFER[discovery.linkHint] ?? ''} You can add it as a link: it opens in a new tab with its own sign-in.
+              <button class="small" onclick={() => (asLink = true)} data-testid="companion-add-as-link">Add as a link</button>
+            </p>
+          {/if}
           {#if discovery.nameHolder}
             <p class="notice warn">
               Name <code>{discovery.proposedName}</code> is held by {discovery.nameHolder.kind}: {discovery.nameHolder.detail}.
@@ -678,12 +778,20 @@
         </div>
       {/if}
 
+      <label class="small">
+        <input type="checkbox" bind:checked={asLink} data-testid="companion-link" />
+        Only a link, which opens in a new tab: no pairing, no sign-in through WrenDNS <HelpButton id="companion-links" />
+      </label>
       <div class="row">
         <label class="small">ID <input bind:value={id} placeholder="xdr" data-testid="companion-id" /></label>
         <label class="small">Label <input bind:value={label} placeholder="XDR" data-testid="companion-label" /></label>
         <label class="small">
           Section
-          <select bind:value={section}>{#each SECTIONS as sec (sec)}<option>{sec}</option>{/each}</select>
+          <select bind:value={section} data-testid="companion-section">{#each SECTIONS as sec (sec)}<option>{sec}</option>{/each}</select>
+        </label>
+        <label class="small">
+          Icon
+          <select bind:value={icon} data-testid="companion-icon">{#each ICONS as i (i)}<option>{i}</option>{/each}</select>
         </label>
         <label class="small">
           Min role
@@ -694,28 +802,32 @@
           <select bind:value={recordMode}><option>managed</option><option>own</option></select>
         </label>
         <label class="small">TLS pin <input bind:value={tlsPin} placeholder="webpki" /></label>
-        <label class="small">
-          Product ID (licensed companions only)
-          <input bind:value={product} placeholder="none" data-testid="companion-product" />
-        </label>
-        <label class="small">
-          <input type="checkbox" bind:checked={allowRelay} data-testid="companion-allow-relay" />
-          Allow through WrenDNS Cloud relay
-        </label>
-        <label class="small">
-          <input type="checkbox" bind:checked={allowBlockWrite} data-testid="companion-block-write" />
-          Allow adding DNS block rules (block:write) <HelpButton id="companion-blocks" />
-        </label>
-      </div>
-      <div class="row">
-        <button class="small" onclick={usePreset} data-testid="companion-preset-cmdb">Use the CMDB preset</button>
-        <!-- Shown only while the id is `cmdb`: once the id changes, the save sends the default scopes, not the CMDB ones. -->
-        {#if cmdbPreset && id.trim() === 'cmdb'}
-          <span class="small muted" data-testid="companion-preset-note">
-            CMDB preset: id <code>cmdb</code>, section Devices, icon cmdb, and the four CMDB scopes (observe, write-back, export, alerts). No product ID: the CMDB needs no licence.
-          </span>
+        {#if !asLink}
+          <label class="small">
+            Product ID (licensed companions only)
+            <input bind:value={product} placeholder="none" data-testid="companion-product" />
+          </label>
+          <label class="small">
+            <input type="checkbox" bind:checked={allowRelay} data-testid="companion-allow-relay" />
+            Allow through WrenDNS Cloud relay
+          </label>
+          <label class="small">
+            <input type="checkbox" bind:checked={allowBlockWrite} data-testid="companion-block-write" />
+            Allow adding DNS block rules (block:write) <HelpButton id="companion-blocks" />
+          </label>
         {/if}
       </div>
+      {#if !asLink}
+        <div class="row">
+          <button class="small" onclick={usePreset} data-testid="companion-preset-cmdb">Use the CMDB preset</button>
+          <!-- Shown only while the id is `cmdb`: once the id changes, the save sends the default scopes, not the CMDB ones. -->
+          {#if cmdbPreset && id.trim() === 'cmdb'}
+            <span class="small muted" data-testid="companion-preset-note">
+              CMDB preset: id <code>cmdb</code>, section Devices, icon cmdb, and the four CMDB scopes (observe, write-back, export, alerts). No product ID: the CMDB needs no licence.
+            </span>
+          {/if}
+        </div>
+      {/if}
 
       <GuardedChange
         id="companions"
@@ -751,6 +863,7 @@
                 <strong>{c.label}</strong> <span class="muted small mono">({c.id})</span>
                 <div class="muted small">
                   {c.section} · {c.minRole ?? 'viewer'}+{#if c.product} · product <code>{c.product}</code>{/if}
+                  {#if c.link} · <span class="badge" data-testid={`companion-is-link-${c.id}`}>link</span>{/if}
                   {#if c.scopes?.includes('block:write')} · <span class="badge bad">block:write</span>{/if}
                 </div>
                 {#if (c.activeBlocks ?? 0) > 0}
@@ -782,7 +895,7 @@
               </td>
               <td class="small">
                 <span class="badge">{c.enabled === false ? 'disabled' : c.state}</span>
-                {#if c.reason}<div class="muted">{c.reason === 'pairing_needed' ? 'needs pairing' : c.reason}</div>{/if}
+                {#if c.reason}<div class="muted">{why(c.reason)}</div>{/if}
                 {#if origins?.tokenMissing?.[c.id]?.length}
                   <!-- REQ: API-906 (issue #558) — a member that was asked and doesn't hold the current token. -->
                   <div class="notice warn small" data-testid={`companion-token-missing-${c.id}`}>
@@ -795,7 +908,7 @@
                 {/if}
                 {#each c.nodes ?? [] as n (n.node)}
                   <div class="muted" data-testid={`companion-node-${c.id}-${n.node}`}>
-                    {n.node}: {n.state}{#if n.reason} ({n.reason === 'pairing_needed' ? 'needs pairing' : n.reason}){/if}
+                    {n.node}: {n.state}{#if n.reason} ({why(n.reason)}){/if}
                   </div>
                 {/each}
               </td>
@@ -806,9 +919,11 @@
                     Blocks
                   </button>
                 {/if}
-                <button class="link small" disabled={busy} onclick={() => requestPairing(c)} data-testid={`companion-token-${c.id}`}>
-                  Pairing bundle
-                </button>
+                {#if !c.link}
+                  <button class="link small" disabled={busy} onclick={() => requestPairing(c)} data-testid={`companion-token-${c.id}`}>
+                    Pairing bundle
+                  </button>
+                {/if}
                 <button class="link small" disabled={busy} onclick={() => startEdit(c.id)} data-testid={`companion-edit-${c.id}`}>
                   Edit
                 </button>

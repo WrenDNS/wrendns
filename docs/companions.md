@@ -126,6 +126,36 @@ Framing same-site companions requires strict cookie and request isolation on the
 
 ---
 
+## 6A. An app that is only a link
+
+An app of your home that is no companion, or one that you want to keep its own sign-in, can have a menu entry too. In **Settings → Companions → Add companion**, tick **Only a link, which opens in a new tab**. Choose the menu section and the icon (`film` suits a media server). **Discover** offers this itself when the app has no companion manifest, when it lacks the pages for the sign-in through WrenDNS, or when its manifest asks for it.
+
+In a configuration file:
+
+```toml
+[[companion]]
+id = "films"
+label = "Films"
+icon = "film"
+section = "Companions"
+upstream = "https://films.home.example.net"
+address = ["192.0.2.50"]
+link = true
+```
+
+- **What it gets:** nothing but the link. It has no token, pairing bundle, scopes, claims, sign-in ticket, frame or pass-through. WrenDNS refuses the entry if one of these is set (also `pages`, `product`, `allow_relay`, `blocked_paths`, `request_headers` and `header_timeout_s`).
+- **What stays the same:** adding it is a guarded change, the rules for its address and TLS pin apply, the managed DNS record works, and `min_role` decides who sees it.
+- **Its state:** every 30 seconds each node sends `HEAD /` to the app's address, without any sign-in. The app counts as available when it answers with any status below 500, or 501: a sign-in page, a redirect and "not found" all come from a running app. WrenDNS doesn't follow a redirect. "Available" means only that something answers at the address. It doesn't say that it is your app, or that the app works. Another 5xx status shows `http_error`, no answer shows `unreachable` or `timeout`, and a certificate that doesn't match the pin shows `tls_error`.
+- **Away from home:** over WrenDNS Cloud the entry says **Available at home**.
+- **From a full companion to a link:** its pairing ends at once. The token stops working on every node (`401 companion_removed`), and its DNS block entries are removed.
+- **From a link to a full companion:** it starts without a pairing. Make a pairing bundle and import it in the companion. A bundle from before stays refused.
+- **In the configuration files** the same happens when the files are read: the token ends, and the block entries go. If you only take an entry out of the files, its token is refused (`401 companion_disabled`) and stays stored. It works again if an entry with the same ID comes back in the files, so the app with that token then has the rights of the entry. If the new entry is for another app, make a new pairing bundle for it: that ends the old token. An entry that you add in the web UI always starts without a pairing, also when an earlier entry had the same ID.
+- **A link in the primary's files takes the place of a companion with the same ID** that was added in the web UI, and ends its pairing and its block entries.
+- **After restoring a backup** from before the change you have the full companion again, with its token and its block entries. Make it a link again.
+- **During an upgrade:** the first link waits until every node runs a version that knows links. An older node refuses the entry; it never takes it for a full companion.
+
+---
+
 ## 7. Free vs. licensed companions (WrenHub and commercial add-ons)
 
 - **Free companions** (no `product` field in their manifest, such as the CMDB companion) work on any cluster—linked to WrenDNS Cloud or completely offline/unlinked.

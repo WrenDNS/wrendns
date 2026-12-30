@@ -287,6 +287,9 @@ pub enum Code {
     BadNonce,
     /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an HTTPS shell origin.
     CompanionNeedsHttps,
+    /// REQ: API-906 (issue #555, ADR-1236) — the companion entry is only a link, so it has no pairing
+    /// bundle, no ticket and no pass.
+    CompanionIsLink,
     /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an interactive browser session
     /// (API tokens, HTTP Basic, and wall displays are refused).
     SessionNotInteractive,
@@ -495,6 +498,7 @@ impl Code {
             Self::CompanionNotLicensed => "https://wrendns.com/problems/companion_not_licensed",
             Self::BadNonce => "https://wrendns.com/problems/bad_nonce",
             Self::CompanionNeedsHttps => "https://wrendns.com/problems/companion_needs_https",
+            Self::CompanionIsLink => "https://wrendns.com/problems/companion_is_link",
             Self::SessionNotInteractive => "https://wrendns.com/problems/session_not_interactive",
             Self::BelowMinRole => "https://wrendns.com/problems/below_min_role",
             Self::StepUpFailed => "https://wrendns.com/problems/step_up_failed",
@@ -640,6 +644,7 @@ impl Code {
             Self::CompanionNotLicensed => "Companion is not licensed",
             Self::BadNonce => "Invalid ticket nonce",
             Self::CompanionNeedsHttps => "HTTPS is required for companions",
+            Self::CompanionIsLink => "Companion is only a link",
             Self::SessionNotInteractive => "Interactive browser session required",
             Self::BelowMinRole => "Role below companion minimum",
             Self::StepUpFailed => "Step-up verification failed",
@@ -782,6 +787,7 @@ impl Code {
             | Self::ConfirmRequired
             | Self::ManagedByCompanion
             | Self::WeakeningNeedsGuarded
+            | Self::CompanionIsLink
             | Self::NameTaken
             | Self::TokenAlreadyPulled
             | Self::ProposalChanged

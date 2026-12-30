@@ -6107,7 +6107,7 @@ impl Backend for ApiBackend {
             .load()
             .companion
             .iter()
-            .filter(|c| c.enabled)
+            .filter(|c| c.enabled && !c.link)
             .filter_map(wrendns_config::CompanionConfig::upstream_origin)
             .collect()
     }

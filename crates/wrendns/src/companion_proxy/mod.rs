@@ -630,7 +630,7 @@ pub(crate) async fn handle_c_request(
     let Some(entry) = cfg
         .companion
         .iter()
-        .find(|c| c.id.as_str() == comp_id && c.enabled)
+        .find(|c| c.id.as_str() == comp_id && c.enabled && !c.link)
         .cloned()
     else {
         return sealed_404(&headers, Some(shell_origin));

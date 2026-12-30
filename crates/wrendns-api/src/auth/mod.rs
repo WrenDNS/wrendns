@@ -1916,9 +1916,43 @@ impl Auth {
         &self,
         policies: std::collections::BTreeMap<String, CompanionTokenPolicy>,
     ) -> Result<(), Problem> {
+        self.sync_companion_policies(policies, companion::PolicySource::Own)
+    }
+
+    /// REQ: API-906, CLU-003 (ADR-1236 point 9) — [`Self::sync_companion_tokens`] on a replica. `with` is
+    /// the hash of the identities that came with the version in force: only when the stored tokens
+    /// are from the same ones does a missing entry mean that there is no such companion.
+    pub fn sync_companion_tokens_on_replica(
+        &self,
+        policies: std::collections::BTreeMap<String, CompanionTokenPolicy>,
+        with: Option<&str>,
+    ) -> Result<(), Problem> {
+        self.sync_companion_policies(policies, companion::PolicySource::Primary(with))
+    }
+
+    fn sync_companion_policies(
+        &self,
+        policies: std::collections::BTreeMap<String, CompanionTokenPolicy>,
+        source: companion::PolicySource<'_>,
+    ) -> Result<(), Problem> {
         let replica = self.identity_primary().is_some();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         self.companions
-            .sync_companions(&self.state, policies, replica)
+            .sync_companions(&self.state, policies, replica, source, now)
+    }
+
+    /// REQ: API-906, CLU-003 — call before the primary's identities with the hash `from` are stored.
+    pub fn companion_tokens_coming(&self, from: &str) -> Result<(), Problem> {
+        self.companions.tokens_coming(&self.state, from)
+    }
+
+    /// Whether the stored companion tokens came from a primary: this node was a replica when it last
+    /// took identities in.
+    #[must_use]
+    pub fn has_primarys_companion_tokens(&self) -> bool {
+        companion::tokens_from(&self.state).is_ok_and(|f| f.is_some())
     }
 
     /// REQ: API-906 — the ID (not the secret) of each companion's current token on this node.
