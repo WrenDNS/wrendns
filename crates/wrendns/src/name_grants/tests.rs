@@ -922,7 +922,9 @@ async fn api_917_an_id_in_use_has_to_be_confirmed() {
     assert!(answers(&h, HOST, HERE));
 
     // The same ID again, with another key.
+    // Its clock is behind the first one's last call: its key has a counter of its own.
     let mut again = App::new(2);
+    again.counter = app.counter - 60_000;
     let (_, code) = again.code(&h).await;
     let mut a = json!({ "code": code, "label": "films", "sameApp": true });
     let (s, v) = as_session(&h, &root, "POST", uri, a.clone()).await;

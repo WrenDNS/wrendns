@@ -211,6 +211,8 @@ pub(crate) async fn ask_for_names(
 }
 
 /// REQ: API-917 - send the nonce whose hash the request had. From then on the code can be typed in WrenDNS.
+///
+/// Only from the address that asked, and while requests are taken. A wrong nonce ends the request.
 #[utoipa::path(post, path = "/api/v1/name-grants/requests/{requestId}/reveal", tag = "config", security(()),
     params(("requestId" = String, Path, description = "From the answer to the request.")),
     request_body = NameGrantReveal,
@@ -240,6 +242,9 @@ pub(crate) async fn reveal_nonce(
 }
 
 /// REQ: API-917 - the result of a request, asked with a signed call until the request ends.
+///
+/// Ask every 5 seconds. With `approved` come the names and the members of the cluster, with the hashes of
+/// their certificates' keys. Nothing in the answer is secret.
 #[utoipa::path(get, path = "/api/v1/name-grants/requests/{requestId}", tag = "config", security(()),
     params(
         ("requestId" = String, Path, description = "From the answer to the request."),
@@ -306,6 +311,8 @@ pub(crate) async fn put_own_records(
 }
 
 /// REQ: API-917 - sign off: the records go, the names stay reserved for this companion.
+///
+/// For a companion that is stopped for good, not for a restart. Its next set brings the records back.
 #[utoipa::path(delete, path = "/api/v1/name-grants/{id}/records", tag = "config", security(()),
     params(
         ("id" = String, Path, description = "The companion's ID."),
@@ -333,6 +340,8 @@ pub(crate) async fn sign_off(
 
 /// REQ: API-917 - send a new key, signed by the old one and by the new one. The old key ends with the first
 /// call that uses the new one, and a new key that isn't used within an hour lapses.
+///
+/// An administrator can ask for it (`newKeyWanted` in an answer). Every change is shown to administrators.
 #[utoipa::path(post, path = "/api/v1/name-grants/{id}/key", tag = "config", security(()),
     params(
         ("id" = String, Path, description = "The companion's ID."),
@@ -501,6 +510,9 @@ pub(crate) async fn list_name_grants(
 
 /// REQ: API-917 - *Approve a companion*: for 10 minutes every node takes requests. Again: 10 minutes more,
 /// or from one device only.
+///
+/// Nothing is approved by it. On another node than the primary the administrator's password is needed, so
+/// that a node that was taken over can't let companions ask.
 #[utoipa::path(post, path = "/api/v1/name-grants/window", tag = "config",
     request_body = NameGrantOpen,
     responses(
@@ -518,6 +530,8 @@ pub(crate) async fn open_name_window(
 }
 
 /// REQ: API-917 - take no more requests. The open ones end.
+///
+/// Nothing that was approved changes. On another node than the primary no password is asked.
 #[utoipa::path(delete, path = "/api/v1/name-grants/window", tag = "config",
     responses((status = 200, body = NameGrantWindow), (status = 403, body = Problem)))]
 pub(crate) async fn close_name_window(
@@ -529,6 +543,8 @@ pub(crate) async fn close_name_window(
 }
 
 /// REQ: API-917 - *Clear*: end the open requests and go on taking new ones.
+///
+/// For when every place is taken by a request with a code. The window stays open as long as it was.
 #[utoipa::path(post, path = "/api/v1/name-grants/window/clear", tag = "config",
     responses((status = 200, body = NameGrantWindow), (status = 403, body = Problem)))]
 pub(crate) async fn clear_name_requests(
@@ -564,6 +580,9 @@ pub(crate) async fn match_name_code(
 }
 
 /// REQ: API-917 - give the companion that shows this code the right to set its own names, and nothing else.
+///
+/// The names are reserved from here on; the companion sets the records itself with its first call. On
+/// another node than the primary the administrator's password is needed.
 #[utoipa::path(post, path = "/api/v1/name-grants/approve", tag = "config",
     request_body = NameGrantApprove,
     responses(
@@ -585,6 +604,8 @@ pub(crate) async fn approve_name_grant(
 }
 
 /// REQ: API-917 - refuse the request that a code showed. The companion is told.
+///
+/// Nothing is given or taken. The companion may ask again while the window is open.
 #[utoipa::path(post, path = "/api/v1/name-grants/refuse", tag = "config",
     request_body = NameGrantRefuse,
     responses(
@@ -601,6 +622,8 @@ pub(crate) async fn refuse_name_request(
 }
 
 /// REQ: API-917 - *Ask me first*, *New key*, and that the findings have been seen.
+///
+/// Only what is in the body changes. The companion learns that a new key is wanted from its next answer.
 #[utoipa::path(patch, path = "/api/v1/name-grants/{id}", tag = "config",
     params(("id" = String, Path, description = "The companion's ID.")),
     request_body = NameGrantPatch,
@@ -619,6 +642,9 @@ pub(crate) async fn patch_name_grant(
 }
 
 /// REQ: API-917 - take or refuse the new address of a grant with *Ask me first*.
+///
+/// Until then the old records are answered. Name the addresses that were shown, so that a newer one is
+/// never taken by mistake.
 #[utoipa::path(post, path = "/api/v1/name-grants/{id}/address", tag = "config",
     params(("id" = String, Path, description = "The companion's ID.")),
     request_body = NameGrantAddress,
@@ -639,6 +665,9 @@ pub(crate) async fn decide_name_address(
 
 /// REQ: API-917, API-007 - confirm the grants that came back with a backup. One that isn't wanted any more
 /// is removed instead.
+///
+/// Until then their records are answered and the companions can't change them, because one that was
+/// removed after the backup is among them.
 #[utoipa::path(post, path = "/api/v1/name-grants/confirm", tag = "config",
     request_body = NameGrantConfirm,
     responses(

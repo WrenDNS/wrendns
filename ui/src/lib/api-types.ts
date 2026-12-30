@@ -6178,7 +6178,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** REQ: API-917 - give the companion that shows this code the right to set its own names, and nothing else. */
+        /**
+         * REQ: API-917 - give the companion that shows this code the right to set its own names, and nothing else.
+         * @description The names are reserved from here on; the companion sets the records itself with its first call. On
+         *     another node than the primary the administrator's password is needed.
+         */
         post: operations["approve_name_grant"];
         delete?: never;
         options?: never;
@@ -6198,6 +6202,8 @@ export interface paths {
         /**
          * REQ: API-917, API-007 - confirm the grants that came back with a backup. One that isn't wanted any more
          *     is removed instead.
+         * @description Until then their records are answered and the companions can't change them, because one that was
+         *     removed after the backup is among them.
          */
         post: operations["confirm_restored_grants"];
         delete?: never;
@@ -6236,7 +6242,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** REQ: API-917 - refuse the request that a code showed. The companion is told. */
+        /**
+         * REQ: API-917 - refuse the request that a code showed. The companion is told.
+         * @description Nothing is given or taken. The companion may ask again while the window is open.
+         */
         post: operations["refuse_name_request"];
         delete?: never;
         options?: never;
@@ -6273,7 +6282,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** REQ: API-917 - the result of a request, asked with a signed call until the request ends. */
+        /**
+         * REQ: API-917 - the result of a request, asked with a signed call until the request ends.
+         * @description Ask every 5 seconds. With `approved` come the names and the members of the cluster, with the hashes of
+         *     their certificates' keys. Nothing in the answer is secret.
+         */
         get: operations["request_result"];
         put?: never;
         post?: never;
@@ -6292,7 +6305,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** REQ: API-917 - send the nonce whose hash the request had. From then on the code can be typed in WrenDNS. */
+        /**
+         * REQ: API-917 - send the nonce whose hash the request had. From then on the code can be typed in WrenDNS.
+         * @description Only from the address that asked, and while requests are taken. A wrong nonce ends the request.
+         */
         post: operations["reveal_nonce"];
         delete?: never;
         options?: never;
@@ -6312,9 +6328,14 @@ export interface paths {
         /**
          * REQ: API-917 - *Approve a companion*: for 10 minutes every node takes requests. Again: 10 minutes more,
          *     or from one device only.
+         * @description Nothing is approved by it. On another node than the primary the administrator's password is needed, so
+         *     that a node that was taken over can't let companions ask.
          */
         post: operations["open_name_window"];
-        /** REQ: API-917 - take no more requests. The open ones end. */
+        /**
+         * REQ: API-917 - take no more requests. The open ones end.
+         * @description Nothing that was approved changes. On another node than the primary no password is asked.
+         */
         delete: operations["close_name_window"];
         options?: never;
         head?: never;
@@ -6330,7 +6351,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** REQ: API-917 - *Clear*: end the open requests and go on taking new ones. */
+        /**
+         * REQ: API-917 - *Clear*: end the open requests and go on taking new ones.
+         * @description For when every place is taken by a request with a code. The window stays open as long as it was.
+         */
         post: operations["clear_name_requests"];
         delete?: never;
         options?: never;
@@ -6356,7 +6380,10 @@ export interface paths {
         delete: operations["remove_name_grant"];
         options?: never;
         head?: never;
-        /** REQ: API-917 - *Ask me first*, *New key*, and that the findings have been seen. */
+        /**
+         * REQ: API-917 - *Ask me first*, *New key*, and that the findings have been seen.
+         * @description Only what is in the body changes. The companion learns that a new key is wanted from its next answer.
+         */
         patch: operations["patch_name_grant"];
         trace?: never;
     };
@@ -6369,7 +6396,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** REQ: API-917 - take or refuse the new address of a grant with *Ask me first*. */
+        /**
+         * REQ: API-917 - take or refuse the new address of a grant with *Ask me first*.
+         * @description Until then the old records are answered. Name the addresses that were shown, so that a newer one is
+         *     never taken by mistake.
+         */
         post: operations["decide_name_address"];
         delete?: never;
         options?: never;
@@ -6389,6 +6420,7 @@ export interface paths {
         /**
          * REQ: API-917 - send a new key, signed by the old one and by the new one. The old key ends with the first
          *     call that uses the new one, and a new key that isn't used within an hour lapses.
+         * @description An administrator can ask for it (`newKeyWanted` in an answer). Every change is shown to administrators.
          */
         post: operations["new_name_key"];
         delete?: never;
@@ -6413,7 +6445,10 @@ export interface paths {
          */
         put: operations["put_own_records"];
         post?: never;
-        /** REQ: API-917 - sign off: the records go, the names stay reserved for this companion. */
+        /**
+         * REQ: API-917 - sign off: the records go, the names stay reserved for this companion.
+         * @description For a companion that is stopped for good, not for a restart. Its next set brings the records back.
+         */
         delete: operations["sign_off"];
         options?: never;
         head?: never;

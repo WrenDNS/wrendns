@@ -337,17 +337,20 @@ async fn put_new(
 ) -> Result<(), Problem> {
     if let Some(o) = old {
         row.ended.clone_from(&o.ended);
-        if o.key != row.key {
+        if o.key == row.key {
+            // The calls that it made before must not count again.
+            let named = id.to_owned();
+            let last =
+                on_state(&auth_of(src)?, move |s| Ok(super::store::heard(s, &named))).await?;
+            row.counter = row
+                .counter
+                .max(o.counter)
+                .max(last.map_or(0, |h| h.counter));
+        } else {
+            // Another key starts with a counter of its own: no call of the old one verifies any more.
             let key = std::mem::replace(&mut row.key, o.key.clone());
             row.end_key(key);
         }
-        // Never lower than the calls that the old key made, should it be the same one.
-        let named = id.to_owned();
-        let last = on_state(&auth_of(src)?, move |s| Ok(super::store::heard(s, &named))).await?;
-        row.counter = row
-            .counter
-            .max(o.counter)
-            .max(last.map_or(0, |h| h.counter));
         row.ask_first = o.ask_first;
     }
     let (now, counter) = (row.created, row.counter);
