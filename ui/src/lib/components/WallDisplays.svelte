@@ -3,6 +3,7 @@
   // screen that shows only the wall, optionally limited to some addresses. The link is shown
   // once, when it's made.
   import { api, type S } from '../api';
+  import { afterChange, mayBeApplied } from '../after-change';
   import { ago, dateTime } from '../format';
   import { copyText } from '../theme';
   import ErrorNote from './ErrorNote.svelte';
@@ -39,8 +40,9 @@
       });
       name = networks = days = '';
       copied = false;
-      await load();
+      await afterChange(load);
     } catch (err) {
+      if (mayBeApplied(err)) await load();
       error = err;
     } finally {
       busy = false;
@@ -51,8 +53,9 @@
     try {
       await api.revokeDisplay(d.id);
       if (made?.info.id === d.id) made = null;
-      await load();
+      await afterChange(load);
     } catch (err) {
+      if (mayBeApplied(err)) await load();
       error = err;
     } finally {
       busy = false;

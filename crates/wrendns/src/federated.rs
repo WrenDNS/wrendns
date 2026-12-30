@@ -725,6 +725,10 @@ pub(crate) fn rpc_handler(
             if kind == crate::forward::KIND {
                 return crate::forward::handle(src, local, cluster, peer, body).await;
             }
+            if kind == crate::identity_forward::KIND {
+                // REQ: CLU-003 (ADR-045 amended 2026-12-19) — a replica's identity change.
+                return crate::identity_forward::handle(src, local, cluster, peer, body).await;
+            }
             if kind == crate::guarded::prod::KIND_FORWARD
                 || kind == crate::guarded::prod::KIND_ENTRY
             {
@@ -5608,6 +5612,7 @@ mod bounded_tests {
         use wrendns_cluster::net::is_order_kind;
         let orders = [
             crate::forward::KIND,
+            crate::identity_forward::KIND,
             crate::guarded::prod::KIND_FORWARD,
             crate::guarded::prod::KIND_ENTRY,
             crate::companions::KIND_WRITE,

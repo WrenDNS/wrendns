@@ -294,11 +294,20 @@ pub(crate) fn break_glass_proxied(
 /// - NOT relayed (`!RelayContext` and `!ThroughTunnel`),
 /// - NOT through a public listener (`!ListenerMeta.public`),
 /// - NOT through a `proxy_protocol` listener (`!ListenerMeta.proxy_protocol`),
-/// - NOT through an untrusted reverse proxy (`!break_glass_proxied`), and
+/// - NOT through an untrusted reverse proxy (`!break_glass_proxied`),
+/// - on a request replayed for another node, by that node's own answer too (`Forwarded::lan`), and
 /// - source address inside `allowed_admin_networks`.
 #[must_use]
 pub fn request_is_lan(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
     if super::is_relayed(req_ext) {
+        return false;
+    }
+    // REQ: CLU-003 — a request that another node took in: that node's own answer counts as well,
+    // because only it saw the listener and the proxies in front of it.
+    if req_ext
+        .get::<super::identity_forward::Forwarded>()
+        .is_some_and(|f| !f.lan)
+    {
         return false;
     }
     if let Some(meta) = req_ext.get::<super::ListenerMeta>()
@@ -863,6 +872,13 @@ pub async fn authenticate(
     let relay_ctx = req.extensions().get::<super::RelayContext>().copied();
     let https = is_https(&auth, req.extensions(), &headers);
     let ip = remote(&auth, req.extensions(), &headers);
+    let client_ip = ip;
+    // REQ: CLU-003 — a replayed identity request from another node (set only in-process).
+    let forwarded = req
+        .extensions()
+        .get::<super::identity_forward::Forwarded>()
+        .cloned();
+    let fwd_session = forwarded.as_ref().and_then(|f| f.session.clone());
     // A proxied request that isn't trusted can't be break-glass: no address to check (ADR-944).
     let ip = (!break_glass_proxied(&auth, req.extensions(), &headers)).then_some(ip);
     let (session, bearer, basic) = presented(&headers, https);
@@ -900,6 +916,9 @@ pub async fn authenticate(
     let presented_token = bearer.is_some();
     let auth2 = Arc::clone(&auth);
     let result = blocking(move || {
+        if let Some(s) = fwd_session {
+            return auth2.forwarded_principal(&s, now()).map(Some);
+        }
         if let Some(verified) = oauth {
             let (o, claims) = verified?;
             return auth2.oauth_principal(&o, &claims).map(Some);
@@ -926,6 +945,9 @@ pub async fn authenticate(
         Err(p) => return challenge(&auth, &path, presented_token, p.into_response()),
     };
     principal.relay = relay_ctx;
+    if let Some(f) = &forwarded {
+        f.verified(&principal);
+    }
     let method = req.method().clone();
     // REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.12) — companion tokens (`wdt_…`) are strictly
     // confined to `/api/v1/companions/self*` and the routes their granted scopes name. A rotated
@@ -1034,6 +1056,32 @@ pub async fn authenticate(
             && let Some(uri) = with_group(req.uri(), g)
         {
             *req.uri_mut() = uri;
+        }
+    }
+    // REQ: CLU-003 (ADR-045 amended 2026-12-19) — agents, companions and wall displays never
+    // change identities through another node; on a replica, a person's identity change goes to
+    // the primary.
+    if let Some(f) = &forwarded {
+        if principal.agent.is_some() || principal.companion.is_some() || principal.display.is_some()
+        {
+            return Problem::new(
+                Code::Forbidden,
+                "agents can't change users, passwords, two-factor settings, or tokens",
+            )
+            .into_response();
+        }
+        // REQ: CLU-003 (owner decision 2026-12-29) — admin power needs the caller's password too.
+        if let Err(p) = f.check_password(&auth, &principal, &method, &path).await {
+            return p.into_response();
+        }
+    } else {
+        match super::identity_forward::maybe_forward(
+            &auth, &principal, req, client_ip, https, relayed,
+        )
+        .await
+        {
+            Ok(answer) => return answer,
+            Err(r) => req = *r,
         }
     }
     req.extensions_mut().insert(principal);
@@ -1237,6 +1285,18 @@ pub async fn require_admin(req: axum::extract::Request, next: Next) -> Response 
     require(Role::Admin, req, next).await
 }
 
+/// REQ: API-004 (T36.3) — the role floor of the admin routes: the built-in `admin` role. No custom
+/// role reaches it, whatever its permissions.
+pub(crate) fn admin_floor(p: &Principal) -> Result<(), Problem> {
+    if p.is_custom_role || p.role < Role::Admin {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!("this needs the admin role; you have {}", p.role_name),
+        ));
+    }
+    Ok(())
+}
+
 /// REQ: API-004, CLD-902 (T36.6 AC 3, ADR-1049) — enforces the `admin` role and refuses relayed
 /// interactive sessions arriving over a hosted name unless `allow_remote_admin` is enabled or the
 /// request arrived on a verified custom hostname.
@@ -1248,12 +1308,8 @@ pub async fn require_admin_guarded(
     let Some(p) = req.extensions().get::<Principal>() else {
         return Problem::new(Code::Unauthorized, "sign in to use the API").into_response();
     };
-    if p.is_custom_role || p.role < Role::Admin {
-        return Problem::new(
-            Code::Forbidden,
-            format!("this needs the admin role; you have {}", p.role_name),
-        )
-        .into_response();
+    if let Err(refused) = admin_floor(p) {
+        return refused.into_response();
     }
     if super::is_relayed(req.extensions()) && matches!(p.via, Via::Session { .. }) {
         let host_class = auth.effective_host_class(p, req.headers(), req.extensions());
@@ -2799,18 +2855,28 @@ pub(crate) async fn change_password(
                 _ => e,
             })?;
         let hash = crypto::hash_password(&r.new_password).map_err(Problem::internal)?;
-        auth.state().set_password(u.id, &hash, now()).map_err(db)?;
         let keep = match &p.via {
             Via::Session { id_hash, .. } => Some(id_hash.as_slice()),
             _ => None,
         };
-        let ended = auth
+        // REQ: CLU-003, API-003 — one step, and only over the password that was checked above.
+        let done = auth
             .state()
-            .user_session_hashes(u.id, keep)
-            .unwrap_or_default();
-        auth.state().delete_user_sessions(u.id, keep).map_err(db)?;
-        auth.record_ended_sessions(&ended, now(), "password_changed");
+            .change_password(u.id, Some(&u.password_hash), &hash, now(), keep)
+            .map_err(db)?
+            .ok_or_else(|| {
+                Problem::new(
+                    Code::Conflict,
+                    "this account's password was changed or the account was disabled in the meantime; nothing was changed",
+                )
+                .hint("Sign in again with the new password, or ask an admin.")
+            })?;
+        auth.record_ended_sessions(&done.ended, now(), "password_changed");
         auth.forget_basic(u.id);
+        // REQ: CLU-003 — made on another node: that node keeps the caller signed in there.
+        if let Some(standin) = keep {
+            auth.note_forwarded_password(standin, &hash, &done);
+        }
         auth.record(
             &auth.actor(&p, ip, why),
             "user.password",
@@ -3454,10 +3520,11 @@ pub(crate) async fn update_user(
         if let Some(pw) = &r.password {
             super::valid_password(pw)?;
             let hash = crypto::hash_password(pw).map_err(Problem::internal)?;
-            st.set_password(id, &hash, ts).map_err(db)?;
-            let ended = st.user_session_hashes(id, None).unwrap_or_default();
-            st.delete_user_sessions(id, None).map_err(db)?;
-            auth.record_ended_sessions(&ended, ts, "password_changed");
+            let done = st
+                .change_password(id, None, &hash, ts, None)
+                .map_err(db)?
+                .ok_or_else(|| Problem::not_found(format!("no user {id}")))?;
+            auth.record_ended_sessions(&done.ended, ts, "password_changed");
         }
         if r.reset_totp == Some(true) {
             st.set_totp(id, None, false, ts).map_err(db)?;

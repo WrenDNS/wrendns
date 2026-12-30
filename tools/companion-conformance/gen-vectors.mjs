@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // REQ: API-906 (T31.23, ADR-1121): deterministic generator for Contract v1 ticket test vectors
 // (docs/companions/vectors/ticket-vectors.json) and Stage 2 assertion test vectors
 // (docs/companions/vectors/assertion-vectors.json). Uses only Node.js standard library crypto.

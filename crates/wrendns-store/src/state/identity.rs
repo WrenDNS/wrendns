@@ -49,6 +49,10 @@ pub struct IdUser {
     /// primary sends none: see `import_identities`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_enrolled_at: Option<u64>,
+    /// REQ: CLU-003 (ADR-045 amended 2026-12-19) — changes when the primary ends all sign-ins of
+    /// this user. An older primary sends none: the row keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_epoch: Option<i64>,
 }
 
 /// A recovery code as replicated (its owner by the primary's user ID).
@@ -208,7 +212,7 @@ impl State {
             let mut st = c.prepare(
                 "SELECT id, username, password_hash, role, totp_secret, totp_enabled, totp_last_step,
                         allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_subject, oidc_issuer,
-                        totp_enrolled_at
+                        totp_enrolled_at, sessions_epoch
                  FROM users ORDER BY id",
             )?;
             let users = st
@@ -229,6 +233,7 @@ impl State {
                         oidc_subject: r.get(12)?,
                         oidc_issuer: r.get(13)?,
                         totp_enrolled_at: r.get::<_, Option<i64>>(14)?.map(u),
+                        sessions_epoch: Some(r.get(15)?),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -358,6 +363,7 @@ impl State {
     #[allow(clippy::too_many_lines)] // users, then codes, then tokens, in one transaction
     pub fn import_identities(&self, ids: &Identities) -> Result<ImportReport> {
         let conn = self.lock();
+        let held = self.held_sessions();
         let tx = super::write_tx(&conn)?;
         let mut rep = ImportReport::default();
         // REQ: API-004, CLU-003 (T36.3; ADR-1049 point 6) — import custom roles FIRST, before
@@ -423,9 +429,9 @@ impl State {
                 Some(h) => Some(unhex(h).ok_or_else(|| bad("TOTP secret"))?),
                 None => None,
             };
-            let existing: Option<(i64, String, i64, String, bool, String)> = tx
+            let existing: Option<(i64, String, i64, String, bool, String, i64)> = tx
                 .query_row(
-                    "SELECT id, origin, totp_last_step, password_hash, disabled, role
+                    "SELECT id, origin, totp_last_step, password_hash, disabled, role, sessions_epoch
                      FROM users WHERE username = ?1",
                     [&p.username],
                     |r| {
@@ -436,23 +442,25 @@ impl State {
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
+                            r.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let local_id = if let Some((id, origin, step, hash, disabled, old_role)) = existing {
+            let local_id = if let Some((id, origin, step, hash, disabled, old_role, epoch)) =
+                existing
+            {
                 if origin == "local" {
                     rep.replaced_local.push(p.username.clone());
                 }
                 if !old_role.eq_ignore_ascii_case(&p.role) {
                     rep.roles_changed = true;
                 }
-                if origin == "local" || hash != p.password_hash || (p.disabled && !disabled) {
-                    // A display session belongs to its token, not the user's sign-ins.
-                    tx.execute(
-                        "DELETE FROM sessions WHERE user_id = ?1 AND display_token IS NULL",
-                        [id],
-                    )?;
+                let all = origin == "local" || (p.disabled && !disabled);
+                if all || hash != p.password_hash || p.sessions_epoch.is_some_and(|e| e != epoch) {
+                    // REQ: CLU-003 — a session whose own password change is on its way stays
+                    // until the answer says what became of it (`password_forward`).
+                    super::password_forward::end_sign_ins(&tx, id, if all { &[] } else { &held })?;
                     rep.signed_out.push(id);
                 }
                 tx.execute(
@@ -463,6 +471,7 @@ impl State {
                     "UPDATE users SET password_hash = ?2, role = ?3, totp_secret = ?4, totp_enabled = ?5,
                          totp_last_step = ?6, allow_basic_api = ?7, disabled = ?8, created = ?9,
                          password_changed = ?10, oidc_provider = ?11, oidc_subject = ?12, oidc_issuer = ?13,
+                         sessions_epoch = COALESCE(?15, sessions_epoch),
                          totp_enrolled_at = CASE WHEN ?14 IS NOT NULL THEN ?14 WHEN ?4 IS NULL THEN NULL
                              WHEN totp_secret IS ?4 THEN totp_enrolled_at
                              ELSE CAST(strftime('%s', 'now') AS INTEGER) END,
@@ -482,7 +491,8 @@ impl State {
                         p.oidc_provider,
                         p.oidc_subject,
                         p.oidc_issuer,
-                        p.totp_enrolled_at.map(i)
+                        p.totp_enrolled_at.map(i),
+                        p.sessions_epoch
                     ],
                 )?;
                 rep.users_updated += 1;
@@ -497,11 +507,11 @@ impl State {
                 tx.execute(
                     "INSERT INTO users (username, password_hash, role, totp_secret, totp_enabled,
                          totp_last_step, allow_basic_api, disabled, created, password_changed,
-                         oidc_provider, oidc_subject, oidc_issuer, totp_enrolled_at, origin)
+                         oidc_provider, oidc_subject, oidc_issuer, totp_enrolled_at, origin, sessions_epoch)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                          CASE WHEN ?14 IS NOT NULL THEN ?14 WHEN ?4 IS NULL THEN NULL
                              ELSE CAST(strftime('%s', 'now') AS INTEGER) END,
-                         'cluster')",
+                         'cluster', COALESCE(?15, 0))",
                     params![
                         p.username,
                         p.password_hash,
@@ -516,7 +526,8 @@ impl State {
                         p.oidc_provider,
                         p.oidc_subject,
                         p.oidc_issuer,
-                        p.totp_enrolled_at.map(i)
+                        p.totp_enrolled_at.map(i),
+                        p.sessions_epoch
                     ],
                 )?;
                 rep.users_added += 1;

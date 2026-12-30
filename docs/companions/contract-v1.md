@@ -1,8 +1,11 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # WrenDNS Companion Contract v1
 
 Status: **Normative, Contract Major Version 1** (`REQ: API-906`, `ADR-1121` Accepted 2026-12-05).
 
 This document is the public specification for building companion applications (such as WrenCMDB, WrenXDR, WrenHub, and third-party companions) that integrate into the WrenDNS web shell. WrenDNS lists and vets nothing: any administrator may register a companion that implements this contract.
+
+**Licence:** this contract, its schemas, its test vectors and the browser helper are licensed under the [Apache License, Version 2.0](LICENSE), so a companion may include them under any licence of its own. JSON files carry no licence line; this rule covers every file in this directory. WrenDNS itself is AGPL-3.0-or-later.
 
 - **JSON Schemas (Draft 2020-12):** [`docs/companions/schemas/`](schemas/)
   - [`manifest.schema.json`](schemas/manifest.schema.json), [`health.schema.json`](schemas/health.schema.json), [`revoke.schema.json`](schemas/revoke.schema.json)

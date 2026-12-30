@@ -46,6 +46,8 @@ totp-rs = { version = "6.0.0", default-features = false, features = ["std"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 # REQ: API-015 (ADR-903) — a secret's value is wiped once it leaves the request (already in the
 # tree through argon2 and rustls; a direct edge, no new crate).
+# REQ: CLU-003 — path parts read as axum's own `Path` reads them; in the tree through axum.
+percent-encoding = "2.3.2"
 zeroize = "1.9.0"
 utoipa = { version = "6.0.0", features = ["macros"] }
 

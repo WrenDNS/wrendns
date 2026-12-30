@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // REQ: API-906 (T31.23, ADR-1121): Self-contained runtime P-256 test CA + server certificate
 // generator for the companion conformance stub (Node.js standard library only).
 

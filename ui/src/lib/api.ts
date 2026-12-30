@@ -2,6 +2,7 @@
 // REQ: API-005 — the UI uses only the public API, the same one scripts and agents use.
 
 import type { components } from './api-types';
+import { identityChange } from './identity-change';
 
 export type S = components['schemas'];
 export type Problem = S['Problem'];
@@ -135,10 +136,64 @@ function qs(q?: Query): string {
   return s ? `?${s}` : '';
 }
 
-async function call<T>(
+/**
+ * REQ: CLU-003 (ADR-045, owner decision 2026-12-29) — asks the user for their password. `why` is the refusal to
+ * show (no password yet, a wrong one, a lockout), `what` the change that they confirm.
+ */
+export type PasswordAsk = (why: ApiError, what: string) => Promise<{ password: string } | 'cancelled' | 'replaced'>;
+let askPassword: PasswordAsk | undefined;
+/** Called once by the app's password dialog. */
+export function whenPasswordNeeded(f: PasswordAsk | undefined) {
+  askPassword = f;
+}
+
+type CallOptions = {
+  query?: Query;
+  body?: unknown;
+  raw?: Blob;
+  headers?: Record<string, string>;
+  onHeaders?: (h: Headers) => void;
+  /** The name of the user that a user ID in the path stands for. */
+  who?: string;
+};
+
+const NOT_CONFIRMED = {
+  cancelled: 'Not confirmed with your password. Nothing was changed.',
+  replaced: 'Not confirmed: another change asked for your password before this one was confirmed. Nothing was changed. Try this one again.',
+};
+
+/**
+ * One request. On a node that isn't the primary, a change that gives admin rights is answered with
+ * `password_required`: the user is asked, and the same request goes out again with their password. The
+ * form that made it only waits, so it keeps what was typed. A wrong password or a lockout asks again.
+ * Only for the changes `identityChange` knows: no other request is ever sent with a password.
+ */
+async function call<T>(method: string, path: string, opts: CallOptions = {}): Promise<T> {
+  try {
+    return await send<T>(method, path, opts);
+  } catch (first) {
+    if (!(first instanceof ApiError) || first.code !== 'password_required' || !askPassword) throw first;
+    const what = identityChange(method, path, opts.body, opts.who);
+    if (what === null) throw first;
+    let why = first;
+    for (;;) {
+      const answer = await askPassword(why, what);
+      if (typeof answer === 'string') throw new ApiError({ status: why.status, code: 'password_required', detail: NOT_CONFIRMED[answer] });
+      try {
+        const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(answer.password)));
+        return await send<T>(method, path, { ...opts, headers: { ...opts.headers, 'x-wrendns-password': encoded } });
+      } catch (e) {
+        if (!(e instanceof ApiError) || (e.code !== 'password_required' && e.status !== 429)) throw e;
+        why = e;
+      }
+    }
+  }
+}
+
+async function send<T>(
   method: string,
   path: string,
-  opts: { query?: Query; body?: unknown; raw?: Blob; headers?: Record<string, string>; onHeaders?: (h: Headers) => void } = {},
+  opts: CallOptions,
 ): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json', ...opts.headers };
   if (opts.raw) headers['content-type'] = 'application/octet-stream';
@@ -423,7 +478,7 @@ export const api = {
   deleteToken: (id: string) => del<void>(`/tokens/${enc(id)}`),
   users: () => get<S['Listed_UserInfo']>('/users'),
   createUser: (b: S['CreateUser']) => post<S['UserInfo']>('/users', b),
-  updateUser: (id: number, b: S['UpdateUser']) => call<S['UserInfo']>('PATCH', `/users/${id}`, { body: b }),
+  updateUser: (id: number, b: S['UpdateUser'], who?: string) => call<S['UserInfo']>('PATCH', `/users/${id}`, { body: b, who }),
   deleteUser: (id: number) => del<void>(`/users/${id}`),
   // REQ: API-004 (T36.3) — built-in and custom RBAC roles.
   roles: () => get<S['RoleList']>('/roles'),
