@@ -158,12 +158,12 @@ A container behind Docker's bridge is seen with its host's address. It has to st
 
 - **In the companion:** the private key is in its data volume, in a file that only its user can read (0600). Never in an environment variable, the image, a log or a web page.
 - **Changed:** `POST …/key` sends a new public key, signed by the old key and by the new one, and only from the registered address or by the instance that is registered. The old key stays valid until the first call with the new one. A new key that isn't used within 1 hour lapses, and the old one stays. Every change raises an alert, because a thief would do the same. An admin can ask for it with *New key*, which the companion learns from the answer to its next call.
-- **Taken away:** by an admin, by a replacement, or by the companion. It counts on the primary at once. No replica can use an ended grant to write, since the primary checks each call itself. The companion gets 401 `name_grant_removed` and shows "not approved". It deletes the key when a strict majority of the members say so themselves: one member could make it up (ADR-1237 point 27).
+- **Taken away:** by an admin, by a replacement, or by the companion. It counts on the primary at once. No replica can use an ended grant to write, since the primary checks each call itself. The companion gets 401 `name_grant_removed` and shows "not approved". It deletes the key when a strict majority of the members that it trusts say so themselves: one member could make it up (ADR-1237 point 27).
 - **It reads only what the admin allowed** (section 3a). The signature is accepted on the routes of its own grant only.
 - **Audit:** window opened, request, wrong code, approved, refused, records changed (old and new), signed off, silent, conflict, key changed, confirmed after a restore, removed.
 - **Older members:** the feature `companion_names`. The window opens only when every member announces it. No older member gets a grant or its records.
 
-**The nodes' own keys and new members.** The companion keeps the members' addresses and key hashes from the approval, and calls only a member whose certificate has one of them, or is valid for its name by a public authority. Each answer to a call has the present list, with a member's next key when it is planned (ADR-1224 announces it 30 days ahead). The companion adds what is new at once. It drops a member when more than half of the members that it reaches no longer list it. So new members and planned new keys need no approval. If no member fits any more, because all keys changed unplanned while the companion was off, it shows "not approved" and asks again. A hostile member can add a false one to the list; that one learns the records, which are public in the home anyway, and can't change them.
+**The nodes' own keys and new members.** The companion keeps the members' addresses and key hashes from the approval, and calls only a member whose certificate has one of them, or is valid for its name by a public authority. Each answer to a call has the present list, with a member's next key when it is planned (ADR-1224 announces it 30 days ahead). The companion adds a member, drops one or takes a new key only when a strict majority of the members that it trusts already says so, each in an answer of its own; the list from the approval is the start (ADR-1237 point 27). So new members and planned new keys need no approval. If no member fits any more, because all keys changed unplanned while the companion was off, it shows "not approved" and asks again. A hostile member can't add a false one alone, unless it is the only one that the companion trusts; a false one would learn the records, which are public in the home anyway, and couldn't change them.
 
 ## 7. What the companion does (an addition to contract v1)
 
@@ -175,7 +175,7 @@ A new, optional section of the contract. A companion that doesn't know it change
 4. Use the members' addresses in turn. Try again on 503 and 429 as told, and never more often than once in 5 seconds.
 5. Sign off when it is stopped for good. Not at a restart.
 6. Announce itself over mDNS as it likes. WrenDNS doesn't need it.
-7. Judge 401 `name_grant_removed` by the majority of the members, and treat 409 `name_grant_in_use` as a question for its admin.
+7. Judge 401 `name_grant_removed` by the majority of the trusted members, and treat 409 `name_grant_in_use` as a question for its admin.
 
 The conformance suite gets a stub node for the approval, the pin, the retry and the final 401, and test vectors for the code and the signature.
 
