@@ -50,7 +50,7 @@
   <p>An app that isn't a companion can still have a menu entry. Tick <b>Only a link</b> in <b>Settings &rarr; Companions</b>, or set <code>link = true</code> on the <code>[[companion]]</code> entry, and choose the menu section and an icon (<code>film</code> suits a media server).</p>
   <ul>
     <li><b>Nothing goes with it.</b> No token, pairing, scopes, claims, ticket or frame. WrenDNS refuses the entry if one of them is set.</li>
-    <li><b>Its state</b> comes from <code>HEAD /</code> at its own address, every 30 seconds. Any answer below 500, and 501, counts as available. A redirect isn't followed.</li>
+    <li><b>Its state</b> comes from <code>HEAD /</code> at its own address, every 30 seconds. Any answer below 500, and 501, counts as available: something answers there, which doesn't prove that the app works. A redirect isn't followed.</li>
     <li><b>Changing it later is guarded.</b> A paired companion that becomes a link loses its pairing at once. A link that becomes a full companion needs a new pairing bundle.</li>
     <li><b>An app can ask for it</b> with <code>"open_hint": "link"</code> in its manifest. The administrator decides.</li>
   </ul>
