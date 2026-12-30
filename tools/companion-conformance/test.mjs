@@ -5,7 +5,7 @@
 // (end-to-end reference helper docs/companions/wrendns-companion.js against the live HTTPS stub).
 
 import assert from 'node:assert/strict';
-import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
@@ -1961,6 +1961,53 @@ await test('Section 17: the commit, the code, the signed calls and the new key m
   const message = text('wrendns-names-key/1', [v.issuer, 'films-app', k.publicKey, k.counter]);
   assert.equal(message.toString('hex'), k.messageHex);
   assert.equal(sign(null, message, privateKey(k.seed)).toString('base64url'), k.proof);
+});
+
+// ============================================================================================
+// A certificate (contract section 17.8, REQ: API-918): the request's one form, built here from the
+// contract's text alone
+// ============================================================================================
+
+await test('Section 17.8: the certificate request of the vectors has the one form that is taken', () => {
+  const v = JSON.parse(readFileSync(join(ROOT, 'docs', 'companions', 'vectors', 'name-grant-vectors.json'), 'utf8'));
+  const tlv = (tag, ...parts) => {
+    const body = Buffer.concat(parts);
+    const n = body.length;
+    const len = n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255];
+    return Buffer.concat([Buffer.from([tag, ...len]), body]);
+  };
+  const hex = (s) => Buffer.from(s.replaceAll(' ', ''), 'hex');
+  const ecKey = hex('30 59 30 13 06 07 2a 86 48 ce 3d 02 01 06 08 2a 86 48 ce 3d 03 01 07 03 42 00');
+  const algorithm = hex('30 0a 06 08 2a 86 48 ce 3d 04 03 02');
+
+  const put = v.calls.find((c) => c.method === 'PUT' && c.path.endsWith('/certificate'));
+  const csr = Buffer.from(JSON.parse(put.body).csr, 'base64url');
+  assert.ok(csr.length <= 1024);
+  const at = csr.indexOf(ecKey) + ecKey.length;
+  const point = csr.subarray(at, at + 65);
+  assert.equal(point[0], 0x04);
+
+  const name = Buffer.from(v.answers.certificateReady.name);
+  const altName = tlv(0x30, hex('06 03 55 1d 11'), tlv(0x04, tlv(0x30, tlv(0x82, name))));
+  const attribute = tlv(0x30, hex('06 09 2a 86 48 86 f7 0d 01 09 0e'), tlv(0x31, tlv(0x30, altName)));
+  const info = tlv(0x30, hex('02 01 00 30 00'), ecKey, point, tlv(0xa0, attribute));
+  assert.equal(info.length, 3 + name.length + 128);
+
+  const inside = csr.subarray(3);
+  const head = Buffer.concat([info, algorithm]);
+  assert.deepEqual(inside.subarray(0, head.length), head);
+  const bits = inside.subarray(head.length);
+  assert.equal(bits[0], 0x03);
+  assert.equal(bits[2], 0x00);
+  const signature = bits.subarray(3);
+  assert.deepEqual(tlv(0x30, head, tlv(0x03, Buffer.from([0]), signature)), csr);
+
+  const spki = Buffer.concat([ecKey, point]);
+  const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
+  assert.ok(verify('sha256', info, key, signature));
+  const requestKey = `spki_sha256:${createHash('sha256').update(spki).digest('base64url')}`;
+  assert.equal(v.answers.certificateReady.requestKey, requestKey);
+  assert.equal(v.answers.recordsCertificate.requestKey, requestKey);
 });
 
 // ============================================================================================
