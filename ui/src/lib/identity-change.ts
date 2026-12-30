@@ -42,7 +42,11 @@ export function identityChange(method: string, path: string, body: unknown, who?
   if (p[0] === 'name-grants' && (method === 'POST' || method === 'PATCH')) {
     if (/^(window|match|approve)$/.test(last) && p.length === 2) return 'Approve a companion that sets its own DNS names';
     if (last === 'confirm') return 'Confirm the companions of the backup';
+    // REQ: API-918
+    if (p[2] === 'certificate') return `Change the certificate of the companion${quoted(last)}`;
     if (p[2] === 'address' || (method === 'PATCH' && p.length === 2)) return `Change what the companion${quoted(last)} may do`;
   }
+  // REQ: API-918
+  if (p[0] === 'certificates' && p[1] === '_companions' && p[2] === 'revoke' && method === 'POST') return `Revoke the certificate for${quoted((b as { name?: string }).name)}`;
   return null;
 }
