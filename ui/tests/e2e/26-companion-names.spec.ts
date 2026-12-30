@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { certificateWord, detailLines, minutes, nameCheckOf, needsYou, stateOf } from '../../src/lib/companion-names';
+import { blockedText, certificateWord, detailLines,minutes, nameCheckOf, needsYou, stateOf } from '../../src/lib/companion-names';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
 
@@ -504,6 +504,14 @@ test('api_918 the words for a certificate, its sentence and the check by name', 
     word({ beingRevoked: true }),
     word({ allowed: false, state: 'off' }),
   ]).toEqual(['not fetched yet', 'being ordered', 'waits: DNS permission or provider', 'the last order failed', 'waits for you', 'waits for the companion', 'being revoked', 'off']);
+  const ours = { private: 'no domain', noProvider: 'no provider', upgrade: 'upgrade first' };
+  const why = (over: Json) => blockedText(offer(over) as never, ours);
+  expect([why({ blocked: 'domain_not_public' }), why({ blocked: 'no_provider' }), why({ blocked: 'upgrade_required' }), why({ blocked: 'no_provider', blockedDetail: 'said' })]).toEqual([
+    'no domain',
+    'no provider',
+    'upgrade first',
+    'said',
+  ]);
   expect(needsYou(grant({ certificate: cert({ newName: 'films.new.example.net' }) }) as never)).toBe(true);
   expect(detailLines('**WrenDNS may not write the record.** Choose *Order now*.\n```\naz network dns record-set txt create\n  --ttl 60\n```\nRecord: `_acme-challenge.films`')).toEqual([
     { command: false, text: 'WrenDNS may not write the record. Choose Order now.' },
@@ -585,7 +593,8 @@ test('api_918 the grant page: what waits stands first, and each action', async (
   await expect(part.getByTestId('names-cert-key')).toContainText('192.0.2.99');
   const [above, facts] = await Promise.all([part.boundingBox(), r.getByTestId('names-facts').boundingBox()]);
   expect(above!.y).toBeLessThan(facts!.y);
-  await part.getByTestId('names-cert-allow').click();
+  await expect(part.getByRole('checkbox', { name: 'Give it a certificate that browsers trust: Films' })).toBeChecked();
+  await part.getByRole('button', { name: 'Allow the new key of Films' }).click();
   await expect(part.getByTestId('names-cert-key')).toHaveCount(0);
   expect(n.sent.at(-1)).toMatchObject({ path: '/films-app/certificate', body: { action: 'allow_key', key: waitingKey.key } });
   await expect(part.getByTestId('names-cert-state')).toHaveText(/^valid until /);
@@ -627,6 +636,13 @@ test('api_918 a companion that can use a certificate gets the box; a finding has
   await part.getByTestId('cert-consent-terms').check();
   await expect(box).toBeDisabled();
   await part.getByTestId('names-cert-seen').check();
+  await expect(box).toBeEnabled();
+  n.grants[0].findings = [...findings, { kind: 'new_machine', at: iso(1), text: 'a new machine' }];
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(row('films-app').getByTestId('names-finding-1')).toBeVisible();
+  await expect(part.getByTestId('names-cert-seen')).not.toBeChecked();
+  await expect(box).toBeDisabled();
+  await part.getByTestId('names-cert-seen').check();
   await box.click();
   await expect(box).toBeChecked();
   expect(n.sent.slice(-2).map((s) => [s.path, s.body])).toEqual([
@@ -646,6 +662,14 @@ test('api_918 a new name, a refusal of the DNS provider, and Also revoke when th
   await standCertificates(n);
   const part = row('films-app').getByTestId('names-certificate-part');
   await expect(part.getByTestId('names-cert-newname')).toContainText(PHRASE);
+  await part.getByTestId('names-cert-revoke-old').check();
+  await part.getByTestId('names-cert-box').click();
+  await expect(part.getByTestId('names-cert-also-revoke')).not.toBeChecked();
+  await expect(part.getByTestId('names-cert-revoke-old')).toBeChecked();
+  await part.getByTestId('names-cert-revoke-old').uncheck();
+  await part.getByTestId('names-cert-also-revoke').check();
+  await expect(part.getByTestId('names-cert-revoke-old')).not.toBeChecked();
+  await part.getByTestId('names-cert-off-ask').getByRole('button', { name: 'Keep' }).click();
   await part.getByTestId('names-cert-revoke-old').check();
   await part.getByTestId('names-cert-newname-go').click();
   await expect(part.getByTestId('names-cert-newname')).toHaveCount(0);
@@ -710,6 +734,100 @@ test('api_918 This is the same app: the check by name is added beside the pin, a
   await expect(check).toContainText('Change it in the file.');
   await expect(check).toContainText('tls_pin =');
   await expect(row('films-app')).toBeVisible();
+
+  // Taken: its own review and phrase, and then the box is gone.
+  let applied: Json | undefined;
+  await page.route('**/api/v1/guarded/companions/preview', (r) =>
+    r.fulfill({ json: { previewId: 'p1', effect: 'The entry is checked by its name.', nodes: ['pi-01'], mode: 'now', warnings: [], checks: [], phrase: 'change companions', needsRecentSignIn: false, weakening: false, restartRequired: false } }),
+  );
+  await page.route(/\/api\/v1\/guarded\/companions(\?|$)/, (r) => {
+    applied = r.request().postDataJSON() as Json;
+    return r.fulfill({ json: { status: 'applied', message: 'Applied.' } });
+  });
+  await check.getByRole('button', { name: 'Review change' }).click();
+  await expect(check.getByTestId('guarded-effect')).toContainText('checked by its name');
+  expect(applied, 'nothing before the phrase').toBeUndefined();
+  await check.getByTestId('guarded-phrase-input').fill('change companions');
+  await check.getByTestId('guarded-apply').click();
+  await expect(check).toHaveCount(0);
+  expect(applied?.value?.companion?.[0]?.tls_pin).toEqual([pin, 'webpki']);
+});
+
+const menuEntry = (over: Json = {}): Json => ({
+  id: 'films-app',
+  label: 'Films',
+  origin: 'https://films.home.example.net',
+  upstream: 'https://films.home.example.net',
+  address: ['192.0.2.80'],
+  tlsPin: ['webpki'],
+  icon: 'inventory',
+  section: 'Companions',
+  pages: [],
+  open: 'tab',
+  state: 'unavailable',
+  reason: 'tls_error',
+  ...over,
+});
+
+test('api_918 waits for its certificate stands in place of a TLS error, and of nothing else', async () => {
+  const entries = [menuEntry(), menuEntry({ id: 'music', label: 'Music', reason: 'unreachable' })];
+  await page.route(/\/api\/v1\/companions(\?|$)/, (r) => r.fulfill({ json: { companions: entries } }));
+  const waits = cert({ state: 'ordering', fetched: undefined });
+  await stand({ grants: [grant({ companion: true, certificate: waits }), grant({ id: 'music', displayName: 'Music', companion: true, certificate: waits })] });
+  await expect(page.getByTestId('companion-awaits-cert-films-app')).toHaveText('waits for its certificate');
+  await expect(page.getByTestId('companion-row-films-app')).not.toContainText('tls_error');
+  await expect(page.getByTestId('companion-row-music')).toContainText('unreachable');
+  await expect(page.getByTestId('companion-awaits-cert-music')).toHaveCount(0);
+});
+
+test('api_918 the old pin can be removed when the entry works and the chain was fetched', async () => {
+  const pin = `ca_spki:${'a'.repeat(64)}`;
+  const entry = menuEntry({ tlsPin: [pin, 'webpki'], state: 'available', reason: undefined });
+  await page.route(/\/api\/v1\/companions(\?|$)/, (r) => r.fulfill({ json: { companions: [entry] } }));
+  await stand({ grants: [grant({ companion: true, certificate: cert() })] });
+  await page.getByTestId('companion-edit-films-app').click();
+  const pins = page.getByTestId('companion-edit-form').getByLabel(/TLS pin/);
+  await expect(pins).toHaveValue(`${pin}, webpki`);
+  await page.getByTestId('companion-remove-old-pin').click();
+  await expect(pins).toHaveValue('webpki');
+  await expect(page.getByTestId('companion-remove-old-pin')).toHaveCount(0);
+});
+
+test('api_918 a right without the cluster consent is set up on the page', async () => {
+  const waits = cert({ state: 'waiting', reason: 'not_set_up', fetched: undefined, notAfter: undefined, revocable: false, offer: offer() });
+  const n = await stand({ grants: [grant({ certificate: waits })] });
+  await standCertificates(n);
+  const part = row('films-app').getByTestId('names-certificate-part');
+  const setUp = part.getByRole('button', { name: 'Set it up for Films' });
+  await expect(setUp).toBeDisabled();
+  await part.getByTestId('cert-consent-terms').check();
+  await setUp.click();
+  await expect(card().getByTestId('names-done')).toHaveText('Saved.');
+  expect(n.sent.at(-1)).toMatchObject({ method: 'PUT', path: '/certificates/_companions', body: { provider: 'main', agree_terms: true } });
+});
+
+test('api_918 a refused action or consent says why and leaves the form as it was', async () => {
+  const waitingKey = { key: `spki_sha256:${'A'.repeat(43)}`, address: '192.0.2.99', at: iso(60) };
+  const n = await stand({ grants: [grant({ certificate: cert({ waitingKey }) })], preview: preview({ certificate: offer(), reads: undefined }) });
+  const refuse = (detail: string) => (r: Route) => r.fulfill({ status: 409, contentType: 'application/problem+json', body: JSON.stringify({ code: 'conflict', status: 409, detail }) });
+  await page.route('**/api/v1/name-grants/films-app/certificate', refuse('another key waits now'));
+  await page.route('**/api/v1/certificates/_companions', refuse('the entry is in a file'));
+  const part = row('films-app').getByTestId('names-certificate-part');
+  await part.getByTestId('names-cert-allow').click();
+  await expect(card().getByRole('alert')).toContainText('another key waits now');
+  await expect(part.getByTestId('names-cert-key')).toBeVisible();
+
+  await look();
+  await card().getByTestId('cert-consent-terms').check();
+  await card().getByTestId('names-approve').click();
+  await expect(card().getByTestId('names-window')).toContainText('the entry is in a file');
+  await expect(card().getByTestId('cert-consent-terms')).toBeChecked();
+  expect(n.sent.filter((s) => s.path === '/approve'), 'no approval without the consent').toHaveLength(0);
+});
+
+test('api_918 after a restore the confirmation says that the right is off', async () => {
+  await stand({ grants: [grant({ onHold: true, certificate: { allowed: false, state: 'off', port: 443, offer: offer() } })] });
+  await expect(card().getByTestId('names-held-cert')).toContainText('No companion keeps its right to a certificate');
 });
 
 test('api_918 narrow screens: a certificate with all it says is not wider than the page', async () => {
@@ -720,6 +838,11 @@ test('api_918 narrow screens: a certificate with all it says is not wider than t
     const waitingKey = { key: `spki_sha256:${'A'.repeat(43)}`, address: '2001:db8::1234:5678:9abc:def0', at: iso(60) };
     await stand({ grants: [grant({ certificate: cert({ waitingKey, detail, newName: 'films.a-rather-long-domain-of-a-home.example.net' }) })] });
     await expect(row('films-app').getByTestId('names-certificate-part')).toBeVisible();
+    expect(await card().evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    // And the box of an approval, with the form for the provider.
+    await stand({ preview: preview({ certificate: offer({ providers: ['main', 'a-provider-with-a-rather-long-name-of-its-own'] }), reads: undefined }) });
+    await look();
+    await expect(card().getByTestId('cert-consent')).toBeVisible();
     expect(await card().evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   } finally {
     await page.setViewportSize(size);

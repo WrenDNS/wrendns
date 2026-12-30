@@ -238,7 +238,17 @@ test.describe('cld_903 certificates in the UI', () => {
     await expect(part.getByTestId('cert-companion').nth(1)).toContainText('removed');
     await expect(part.getByTestId('cert-companion').nth(2)).toContainText("doesn't answer");
     await expect(part.getByTestId('cert-revoke')).toHaveCount(2);
+    await expect(page.getByTestId('cert-none'), 'there are certificates').toHaveCount(0);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 360, height: 740 });
+    expect(await page.getByTestId('certificates').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.setViewportSize(size);
+    // Only a companion that is still there makes a new key.
+    await part.getByRole('button', { name: 'Revoke films.home.example.net' }).click();
+    await expect(part.getByTestId('cert-revoke-ask')).toContainText('makes a new key');
+    await part.getByTestId('cert-revoke-ask').getByRole('button', { name: 'Keep' }).click();
     await part.getByRole('button', { name: 'Revoke old.home.example.net' }).click();
+    await expect(part.getByTestId('cert-revoke-ask')).not.toContainText('new key');
     await expect(part.getByTestId('cert-revoke-ask')).toContainText("don't check for revoked");
     expect(sent, 'the admin is asked first').toHaveLength(0);
     await part.getByTestId('cert-revoke-yes').click();
