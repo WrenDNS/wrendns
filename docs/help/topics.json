@@ -3436,6 +3436,16 @@
       "docs": "running"
     },
     {
+      "id": "companion-links",
+      "title": "An app that is only a link",
+      "term": "Companion link",
+      "summary": "A companion entry that is only a link opens the app's own address in a new browser tab. It has no token, pairing bundle, scopes, sign-in through WrenDNS or frame, and WrenDNS refuses the entry if one of these is set. Its state is whether its address answers.",
+      "when": "You want an app of your home, such as a media server, in the WrenDNS menu and it is no WrenDNS companion, or it should keep its own sign-in.",
+      "example": "Add https://films.home.example.net as a link with the film icon in the section Companions: the menu entry opens it in a new tab, and shows a mark when the address stops answering.",
+      "caution": "Adding a link is a guarded change, like every companion. Making a paired companion a link ends its pairing at once: its token stops working on every node and its DNS block entries are removed. Making it a full companion again needs a new pairing bundle. The first link waits until every node of the cluster knows links.",
+      "docs": "companions"
+    },
+    {
       "id": "companion-licences",
       "title": "Licences for licensed companion pages",
       "term": "Companion licence",

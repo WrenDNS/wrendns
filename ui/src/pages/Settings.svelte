@@ -273,7 +273,7 @@
   async function loadTokens() {
     try {
       tokens = (await api.tokens()).items;
-      tokenCompanions = (await api.companions()).companions;
+      tokenCompanions = (await api.companions()).companions.filter((c) => !c.link);
       if (!tokenCompanionId && tokenCompanions.length) tokenCompanionId = tokenCompanions[0].id;
     } catch (err) {
       tokenError = err;

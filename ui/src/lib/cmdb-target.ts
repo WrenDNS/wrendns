@@ -3,7 +3,7 @@
 // companion (registry entry `cmdb`) registered and enabled, the companion owns the CMDB: its pages open in the
 // shell (`#/c/cmdb/...`), the old built-in addresses forward there, and the built-in page is read-only. Its
 // health does not change that: a companion that is down keeps the CMDB, and its notice links to the read-only
-// built-in page. Without a registered CMDB companion nothing here changes.
+// built-in page. Without a registered CMDB companion nothing here changes; an entry that is only a link owns nothing.
 import { companionShellHash, companionsState } from './companions.svelte';
 import { href } from './router.svelte';
 
@@ -12,7 +12,7 @@ export const CMDB_COMPANION_ID = 'cmdb';
 
 /** Whether the CMDB companion is registered and enabled (health not considered). Reactive when read in a derived. */
 export function cmdbCompanionOwns(): boolean {
-  return companionsState.items.some((c) => c.id === CMDB_COMPANION_ID && c.enabled !== false);
+  return companionsState.items.some((c) => c.id === CMDB_COMPANION_ID && c.enabled !== false && !c.link);
 }
 
 /** The companion's address without the `#`: its root, or one CI by its uid (`/c/cmdb/ci/<uid>`). */
