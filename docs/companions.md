@@ -61,7 +61,7 @@ Use `record = "own"` if another system already manages the companion's DNS name.
 
 ## 3. Companion certificates
 
-Companions use the same naming and certificate approach as WrenDNS itself: each companion holds its own browser-trusted TLS certificate for its hostname (for example, issued via ACME DNS-01 with a DNS credential scoped to its single challenge record).
+Each companion holds its own browser-trusted TLS certificate for its hostname and its private key. It can get the certificate itself (for example by ACME DNS-01 with a DNS credential scoped to its single challenge record), or, when it has names of its own, [WrenDNS can get it for it](#7d-a-certificate-for-a-companion).
 
 - **`tls_pin = "webpki"` (default):** validates the companion's certificate against standard WebPKI roots.
 - **`tls_pin = "spki_sha256:<base64url>"`:** pins a specific leaf or CA SubjectPublicKeyInfo SHA-256 digest (for private PKI).
@@ -238,6 +238,23 @@ With these a companion needs no API token any more. Revoke the old one in **Sett
 - A Docker host can't reach its own macvlan containers. When a WrenDNS node runs on that host, the companion has to call another node.
 - Without a primary the last names stay as they are, and nothing changes until it is back.
 - A paired companion doesn't need a code: give its entry the scope `names:own`.
+
+## 7D. A certificate for a companion
+
+A companion with names of its own can have a certificate that browsers and TV apps trust, from Let's Encrypt, for `<name>.<your domain>`. WrenDNS orders and renews it. The private key stays on the companion.
+
+**What you need first:**
+
+1. **A domain that you own** as the home's domain. With `lan`, `home.arpa` and the like there are no certificates.
+2. A **DNS provider** in WrenDNS that may write TXT records for the name. The recommended way is a public zone of its own for the home's domain, so that the credential can't touch your mail and web: see [running, Certificates for companions](running.md#certificates-for-companions), which also has the other ways, CAA and what an outage does.
+3. A companion that can use a certificate.
+
+**Giving it.** The approval shows the box **Give it a certificate that browsers trust**, ticked: the name will be public for ever, in the certificate logs. The first time, choose the DNS provider and agree to Let's Encrypt's terms there. A companion that you approved before this needs no new code: once it asks, tick the box on its page. From then on it runs by itself.
+
+- **Open the companion by its name.** The certificate isn't valid for its IP address.
+- **Its menu entry** is then checked by name. For an entry that exists, **Check it by its name** adds that beside the old pin, so nothing breaks before the certificate is there.
+- **A companion that has its own certificate** keeps it unless you choose WrenDNS in the companion's settings.
+- **Ending it.** Unticking the box stops the renewal; the certificate stays valid until its end unless you revoke it. **Revoke** revokes every certificate of the name.
 
 ## 8. Disabling, removing, and troubleshooting
 
