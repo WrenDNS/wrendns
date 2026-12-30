@@ -10889,6 +10889,26 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The primary, which alone hands the token out, can't be reached. Nothing was changed: try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -11487,7 +11507,7 @@
           "config"
         ],
         "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.",
-        "description": "Generates a new companion token (`wdt_…`), immediately invalidating any previous token for\nthat companion, and returns the version 1 pairing bundle once (including the cluster's current\nmember list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).\nInteractive administrator sessions only; refused to agent tokens and over the remote tunnel.",
+        "description": "Generates a new companion token (`wdt_…`), immediately invalidating any previous token for\nthat companion, and returns the version 1 pairing bundle once (including the cluster's current\nmember list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).\nInteractive administrator sessions only; refused to agent tokens and over the remote tunnel.\nIn a cluster the primary makes the token and the bundle; another node passes the request on and\ngives a bundle back only when the primary has stored the token.",
         "operationId": "issue_companion_token",
         "parameters": [
           {
@@ -11531,8 +11551,28 @@
               }
             }
           },
+          "409": {
+            "description": "On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "Node secrets store is locked.",
+            "description": "The node's secrets store is locked, or the primary can't be reached or didn't take the request. No token was made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37402,6 +37442,19 @@
           },
           "publicUrlSet": {
             "type": "boolean"
+          },
+          "tokenMissing": {
+            "type": "object",
+            "description": "REQ: API-906 (issue #558) — for a companion with a token, the members that don't hold its\ncurrent one (by name). Members that can't be asked aren't listed.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },

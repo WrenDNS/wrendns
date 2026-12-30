@@ -410,9 +410,13 @@
     error = null;
     rotatedNote = '';
     reissuing = null;
+    // A bundle from before must not stand beside the error of this one.
+    pairingBundle = null;
     try {
       pairingBundle = await api.issueCompanionToken(c.id);
       await refreshList();
+      // The other nodes get the token within seconds: look then which ones have it.
+      setTimeout(load, 5000);
     } catch (e) {
       error = e;
     } finally {
@@ -779,6 +783,13 @@
               <td class="small">
                 <span class="badge">{c.enabled === false ? 'disabled' : c.state}</span>
                 {#if c.reason}<div class="muted">{c.reason === 'pairing_needed' ? 'needs pairing' : c.reason}</div>{/if}
+                {#if origins?.tokenMissing?.[c.id]?.length}
+                  <!-- REQ: API-906 (issue #558) — a member that was asked and doesn't hold the current token. -->
+                  <div class="notice warn small" data-testid={`companion-token-missing-${c.id}`}>
+                    Not on every node: {origins.tokenMissing[c.id].join(', ')} {origins.tokenMissing[c.id].length === 1 ? 'does' : 'do'} not have
+                    this companion's token yet. If this stays for more than a minute, make a new pairing bundle and import it on the companion.
+                  </div>
+                {/if}
                 {#if c.skewSeconds != null && Math.abs(c.skewSeconds) > 30}
                   <div class="muted">Clock skew: {c.skewSeconds} s</div>
                 {/if}

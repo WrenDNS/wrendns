@@ -3955,6 +3955,8 @@ export interface paths {
          *     that companion, and returns the version 1 pairing bundle once (including the cluster's current
          *     member list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).
          *     Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+         *     In a cluster the primary makes the token and the bundle; another node passes the request on and
+         *     gives a bundle back only when the primary has stored the token.
          */
         post: operations["issue_companion_token"];
         delete?: never;
@@ -12543,6 +12545,13 @@ export interface components {
                 [key: string]: string[];
             };
             publicUrlSet: boolean;
+            /**
+             * @description REQ: API-906 (issue #558) — for a companion with a token, the members that don't hold its
+             *     current one (by name). Members that can't be asked aren't listed.
+             */
+            tokenMissing?: {
+                [key: string]: string[];
+            };
         };
         /** @description A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests. */
         CompanionPageInfo: {
@@ -31279,6 +31288,24 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The primary, which alone hands the token out, can't be reached. Nothing was changed: try again. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     delete_companion: {
@@ -31779,8 +31806,26 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Node secrets store is locked. */
+            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node's secrets store is locked, or the primary can't be reached or didn't take the request. No token was made. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
