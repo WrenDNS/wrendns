@@ -451,20 +451,7 @@ impl Runtime {
     fn start(&self, wire: Wire) -> Option<Running> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let mut worker = Worker {
-            wire,
-            out: Arc::clone(&self.snap),
-            params: Arc::clone(&self.params),
-            probed: Arc::clone(&self.probed),
-            listener: None,
-            known: Vec::new(),
-            s: Snapshot {
-                running: true,
-                ..Snapshot::default()
-            },
-            budget: Budget::default(),
-            burst: None,
-        };
+        let mut worker = self.worker(wire);
         let spawned = std::thread::Builder::new()
             .name("wrendns-dhcp6".to_owned())
             .spawn(move || {
@@ -479,6 +466,24 @@ impl Runtime {
                 tracing::error!(error = %e, "the DHCPv6 thread did not start; DNS is not affected");
                 None
             }
+        }
+    }
+
+    /// The thread's state at its start.
+    fn worker(&self, wire: Wire) -> Worker {
+        Worker {
+            wire,
+            out: Arc::clone(&self.snap),
+            params: Arc::clone(&self.params),
+            probed: Arc::clone(&self.probed),
+            listener: None,
+            known: Vec::new(),
+            s: Snapshot {
+                running: true,
+                ..Snapshot::default()
+            },
+            budget: Budget::default(),
+            burst: None,
         }
     }
 
@@ -498,12 +503,18 @@ impl Runtime {
     /// REQ: OPS-908, API-902 (T52.5) - what the guarded switch-on judges, with `cfg` as it would be.
     pub(crate) fn guard(&self, cfg: &Config) -> GuardView {
         let p = self.params.load();
-        let mut s = Snapshot::clone(&self.snap.load());
+        let mut s = {
+            // The list first, and held while the snapshot is read: the thread publishes what it takes
+            // from the list before it lets go of it, so a server is always in one of the two (#544).
+            let probed = self.lock_probed();
+            let mut s = Snapshot::clone(&self.snap.load());
+            for id in probed.iter() {
+                s.note_server(id.clone(), boot_now());
+            }
+            s
+        };
         for l in &mut s.links {
             l.dns = dns_for(&cfg.dhcp.v6, &DnsReach::of(cfg), &l.addrs);
-        }
-        for id in self.lock_probed().iter() {
-            s.note_server(id.clone(), boot_now());
         }
         s.forget_known(&p.known());
         let level = cfg.telemetry.qlog.privacy_level;
@@ -671,6 +682,7 @@ impl Worker {
     }
 
     /// Takes over what a "Check now" found, and publishes it before the runtime forgets it.
+    /// [`Runtime::guard`] relies on that order, under the lock.
     fn take_probed(&mut self) {
         let mut probed = self.probed.lock().unwrap_or_else(PoisonError::into_inner);
         if !probed.is_empty() {

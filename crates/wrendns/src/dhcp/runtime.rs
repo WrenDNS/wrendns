@@ -161,7 +161,7 @@ impl Runtime {
             "this-node".to_owned()
         };
 
-        super::probe::set_active_probe_mac(&node_name);
+        super::probe::register_probe_mac(&node_name);
         self.bound_port.store(0, Ordering::Release);
         let args = ThreadArgs {
             cfg: cfg.dhcp.clone(),

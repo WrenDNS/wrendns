@@ -447,21 +447,25 @@ impl BrokerConn {
 
     /// Opens the control stream (`POST /tunnel/v1/control`).
     pub async fn open_control(&mut self) -> Control {
+        self.try_open_control().await.expect("control response")
+    }
+
+    /// As [`BrokerConn::open_control`], for a dial that the node may already have given up.
+    pub async fn try_open_control(&mut self) -> Result<Control, hyper::Error> {
         let (tx, body) = Channel::<Bytes, Infallible>::new(16);
         let fut = self
             .send
             .send_request(req(Method::POST, "/tunnel/v1/control", body.boxed()));
         let resp = tokio::time::timeout(Duration::from_secs(10), fut)
             .await
-            .expect("control response in time")
-            .expect("control response");
-        Control {
+            .expect("control response in time")?;
+        Ok(Control {
             status: resp.status(),
             tx: Some(tx),
             body: resp.into_body(),
             dec: Decoder::new(),
             acks: 0,
-        }
+        })
     }
 
     /// Opens a relayed stream: the PROXY header, then `first` caller bytes. Returns once the

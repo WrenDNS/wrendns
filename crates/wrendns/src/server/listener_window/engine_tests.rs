@@ -46,14 +46,21 @@ fn loopback(port: u16) -> SocketAddr {
 }
 
 fn free_udp_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    crate::test_ports::udp(IpAddr::V4(Ipv4Addr::LOCALHOST)).port()
 }
 
+/// Whether a `localhost A` query to `addr` over UDP gets an answer. The limit is only for a listener
+/// that never answers: a busy machine may take its time (#544).
 async fn answers(addr: SocketAddr) -> bool {
+    answers_within(addr, Duration::from_secs(10)).await
+}
+
+/// Whether the same query gets no answer for 0.7 s.
+async fn silent(addr: SocketAddr) -> bool {
+    !answers_within(addr, Duration::from_millis(700)).await
+}
+
+async fn answers_within(addr: SocketAddr, limit: Duration) -> bool {
     let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let name = NameBuf::from_presentation("localhost").unwrap();
     let mut q = [0u8; 512];
@@ -63,7 +70,7 @@ async fn answers(addr: SocketAddr) -> bool {
     }
     let mut buf = [0u8; 512];
     matches!(
-        tokio::time::timeout(Duration::from_millis(700), sock.recv_from(&mut buf)).await,
+        tokio::time::timeout(limit, sock.recv_from(&mut buf)).await,
         Ok(Ok(_))
     )
 }
@@ -240,7 +247,7 @@ async fn api_902_bad_listener_rolls_back_and_dns_keeps_answering() {
         .cancel(&a, r.pending_id.as_deref().unwrap())
         .await
         .unwrap();
-    assert!(!answers(new).await, "closed when the change rolled back");
+    assert!(silent(new).await, "closed when the change rolled back");
     assert!(answers(old.addr).await);
     // 3. The same change confirmed: the staged socket is adopted, the old one stays.
     let r = preview_apply(&engine, &a, value(&[old.addr, new]))
@@ -275,7 +282,7 @@ async fn api_902_bad_listener_rolls_back_and_dns_keeps_answering() {
         .unwrap();
     assert!(answers(new).await);
     assert!(
-        !answers(old.addr).await,
+        silent(old.addr).await,
         "the removed listener is closed at the commit"
     );
     drop(apply_tx);

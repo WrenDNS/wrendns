@@ -71,6 +71,7 @@ pub(crate) const IGNORE_ENV: &str = "WRENDNS_IGNORE_GUARDED";
 pub(crate) type Slot = OnceLock<Arc<Engine>>;
 
 static IGNORED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
 static THIS_NODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Whether this process started with every guarded entry ignored (`WRENDNS_IGNORE_GUARDED=1`).
@@ -84,6 +85,7 @@ pub(crate) fn set_ignored(on: bool) {
 }
 
 /// The name this node's entries carry (`<node>/<id>`).
+#[cfg(not(test))]
 pub(crate) fn set_this_node(name: &str) {
     if let Ok(mut n) = THIS_NODE.lock() {
         *n = Some(name.to_owned());
@@ -91,8 +93,29 @@ pub(crate) fn set_this_node(name: &str) {
 }
 
 /// This node's name, once start-up has set it.
+#[cfg(not(test))]
 pub(crate) fn this_node() -> Option<String> {
     THIS_NODE.lock().ok().and_then(|n| n.clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The name of the node of the test that runs on this thread. Tests run side by side in one
+    /// process, so there is no name for all of them that one could change under another (#544).
+    static TEST_NODE: std::cell::RefCell<String> = std::cell::RefCell::new("pi-a".to_owned());
+}
+
+/// Names the node of this test, on this thread. Tokio's own threads always read `pi-a`: a test whose
+/// writes go through them uses that name.
+#[cfg(test)]
+pub(crate) fn set_this_node(name: &str) {
+    TEST_NODE.with(|n| name.clone_into(&mut n.borrow_mut()));
+}
+
+#[cfg(test)]
+#[allow(clippy::unnecessary_wraps)] // as the node's own
+pub(crate) fn this_node() -> Option<String> {
+    Some(TEST_NODE.with(|n| n.borrow().clone()))
 }
 
 /// The name a node goes by in guarded phrases, previews and entries (`<node-id> listen`): its

@@ -4,6 +4,7 @@
 //! page read them.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use wrendns_api::Backend as _;
 use wrendns_api::model::{Hour, Step, TopKind};
@@ -20,11 +21,25 @@ fn parse(toml: &str) -> Config {
     toml::from_str(toml).unwrap()
 }
 
-/// A node that runs `toml`.
+/// The time of the nodes here, in seconds: the middle of the last full hour. The hour of the
+/// statistics is the one of the latest query, so none can end while a test runs (#544).
+fn half_past() -> u64 {
+    let now = crate::pipeline::unix_now();
+    now - now % 3_600 - 1_800
+}
+
+/// A node that runs `toml` and whose queries are stamped from [`half_past`] on.
 fn node(toml: &str) -> ApiBackend {
+    node_at(toml, half_past())
+}
+
+fn node_at(toml: &str, now_s: u64) -> ApiBackend {
     let cfg = parse(toml);
     let mut src = crate::http::tests::sources();
     src.pipeline = pipeline_from(&cfg);
+    src.pipeline
+        .telemetry
+        .resync_to(now_s * 1_000_000, Instant::now());
     src.config.store(Arc::new(cfg));
     ApiBackend { src: Arc::new(src) }
 }
@@ -46,7 +61,7 @@ fn ask(b: &ApiBackend, ip: &str, n: usize) {
 /// What each way to read the statistics says of `group`: the group list, the time series, the flow,
 /// the devices of the hour, the top clients, the metrics.
 fn told(b: &ApiBackend, group: &str) -> [u64; 6] {
-    let now = crate::pipeline::unix_now();
+    let now = b.src.pipeline.telemetry.ts_us(Instant::now()) / 1_000_000;
     let info = b.groups().into_iter().find(|g| g.name == group);
     let series = b.timeseries(Step::Minute, now - 600, now + 60);
     let by_group = series.iter().filter_map(|t| t.by_group.get(group));

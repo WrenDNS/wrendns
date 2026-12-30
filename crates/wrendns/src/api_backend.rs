@@ -49,7 +49,7 @@ pub(crate) struct DhcpHandle {
 
 #[allow(dead_code)] // used from the next stage
 impl DhcpHandle {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             status: arc_swap::ArcSwap::from_pointee(wrendns_dhcp::status::Status::default()),
             store: std::sync::RwLock::new(None),

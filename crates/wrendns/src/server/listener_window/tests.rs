@@ -32,27 +32,29 @@ fn tcp(addr: SocketAddr) -> Listener {
 }
 
 fn free_udp_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    crate::test_ports::udp(IpAddr::V4(Ipv4Addr::LOCALHOST)).port()
 }
 
 fn free_tcp_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    crate::test_ports::tcp().port()
 }
 
 fn loopback(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
 
-/// Whether a `localhost A` query to `addr` over UDP gets an answer.
+/// Whether a `localhost A` query to `addr` over UDP gets an answer. The limit is only for a listener
+/// that never answers: a busy machine may take its time (#544).
 async fn answers(addr: SocketAddr) -> bool {
+    answers_within(addr, Duration::from_secs(10)).await
+}
+
+/// Whether the same query gets no answer for 0.7 s.
+async fn silent(addr: SocketAddr) -> bool {
+    !answers_within(addr, Duration::from_millis(700)).await
+}
+
+async fn answers_within(addr: SocketAddr, limit: Duration) -> bool {
     let bind = if addr.is_ipv4() {
         "127.0.0.1:0"
     } else {
@@ -67,7 +69,7 @@ async fn answers(addr: SocketAddr) -> bool {
     }
     let mut buf = [0u8; 512];
     matches!(
-        tokio::time::timeout(Duration::from_millis(700), sock.recv_from(&mut buf)).await,
+        tokio::time::timeout(limit, sock.recv_from(&mut buf)).await,
         Ok(Ok(_))
     )
 }
@@ -118,7 +120,7 @@ async fn api_902_old_listener_kept_until_confirmed() {
     l.apply(std::slice::from_ref(&new)).await.unwrap();
     l.commit_staged().await.unwrap();
     assert!(answers(new.addr).await);
-    assert!(!answers(old.addr).await, "closed at the commit");
+    assert!(silent(old.addr).await, "closed at the commit");
     crate::gate_host::clear_listeners_for_test();
 }
 
@@ -139,7 +141,7 @@ async fn api_902_reload_in_window_keeps_staged_sockets() {
     assert!(l.staged.is_some());
     l.abort_staged().await;
     assert!(l.staged.is_none());
-    assert!(!answers(new.addr).await);
+    assert!(silent(new.addr).await);
     assert!(answers(old.addr).await, "abort leaves the running set");
     crate::gate_host::clear_listeners_for_test();
 }
@@ -458,7 +460,7 @@ async fn api_902_failed_bind_closes_everything_staged() {
     assert_eq!(e.reason, BIND_FAILED);
     assert!(e.detail.contains("tcp 203.0.113.9:5353"), "{}", e.detail);
     assert!(l.staged.is_none());
-    assert!(!answers(good.addr).await, "the staged socket was closed");
+    assert!(silent(good.addr).await, "the staged socket was closed");
     assert!(answers(old.addr).await);
     assert_eq!(l.udp.len(), 1);
     crate::gate_host::clear_listeners_for_test();
@@ -477,7 +479,7 @@ async fn api_902_file_taking_over_cancels_the_window() {
     l.stage(std::slice::from_ref(&new)).await.unwrap();
     l.cancel_window_for_file().await;
     assert!(l.staged.is_none());
-    assert!(!answers(new.addr).await);
+    assert!(silent(new.addr).await);
     let e = l.commit_staged().await.unwrap_err();
     assert_eq!(e.reason, CANCELLED);
     assert_eq!(e.detail, "the file now sets the listeners");
@@ -561,7 +563,7 @@ async fn api_902_reload_with_listen_in_the_file_cancels_the_window() {
     .await;
     assert!(ok);
     assert!(l.staged.is_none());
-    assert!(!answers(new.addr).await, "the staged socket is closed");
+    assert!(silent(new.addr).await, "the staged socket is closed");
     let e = l.commit_staged().await.unwrap_err();
     assert_eq!(e.reason, CANCELLED);
     health.abort();
@@ -615,7 +617,7 @@ async fn api_902_abort_closes_only_staged_sockets() {
         .unwrap();
     assert_eq!(staged.len(), 2, "the unchanged listener is not staged");
     l.abort_staged().await;
-    assert!(!answers(new.addr).await);
+    assert!(silent(new.addr).await);
     assert!(!connects(staged.iter().find(|s| s.proof).unwrap().bound).await);
     assert!(connects(old_port).await);
     assert!(answers(extra.addr).await);

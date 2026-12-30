@@ -1045,9 +1045,7 @@ fn obs_906_audit_events_off_by_default_and_routed_when_enabled() {
 fn obs_906_full_sink_buffer_drops_and_counts_audit_without_delay() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let d = tempfile::tempdir().unwrap();
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = free.local_addr().unwrap();
-    drop(free);
+    let addr = crate::test_ports::tcp();
     let cfg = config_with(
         d.path(),
         &[sink(&format!(
