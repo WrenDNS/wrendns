@@ -1312,6 +1312,68 @@ async fn cld_903_no_test_build_can_reach_the_real_authority() {
     assert!(store::stored_chain(&h.src, "alone").is_none());
 }
 
+/// The authority's answers name the next address. The node calls it at the directory's own origin, or over
+/// HTTPS at a public host, and nowhere else: not a machine in the home network, and nothing in clear.
+#[tokio::test]
+async fn cld_903_the_authority_can_send_the_node_to_public_hosts_only() {
+    use super::order::{PublicOnly, elsewhere};
+    use wrendns_filter::fetch::Resolve;
+    let uri = |s: &str| s.parse::<axum::http::Uri>().unwrap();
+    let see = |to: &str| elsewhere(&uri("https://ca.example.net/dir"), &uri(to));
+    assert_eq!(see("https://ca.example.net/order/1"), Ok(false));
+    assert_eq!(see("https://CA.example.net:443/order/1"), Ok(false));
+    for other in [
+        "https://ca.example.net:8443/x",
+        "https://other.example.net/x",
+    ] {
+        assert_eq!(see(other), Ok(true), "{other}");
+    }
+    for bad in [
+        "http://ca.example.net/order/1",
+        "http://other.example.net/x",
+        "https://192.0.2.1/x",
+        "https://127.0.0.1/x",
+        "https://[::1]/x",
+        "/order/1",
+    ] {
+        assert!(see(bad).is_err(), "{bad}");
+    }
+    // A name counts by the addresses it has.
+    struct Fixed(Vec<std::net::IpAddr>);
+    impl Resolve for Fixed {
+        fn resolve<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Vec<std::net::IpAddr>, String>> + Send + 'a>,
+        > {
+            Box::pin(async { Ok(self.0.clone()) })
+        }
+    }
+    let home: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+    let public: std::net::IpAddr = "1.1.1.1".parse().unwrap();
+    let e = PublicOnly(Arc::new(Fixed(vec![home]))).resolve("a").await;
+    assert!(e.unwrap_err().contains("no public address"));
+    let some = PublicOnly(Arc::new(Fixed(vec![home, public])))
+        .resolve("a")
+        .await;
+    assert_eq!(some.unwrap(), [public]);
+
+    // And in an order: the request for the certificate is not sent there.
+    let r = rig("sent", LIVE).await;
+    r.ca.set(|k| k.finalize_at = Some("https://192.0.2.1/finalize".to_owned()));
+    r.at(0).await;
+    let s = r.state(0);
+    assert!(
+        s["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not a public address"),
+        "{s}"
+    );
+    assert_eq!(r.zone(), None, "the proof is taken away");
+}
+
 /// Every name server has to show every value, with authority.
 #[test]
 fn cld_903_the_proof_is_waited_for_at_every_name_server() {

@@ -3,7 +3,8 @@
 //! the account, the order, the proof by DNS-01, the request with a fresh key, and the chain.
 //!
 //! - **The transport** is the node's own HTTPS client: the public roots, a time limit and a size
-//!   limit for each answer, no redirect.
+//!   limit for each answer, no redirect. The authority's answers say where the next request goes: to
+//!   the directory's own origin, or over HTTPS to a public host, and nowhere else.
 //! - **The proof** is written and removed through the DNS-provider engine only (ownership, limits,
 //!   audit). The name servers of the zone are asked for it, never this node's own data, before the
 //!   authority is told to look. It is removed whatever the outcome. When the provider's entry allows
@@ -14,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,10 +29,10 @@ use instant_acme::{
 use rcgen::{CertificateParams, DistinguishedName, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use wrendns_config::certificate::Challenge;
-use wrendns_filter::fetch::Client;
+use wrendns_filter::fetch::{Client, Resolve};
 use wrendns_proto::rtype;
 
-use crate::authoritative::ServerReport;
+use crate::authoritative::{ServerReport, is_public};
 use crate::dns_provider::engine::{EngineError, Outcome, Who, engine};
 use crate::dns_provider::{RecordSet, RecordType};
 use crate::http::Sources;
@@ -52,15 +54,75 @@ const TTL: u32 = 60;
 const MAX_WORDS: usize = 300;
 
 /// The node's HTTPS client under the protocol crate.
-struct Transport(Client);
+struct Transport {
+    /// The authority's directory: its origin is what the node was told to use.
+    directory: http::Uri,
+    own: Client,
+    /// For any other host: it connects to public addresses only.
+    other: Client,
+}
+
+/// A resolver that knows public addresses only.
+pub(super) struct PublicOnly(pub(super) Arc<dyn Resolve>);
+
+impl Resolve for PublicOnly {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut all = self.0.resolve(host).await?;
+            all.retain(|ip| is_public(*ip));
+            if all.is_empty() {
+                return Err(format!("{host} has no public address"));
+            }
+            Ok(all)
+        })
+    }
+}
+
+/// Whether `uri`, which the authority's answer named, is at another origin than `directory`. An error
+/// when the node does not call it at all.
+pub(super) fn elsewhere(directory: &http::Uri, uri: &http::Uri) -> Result<bool, String> {
+    let port = |u: &http::Uri| {
+        u.port_u16().unwrap_or(if u.scheme_str() == Some("http") {
+            80
+        } else {
+            443
+        })
+    };
+    let host = uri
+        .host()
+        .ok_or("the authority named an address without a host")?;
+    if uri.scheme() == directory.scheme()
+        && (directory.host()).is_some_and(|h| h.eq_ignore_ascii_case(host))
+        && port(uri) == port(directory)
+    {
+        return Ok(false);
+    }
+    if uri.scheme_str() != Some("https") {
+        return Err(format!(
+            "the authority named an address at {host} that is not HTTPS"
+        ));
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<IpAddr>().is_ok_and(|ip| !is_public(ip)) {
+        return Err(format!(
+            "the authority named {host}, which is not a public address"
+        ));
+    }
+    Ok(true)
+}
 
 impl HttpClient for Transport {
     fn request(
         &self,
         req: http::Request<BodyWrapper<Bytes>>,
     ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, Error>> + Send>> {
-        let client = self.0.clone();
+        let client = elsewhere(&self.directory, req.uri())
+            .map(|other| if other { &self.other } else { &self.own }.clone());
         Box::pin(async move {
+            let client = client.map_err(|e| Error::Other(e.into()))?;
             let (parts, body) = req.into_parts();
             let body = body.collect().await.map_err(|e| Error::Other(e.into()))?;
             let req = http::Request::from_parts(parts, body.to_bytes().to_vec());
@@ -91,10 +153,15 @@ fn words(e: &Error) -> Fault {
 
 /// The account at the authority `directory` that `key` (PKCS#8, DER) belongs to; made on first use.
 pub(super) async fn account(directory: &str, key: &[u8]) -> Result<Account, Fault> {
-    let http = Client::new(crate::node_resolver::shared(), &[])?;
+    let resolver = crate::node_resolver::shared();
+    let http = Transport {
+        directory: (directory.parse()).map_err(|_| "the authority's address is not a URL")?,
+        own: Client::new(Arc::clone(&resolver), &[])?,
+        other: Client::new(Arc::new(PublicOnly(resolver)), &[])?,
+    };
     let der = PrivatePkcs8KeyDer::from(key.to_vec());
     let signer = Key::from_pkcs8_der(der.clone_key()).map_err(|e| words(&e))?;
-    Account::builder_with_http(Box::new(Transport(http)))
+    Account::builder_with_http(Box::new(http))
         .create_from_key((signer, PrivateKeyDer::Pkcs8(der)), directory.to_owned())
         .await
         .map(|(a, _)| a)

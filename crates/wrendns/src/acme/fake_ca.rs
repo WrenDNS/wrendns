@@ -63,6 +63,8 @@ pub(super) struct Knobs {
     pub(super) hidden: bool,
     /// Names whose proof is a CNAME: where it leads.
     pub(super) cname: HashMap<String, String>,
+    /// The place it names for the end of an order, instead of its own.
+    pub(super) finalize_at: Option<String>,
     /// Asks for a proof of this name instead of the first one ordered.
     pub(super) asks_about: Option<String>,
 }
@@ -389,6 +391,8 @@ impl FakeCa {
 
     fn order(&self, n: usize) -> Value {
         let mut g = self.knobs();
+        let finalize =
+            (g.knobs.finalize_at.clone()).unwrap_or_else(|| self.url(&format!("finalize/{n}")));
         let states: Vec<_> = g.orders[n]
             .authz
             .iter()
@@ -412,7 +416,7 @@ impl FakeCa {
             "status": o.status,
             "identifiers": o.names.iter().map(|n| json!({"type": "dns", "value": n})).collect::<Vec<_>>(),
             "authorizations": o.authz.iter().map(|a| self.url(&format!("authz/{a}"))).collect::<Vec<_>>(),
-            "finalize": self.url(&format!("finalize/{n}")),
+            "finalize": finalize,
         });
         if let Some(r) = &o.replaces {
             v["replaces"] = json!(r);
