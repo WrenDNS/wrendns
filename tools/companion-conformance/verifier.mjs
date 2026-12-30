@@ -141,6 +141,54 @@ function parseExactJws(token, expectedTyp, maxBytes = 4096) {
   return { parts, header, claims };
 }
 
+/** Section 6.1: the origins that more than one member lists. */
+export function sharedOrigins(members) {
+  const seen = new Set();
+  const shared = new Set();
+  for (const m of members) {
+    for (const o of new Set(m.api)) {
+      if (seen.has(o)) shared.add(o);
+      seen.add(o);
+    }
+  }
+  return shared;
+}
+
+/**
+ * Section 6.1: one call to `member` for `self`, `self/keys` or `self/ended-sessions`, over its origins in
+ * order. An answer that names another node is not this member's, and a refusal of the token names nobody:
+ * over an origin that several members list it is kept only while no later origin gives this member's answer.
+ * `fetchAt(origin)` gives `{ status, json }` or throws.
+ *
+ * @returns {Promise<{ fromNode, status, errorCode?, json?, origin?, sharedOrigin? }>} for `mergeNodeAnswers`;
+ *   `status` is null when the member gave no answer.
+ */
+export async function callMember(member, members, fetchAt) {
+  const shared = sharedOrigins(members);
+  let refusal = null;
+  for (const origin of member.api) {
+    let answer;
+    try {
+      answer = await fetchAt(origin);
+    } catch {
+      continue;
+    }
+    const { status, json } = answer;
+    if (status >= 200 && status < 300) {
+      if (json?.node !== member.node) continue;
+      return { fromNode: member.node, status, json, origin };
+    }
+    const errorCode = json?.code;
+    const refused = status === 401 && (errorCode === 'token_invalid' || errorCode === 'companion_removed');
+    if (refused && shared.has(origin)) {
+      refusal ??= { fromNode: member.node, status, errorCode, origin, sharedOrigin: true };
+      continue;
+    }
+    return { fromNode: member.node, status, errorCode, json, origin };
+  }
+  return refusal ?? { fromNode: member.node, status: null };
+}
+
 function sortedMembersKey(members) {
   const norm = [...members]
     .map((m) => ({
@@ -223,6 +271,10 @@ export class CompanionState {
     for (const node of this.members.keys()) {
       this.pollState.set(node, { cursor: null, lastSuccessSec: null, firstActiveSec: null, failing: false });
     }
+    // Section 6.2: what each member said last of the token in use: 'accepts', 'refuses', 'removed', or
+    // 'refused_by_some' (refused over an origin that several members list).
+    this.tokenWords = new Map();
+    this.patienceUntilSec = 0;
     this.lastKeyRefreshSec = -Infinity;
     this.lastRevokeRefreshSec = -Infinity;
   }
@@ -259,6 +311,9 @@ export class CompanionState {
       if (ps.failing) {
         return { status: 'degraded', reason: 'poll_failing', version: '1.0.0-conformance', time };
       }
+    }
+    if (this.judgeToken() !== 'fine') {
+      return { status: 'degraded', reason: 'token_refused', version: '1.0.0-conformance', time };
     }
     return { status: 'ok', version: '1.0.0-conformance', time };
   }
@@ -474,6 +529,8 @@ export class CompanionState {
     this.enabled = true;
     this.removed = false;
     this.pairingNeeded = false;
+    this.tokenWords.clear();
+    this.patienceUntilSec = 0;
     this.members.clear();
     for (const m of bundle.members) this.members.set(m.node, { ...m });
     this.keysByNode.clear();
@@ -484,9 +541,41 @@ export class CompanionState {
     }
   }
 
+  /** Section 6.2: a rotated token that the companion pulled itself. Refusals wait 10 minutes. */
+  adoptPulledToken(token) {
+    this.token = token;
+    this.tokenWords.clear();
+    this.patienceUntilSec = this.nowSec() + 600;
+  }
+
+  /** Section 6.2: records what one member's answer says of the token. No answer and 5xx say nothing. */
+  noteTokenAnswer(node, status, errorCode, sharedOrigin = false) {
+    if (!status || status >= 500) {
+      this.tokenWords.delete(node);
+    } else if (status === 401 && (errorCode === 'token_invalid' || errorCode === 'companion_removed')) {
+      const own = errorCode === 'token_invalid' ? 'refuses' : 'removed';
+      this.tokenWords.set(node, sharedOrigin ? 'refused_by_some' : own);
+    } else if (errorCode !== 'token_rotated') {
+      this.tokenWords.set(node, 'accepts');
+    }
+  }
+
+  /** Section 6.2: 'fine', 'refused' (health is degraded, the calls go on) or 'pairing_needed'. */
+  judgeToken() {
+    const count = (w) => [...this.tokenWords.values()].filter((x) => x === w).length;
+    const accepts = count('accepts');
+    const bySome = count('refused_by_some');
+    let refuses = count('refuses') + count('removed');
+    // A refusal that names nobody counts only while no member accepts the token.
+    if (accepts === 0) refuses += bySome;
+    if (refuses + bySome === 0) return 'fine';
+    const enough = refuses > 0 && refuses >= accepts;
+    return enough && this.nowSec() >= this.patienceUntilSec ? 'pairing_needed' : 'refused';
+  }
+
   /**
-   * §7.14.5 key & member merging from parallel node answers:
-   * answers: [{ fromNode, keysAnswer?, selfAnswer?, status?, errorCode? }]
+   * §7.14.5 key & member merging from parallel node answers of ALL members:
+   * answers: [{ fromNode, keysAnswer?, selfAnswer?, status?, errorCode?, sharedOrigin? }]
    */
   mergeNodeAnswers(answers) {
     const currentCount = this.members.size;
@@ -500,8 +589,12 @@ export class CompanionState {
       return { action: 'removed' };
     }
 
-    // 2. Check token_invalid -> pairing_needed.
-    if (reached.some((a) => a.status === 401 && a.errorCode === 'token_invalid')) {
+    // 2. Judge a refused token by all members (section 6.2).
+    for (const a of answers) {
+      const status = a.status ?? (a.keysAnswer || a.selfAnswer ? 200 : null);
+      this.noteTokenAnswer(a.fromNode, status, a.errorCode, a.sharedOrigin);
+    }
+    if (this.judgeToken() === 'pairing_needed') {
       this.pairingNeeded = true;
       return { action: 'pairing_needed' };
     }
@@ -535,6 +628,9 @@ export class CompanionState {
           // Remove keys & poll state of removed members immediately.
           for (const n of [...this.keysByNode.keys()]) {
             if (!this.members.has(n)) this.keysByNode.delete(n);
+          }
+          for (const n of [...this.tokenWords.keys()]) {
+            if (!this.members.has(n)) this.tokenWords.delete(n);
           }
           for (const n of [...this.pollState.keys()]) {
             if (!this.members.has(n)) this.pollState.delete(n);
@@ -904,7 +1000,8 @@ export class CompanionState {
       return { status: 401, code: 'session_ended' };
     }
     const ps = this.pollState.get(node);
-    if (this.pairingNeeded || (ps && ps.failing)) {
+    const refusing = !['accepts', undefined].includes(this.tokenWords.get(node));
+    if (this.pairingNeeded || refusing || (ps && ps.failing)) {
       return { status: 503, code: 'poll_failing' };
     }
     return null;

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createCompanionStub } from './stub.mjs';
 import { assertValid, loadSchemas, validateSchema } from './validate.mjs';
-import { CompanionState, rand22 } from './verifier.mjs';
+import { CompanionState, callMember, rand22 } from './verifier.mjs';
 import * as helper from '../../docs/companions/wrendns-companion.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1241,6 +1241,130 @@ await test('AC 2a: POST callback Origin/JWS checks, pre-session 8/binding & 60/m
   } finally {
     await env.close();
   }
+});
+
+// ============================================================================================
+// Section 6.1 and 6.2: which member answered, and a refused token judged by all members
+// ============================================================================================
+
+const M3 = ['pi-01', 'pi-02', 'pi-03'].map((node) => ({
+  node,
+  api: [`https://${node}.home.example.net`, 'https://dns.home.example.net'],
+  tls_pins: ['webpki'],
+}));
+
+function threeMembers() {
+  let nowMs = 1_800_000_000_000;
+  const state = new CompanionState({
+    companionId: 'xdr', label: 'XDR', issuer: 'wrendns:reg:x', origin: 'https://xdr.home.example.net',
+    members: M3, nowMs: () => nowMs,
+  });
+  return { state, later: (sec) => { nowMs += sec * 1000; } };
+}
+
+const word = (fromNode, code) => (code === 'down'
+  ? { fromNode, status: null }
+  : { fromNode, status: code ? 401 : 200, errorCode: code });
+const words = (...codes) => codes.map((c, i) => word(M3[i].node, c));
+
+await test('Section 6.2: a refused token is judged by all members; a tie counts as refused; an unreachable member as neither', async () => {
+  const INVALID = 'token_invalid';
+  for (const [codes, action, health] of [
+    [[null, null, null], 'ok', undefined],
+    [[INVALID, null, null], 'ok', 'token_refused'],
+    [[INVALID, INVALID, null], 'pairing_needed', 'pairing_needed'],
+    [[INVALID, null, 'down'], 'pairing_needed', 'pairing_needed'],
+    [[INVALID, 'down', 'down'], 'pairing_needed', 'pairing_needed'],
+    [['down', 'down', 'down'], 'ok', undefined],
+    [[INVALID, 'companion_disabled', null], 'ok', 'token_refused'],
+  ]) {
+    const { state } = threeMembers();
+    assert.equal(state.mergeNodeAnswers(words(...codes)).action, action, String(codes));
+    assert.equal(state.health().reason, health, String(codes));
+    assertValid(SCHEMAS.health, state.health(), 'health');
+    assert.equal(state.health().status, health ? 'degraded' : 'ok');
+  }
+});
+
+await test('Section 6.2: the refusing member takes no new sign-ins at once, its sessions go on until the poll rule ends them', async () => {
+  const { state, later } = threeMembers();
+  const session = (node) => ({ source: 'wrendns', node, sid: rand22(), latestIat: state.nowSec(), expiresAt: state.nowSec() + 7200 });
+  state.sessions.set('a', session('pi-01'));
+  state.sessions.set('b', session('pi-02'));
+  state.evaluatePollHealth();
+  state.mergeNodeAnswers(words('token_invalid', null, null));
+  assert.equal(state._check11('x', 'pi-01', state.nowSec()).code, 'poll_failing');
+  assert.equal(state._check11('x', 'pi-02', state.nowSec()), null);
+  assert.ok(state.getSessionByCookie('a'), 'a running session goes on');
+  later(14 * 60);
+  state.recordPollSuccess('pi-02', {});
+  state.evaluatePollHealth();
+  assert.ok(state.getSessionByCookie('a'));
+  later(60);
+  state.evaluatePollHealth();
+  assert.equal(state.getSessionByCookie('a'), null, 'ended after 15 minutes');
+  assert.ok(state.getSessionByCookie('b'));
+  // The member accepts the token again.
+  state.recordPollSuccess('pi-01', {});
+  state.mergeNodeAnswers(words(null, null, null));
+  assert.equal(state._check11('x', 'pi-01', state.nowSec()), null);
+  assert.equal(state.health().status, 'ok');
+});
+
+await test('Section 6.2: at most 10 minutes of patience, only after a pulled token, never for removed or disabled', async () => {
+  const all = (code) => words(code, code, code);
+  const { state, later } = threeMembers();
+  state.adoptPulledToken('wdt_pulled');
+  assert.equal(state.mergeNodeAnswers(all('token_invalid')).action, 'ok');
+  assert.equal(state.health().reason, 'token_refused', 'degraded from the first refusal');
+  later(599);
+  assert.equal(state.mergeNodeAnswers(all('token_invalid')).action, 'ok');
+  later(1);
+  assert.equal(state.mergeNodeAnswers(all('token_invalid')).action, 'pairing_needed');
+
+  const removed = threeMembers().state;
+  removed.adoptPulledToken('wdt_pulled');
+  assert.equal(removed.mergeNodeAnswers(all('companion_removed')).action, 'removed');
+
+  const off = threeMembers().state;
+  off.adoptPulledToken('wdt_pulled');
+  const self = (node) => ({ fromNode: node, selfAnswer: { enabled: false } });
+  off.mergeNodeAnswers(M3.map((m) => self(m.node)));
+  assert.equal(off.enabled, false, 'disabled at once');
+});
+
+await test('Section 6.1: the companion checks which member answered and tries the next origin', async () => {
+  // The shared name leads to pi-02, whichever member is called.
+  const at = (refusing) => async (origin) => {
+    const host = new URL(origin).hostname;
+    if (host.startsWith('pi-03')) throw new Error('unreachable');
+    const node = host.startsWith('dns') ? 'pi-02' : host.split('.')[0];
+    return refusing.includes(node)
+      ? { status: 401, json: { code: 'token_invalid' } }
+      : { status: 200, json: { node, cursor: '1', more: false, ended: [] } };
+  };
+  const shuffled = M3.map((m) => ({ ...m, api: [...m.api].reverse() }));
+  for (const members of [M3, shuffled]) {
+    const ask = (refusing) => Promise.all(members.map((m) => callMember(m, members, at(refusing))));
+    const good = await ask([]);
+    assert.deepEqual(good.map((a) => a.status), [200, 200, null], 'pi-03 gave no answer of its own');
+    assert.equal(good[0].json.node, 'pi-01');
+    // pi-02 refuses: over the shared name nobody else is blamed for it.
+    const { state } = threeMembers();
+    const bad = await ask(['pi-02']);
+    assert.deepEqual(bad.map((a) => Boolean(a.sharedOrigin)), [false, false, true]);
+    assert.equal(bad[0].status, 200);
+    state.mergeNodeAnswers(bad.map(({ json, ...a }) => a));
+    assert.equal(state.tokenWords.get('pi-01'), 'accepts');
+    assert.equal(state.tokenWords.get('pi-03'), 'refused_by_some');
+  }
+  // Only the shared name works, and it refuses: with no member accepting, that is enough.
+  const { state } = threeMembers();
+  const only = await Promise.all(M3.map((m) => callMember(m, M3, async (o) => {
+    if (!o.includes('//dns.')) throw new Error('unreachable');
+    return { status: 401, json: { code: 'token_invalid' } };
+  })));
+  assert.equal(state.mergeNodeAnswers(only).action, 'pairing_needed');
 });
 
 // ============================================================================================
