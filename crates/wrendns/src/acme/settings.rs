@@ -61,14 +61,49 @@ fn parse(name: &str, body: &serde_json::Value) -> Result<CertificateConfig, Prob
     })
 }
 
+/// REQ: CLD-903 (ADR-1232 point 2) - an admin's write confirms the names of a location's certificate. Left
+/// out, they are the ones the location has now, which the answer (a dry run's too) shows. Given,
+/// they must be those, or the ones confirmed before: what the admin saw may have changed since.
+fn confirm(
+    d: &mut CertificateConfig,
+    cfg: &Config,
+    before: Option<&CertificateConfig>,
+) -> Result<(), Problem> {
+    let now = d.current_names(cfg);
+    if d.names.is_empty() {
+        d.names = (now.iter())
+            .filter_map(|n| wrendns_config::SafeString::new(n).ok())
+            .collect();
+        return Ok(());
+    }
+    let given = d.order_names();
+    if now.is_empty() || given == now || before.is_some_and(|b| b.order_names() == given) {
+        return Ok(());
+    }
+    Err(Problem::new(
+        Code::InvalidConfig,
+        format!(
+            "certificate `{}`: names: the location's names are {} now, not {}",
+            d.name,
+            now.join(" and "),
+            given.join(" and ")
+        ),
+    )
+    .hint("Check the names again, then confirm them, or leave `names` out."))
+}
+
 /// What saving an entry leads to.
 fn impact(cfg: &Config, d: &CertificateConfig) -> String {
     if !d.enabled {
         return "Nothing is ordered or renewed while it is off. A certificate in use is served until it ends.".to_owned();
     }
     format!(
-        "The primary orders a certificate for {} and renews it by itself. These names are public for ever, in the certificate logs. {}",
-        d.order_names(cfg).join(" and "),
+        "The primary orders a certificate for {} and renews it by itself. These names are public for ever, in the certificate logs. {}{}",
+        d.order_names().join(" and "),
+        d.unconfirmed(cfg).map_or_else(String::new, |n| format!(
+            "The location's names are {} now: they are not ordered until you confirm them. ",
+            n.join(" and ")
+        )),
         if d.staging {
             "It comes from the staging service, so browsers and phones do not trust it: when it worked, turn that off."
         } else {
@@ -106,7 +141,9 @@ pub(crate) fn plan(
     entries.certificate.retain(|(n, _)| *n != name);
     let mut saved = None;
     let body = if let Some(v) = &w.body {
-        let d = parse(&name, v)?;
+        let mut d = parse(&name, v)?;
+        let was = (before_cfg.certificate.iter()).find(|c| c.name.as_str() == name);
+        confirm(&mut d, &before_cfg, was)?;
         let text = serde_json::to_string(&d).map_err(|e| Problem::internal(e.to_string()))?;
         entries.certificate.push((name.clone(), d.clone()));
         saved = Some(d);
@@ -197,7 +234,8 @@ pub(crate) fn list(src: &Sources) -> CertificateList {
                 }
                 .to_owned(),
                 definition: serde_json::to_value(d).unwrap_or_default(),
-                names: d.order_names(&cfg),
+                names: d.order_names(),
+                new_names: d.unconfirmed(&cfg).unwrap_or_default(),
                 listeners: own
                     .listen
                     .iter()

@@ -1757,8 +1757,11 @@ export interface paths {
          * @description CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from
          *     the path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,
          *     `staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for
-         *     `*.<slug>.<domain>` and `<slug>.<domain>`. Its names are public for ever, in the certificate
-         *     transparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by
+         *     `*.<slug>.<domain>` and `<slug>.<domain>`: this write confirms them, as `names` or, when that is
+         *     left out, as the location has them now. When someone changes the location's domain later, the
+         *     certificate stays for the confirmed names until an admin writes the entry again (`newNames` in the
+         *     list). `names` that are not the location's are refused (422). Names are public for ever, in the
+         *     certificate transparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by
          *     itself; a DoT, DoH, DoH3 or DoQ listener uses it when its `certificate` names the entry. `staging`
          *     (the default) orders test certificates that nothing trusts. The key is never in an answer of
          *     this API. Admins only, never agents (403). An entry the config files define is read-only here
@@ -10204,8 +10207,16 @@ export interface components {
             listeners?: string[];
             /** @description A location's slug, or `cluster`. */
             name: string;
-            /** @description The names it is for. */
+            /**
+             * @description The names it is ordered for: the ones an admin confirmed. Empty when nobody did yet, and then
+             *     nothing is ordered.
+             */
             names: string[];
+            /**
+             * @description The names its location has now, when an admin has not confirmed them. They are not ordered
+             *     until an admin does, with a `PUT` of the entry that has them in `names`.
+             */
+            newNames?: string[];
             /** @description `file` (read-only here) or `api`. */
             source: string;
             state?: components["schemas"]["CertificateState"] | null;

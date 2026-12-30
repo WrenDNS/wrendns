@@ -83,6 +83,13 @@ fn renew(
         return Err(conflict(format!("the certificate `{name}` is off")).hint("Turn it on first."));
     }
     issuer(src).map_err(conflict)?;
+    let names = e.order_names();
+    if names.is_empty() {
+        return Err(conflict(format!(
+            "nobody confirmed the names of the certificate `{name}` yet"
+        ))
+        .hint("Confirm them on the Locations page, under Certificates, or set `names` in the file that has the entry."));
+    }
     let mut t = w.track(src, e);
     t.may_order(now, e.staging).map_err(conflict)?;
     store::room(src, name).map_err(conflict)?;
@@ -98,7 +105,7 @@ fn renew(
         ))
         .hint("Test the provider first (Settings, DNS providers)."));
     }
-    let names = e.order_names(&cfg);
+
     let have = store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca(e).roots, now));
     let running = lock(&w.running).as_deref() == Some(name);
     if let Some(a) = src.auth.get() {

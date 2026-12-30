@@ -104,6 +104,30 @@ test.describe('cld_903 certificates in the UI', () => {
     await page.close();
   });
 
+  test('cld_903 an admin confirms the names a location got, and nobody else can', async ({ browser }) => {
+    const page = await open(browser, ADMIN);
+    const definition = { name: 'home', names: ['*.home.example.net', 'home.example.net'], provider: PROVIDER, agree_terms: true, enabled: true, staging: false };
+    const item = { name: 'home', source: 'api', definition, names: definition.names, newNames: ['*.home.example.org', 'home.example.org'], listeners: [], state: { state: 'valid', notAfter: now + 80 * DAY } };
+    await page.route('**/api/v1/certificates', (r) => r.fulfill({ json: { items: [item] } }));
+    let sent: unknown;
+    await page.route('**/api/v1/certificates/home*', (r) => {
+      sent = r.request().postDataJSON();
+      return r.fulfill({ status: 422, json: { code: 'invalid_config', title: 'x', status: 422, detail: 'stubbed' } });
+    });
+    await page.reload();
+    await expect(page.getByTestId('cert-unconfirmed')).toContainText('home.example.org');
+    await expect(page.getByTestId('cert-unconfirmed')).toContainText('stays for the names above');
+    await page.getByTestId('cert-confirm').click();
+    await expect.poll(() => sent).toMatchObject({ provider: PROVIDER, names: ['*.home.example.org', 'home.example.org'] });
+    await page.close();
+    const viewer = await open(browser, VIEWER);
+    await viewer.route('**/api/v1/certificates', (r) => r.fulfill({ json: { items: [item] } }));
+    await viewer.reload();
+    await expect(viewer.getByTestId('cert-unconfirmed')).toBeVisible();
+    await expect(viewer.getByTestId('cert-confirm')).toHaveCount(0);
+    await viewer.close();
+  });
+
   test('cld_903 a listener can use the certificate instead of files', async ({ browser }) => {
     const page = await open(browser, ADMIN);
     await page.route('**/api/v1/certificates', (r) => r.fulfill({ json: entry({ state: 'valid', notAfter: now + 80 * DAY }) }));

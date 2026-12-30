@@ -4651,7 +4651,7 @@
           "config"
         ],
         "summary": "Add or change a certificate that the cluster gets by itself.",
-        "description": "CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from\nthe path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,\n`staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for\n`*.<slug>.<domain>` and `<slug>.<domain>`. Its names are public for ever, in the certificate\ntransparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by\nitself; a DoT, DoH, DoH3 or DoQ listener uses it when its `certificate` names the entry. `staging`\n(the default) orders test certificates that nothing trusts. The key is never in an answer of\nthis API. Admins only, never agents (403). An entry the config files define is read-only here\n(409 `set_by_file`). The first entry waits until every cluster member's build knows the table\n(409 `upgrade_required`; dry runs too).",
+        "description": "CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from\nthe path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,\n`staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for\n`*.<slug>.<domain>` and `<slug>.<domain>`: this write confirms them, as `names` or, when that is\nleft out, as the location has them now. When someone changes the location's domain later, the\ncertificate stays for the confirmed names until an admin writes the entry again (`newNames` in the\nlist). `names` that are not the location's are refused (422). Names are public for ever, in the\ncertificate transparency logs. Once saved, the primary orders it by DNS-01 through the provider and renews it by\nitself; a DoT, DoH, DoH3 or DoQ listener uses it when its `certificate` names the entry. `staging`\n(the default) orders test certificates that nothing trusts. The key is never in an answer of\nthis API. Admins only, never agents (403). An entry the config files define is read-only here\n(409 `set_by_file`). The first entry waits until every cluster member's build knows the table\n(409 `upgrade_required`; dry runs too).",
         "operationId": "put_certificate",
         "parameters": [
           {
@@ -32019,7 +32019,14 @@
             "items": {
               "type": "string"
             },
-            "description": "The names it is for."
+            "description": "The names it is ordered for: the ones an admin confirmed. Empty when nobody did yet, and then\nnothing is ordered."
+          },
+          "newNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names its location has now, when an admin has not confirmed them. They are not ordered\nuntil an admin does, with a `PUT` of the entry that has them in `names`."
           },
           "source": {
             "type": "string",

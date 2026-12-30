@@ -4,6 +4,8 @@
 //!
 //! - **One issuer.** [`issuer`]: the primary, while its lease holds, or a standalone node. The account
 //!   key and the certificates are stored secrets, so a new primary goes on with them.
+//! - **What.** The names an admin confirmed, as the entry has them. A location that got another domain
+//!   leads to no order: health and the card ask an admin ([`asks`]).
 //! - **When.** A certificate is ordered when there is none, when the names changed, when the entry left
 //!   the staging service, and when the authority says that it is time (ARI), or with a third of its
 //!   life left.
@@ -220,6 +222,20 @@ fn due(
     (now >= t.renew_at).then_some("it is time to renew it")
 }
 
+/// REQ: CLD-903 (ADR-1232 point 2) - what an admin is asked before the entry is ordered, or ordered for the
+/// names its location has now.
+fn asks(e: &CertificateConfig, cfg: &Config) -> Option<String> {
+    let now = e.unconfirmed(cfg)?.join(" and ");
+    let have = e.order_names().join(" and ");
+    Some(if have.is_empty() {
+        format!("nothing is ordered until its names are confirmed: {now}")
+    } else {
+        format!(
+            "its location's names are {now} now, and it stays for {have} until the new ones are confirmed"
+        )
+    })
+}
+
 /// When a certificate is to be renewed without a word from the authority: a third of its life left.
 fn two_thirds(f: &Facts) -> i64 {
     f.not_before + (f.not_after - f.not_before) / 3 * 2
@@ -286,8 +302,9 @@ impl Worker {
     async fn look(&self, src: &Arc<Sources>, cfg: &Config, e: &CertificateConfig, now: i64) {
         let name = e.name.as_str();
         let ca = ca(e);
-        let names = e.order_names(cfg);
+        let names = e.order_names();
         if names.is_empty() {
+            // Nobody confirmed them yet: health and the card say so.
             return;
         }
         let mut t = self.track(src, e);
@@ -408,7 +425,7 @@ impl Worker {
         )?;
         // An order takes minutes: only what is still wanted, and only on the node that still orders.
         let live = src.config.load();
-        if issuer(src).is_err() || !live.certificate.contains(e) || e.order_names(&live) != names {
+        if issuer(src).is_err() || !live.certificate.contains(e) {
             return Err("the settings or the primary changed while it was ordered".into());
         }
         store::keep(src, name, &got.chain, &got.key).await?;
@@ -436,6 +453,13 @@ impl Worker {
             let have =
                 store::stored_chain(src, name).and_then(|c| store::facts(&c, &ca.roots, now));
             let left = have.as_ref().map(|f| f.not_after - now);
+            if orders && let Some(what) = asks(e, &cfg) {
+                out.push((
+                    crate::health::DEGRADED,
+                    "certificate_unconfirmed",
+                    format!("the certificate `{name}` waits for an admin: {what}"),
+                ));
+            }
             match left {
                 Some(l) if l < SHORT => out.push((
                     crate::health::SEVERE,

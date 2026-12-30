@@ -46,6 +46,7 @@ addr = "127.0.0.1:8853"
 certificate = "{slug}"
 [[certificate]]
 name = "{slug}"
+names = ["*.{slug}.example.net", "{slug}.example.net"]
 provider = "fake-{slug}"
 agree_terms = true
 {more}
@@ -558,6 +559,80 @@ async fn cld_903_a_proof_for_another_name_is_refused() {
     let s = r.state(0);
     assert!(s["reason"].as_str().unwrap().contains("not ordered"), "{s}");
     assert_eq!(r.fake.writes(), 0);
+}
+
+/// An operator may change a location's domain, and that must order nothing: the certificate stays, and is
+/// renewed, for the names an admin confirmed. The change itself is not refused; health and the list ask
+/// an admin, whose write of the entry confirms the names and orders them. The same for an entry in a
+/// file that has no names.
+#[tokio::test]
+async fn cld_903_only_an_admin_makes_a_change_of_names_an_order() {
+    let text = toml("pins", LIVE);
+    let (_, rest) = text.split_once("[[dns_provider]]").unwrap();
+    let (base, _) = rest.split_once("[[certificate]]").unwrap();
+    let h = harness(&format!("[[dns_provider]]{base}"));
+    store_secret(&h).await;
+    let r = rig_on("pins", h).await;
+    let place = |domain: &str| json!({"domain": domain, "networks": ["192.0.2.0/24"]});
+    let (at, uri) = ("/api/v1/locations/pins", "/api/v1/certificates/pins");
+    let (s, _, v) = r.h.call("PUT", at, Some(&place("example.net"))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let entry = json!({"provider": "fake-pins", "agree_terms": true, "staging": false});
+    let (s, _, v) = r.h.call("PUT", uri, Some(&entry)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let old = ["*.pins.example.net", "pins.example.net"].map(str::to_owned);
+    assert_eq!(v["after"]["names"], json!(old), "the write confirms them");
+    r.at(0).await;
+    let asked = || -> Vec<_> { r.ca.orders().into_iter().map(|o| o.0).collect() };
+    assert_eq!(asked(), [old.to_vec()]);
+    assert!(r.health(0).is_empty());
+
+    let op = token(&r.h, "olive-pins", Role::Operator, None);
+    let there = place("lab.example.net");
+    let req = req_from(&op, [127, 0, 0, 1], "PUT", at, Some(&there));
+    let (s, _, v) = json_of(&r.h, req).await;
+    assert_eq!(s, StatusCode::OK, "the change is not refused: {v}");
+    r.at(10).await;
+    assert_eq!(asked().len(), 1, "it orders nothing");
+    let new = ["*.pins.lab.example.net", "pins.lab.example.net"].map(str::to_owned);
+    let list = r.op(CertificateAction::Status, 10).unwrap();
+    assert_eq!(list["items"][0]["names"], json!(old));
+    assert_eq!(list["items"][0]["newNames"], json!(new));
+    let said = r.health(10);
+    assert_eq!(said[0].1, "certificate_unconfirmed", "{said:?}");
+    assert!(said[0].2.contains(&new[1]), "{said:?}");
+    r.at(61 * DAY).await;
+    assert_eq!(asked()[1..], [old.to_vec()], "renewed as confirmed");
+
+    // Names that are neither the location's nor the confirmed ones are refused.
+    let mut other = entry.clone();
+    other["names"] = json!(["*.pins.example.org", "pins.example.org"]);
+    let (s, _, v) = r.h.call("PUT", uri, Some(&other)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    // An admin may change something else and leave the names as they are.
+    other["names"] = json!(old);
+    let (s, _, v) = r.h.call("PUT", uri, Some(&other)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    r.at(61 * DAY + 10).await;
+    assert_eq!(asked().len(), 2);
+    other["names"] = json!(new);
+    let (s, _, v) = r.h.call("PUT", uri, Some(&other)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    r.at(61 * DAY + 20).await;
+    assert_eq!(asked()[2..], [new.to_vec()], "an admin's yes orders them");
+    assert!(r.health(61 * DAY + 20).is_empty());
+}
+
+/// An entry in a file is ordered only when it has its names, and "renew now" does not stand in for them.
+#[tokio::test]
+async fn cld_903_an_entry_in_a_file_without_names_is_not_ordered() {
+    let r = rig("bare", LIVE).await;
+    r.change(|c| c.certificate[0].names.clear());
+    r.at(0).await;
+    assert_eq!(r.ca.orders().len(), 0);
+    assert_eq!(r.health(0)[0].1, "certificate_unconfirmed");
+    let e = r.renew(false, 0).unwrap_err();
+    assert!(e.detail.contains("confirmed"), "{}", e.detail);
 }
 
 /// A provider in dry run writes nothing, so nothing is ordered with it and "renew now" says why.

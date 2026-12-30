@@ -1701,8 +1701,13 @@ pub struct CertificateEntry {
     /// The settings in effect: the `[[certificate]]` fields as JSON.
     #[schema(value_type = Object)]
     pub definition: serde_json::Value,
-    /// The names it is for.
+    /// The names it is ordered for: the ones an admin confirmed. Empty when nobody did yet, and then
+    /// nothing is ordered.
     pub names: Vec<String>,
+    /// The names its location has now, when an admin has not confirmed them. They are not ordered
+    /// until an admin does, with a `PUT` of the entry that has them in `names`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_names: Vec<String>,
     /// The listeners of the answering node that use it, as `proto://address`.
     #[serde(default)]
     pub listeners: Vec<String>,

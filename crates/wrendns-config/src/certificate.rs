@@ -5,9 +5,12 @@
 //! agents may write locations, and only an admin may make the node order a certificate and write to
 //! a public zone.
 //!
-//! The names are built here ([`CertificateConfig::order_names`]) and nowhere else: a location's
-//! wildcard and its base, or the names an admin wrote for the cluster. A device's name is never
-//! ordered, because every certificate is in public logs for ever.
+//! What is ordered is what the entry's `names` say and nothing else: they are the names that an admin
+//! confirmed. For a location they are its wildcard and its base
+//! ([`CertificateConfig::current_names`]); an operator may change the location's domain, and the
+//! certificate then stays for the confirmed names until an admin confirms the new ones
+//! ([`CertificateConfig::unconfirmed`]). A device's name is never ordered, because every certificate
+//! is in public logs for ever.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -30,8 +33,12 @@ pub struct CertificateConfig {
     /// A location's slug: the certificate is for `*.<slug>.<domain>` and `<slug>.<domain>`. Or
     /// `cluster`: it is for `names`.
     pub name: SafeString,
-    /// Only for `cluster`: its names (1 to 10), each inside the provider's zone; `*.` is allowed in
-    /// front. Every name is public for ever, in the certificate transparency logs.
+    /// The names the certificate is ordered for. For `cluster`: 1 to 10, each inside the provider's
+    /// zone; `*.` is allowed in front. For a location: exactly `*.<slug>.<domain>` and
+    /// `<slug>.<domain>`, as an admin's confirmation of them. The API fills them in when they are
+    /// left out; in a file nothing is ordered until they are there. When the location's domain
+    /// changes later, the certificate stays for these until an admin confirms the new ones. Every
+    /// name is public for ever, in the certificate transparency logs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<SafeString>,
     /// The `[[dns_provider]]` that writes the proof (`_acme-challenge` TXT records). For a location it
@@ -60,22 +67,38 @@ pub struct Challenge {
 }
 
 impl CertificateConfig {
-    /// The names the certificate is ordered for, lowercase and sorted: empty when the location is gone.
+    /// The names the certificate is ordered for, lowercase and sorted: the ones an admin confirmed.
+    /// Empty for a location whose names nobody confirmed yet: then nothing is ordered.
     #[must_use]
-    pub fn order_names(&self, cfg: &Config) -> Vec<String> {
-        let mut out: Vec<String> = if self.name.as_str() == CLUSTER {
-            self.names
-                .iter()
-                .map(|n| n.as_str().to_ascii_lowercase())
-                .collect()
-        } else {
-            base_of(cfg, self.name.as_str())
-                .map(|b| vec![format!("*.{b}"), b])
-                .unwrap_or_default()
-        };
+    pub fn order_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .names
+            .iter()
+            .map(|n| n.as_str().to_ascii_lowercase())
+            .collect();
         out.sort();
         out.dedup();
         out
+    }
+
+    /// The names that follow from the entry now, sorted: a location's wildcard and its base with the
+    /// domain it has now (empty when the location or its domain is gone), or the cluster's own.
+    #[must_use]
+    pub fn current_names(&self, cfg: &Config) -> Vec<String> {
+        if self.name.as_str() == CLUSTER {
+            return self.order_names();
+        }
+        base_of(cfg, self.name.as_str())
+            .map(|b| vec![format!("*.{b}"), b])
+            .unwrap_or_default()
+    }
+
+    /// REQ: CLD-903 (ADR-1232 point 2) - the names the location has now, when they are not the ones an admin
+    /// confirmed. They are ordered only after an admin confirms them.
+    #[must_use]
+    pub fn unconfirmed(&self, cfg: &Config) -> Option<Vec<String>> {
+        let now = self.current_names(cfg);
+        (!now.is_empty() && now != self.order_names()).then_some(now)
     }
 
     /// Where the proof for `domain` (a name without `*.`) is written.
@@ -96,6 +119,13 @@ impl CertificateConfig {
             record: crate::challenge_target(self.name.as_str(), to.zone.as_str()),
         })
     }
+}
+
+/// Whether `names` (sorted) have the form of the location `slug`'s: its wildcard and its base.
+fn location_form(slug: &str, names: &[String]) -> bool {
+    matches!(names, [wild, base] if wild.strip_prefix("*.") == Some(base)
+        && host_name_ok(base)
+        && base.strip_prefix(slug).is_some_and(|d| d.starts_with('.')))
 }
 
 /// `<slug>.<domain>` of a location.
@@ -133,11 +163,12 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
                 }
             }
         } else {
-            if !c.names.is_empty() {
+            if !c.names.is_empty() && !location_form(name, &c.order_names()) {
                 err(
                     format!("{at}.names"),
-                    "only for the entry `cluster`: a location's names follow from its slug and domain"
-                        .into(),
+                    format!(
+                        "a location's certificate is for its two names only: `*.{name}.<domain>` and `{name}.<domain>`"
+                    ),
                 );
             }
             if base_of(cfg, name).is_none() {
@@ -164,7 +195,11 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
                 "a `delegated` provider is for a location's certificate only".into(),
             ),
             Some(p) => {
-                for n in c.order_names(cfg) {
+                let mut names = c.order_names();
+                if names.is_empty() {
+                    names = c.current_names(cfg);
+                }
+                for n in names {
                     let base = n.strip_prefix("*.").unwrap_or(&n);
                     if !inside(base, p.zone.as_str()) {
                         err(
@@ -191,10 +226,22 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
     out
 }
 
-/// The listeners that name a certificate no entry has: they serve what is stored until it ends, and
-/// wait when nothing is. A warning only, since the listeners are a node's own and the table is the
-/// cluster's.
+/// The entries whose location has other names than an admin confirmed (REQ: CLD-903, ADR-1232 point 2: a
+/// change of the location is not refused for it), and the listeners that name a certificate no entry
+/// has: they serve what is stored until it ends, and wait when nothing is. Warnings only, since the
+/// listeners are a node's own and the table is the cluster's.
 pub fn warnings(cfg: &Config) -> Vec<String> {
+    let mut out: Vec<String> = (cfg.certificate.iter())
+        .filter_map(|c| {
+            let now = c.unconfirmed(cfg)?.join(", ");
+            let have = c.order_names().join(", ");
+            Some(if have.is_empty() {
+                format!("the certificate `{}` is not ordered until an admin confirms its names: set names to {now}", c.name)
+            } else {
+                format!("the certificate `{}` stays for {have}: the location's names are {now} now, and they are not ordered until an admin confirms them", c.name)
+            })
+        })
+        .collect();
     let mut missing: BTreeMap<&str, usize> = BTreeMap::new();
     for l in &cfg.listen {
         if let Some(c) = &l.certificate
@@ -203,12 +250,10 @@ pub fn warnings(cfg: &Config) -> Vec<String> {
             *missing.entry(c.as_str()).or_default() += 1;
         }
     }
-    missing
-        .into_iter()
-        .map(|(c, n)| {
-            format!("{n} listener(s) use the certificate `{c}`, which no [[certificate]] entry has: it is not renewed")
-        })
-        .collect()
+    out.extend(missing.into_iter().map(|(c, n)| {
+        format!("{n} listener(s) use the certificate `{c}`, which no [[certificate]] entry has: it is not renewed")
+    }));
+    out
 }
 
 #[cfg(test)]
@@ -260,7 +305,7 @@ delegated_to = "main"
         let e = &c.certificate[0];
         assert!(e.staging && e.enabled);
         assert_eq!(
-            e.order_names(&c),
+            e.current_names(&c),
             ["*.home.example.net", "home.example.net"]
         );
         assert_eq!(
@@ -284,9 +329,40 @@ delegated_to = "main"
         ))
         .unwrap();
         assert_eq!(
-            c.certificate[0].order_names(&c),
+            c.certificate[0].order_names(),
             ["*.dns.example.net", "dns.example.net"]
         );
+        assert_eq!(c.certificate[0].unconfirmed(&c), None);
+    }
+
+    /// REQ: CLD-903 (ADR-1232 point 2) - a location's names are ordered only as an admin confirmed them. A
+    /// change of its domain, or of `[local] device_domain`, is a warning and changes no order.
+    #[test]
+    fn cld_903_a_locations_names_wait_for_an_admins_confirmation() {
+        let c = load(&entry("home", "main", "")).unwrap();
+        let now = vec!["*.home.example.net".to_owned(), "home.example.net".into()];
+        assert_eq!(c.certificate[0].order_names(), Vec::<String>::new());
+        assert_eq!(c.certificate[0].unconfirmed(&c), Some(now.clone()));
+        assert!(warnings(&c)[0].contains("not ordered until"));
+
+        let pin = "names = [\"home.example.net\", \"*.home.example.net\"]";
+        let mut c = load(&entry("home", "main", pin)).unwrap();
+        assert_eq!(c.certificate[0].order_names(), now);
+        assert_eq!(c.certificate[0].unconfirmed(&c), None);
+        assert_eq!(warnings(&c), Vec::<String>::new());
+        // Even a domain outside the provider's zone is not refused.
+        c.location[0].domain = Some(SafeString::new("example.org").unwrap());
+        assert_eq!(c.certificate[0].order_names(), now);
+        assert_eq!(
+            c.certificate[0].unconfirmed(&c).unwrap(),
+            ["*.home.example.org", "home.example.org"]
+        );
+        assert_eq!(problems(&c), []);
+        assert!(warnings(&c)[0].contains("stays for *.home.example.net"));
+        c.location[0].domain = None;
+        c.local.device_domain = Some(SafeString::new("example.com").unwrap());
+        assert_eq!(c.certificate[0].order_names(), now);
+        assert!(c.certificate[0].unconfirmed(&c).is_some());
     }
 
     #[test]
@@ -305,7 +381,16 @@ delegated_to = "main"
             (
                 entry("home", "main", "names = [\"nas.home.example.net\"]"),
                 "certificate[0].names",
-                "only for the entry `cluster`",
+                "two names only",
+            ),
+            (
+                entry(
+                    "home",
+                    "main",
+                    "names = [\"*.lab.example.net\", \"lab.example.net\"]",
+                ),
+                "certificate[0].names",
+                "two names only",
             ),
             (
                 entry("cluster", "main", ""),

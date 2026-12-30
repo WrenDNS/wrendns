@@ -2,7 +2,8 @@
 <script lang="ts">
   // REQ: CLD-903, CLD-920 (T36.10d; ADR-1082, ADR-1232) — the certificates the cluster gets for its own names from Let's
   // Encrypt: one entry for a location (its wildcard and base) or for the cluster, with where each stands. An admin
-  // adds one (checked first), starts a renewal, or stops it. No key is shown or offered here: the API never gives one.
+  // adds one (checked first), starts a renewal, or stops it. A location that got other names orders nothing until an
+  // admin confirms them here. No key is shown or offered here: the API never gives one.
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import { poll } from '../poll';
@@ -10,7 +11,7 @@
   import HelpButton from './HelpButton.svelte';
 
   type Def = { name: string; names?: string[]; provider: string; agree_terms: boolean; enabled: boolean; staging: boolean };
-  type Form = Omit<Def, 'names'> & { names: string; isNew: boolean };
+  type Form = Omit<Def, 'names'> & { names: string; confirmed?: string[]; isNew: boolean };
   const admin = $derived(can('admin'));
   let list = $state<S['CertificateList'] | null>(null);
   let error = $state<unknown>(null);
@@ -51,14 +52,16 @@
       const taken = list?.items.map((x) => x.name) ?? [];
       slugs = [...l.items.map((x) => x.slug), 'cluster'].filter((x) => d?.name === x || !taken.includes(x));
       checked = done = asking = null;
-      form = d ? { ...d, names: (d.names ?? []).join('\n'), isNew: false } : { isNew: true, name: slugs[0] ?? '', names: '', provider: providers[0] ?? '', agree_terms: false, enabled: true, staging: true };
+      form = d ? { ...d, names: (d.names ?? []).join('\n'), confirmed: d.names, isNew: false } : { isNew: true, name: slugs[0] ?? '', names: '', provider: providers[0] ?? '', agree_terms: false, enabled: true, staging: true };
     });
   const save = (dryRun: boolean) =>
     run(async () => {
       if (!form) return;
       const of = JSON.stringify(form);
       const { name, provider, agree_terms, enabled, staging } = form;
-      const names = name === 'cluster' ? form.names.split(/[\s,]+/).filter(Boolean) : undefined;
+      // A location's names are the confirmed ones, or for a new entry those that the check showed.
+      const shown = (checked?.of === of ? (checked.change.after as unknown as Def | null)?.names : undefined) ?? form.confirmed;
+      const names = name === 'cluster' ? form.names.split(/[\s,]+/).filter(Boolean) : shown?.length ? shown : undefined;
       const change = await api.putCertificate(name, { provider, agree_terms, enabled, staging, names }, dryRun);
       if (dryRun) checked = { of, change };
       else form = checked = null;
@@ -68,6 +71,7 @@
       asking = null;
       done = { name, result: await api.renewCertificate(name, dryRun) };
     });
+  const confirm = (d: Def, names: string[]) => run(() => api.putCertificate(d.name, { ...d, names }));
   const remove = (name: string) =>
     run(async () => {
       asking = done = null;
@@ -119,6 +123,17 @@
           <span class="badge" class:ok={s?.state === 'valid'} class:warn={s && ['test', 'failed'].includes(s.state)} class:err={s?.state === 'ended'} data-testid="cert-state">{s ? (WORDS[s.state] ?? s.state) : 'not known'}</span>
         </p>
         <p class="small mono">{e.names.join(', ')}</p>
+        {#if e.newNames?.length}
+          <div class="notice warn small" data-testid="cert-unconfirmed">
+            <p>
+              The location's names are <b class="mono">{e.newNames.join(', ')}</b> now.
+              {#if e.names.length}They are not ordered until an admin confirms them; the certificate stays for the names above.{:else}Nothing is ordered until an admin confirms them.{/if}
+              They then are public for ever, in the certificate logs.
+            </p>
+            {#if e.source === 'file'}<p>The entry is in a configuration file: set its <code>names</code> there.</p>
+            {:else if admin}<button type="button" disabled={busy} onclick={() => confirm(d, e.newNames ?? [])} data-testid="cert-confirm">Confirm these names</button>{/if}
+          </div>
+        {/if}
         {#if s?.notAfter}<p class="small">Until {day(s.notAfter)}{#if s.renewAt}, renewed from {day(s.renewAt)}{/if}.</p>{/if}
         {#if s?.reason}<p class="notice warn small" data-testid="cert-reason">{s.reason}{#if s.nextTry} Tried again on {day(s.nextTry)}.{/if}{#if s.notAfter} The certificate in use stays in use.{/if}</p>{/if}
         <p class="muted small">{e.listeners?.length ? `Used on this node by ${e.listeners.join(', ')}` : 'No listener of this node uses it.'}</p>

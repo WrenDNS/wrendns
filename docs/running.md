@@ -1472,7 +1472,8 @@ WrenDNS can get a certificate from Let's Encrypt for your own names and renew it
 
 ```toml
 [[certificate]]
-name = "home"                  # a location's slug: *.home.example.net and home.example.net
+name = "home"                  # a location's slug
+names = ["*.home.example.net", "home.example.net"]  # its two names, as you confirm them
 provider = "main"              # a [[dns_provider]] that can write to the zone
 agree_terms = true             # you agree to the Let's Encrypt subscriber agreement
 staging = true                 # test certificates first; set false when the first one came
@@ -1486,6 +1487,7 @@ certificate = "home"           # instead of tls = { cert = ..., key = ... }
 For names that belong to no location, use `name = "cluster"` with `names = ["dns.example.net"]`.
 
 - **The names are public for ever.** Every certificate is in public logs. A location's certificate names its wildcard and its base name only, never a device.
+- **Only an admin decides which names are ordered.** Adding the entry in the UI or API confirms the location's names as they are then; in a file you write them as `names`, and nothing is ordered without them. When somebody changes the location's domain later, nothing new is ordered: the certificate stays, and is renewed, for the confirmed names. The card shows the new ones with **Confirm these names**, and health says `certificate_unconfirmed` until an admin does.
 - **The proof.** WrenDNS writes a TXT record at `_acme-challenge.<name>` through the DNS provider, waits until every name server of the zone shows it, and removes it afterwards. It never changes a record that it did not make: when one is in the way, the order fails and says so.
 - **Test certificates first.** With `staging = true` the certificate comes from Let's Encrypt's staging service and no browser or phone trusts it. Turn it off once the state is "test certificate": a trusted one is then ordered at once.
 - **Renewal** happens when Let's Encrypt asks for it, or with a third of the certificate's life left. The listeners take the new one over without a restart, and open connections go on.
