@@ -61,7 +61,8 @@ async fn call(h: &Harness, token: &str, method: &str, uri: &str) -> (u16, Value)
 
 async fn works(h: &Harness, token: &str) -> bool {
     let (s, v) = call(h, token, "GET", KEYS).await;
-    assert!(s == 200 || v["code"] == "token_invalid", "{s} {v}");
+    let refused = v["code"] == "token_invalid" || (s == 503 && v["code"] == "unavailable");
+    assert!(s == 200 || refused, "{s} {v}");
     s == 200
 }
 

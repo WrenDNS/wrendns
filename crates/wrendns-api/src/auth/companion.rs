@@ -394,6 +394,8 @@ pub(crate) struct CompanionAuthStore {
     live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
     /// What it means that `live_policies` doesn't name a stored token's companion: an [`Entries`].
     entries: std::sync::atomic::AtomicU8,
+    /// The tokens here are another node's, the primary's: one that isn't here may still be good.
+    borrowed: std::sync::atomic::AtomicBool,
     /// REQ: API-906, CLU-003 — a replica's side of asking the primary about a token
     /// ([`super::companion_ask`]).
     pub(super) ask: super::companion_ask::AskStore,
@@ -537,6 +539,18 @@ pub(crate) fn tokens_from(state: &State) -> Result<Option<String>, Problem> {
     state
         .meta_get(TOKENS_FROM_KEY)
         .map_err(|e| Problem::internal(e.to_string()))
+}
+
+/// REQ: API-906, CLU-003 (ADR-1236 point 9) — this node can't say whether the token is good. Not
+/// `token_invalid`: by the contract (section 6.2) that is a refusal, and a few of them cost the pairing.
+/// A 503 says nothing of the token. The words are the same for a token that is stored here and for a
+/// made-up one.
+pub(super) fn cannot_tell() -> Problem {
+    Problem::unavailable(
+        "this node can't check the companion token now, because the cluster's primary gives no answer; it says nothing about the token",
+    )
+    .hint("Try again, also on another node.")
+    .retry_after(super::companion_ask::NO_ANSWER_SECS)
 }
 
 fn companion_not_in_force() -> Problem {
@@ -697,6 +711,10 @@ impl CompanionAuthStore {
             PolicySource::Own => true,
             PolicySource::Primary(with) => with.is_some() && with == from.as_deref(),
         };
+        self.borrowed.store(
+            matches!(source, PolicySource::Primary(_)),
+            std::sync::atomic::Ordering::Release,
+        );
         if !in_step {
             self.set_entries(Entries::Behind);
         }
@@ -918,6 +936,11 @@ impl CompanionAuthStore {
         }
     }
 
+    /// Whether the tokens are another node's ([`Self::borrowed`]).
+    pub(super) fn borrows_tokens(&self) -> bool {
+        self.borrowed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn set_entries(&self, to: Entries) {
         self.entries
             .store(to as u8, std::sync::atomic::Ordering::Release);
@@ -992,11 +1015,11 @@ impl CompanionAuthStore {
                     // REQ: API-906 (ADR-1236 point 9) — no such entry in the configuration in force: taken
                     // out of the files, or kept back by the start-up hold. The token stays stored,
                     // because the entry can come back, so the answer isn't `companion_removed`. A
-                    // replica that isn't in step can't tell: the token is unknown to it.
+                    // node that isn't in step can't tell; on a replica the primary is asked then.
                     match self.entries() {
                         _ if live.contains_key(comp_id) => None,
                         Entries::Unread => None,
-                        Entries::Behind => Some(token_invalid()),
+                        Entries::Behind => Some(cannot_tell()),
                         Entries::InStep => Some(companion_not_in_force()),
                     }
                 })

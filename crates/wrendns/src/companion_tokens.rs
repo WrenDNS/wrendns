@@ -57,6 +57,8 @@ pub(crate) async fn handle(
         auth.companion_token_word(&q, crate::companion_keys::now_secs())
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    // No answer: the replica then says that it can't tell either.
+    .ok_or("this node can't tell now")?;
     serde_json::to_vec(&word).map_err(|e| e.to_string())
 }

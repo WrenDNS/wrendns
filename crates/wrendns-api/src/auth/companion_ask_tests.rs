@@ -15,8 +15,9 @@ struct Primary {
 impl CompanionTokenAsker for Primary {
     fn ask(&self, q: PresentedToken) -> BoxFuture<'static, Option<TokenWord>> {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        let word =
-            (!self.down.load(Ordering::SeqCst)).then(|| self.auth.companion_token_word(&q, 1000));
+        let word = (!self.down.load(Ordering::SeqCst))
+            .then(|| self.auth.companion_token_word(&q, 1000))
+            .flatten();
         // As it goes over the wire.
         let word = word.map(|w| serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap());
         Box::pin(async move { word })
@@ -121,7 +122,8 @@ async fn api_906_a_replica_asks_about_a_token_it_does_not_know() {
 }
 
 /// REQ: API-906, CLU-004 — made-up tokens cost the primary little: one question a minute for a token it
-/// refused, at most [`ASKS_PER_MINUTE`] in all, and without an answer the replica refuses.
+/// refused, at most [`ASKS_PER_MINUTE`] in all. A replica refuses only by the primary's word: without an
+/// answer, and beyond the limit, it says that it can't tell, in the same words for every token.
 #[tokio::test]
 async fn api_906_questions_about_made_up_tokens_are_counted() {
     let (_primary, replica, asker) = pair();
@@ -135,15 +137,21 @@ async fn api_906_questions_about_made_up_tokens_are_counted() {
     assert_eq!(count(), 1);
     for n in 0..100 {
         let r = present(&replica, &unknown(100 + n), 2000).await;
-        assert_eq!(code(r), Code::TokenInvalid);
+        let judged = n < ASKS_PER_MINUTE - ASKS_KEPT;
+        let want = if judged {
+            Code::TokenInvalid
+        } else {
+            Code::Unavailable
+        };
+        assert_eq!(code(r), want, "{n}");
     }
     let made_up = ASKS_PER_MINUTE - ASKS_KEPT;
     assert_eq!(count(), 1 + made_up);
 
     asker.down.store(true, Ordering::SeqCst);
     for now in [3000, 3001, 3000 + NO_ANSWER_SECS] {
-        let r = present(&replica, &unknown(7), now).await;
-        assert_eq!(code(r), Code::TokenInvalid);
+        let p = present(&replica, &unknown(7), now).await.unwrap_err();
+        assert_eq!((p.code, p.retry_after), (Code::Unavailable, Some(5)));
     }
     assert_eq!(count(), 3 + made_up, "asked again after a while");
     // Something that is no companion token at all is nobody's question.
@@ -166,7 +174,10 @@ fn api_906_a_second_rotation_keeps_the_token_that_the_companion_holds() {
             .unwrap()
     };
     let (first, second) = (rotate(1001), rotate(1002));
-    let word = |t: &str| a.companion_token_word(&PresentedToken::parse(t).unwrap(), 1003);
+    let word = |t: &str| {
+        a.companion_token_word(&PresentedToken::parse(t).unwrap(), 1003)
+            .unwrap()
+    };
     assert!(matches!(word(&held), TokenWord::Known(g) if g.rotated_pull_only));
     assert_eq!(word(&first), TokenWord::Unknown);
     assert_eq!(a.pull_rotated_companion_token("xdr", 1003).unwrap(), second);
@@ -213,7 +224,50 @@ async fn api_906_made_up_tokens_do_not_stop_a_confirmed_one() {
     assert_eq!(code(r), Code::TokenInvalid);
     for n in 0..100 {
         let r = present(&replica, &unknown(n), later).await;
-        assert_eq!(code(r), Code::TokenInvalid);
+        assert!(matches!(code(r), Code::TokenInvalid | Code::Unavailable));
     }
     present(&replica, &token, later).await.unwrap();
+}
+
+/// REQ: API-906, CLU-003 (ADR-1236 point 9) — a pairing that was made just before the primary went away:
+/// the replica doesn't have the token and can't ask. By the contract a 503 says nothing of it, and it
+/// works again with the primary. A made-up token gets the very same answer.
+#[tokio::test]
+async fn api_906_a_fresh_token_is_not_refused_while_the_primary_is_away() {
+    let (primary, replica, asker) = pair();
+    let token = primary
+        .issue_companion_token("xdr", &scopes(), 1000)
+        .unwrap();
+    asker.down.store(true, Ordering::SeqCst);
+    let away = present(&replica, &token, 1000).await.unwrap_err();
+    let made_up = present(&replica, &unknown(1), 1000).await.unwrap_err();
+    assert_eq!(away.code, Code::Unavailable);
+    assert_eq!(format!("{away:?}"), format!("{made_up:?}"));
+    // Known for a while, and then the primary is away.
+    asker.down.store(false, Ordering::SeqCst);
+    present(&replica, &token, 1010).await.unwrap();
+    asker.down.store(true, Ordering::SeqCst);
+    let r = present(&replica, &token, 1010 + KNOWN_SECS).await;
+    assert_eq!(code(r), Code::Unavailable);
+}
+
+/// REQ: API-906, CLU-003 — a node whose tokens are the primary's and that has nobody to ask (an emergency
+/// primary): it can't tell about a token that it doesn't have, and gives a replica no word on it. Once
+/// the tokens are its own it refuses.
+#[tokio::test]
+async fn api_906_an_emergency_primary_refuses_no_token_that_it_lacks() {
+    let a = auth();
+    let q = PresentedToken::parse(&unknown(1)).unwrap();
+    a.sync_companion_tokens_on_replica([].into(), None).unwrap();
+    assert_eq!(
+        code(present(&a, &unknown(1), 1000).await),
+        Code::Unavailable
+    );
+    assert_eq!(a.companion_token_word(&q, 1000), None);
+    a.sync_companion_tokens([].into()).unwrap();
+    assert_eq!(
+        code(present(&a, &unknown(1), 1000).await),
+        Code::TokenInvalid
+    );
+    assert_eq!(a.companion_token_word(&q, 1000), Some(TokenWord::Unknown));
 }

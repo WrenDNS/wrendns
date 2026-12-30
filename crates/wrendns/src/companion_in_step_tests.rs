@@ -102,7 +102,7 @@ async fn api_906_a_replica_judges_a_missing_entry_only_in_step() {
     let off = refused("companion_disabled");
     assert_eq!(call(&t.replica, &token).await, off);
 
-    // Tokens newer than that version, and the primary is away: unknown, not switched off.
+    // Tokens newer than that version, and the primary is away: this node can't tell, and refuses nothing.
     tokens_arrive(&t, b"ids 2");
     t.stop();
     for _ in 0..200 {
@@ -111,7 +111,10 @@ async fn api_906_a_replica_judges_a_missing_entry_only_in_step() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    assert_eq!(call(&t.replica, &token).await, refused("token_invalid"));
+    let cannot_tell = (503, Some("unavailable".to_owned()));
+    assert_eq!(call(&t.replica, &token).await, cannot_tell);
+    let made_up = format!("wdt_{}_x", "A".repeat(16));
+    assert_eq!(call(&t.replica, &made_up).await, cannot_tell);
 }
 
 /// The primary applies the rule to the question of a replica: a companion that was taken out of its files.
@@ -145,7 +148,7 @@ async fn api_906_a_restart_and_a_failover_keep_the_age_of_the_tokens() {
     tokens_arrive(&t, b"ids 1");
     let auth = restarted();
     in_force(&t, &auth, &old);
-    assert_eq!(present(&auth, &token), Err(Code::TokenInvalid));
+    assert_eq!(present(&auth, &token), Err(Code::Unavailable));
 
     let gone = adopt(&t.replica, false, b"ids 1");
     let auth = restarted();
@@ -159,7 +162,7 @@ async fn api_906_a_restart_and_a_failover_keep_the_age_of_the_tokens() {
     assert_eq!(present(&auth, &token), Err(Code::CompanionDisabled));
     let auth = restarted();
     in_force(&t, &auth, &gone);
-    assert_eq!(present(&auth, &token), Err(Code::TokenInvalid));
+    assert_eq!(present(&auth, &token), Err(Code::Unavailable));
     t.stop();
 }
 
@@ -201,7 +204,7 @@ async fn api_906_an_upgraded_replica_finds_where_its_tokens_are_from() {
     t.sync();
     let auth = &t.replica.auth;
     for (applied, from, want) in [
-        (&before, None, Code::TokenInvalid),
+        (&before, None, Code::Unavailable),
         (&doc, Some(blob_ref("", &doc).hash), Code::CompanionDisabled),
     ] {
         let gone = adopt(&t.replica, false, applied);
@@ -237,7 +240,7 @@ async fn api_906_a_demotion_with_unchanged_identities_is_in_step_again() {
     in_force(&t, auth, &gone);
     assert_eq!(
         present(auth, &own),
-        Err(Code::TokenInvalid),
+        Err(Code::Unavailable),
         "not from there"
     );
     import(&t, &doc).await;
@@ -261,7 +264,7 @@ async fn api_906_a_missing_entry_is_judged_again_at_a_change_of_role() {
     tokens_arrive(&t, b"ids 1");
     let (auth, cluster) = (&t.replica.auth, &t.nodes.replica);
     for (role, want) in [
-        (Role::Emergency, Code::TokenInvalid),
+        (Role::Emergency, Code::Unavailable),
         (Role::Primary, Code::CompanionDisabled),
     ] {
         cluster.set_role(role, cluster.role().1).unwrap();
