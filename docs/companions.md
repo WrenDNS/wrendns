@@ -189,6 +189,36 @@ Any companion may be granted the opt-in **`block:write`** scope (never granted b
 - **Visibility & safety:** Expired entries stop blocking immediately at lookup time and are removed by the expiry sweeper (`companion.block.expire`). **Explain** names the companion, reason, targets, and RFC 3339 expiry. Every add, removal, and expiry is recorded in the audit log (`companion.block.add`, `companion.block.remove`, `companion.block.expire`).
 - **Administrator controls:** While a companion has active block entries, its row in **Settings → Companions** displays a warning banner with **View blocks** and **Remove all** (`GET` / `DELETE /api/v1/companions/{id}/blocks` and `DELETE /api/v1/companions/{id}/blocks/{entry}`). Removing a companion removes all block entries it owns in the same transaction (`companion.block.remove` with `"via": "companion.removed"`).
 
+## 7C. A companion that sets its own DNS names
+
+An app with an address of its own, such as a container on a macvlan network, can set its own DNS names and set them again when its address changes. You approve it once with a short code. You make no API token, type no address, and nothing waits for the router.
+
+**What it may do.** It sets `<name>.<your domain>` and its own two service names (`_<id>._tcp` and `_<id>._udp`), and only with the address that it calls from. It reads nothing and changes nothing else. The names go directly into the domain for the home's devices (`[local] device_domain`), so that has to be set.
+
+**Approving it.** The page for this in **Settings → Companions** comes with the next part (T31.34). The steps are these:
+
+1. Open **Approve a companion**. For 10 minutes WrenDNS takes requests; at any other time it takes none.
+2. The companion shows a code such as `K7QD-9MXA`, with its address and MAC. **Read the code in the companion's own log** (`docker logs <name>`). Its web page is often plain HTTP, and somebody on your network could change what it shows.
+3. Type the code. WrenDNS shows the companion's name, address, MAC and the exact DNS names. Compare the address and the MAC with the ones beside the code: WrenDNS cannot check who the companion is.
+4. Confirm the name. On a node that isn't the primary WrenDNS asks for your password.
+
+**What it can't take.** A name of WrenDNS or a node, of another companion, a record, a zone, a published name or a device; a name with a meaning, such as `wpad`, `mail` or `gateway`; a service name that is registered with IANA; the address of a node, the router or another device. From the approval on the names are the companion's: no device gets them, and a local record with one of them is refused (`managed_by_companion`). A record that you made before is taken over when it has just the same content.
+
+**When something changes.**
+
+- **A new address** is answered on every connected node within seconds. When the MAC is new too, WrenDNS tells you: a container that was made again looks like this, and so does a copied key. Give the container a fixed MAC (`mac_address` in Docker Compose) to avoid it. With **Ask me first** a new address waits until you accept it.
+- **Silence.** After an hour an alert rule with `when = "companion_names"` says so. After 7 days the names are no longer answered, and at once when the router gives the address to another device. The next call brings them back. After 90 days the names are free again.
+- **Two copies** with the same data volume: the first keeps the names, and WrenDNS shows both addresses.
+- **After a restore** every companion of the backup waits for your confirmation. Its records are answered meanwhile, and it can't change them.
+- **Removing it** works on any node and counts at once.
+
+**Good to know.**
+
+- A container behind Docker's bridge has the address of its host. Set that address in the companion, and leave the MAC out.
+- A Docker host can't reach its own macvlan containers. When a WrenDNS node runs on that host, the companion has to call another node.
+- Without a primary the last names stay as they are, and nothing changes until it is back.
+- A paired companion doesn't need a code: give its entry the scope `names:own`.
+
 ## 8. Disabling, removing, and troubleshooting
 
 - **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately, refuses companion token calls with `401 companion_disabled`, and keeps its configuration, pairing token, and managed DNS record so re-enabling restores access without re-pairing.

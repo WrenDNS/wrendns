@@ -20,6 +20,7 @@
   <ul class="onpage">
     <li><a href="#how">How v1 works</a></li>
     <li><a href="#links">An app that is only a link</a></li>
+    <li><a href="#names">DNS names of its own</a></li>
     <li><a href="#endpoints">Endpoints</a></li>
     <li><a href="#handoff">Tickets &amp; sessions</a></li>
     <li><a href="#messages">Messages &amp; theme</a></li>
@@ -54,6 +55,18 @@
     <li><b>Changing it later is guarded.</b> A paired companion that becomes a link loses its pairing at once. A link that becomes a full companion needs a new pairing bundle.</li>
     <li><b>An app can ask for it</b> with <code>"open_hint": "link"</code> in its manifest. The administrator decides.</li>
   </ul>
+</section>
+
+<section id="names">
+  <h2>DNS names of its own</h2>
+  <p>A companion with an address of its own, such as a container on a macvlan network, can set its own DNS names and set them again when its address changes. An administrator approves it once by typing a short code from the companion's log. There is no API token to make or paste.</p>
+  <ul>
+    <li><b>Three names, no more:</b> <code>&lt;name&gt;.&lt;domain&gt;</code> and the services <code>_&lt;id&gt;._tcp</code> and <code>_&lt;id&gt;._udp</code>, and only with the address that it calls from. A name or an address that belongs to something else is refused.</li>
+    <li><b>Its own key</b> signs each call with a counter, so a call can be neither changed nor repeated on its way.</li>
+    <li><b>Every node answers within seconds,</b> and neither a staged rollout nor a pin holds a new address back.</li>
+    <li><b>A silent companion</b> isn't answered any more after 7 days, or at once when another device gets its address.</li>
+  </ul>
+  <p>The rules for a companion's author are in section 17 of the contract, with test vectors. This part is on the server; its page in Settings follows.</p>
 </section>
 
 <section id="endpoints">

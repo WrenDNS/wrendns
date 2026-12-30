@@ -1896,6 +1896,10 @@
         {
           "name": "cmdb_companion",
           "line": "alerts raised by the CMDB companion (companion:cmdb with scope cmdb:alert) through POST /api/v1/alerts/companion, using this node's fixed wording and destinations (no threshold or quiet_after_hours; privacy rules apply)."
+        },
+        {
+          "name": "companion_names",
+          "line": "a companion that sets its own DNS names needs you: silent for more than an hour, a new address with a new MAC, a changed key, two copies with one key, a lost address or name, an address that waits, a confirmation after a restore, or names that end soon."
         }
       ]
     },

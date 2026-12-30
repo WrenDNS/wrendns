@@ -11,7 +11,7 @@ This document is the public specification for building companion applications (s
   - [`manifest.schema.json`](schemas/manifest.schema.json), [`health.schema.json`](schemas/health.schema.json), [`revoke.schema.json`](schemas/revoke.schema.json)
   - [`messages.schema.json`](schemas/messages.schema.json), [`ticket-claims.schema.json`](schemas/ticket-claims.schema.json), [`assertion-claims.schema.json`](schemas/assertion-claims.schema.json)
   - [`pairing-bundle.schema.json`](schemas/pairing-bundle.schema.json), [`self.schema.json`](schemas/self.schema.json), [`keys.schema.json`](schemas/keys.schema.json), [`ended-sessions.schema.json`](schemas/ended-sessions.schema.json), [`endpoints.schema.json`](schemas/endpoints.schema.json)
-- **Deterministic Test Vectors:** [`vectors/ticket-vectors.json`](vectors/ticket-vectors.json) (v1 tickets, checks 1–11) and [`vectors/assertion-vectors.json`](vectors/assertion-vectors.json) (Stage 2 assertions)
+- **Deterministic Test Vectors:** [`vectors/ticket-vectors.json`](vectors/ticket-vectors.json) (v1 tickets, checks 1–11) and [`vectors/assertion-vectors.json`](vectors/assertion-vectors.json) (Stage 2 assertions), [`vectors/name-grant-vectors.json`](vectors/name-grant-vectors.json) (names of its own, [Section 17](#17-names-of-its-own-optional))
 - **Reference Browser Helper:** [`wrendns-companion.js`](wrendns-companion.js) (framework-neutral ES module; not bundled into WrenDNS)
 - **Conformance Stub & Test Runner:** [`tools/companion-conformance/`](../../tools/companion-conformance/) (`node tools/companion-conformance/test.mjs`)
 
@@ -102,6 +102,9 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `GET /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksList` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
 | `DELETE /api/v1/companions/{id}/blocks/{entry}` | Admin session or admin token | none | `204` | 400 `invalid_parameter`, 403 `forbidden`, 404 `not_found` |
 | `DELETE /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksRemoved` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
+
+| `POST /api/v1/companions/self/name-key` | Companion token (`names:own`) | `{"publicKey": string}` | `{"issuer", "names", "members"}` | Same as `self`; 403 `companion_token_refused`, 409 `name_taken`; see [Section 17](#17-names-of-its-own-optional) |
+| `/api/v1/name-grants/…` | The companion's own signature, no token | | | [Section 17](#17-names-of-its-own-optional) |
 
 **Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`, `block:write`; future: `companion:certificate`). `block:write` is never in a default grant.
 
@@ -912,3 +915,71 @@ node tools/companion-conformance/test.mjs
 ```
 
 The conformance stub (`tools/companion-conformance/stub.mjs`) is reusable as a live HTTPS companion server for node and Playwright integration tests (T31.22, T31.24, T31.25).
+
+---
+
+## 17. Names of Its Own (Optional)
+
+*(REQ: API-917, ADR-1237. Added to major version 1. A companion that doesn't know this section changes nothing. A node that doesn't know it answers `404`, and the companion goes on without names. Nothing in the manifest is needed, and a companion needs no pairing for it.)*
+
+A companion with an address of its own can set its own DNS names in the home's domain, and only these three:
+
+| Name | Records |
+|---|---|
+| `<label>.<zone>` | A, AAAA: at most 2 of each |
+| `_<id>._tcp.<zone>`, `_<id>._udp.<zone>` | SRV: at most 2 each, with `<label>.<zone>` as the target; one TXT record each with at most 10 `key=value` strings, 512 octets in all, printable ASCII |
+
+An `id` that is in IANA's service name registry, or longer than 15 characters, has no service names.
+
+### 17.1 Rules for Every Call
+
+1. **HTTPS, straight to a node's own listener.** The node refuses plain HTTP (`403 insecure_transport`), a call through a proxy and a call whose source isn't the stated address (`422 address_refused`).
+2. **Which nodes.** Before the approval the administrator gives the companion one node's address, and the companion notes the SHA-256 of the SPKI of the certificate that it sees. Afterwards it calls only a member of its list whose certificate has a key in that member's `pins`, or, where the pins have `webpki`, one that is valid for its name.
+3. **`members` in an answer** is the present list, with a key that a member will use next. The companion MUST add what is new at once. It drops a member when more than half of the members that it reaches no longer list it.
+4. **Trying again.** Use the members in turn. After `503` wait 5 seconds, then twice as long each time up to 5 minutes. After `429` wait as `Retry-After` says. Never call more often than once in 5 seconds.
+5. All binary values are base64url without padding.
+
+### 17.2 The Approval
+
+1. Make an Ed25519 key pair at the first start. Keep the private key in the data volume in a file with mode `0600`: never in an environment variable, an image, a log or a page.
+2. `POST /api/v1/name-grants/requests` with `publicKey`, `id`, `label`, `displayName`, `address`, `mac` (lowercase; left out when unknown, and behind a container bridge) and `commit = SHA-256("wrendns-names-commit/1" ‖ nonce_c)`, where `nonce_c` is 32 random octets. The answer has `requestId`, `nonceN`, `issuer` and `expires`. `404` means that nobody approves a companion now: show *Open "Approve a companion" in WrenDNS*, and ask again after 5 seconds.
+3. `POST /api/v1/name-grants/requests/{requestId}/reveal` with `nonceC`.
+4. Compute the code and show it as `K7QD-9MXA` with the address and the MAC, **in the companion's log** and in its page. The log is the place to trust, and the companion's guide MUST say so. Stop showing it when the request ends.
+5. `GET /api/v1/name-grants/requests/{requestId}`, signed, every 5 seconds: `state` is `waiting`, `approved` (with `names` and `members`) or `refused`. `404`: the request has ended, begin again.
+
+**The code** is the first 40 bits of
+`SHA-256("wrendns-names-code/1" ‖ P(issuer) ‖ P(node_spki) ‖ P(public key) ‖ P(id) ‖ P(label) ‖ P(address) ‖ P(nonce_c) ‖ P(nonce_n))`
+in Crockford's base32 (`0-9A-HJKMNP-TV-Z`), 8 characters. `P(x)` is the length of `x` as 4 octets, big endian, and then `x`. `node_spki` is the 32-octet hash that the companion noted, and `address` is the text of the address that it stated, in its shortest form.
+
+### 17.3 A Signed Call
+
+```
+X-Wrendns-Name-Grant: id=films-app;address=192.0.2.80;mac=02:00:5e:10:00:01;counter=1767100000000;instance=AAECAwQFBgcICQoLDA0ODw;sig=…
+```
+
+- `counter`: the time in milliseconds, and always higher than in the call before. `409 name_counter_old` has the last one as its `reason`: go on from there.
+- `instance`: 16 to 64 characters of `A-Za-z0-9-_`, random, made at each start.
+- `sig`: the Ed25519 signature over `"wrendns-names-call/1" ‖ P(method) ‖ P(path) ‖ P(SHA-256(body)) ‖ P(issuer) ‖ P(id) ‖ P(address) ‖ P(mac) ‖ P(counter) ‖ P(instance)`. The path has no query. Without a `mac` its part is empty. The counter is its decimal text.
+
+| Call | What it does |
+|---|---|
+| `PUT /api/v1/name-grants/{id}/records` | Replaces everything: `{"addresses": [..], "tcp": {"ports": [..], "txt": [..]}, "udp": {..}, "ttl": 60}`. What isn't in it goes away. |
+| `DELETE /api/v1/name-grants/{id}/records` | Signs off. The names stay reserved. |
+| `POST /api/v1/name-grants/{id}/key` | A new key: `{"publicKey", "proof"}`, signed with the old one. `proof` is the new key's signature over `"wrendns-names-key/1" ‖ P(issuer) ‖ P(id) ‖ P(the new key as sent) ‖ P(counter)`, with the counter of this call. The old key ends with the first call that uses the new one; a new key that isn't used within an hour lapses. |
+| `DELETE /api/v1/name-grants/{id}` | Gives the names up. |
+
+Each answers `{"state", "names", "records", "unconfirmed"?, "newKeyWanted"?, "members"}`.
+
+### 17.4 Duties
+
+1. Send the full set at each start, when an address of the interface changes (look at least every 30 seconds), and every 10 minutes. After 7 days of silence the records stop, and after 90 days the grant ends.
+2. `addresses` MUST have the address of the call. An address of the other family counts once a call has come from it, so send the same set over each family. `unconfirmed` lists those that are missing.
+3. `state: "waiting_for_admin"`: the new address waits for an administrator, and the old records are still answered. Go on as usual.
+4. `newKeyWanted`: make a new key and send it.
+5. `401 name_grant_removed` is final: delete the key, show "not approved", and ask again only when the administrator wants it. Any other `401` is not: a member on the way may have changed the call. Ask another member.
+6. `409 name_grant_in_use`: another copy with the same key was there first. Show it to the administrator. `409 name_grant_on_hold`: WrenDNS was restored from a backup, and an administrator has to confirm the companion.
+7. Sign off when the companion is removed for good, not at a restart.
+
+### 17.5 A Paired Companion
+
+A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones.
