@@ -274,7 +274,8 @@ export class CompanionState {
     // Section 6.2: what each member said last of the token in use: 'accepts', 'refuses', 'removed', or
     // 'refused_by_some' (refused over an origin that several members list).
     this.tokenWords = new Map();
-    // The members that refused the token and have not accepted it since. Silence takes nobody out.
+    // The members that refused the token themselves and have not accepted it since. Silence takes nobody out.
+    // One that only drew a refusal over a shared origin is not here: that word lapses (`noteTokenRound`).
     this.tokenRefusing = new Set();
     this.missedRounds = new Map(); // node -> rounds in a row without an answer
     this.lastRoundSec = -Infinity;
@@ -594,7 +595,7 @@ export class CompanionState {
       if (!word) continue;
       this.tokenWords.set(a.fromNode, word);
       if (word === 'accepts') this.tokenRefusing.delete(a.fromNode);
-      else this.tokenRefusing.add(a.fromNode);
+      else if (word !== 'refused_by_some') this.tokenRefusing.add(a.fromNode);
       this.missedRounds.delete(a.fromNode);
       heard.add(a.fromNode);
     }
@@ -1099,7 +1100,7 @@ export class CompanionState {
       return { status: 401, code: 'session_ended' };
     }
     const ps = this.pollState.get(node);
-    const refusing = this.tokenRefusing.has(node);
+    const refusing = this.tokenRefusing.has(node) || this.tokenWords.get(node) === 'refused_by_some';
     if (this.pairingNeeded || refusing || (ps && ps.failing)) {
       return { status: 503, code: 'poll_failing' };
     }

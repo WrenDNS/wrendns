@@ -1387,6 +1387,31 @@ await test('Section 6.2: only an accepting answer ends a refusal: a silent membe
   assert.equal(state.health().status, 'ok');
 });
 
+await test('Section 6.2: a refusal over a shared origin blocks the member called only until two silent rounds have passed', async () => {
+  // Every member is listed with the one shared name, which leads to pi-02. It refuses once, then accepts.
+  const only = M3.map((m) => ({ ...m, api: ['https://dns.home.example.net'] }));
+  let refusals = 1;
+  const at = async () => (refusals-- > 0
+    ? { status: 401, json: { code: 'token_invalid' } }
+    : { status: 200, json: { node: 'pi-02' } });
+  const { state, later } = threeMembers();
+  const blocked = () => M3.filter((m) => state._check11('x', m.node, state.nowSec())).map((m) => m.node);
+  const round = async () => {
+    const answers = [];
+    for (const m of only) answers.push(await callMember(m, only, at));
+    return state.mergeNodeAnswers(answers).action;
+  };
+  assert.equal(await round(), 'ok');
+  assert.deepEqual(blocked(), ['pi-01']);
+  assert.equal(state.health().reason, 'token_refused');
+  for (const left of [['pi-01'], []]) {
+    later(60);
+    assert.equal(await round(), 'ok');
+    assert.deepEqual(blocked(), left);
+  }
+  assert.equal(state.health().status, 'ok');
+});
+
 await test('Section 6.2: in pairing_needed the same token is tried again after 5 to 15 minutes, and a strict majority ends the state', () => {
   const INVALID = 'token_invalid';
   const named = (...codes) => words(...codes).map((a) => ({ ...a, named: a.status === 200 }));
