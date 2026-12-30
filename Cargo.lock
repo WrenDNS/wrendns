@@ -3439,6 +3439,7 @@ dependencies = [
  "blake3",
  "futures-util",
  "miniz_oxide",
+ "percent-encoding",
  "proc-macro2",
  "rand",
  "ring",

@@ -71,6 +71,16 @@ fn listed_beyond(list: &[String]) -> bool {
     PermissionSet::parse_list(list).map_or(true, |p| beyond_operator(&p))
 }
 
+/// The `n`th part of `path`, decoded exactly as axum's `Path` gives it to the handler: `+` stays, a
+/// broken `%` escape stays, and bytes that aren't UTF-8 are no value (`None`).
+fn path_part(path: &str, n: usize) -> Option<String> {
+    let raw = path.split('/').nth(n)?;
+    let text = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .ok()?;
+    Some(text.into_owned())
+}
+
 impl Auth {
     fn admin_level(&self, role: &str) -> bool {
         self.resolve_role(role).map_or(true, |r| {
@@ -88,9 +98,9 @@ impl Auth {
         }
     }
 
-    /// `None`: it can't be told.
+    /// `None`: it can't be told. That includes a user or a subject that the path names and that isn't
+    /// found: were the handler to find it all the same, it would act without the password.
     fn judge(&self, rule: Rule, path: &str, body: &[u8]) -> Option<bool> {
-        let segment = |n: usize| path.split('/').nth(n).unwrap_or_default();
         Some(match rule {
             Rule::Free(_) => false,
             Rule::CreateUser => {
@@ -99,9 +109,8 @@ impl Auth {
             }
             Rule::ChangeUser => {
                 let r: super::routes::UpdateUser = serde_json::from_slice(body).ok()?;
-                let Some(u) = self.state.user(segment(4).parse().ok()?).ok()? else {
-                    return Some(false); // the handler answers 404
-                };
+                let id = path_part(path, 4)?.parse().ok()?;
+                let u = self.state.user(id).ok()??;
                 let was = self.admin_level(&u.role);
                 let raised = r.role.as_deref().is_some_and(|to| {
                     self.admin_level(to) && !to.trim().eq_ignore_ascii_case(&u.role)
@@ -136,10 +145,8 @@ impl Auth {
                 self.admin_level(&r.role) && r.disabled != Some(true)
             }
             Rule::HostedFactor => {
-                let subject = crate::categories_api::percent_decode(segment(6));
-                let Some(s) = self.state.hosted_subject(&subject).ok()? else {
-                    return Some(false); // the handler answers 404
-                };
+                let subject = path_part(path, 6)?;
+                let s = self.state.hosted_subject(&subject).ok()??;
                 self.admin_level(&s.role)
             }
         })
@@ -163,7 +170,14 @@ mod tests {
         }
         let off = a.state.user_by_name("off").unwrap().unwrap().id;
         a.state.update_user(off, None, Some(true), None).unwrap();
-        for (sub, role) in [("boss", "admin"), ("a b", "admin"), ("guest", "viewer")] {
+        for (sub, role) in [
+            ("boss", "admin"),
+            ("a b", "admin"),
+            ("a+b", "admin"),
+            ("%+f", "admin"),
+            ("guest", "viewer"),
+            ("g+1", "viewer"),
+        ] {
             a.state
                 .upsert_hosted_subject(sub, "https://i.example", role, None, false, "root", 1)
                 .unwrap();
@@ -208,7 +222,10 @@ mod tests {
         ] {
             check(&a, "PATCH", &format!("users/{}", id(who)), body, want);
         }
-        check(&a, "PATCH", "users/999", r#"{"role":"admin"}"#, false);
+        // A user that isn't found, or an ID that can't be read, asks.
+        for path in ["users/999", "users/x", "users/%ff"] {
+            check(&a, "PATCH", path, r#"{"role":"viewer"}"#, true);
+        }
     }
 
     /// REQ: CLU-003 (owner decision 2026-12-29) — tokens, roles and hosted sign-ins.
@@ -277,13 +294,66 @@ mod tests {
         ] {
             check(&a, method, path, body, want);
         }
-        // Each permission that an admin has and an operator hasn't.
-        for p in PermissionSet::preset(Role::Admin).to_wire_strings() {
-            let want = listed_beyond(std::slice::from_ref(&p));
-            let body = format!(r#"{{"name":"r","permissions":["{p}"]}}"#);
-            check(&a, "POST", "roles", &body, want);
-            let body = format!(r#"{{"permissions":["{p}"]}}"#);
-            check(&a, "PATCH", "roles/r", &body, want);
+        // By hand: the kinds that only an admin has, and some that an operator has too.
+        let admin_only = [
+            "guarded",
+            "secrets",
+            "routers",
+            "dns_providers",
+            "dhcp",
+            "companions",
+            "cloud",
+            "dnstap",
+            "telemetry",
+            "oidc_providers",
+            "discovery",
+            "cluster",
+            "updates",
+            "access",
+            "users",
+            "audit",
+            "pihole",
+            "backup",
+        ];
+        let shared = ["records", "rules", "lists", "groups"];
+        for (kinds, want) in [(&admin_only[..], true), (&shared[..], false)] {
+            for kind in kinds {
+                let list = format!(r#""permissions":["{kind}:read","{kind}:update"]"#);
+                let parsed = PermissionSet::parse_list(&[format!("{kind}:update")]);
+                assert!(parsed.is_ok(), "{kind} is a kind of permission");
+                check(
+                    &a,
+                    "POST",
+                    "roles",
+                    &format!(r#"{{"name":"r",{list}}}"#),
+                    want,
+                );
+                check(&a, "PATCH", "roles/r", &format!("{{{list}}}"), want);
+            }
+        }
+    }
+
+    /// REQ: CLU-003 — a hosted subject is looked up under the very name that the handler gets, and
+    /// one that isn't found asks.
+    #[test]
+    fn clu_003_a_subject_is_read_from_the_path_as_the_handler_reads_it() {
+        let a = auth();
+        for (part, want) in [
+            ("a+b", true),
+            ("a%2Bb", true),
+            ("a%2bb", true),
+            ("a%20b", true),
+            ("%+f", true),
+            ("%25+f", true),
+            ("nobody", true),
+            ("%ff", true),
+            ("guest", false),
+            ("g+1", false),
+            ("g%2B1", false),
+            ("g%201", true),
+        ] {
+            let path = format!("cloud/hosted/subjects/{part}/totp/setup");
+            check(&a, "POST", &path, "", want);
         }
     }
 }

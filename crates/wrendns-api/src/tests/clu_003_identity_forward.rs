@@ -38,7 +38,7 @@ impl IdentityForwarder for Loop {
                 return Err(e);
             }
             let call = ForwardedCall::from_wire(&call.to_wire().unwrap()).unwrap();
-            let a = serve_forwarded(router, &auth, call, "pi-1").await;
+            let a = serve_forwarded(router, &auth, call, "node-a").await;
             Ok(ForwardedAnswer::from_wire(&a.to_wire().unwrap()).unwrap())
         })
     }
@@ -112,7 +112,7 @@ async fn clu_003_a_user_created_on_a_replica_is_created_on_the_primary() {
     );
     let a = audit_text(&primary).await;
     assert!(
-        a.contains("root via pi-1") && a.contains("identity.forwarded"),
+        a.contains("root via node-a") && a.contains("identity.forwarded"),
         "{a}"
     );
     assert!(audit_text(&replica).await.contains("identity.forward"));
@@ -452,14 +452,18 @@ async fn clu_003_the_primary_replays_only_identity_routes() {
     };
     let ip = Some(IpAddr::from([192, 0, 2, 1]));
     let no_ip = call("POST", "/api/v1/tokens", None);
-    let a = serve_forwarded(primary.router.clone(), &primary.auth, no_ip, "pi-1").await;
+    let a = serve_forwarded(primary.router.clone(), &primary.auth, no_ip, "node-a").await;
     assert_eq!(a.status, 400, "no client address");
     let call = call("PUT", "/api/v1/config/records/x", ip);
-    let a = serve_forwarded(primary.router.clone(), &primary.auth, call, "pi-1").await;
+    let a = serve_forwarded(primary.router.clone(), &primary.auth, call, "node-a").await;
     assert_eq!(a.status, 403);
     // REQ: CLU-002 — both refusals are on record, and name nobody as checked.
     let a = audit_text(&primary).await;
-    assert_eq!(a.matches("root (not verified) via pi-1").count(), 2, "{a}");
+    assert_eq!(
+        a.matches("root (not verified) via node-a").count(),
+        2,
+        "{a}"
+    );
     assert!(a.contains("/api/v1/config/records/x"), "{a}");
 }
 

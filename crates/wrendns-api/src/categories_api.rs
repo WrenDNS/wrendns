@@ -1109,7 +1109,7 @@ fn query_pairs(q: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-pub(crate) fn percent_decode(s: &str) -> String {
+fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
