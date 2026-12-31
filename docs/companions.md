@@ -217,7 +217,7 @@ In a configuration file the setting is `node_facts = "on"` or `"off"` on a `[[co
 
 **While the cluster has mixed versions**, the default gives nothing: a node answers `403` to `xdr` until it knows that every member is upgraded, so there is nothing to turn off in that time. The default starts when the upgrade is complete. A member that is off the whole time counts as not upgraded; remove it if it is gone for good. The default also waits on a member that has no connection to every other member (for example a replica in a cluster of three or more with manual failover). Such a replica is connected to the primary only, so the default stays off on it. A change that must first be sure of every member, such as turning the switch off there, is refused. The reason says that the node has no connection to a member: make the change on the primary, or on a node that sees all members. To give the right on every node, set it to **on**: use the switch in the web UI of that replica, or `node_facts = "on"` in the configuration file.
 
-If a node starts while a member does not know the setting, a stored value stays as it was. You cannot change it until every member is upgraded.
+If a node starts while a member does not know the setting, a stored value stays as it was. You cannot change it until every member is upgraded. A reviewed change of the companion list is also refused (`409 upgrade_required`) when its value for an entry is not the stored one. In such a change, no `node_facts` for an entry means the default. So send the stored value.
 
 The answer is the node's statement, not a proof. See [Section 18 of the contract](companions/contract-v1.md#18-node-facts-optional) for how a companion uses it.
 

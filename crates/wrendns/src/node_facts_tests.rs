@@ -771,25 +771,33 @@ async fn api_920_a_held_entry_can_become_a_link() {
     assert!(!text.contains("node_facts"), "{text}");
 }
 
-/// REQ: API-920, API-902, CLU-010 - during a start-up hold a guarded change that names another value
-/// than the stored one is refused, in both directions; one without a value keeps it.
+/// REQ: API-920, API-902, CLU-010 - during a start-up hold a guarded change that has another value
+/// than the stored one is refused: in both directions, to `automatic` (what the switch of `xdr`
+/// sends) and without the key, which is `automatic` in a whole list. One with the stored value is
+/// applied.
 #[tokio::test]
 async fn api_920_a_held_value_is_not_changed_by_a_guarded_change() {
     let _turn = GATE.lock().await;
-    for (was, to) in [("off", "on"), ("on", "off")] {
+    for (was, to) in [
+        ("off", Some("on")),
+        ("off", Some("automatic")),
+        ("off", None),
+        ("on", Some("off")),
+        ("on", Some("automatic")),
+        ("on", None),
+    ] {
         let f = Fixture::new(|_, _| {});
         held(&f, vec![entry_json("xdr", Some(was))]).await;
         let served = f.src.config.load_full();
-        let refused = f
-            .put(&admin_caller(), vec![entry_json("xdr", Some(to))])
-            .await;
+        let refused = f.put(&admin_caller(), vec![entry_json("xdr", to)]).await;
         f.src.config.store(served);
-        let mut renamed = entry_json("xdr", None);
+        let mut renamed = entry_json("xdr", Some(was));
         renamed["label"] = json!("Renamed");
         let kept = f.put(&admin_caller(), vec![renamed]).await;
         crate::upgrade_gate::HOLD.clear();
 
-        assert_eq!(refused.unwrap_err().code, Code::UpgradeRequired, "{was}");
+        let code = refused.map(|_| ()).map_err(|p| p.code);
+        assert_eq!(code, Err(Code::UpgradeRequired), "{was} to {to:?}");
         kept.unwrap();
         let rows = stored(&f);
         assert_eq!(rows[0].label.as_str(), "Renamed");

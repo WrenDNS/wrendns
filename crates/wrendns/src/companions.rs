@@ -3020,6 +3020,10 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         return Err(held_facts_problem(src));
     }
 
+    // A whole list says a value for every entry (a missing key is `automatic`); an edit is built
+    // from the list in force, which has the key out during a hold.
+    let replaces = matches!(write, Write::Replace { .. });
+
     // An edit is applied to the list in force now, under the lock, so it can never undo a
     // narrowing (a removal, a disable, a scope cut) that was written meanwhile.
     let (companions, adopt_records, keep_records) = match write {
@@ -3070,13 +3074,13 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         .map(|c| (c.id.to_string(), c))
         .collect();
 
-    // REQ: API-920, CLU-010 (ADR-1248) - during the hold an entry without a value keeps the stored
-    // one, and another value than that one waits, as in a `PATCH`. A link has none. What is
-    // validated below is what is stored.
+    // REQ: API-920, CLU-010 (ADR-1248) - during the hold the stored value stays. A whole list with
+    // another one is refused, as a `PATCH` is, `automatic` included; an edit gets the stored one
+    // back. A link has none. What is validated below is what is stored.
     if facts_held {
         for (id, c) in api_companions.iter_mut().filter(|(_, c)| !c.link) {
             let stored = stored_facts.get(id).copied().unwrap_or_default();
-            if c.node_facts != CompanionNodeFacts::Automatic && c.node_facts != stored {
+            if replaces && c.node_facts != stored {
                 return Err(held_facts_problem(src));
             }
             c.node_facts = stored;
