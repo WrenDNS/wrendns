@@ -68,6 +68,7 @@
     <li><b>Every node answers within seconds,</b> and neither a staged rollout nor a pin holds a new address back.</li>
     <li><b>A silent companion</b> isn't answered any more after 7 days, or at once when another device gets its address.</li>
   </ul>
+  <p><b>It finds WrenDNS by itself.</b> WrenDNS answers <code>companion.&lt;your domain&gt;</code> and the service record <code>_wrendns._tcp.&lt;your domain&gt;</code> with its own address, so nobody types one into the companion. <code>https://companion.&lt;your domain&gt;/.well-known/wrendns</code> lists the companions that you let be found. Only devices in your home get an answer, and it is only a hint: the code still proves which WrenDNS it is.</p>
   <p>The rules for a companion's author are in section 17 of the contract, with test vectors. You approve a companion, see what it does and remove it in Settings, Companions.</p>
 </section>
 

@@ -989,6 +989,24 @@ pub struct LocalConfig {
     pub device_ttl: u32,
     /// Also answer for names devices announce over mDNS (`[clients] mdns`).
     pub device_mdns: bool,
+    /// REQ: API-919 (ADR-1242) - let companions find WrenDNS by themselves: `companion.<device_domain>`,
+    /// `_wrendns._tcp.<device_domain>` and the list of services, answered to clients in the home's
+    /// networks only, and `/.well-known/wrendns` over HTTPS. Needs `device_domain` and `[api] tls`. A
+    /// record of your own with one of these names wins. Default: on.
+    #[serde(default = "default_true", skip_serializing_if = "discovery_is_on")]
+    pub companion_discovery: bool,
+    /// REQ: API-919 (ADR-1242) - the name that leads to whichever node is up (the name of the shared
+    /// address), such as `dns.home.example.net`: companions are sent there. It needs a record of its own.
+    /// Default: none, and companions are told of each node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_name: Option<SafeString>,
+}
+
+/// REQ: API-919, CLU-010 - on (the default) is left out of the shared configuration, which a build that does
+/// not know the field then still reads.
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+const fn discovery_is_on(on: &bool) -> bool {
+    *on
 }
 
 impl Default for LocalConfig {
@@ -1000,6 +1018,8 @@ impl Default for LocalConfig {
             device_domain: None,
             device_ttl: 60,
             device_mdns: false,
+            companion_discovery: true,
+            shared_name: None,
         }
     }
 }

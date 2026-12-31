@@ -1801,6 +1801,8 @@ async fn api_917_a_paired_companion_needs_no_code() {
     assert_eq!(told.len(), 1, "{told:?}");
 }
 
+#[path = "beacon_flow_tests.rs"]
+mod beacon_flow;
 // ---- certificates for companions
 
 const CERTIFICATE: &str = "/api/v1/name-grants/films-app/certificate";

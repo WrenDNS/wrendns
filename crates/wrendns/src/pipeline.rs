@@ -305,6 +305,8 @@ pub(crate) struct Pipeline {
     /// REQ: DSC-917 (T36.10f) - the public names of the configured entries with the addresses last written,
     /// for `device_dns::run`; never read on the query path.
     pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
+    /// REQ: API-919 - how companions find WrenDNS, for `device_dns::run`; never read on the query path.
+    pub(crate) companion_discovery: arc_swap::ArcSwap<crate::name_grants::beacon::Found>,
     /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
     /// the query path by `cloud::hosted_names::run`; one branch while there is none.
     pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
@@ -459,6 +461,7 @@ impl Pipeline {
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
             published_names: arc_swap::ArcSwap::default(),
+            companion_discovery: arc_swap::ArcSwap::default(),
             hosted_names: crate::cloud::hosted_names::HostedNames::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),
@@ -960,6 +963,11 @@ impl Pipeline {
         {
             return Some(len);
         }
+        // REQ: API-919 - a name by which companions find WrenDNS that a wildcard covers: one branch
+        // without such a wildcard.
+        if policy.local.comes_after(&q.qname) {
+            return self.companions_or_wildcard(q, policy, peer, out);
+        }
         // REQ: DNS-023 (T22.1) — device names: after configured records and a zone's own
         // records, before a zone's NXDOMAIN. With the feature off this is one branch; on, one
         // lock-free load.
@@ -984,6 +992,24 @@ impl Pipeline {
             out,
             Some((&devices, peer)),
         )
+    }
+
+    /// REQ: API-919 (ADR-1242) - WrenDNS's own answer to a client at home, else the wildcard's.
+    #[cold]
+    #[inline(never)]
+    fn companions_or_wildcard(
+        &self,
+        q: &Query<'_>,
+        policy: &Policy,
+        peer: Option<&IpAddr>,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        let edns = || response_edns(q, self.settings.edns_payload, None);
+        let devices = self.device_names.load();
+        devices
+            .companions
+            .answer(q, peer.copied(), out, edns())
+            .or_else(|| policy.local.answer_after(q, out, edns()))
     }
 
     /// REQ: DNS-018 (T7.22) — the answer from the most specific zone this client sees: its

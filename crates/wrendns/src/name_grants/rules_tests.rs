@@ -178,6 +178,8 @@ fn api_917_names_that_belong_to_others() {
     }
     let mut other = cfg("");
     other.name_grant = vec![NameGrant {
+        findable: false,
+        name: "Other".into(),
         calls_from: None,
         id: "other".into(),
         label: "films".into(),

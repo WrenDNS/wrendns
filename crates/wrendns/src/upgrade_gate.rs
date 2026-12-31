@@ -686,6 +686,33 @@ pub(crate) fn enforce_companion_names_rule(
     enforce(cluster, Feature::CompanionNames)
 }
 
+/// REQ: API-919, CLU-010 (ADR-1242) - `Ok` unless `after` sets `companion_discovery` or `shared_name` anew while a
+/// member's build doesn't know them. Going back to a default never waits.
+pub(crate) fn enforce_companion_discovery(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let (b, a) = (&before.local, &after.local);
+    let off = !a.companion_discovery && b.companion_discovery;
+    let named = a.shared_name.is_some() && a.shared_name != b.shared_name;
+    if off || named {
+        return enforce(cluster, Feature::CompanionDiscovery);
+    }
+    Ok(())
+}
+
+/// REQ: API-919, CLU-010 (ADR-1242) - whether the files set one of the two: it is then in every stored `[local]`
+/// entry, whatever the request says. What a request sets itself is [`enforce_companion_discovery`]'s.
+pub(crate) fn files_set_discovery(files: &wrendns_config::Config) -> bool {
+    files.file_set.iter().any(|k| {
+        matches!(
+            k.as_str(),
+            "local.companion_discovery" | "local.shared_name"
+        )
+    })
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.

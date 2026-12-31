@@ -167,6 +167,8 @@ pub(crate) struct Sources {
     pub(crate) name_grants: crate::name_grants::desk::Desk,
     /// REQ: API-917 - the companions' calls that this node took in this minute.
     pub(crate) name_door: crate::name_grants::cluster::Door,
+    /// REQ: API-919 - who asked where WrenDNS is, in this minute.
+    pub(crate) discovery_askers: crate::name_grants::beacon::Askers,
     /// REQ: AGT-904 (T59.2(b)) - persistent assistant cost ledgers and node-local allowance,
     /// initialized lazily on first use.
     pub(crate) assistant_books:
