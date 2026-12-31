@@ -267,6 +267,9 @@
     {@const v = shown.view}
     <div class="notice" data-testid="cloud-sync-preview">
       <h3>{shown.change ? 'This is what will be sent' : 'This is what is sent with the sync on'}</h3>
+      {#if status?.listsTaken !== true && v.lists.length}
+        <p class="notice warn small" data-testid="cloud-sync-preview-lists">This copy holds a list. It is sent only once WrenDNS Cloud takes filter lists for your account.</p>
+      {/if}
       <p class="small">{v.entries.length} entries ({bytes(v.bytes)}), {v.lists.length} lists ({bytes(v.listBytes)} of text), {v.devices.length} devices with a key. Version {v.nodeVersion}, time zone {v.timezone}, privacy level {v.privacyLevel}{v.safeSearch.length ? `, safe search for ${v.safeSearch.join(', ')}` : ''}.</p>
       {#each v.entries as e (e.kind + e.name)}
         <details><summary class="small">{e.kind}: <b>{e.name}</b></summary><pre class="small mono">{JSON.stringify(e.body, null, 2)}</pre></details>

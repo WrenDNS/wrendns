@@ -117,6 +117,8 @@ test('cld_922 the sync goes on only after the copy was shown, and off without a 
   // A private list goes the same way; back home, and the sync off, at once.
   await card().getByRole('button', { name: 'Allow mine' }).click();
   await expect(card().getByTestId('cloud-sync-preview')).toContainText('word for word');
+  // REQ: CLD-924 — the cloud has not said that it takes lists: the preview does not claim that this copy goes.
+  await expect(card().getByTestId('cloud-sync-preview-lists')).toContainText('sent only once WrenDNS Cloud takes filter lists for your account');
   await card().getByTestId('cloud-sync-read').check();
   await agree.click();
   await card().getByRole('button', { name: 'Keep mine home' }).click();

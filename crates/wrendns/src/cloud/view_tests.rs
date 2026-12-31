@@ -560,6 +560,7 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
         format!("https://{host}/stalkerware.txt/"),
         format!("https://{host}/a%2F..%2Fstalkerware.txt"),
         format!("https://{host}/a\\..\\stalkerware.txt"),
+        format!("https://{host}/stalkerware.txt/.."),
         format!("https://{host}:/stalkerware.txt"),
         format!("https://{host}:0443/stalkerware.txt"),
         format!("https://{host}:+443/stalkerware.txt"),
@@ -571,7 +572,6 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
     for other in [
         format!("https://{host}/stalkerware.txt.old"),
         format!("https://{host}/a/stalkerware.txt"),
-        format!("https://{host}/stalkerware.txt/.."),
         format!("https://{host}/%2573talkerware.txt"),
         format!("https://{host}"),
     ] {
@@ -594,8 +594,7 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
 // CLD-924, ADR-1192 point 9: the repository that a barred source is made from, under each name of its host.
 #[test]
 fn cld_924_a_barred_repository_is_known_under_the_other_names_of_its_files() {
-    // The repository of a source, also where the site with the code hands its files on; a path that
-    // leaves the repository is not in it.
+    // The repository of a source, also where the site with the code hands its files on.
     for of_repo in [
         "https://github.com/AssoEchap/stalkerware-indicators/raw/master/x",
         "https://GitHub.com/Bon-Appetit/porn-domains/blob/main/meta.json?raw=true",
@@ -604,7 +603,6 @@ fn cld_924_a_barred_repository_is_known_under_the_other_names_of_its_files() {
         assert!(barred(of_repo), "{of_repo}");
     }
     for outside in [
-        "https://raw.githubusercontent.com/Bon-Appetit/porn-domains/../other/list.txt",
         "https://raw.githubusercontent.com/Bon-Appetit/porn-domains-other/main/a.txt",
         "https://github.com/AssoEchap/other/raw/master/x",
     ] {
@@ -632,5 +630,49 @@ fn cld_924_a_barred_repository_is_known_under_the_other_names_of_its_files() {
         "https://raw.github.com/Bon-Appetit/porn-domains.github/main/a.txt",
     ] {
         assert!(!barred(outside), "{outside}");
+    }
+}
+
+// CLD-924, ADR-1192 point 9: a `..`, however it is written, takes no address out of a barred source.
+#[test]
+fn cld_924_a_dot_dot_takes_no_address_out_of_a_barred_source() {
+    let repo = "Bon-Appetit/porn-domains";
+    for start in [
+        format!("https://raw.githubusercontent.com/{repo}"),
+        format!("https://raw.github.com/{repo}"),
+        format!("https://cdn.jsdelivr.net/gh/{repo}@main"),
+        format!("https://fastly.jsdelivr.net/gh/{repo}"),
+    ] {
+        for rest in [
+            "../../main/block.txt",
+            "%2e%2e/%2e%2e/main/block.txt",
+            "%2E%2E/.%2e/%2e./main/block.txt",
+            "%2e%2e%2f%2e%2e%2fmain/block.txt",
+            "..%2F..%2F..%2Fmain/block.txt",
+            "..%5C..%5Cmain/block.txt",
+            "main/..%2F%2e%2e/..%2fblock.txt",
+        ] {
+            let url = format!("{start}/{rest}");
+            assert!(barred(&url), "{url}");
+        }
+    }
+    // Some of them resolved before the request is made, others only after it.
+    for url in [
+        "https://raw.githubusercontent.com/x/../Bon-Appetit/porn-domains/..%2F..%2Fmain/block.txt",
+        "https://raw.github.com/x/%2e%2e/Bon-Appetit/porn-domains/%2e%2e%2f%2e%2e%2fmain/block.txt",
+        "https://cdn.jsdelivr.net/gh/x/.%2E/Bon-Appetit/porn-domains@main/..%2F..%2Fblock.txt",
+        "https://cdn.jsdelivr.net/x/%2e%2e/gh/AssoEchap/stalkerware-indicators/..%2F..%2F..%2Fa",
+    ] {
+        assert!(barred(url), "{url}");
+    }
+    // A public list of another repository goes, also with a `..` in its address.
+    for url in [
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+        "https://raw.github.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+        "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/ultimate.txt",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/x/%2e%2e/adblock/pro.txt",
+        "https://lists.example.org/a/..%2F..%2Fads.txt",
+    ] {
+        assert!(!barred(url), "{url}");
     }
 }
