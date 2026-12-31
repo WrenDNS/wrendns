@@ -32,10 +32,10 @@
     unavailable: ['stays home: no text of it here yet', ''],
     licence: ['stays home: it may not be passed on', 'ok'],
   };
-  /** A list that would go, while the cloud takes no lists from this account. */
+  /** A list that would go, unless this node's tunnel says that the cloud takes lists from this account. */
   const listState = (s: string) => {
     const [text, tone] = LIST[s] ?? [s, ''];
-    return [status?.listsTaken === false ? text.replace(/^goes:/, 'would go:') : text, tone];
+    return [status?.listsTaken !== true ? text.replace(/^goes:/, 'would go:') : text, tone];
   };
   const LEFT: Record<string, string> = {
     address_match: 'names a device by an address or a network',

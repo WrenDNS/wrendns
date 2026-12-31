@@ -3377,10 +3377,10 @@
       "id": "cloud-sync",
       "title": "Send your filtering policy to WrenDNS Cloud",
       "term": "Policy sync",
-      "summary": "Gives WrenDNS Cloud a signed copy of your filtering policy: groups, quick rules, schedules, the text of the filter lists in use, and the keys of your devices as labels and fingerprints. The cloud uses it to filter your devices away from home while your home cannot be reached. Device names, addresses, local records and passwords stay home. It is off until an admin turns it on.",
+      "summary": "Gives WrenDNS Cloud a signed copy of your filtering policy: groups, quick rules, schedules, and the keys of your devices as labels and fingerprints. The text of the filter lists in use goes with it only once WrenDNS Cloud takes filter lists for your account; today it takes them from no account, so a copy that holds a list is not sent. The cloud uses the copy to filter your devices away from home while your home cannot be reached. Device names, addresses, local records and passwords stay home. It is off until an admin turns it on.",
       "when": "You want devices away from home to be filtered also while your home connection or your nodes are down.",
       "example": "Under Settings -> WrenDNS Cloud -> Policy sync, select Turn on, read the exact copy that will be sent, and agree to it.",
-      "caution": "Admins on the local network only, never agents. A list that you typed in or that has a token in its address stays home until you allow it, because its whole text is sent. What stays home does not apply away from home, so a device can be blocked less there.",
+      "caution": "Admins on the local network only, never agents. A list that you typed in or that has a token in its address stays home until you allow it, because its whole text would leave the house. What stays home does not apply away from home, so a device can be blocked less there.",
       "docs": "wrendns-cloud"
     },
     {
