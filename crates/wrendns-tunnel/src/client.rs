@@ -6,7 +6,8 @@
 //! The client runs on its own tasks with bounded queues and shares no lock with the DNS path.
 
 use crate::entitlement::{
-    ENTITLEMENT_V1, EntitlementSet, check_entitlement_frame, check_frame_len,
+    ENTITLEMENT_V1, EntitlementSet, Lead, MAX_SET_FRAME, check_entitlement_frame, check_frame_len,
+    lead,
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -94,6 +95,7 @@ impl Tunnel {
             up_wake: tokio::sync::Notify::new(),
             redial_now: tokio::sync::Notify::new(),
             identity_tx: std::sync::Mutex::new(None),
+            unasked_set: std::sync::Mutex::new(None),
             pins: std::sync::Mutex::new(pins),
             status: Arc::clone(&status),
             view,
@@ -175,7 +177,22 @@ impl Tunnel {
         if let Ok(mut g) = self.shared.identity_tx.lock() {
             *g = Some(tx);
         }
+        // A set that waits from before is announced to the new subscriber.
+        if self.shared.unasked_set.lock().is_ok_and(|s| s.is_some()) {
+            self.shared.emit_identity(IdentityEvent::EntitlementUnasked);
+        }
         rx
+    }
+
+    /// REQ: CLD-912 (§6.9) — takes the unasked set that waits, after
+    /// [`IdentityEvent::EntitlementUnasked`]: the newest one that arrived.
+    #[must_use]
+    pub fn take_unasked_entitlements(&self) -> Option<EntitlementSet> {
+        self.shared
+            .unasked_set
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take())
     }
 
     /// Hot-swaps the node's cloud certificate and key (§4.1, §4.5).
@@ -842,11 +859,17 @@ pub(crate) async fn control_task(
                     let Ok(d) = fr.into_data() else { continue };
                     dec.push(&d);
                     loop {
+                        // REQ: CLD-912 (CLU-004) — a set over its bound is refused before it is
+                        // decoded, also on a node that does not list the group.
+                        if dec.peek().is_some_and(|(len, p)| len > MAX_SET_FRAME && lead(p) == Lead::Set) {
+                            c.give_up_entitlement(true);
+                            conn.protocol_error("EntitlementSet over 256 KiB").await;
+                            return;
+                        }
                         match dec.next_sized::<TunnelFrame>() {
                             Ok(None) => break,
                             Err(fault) => {
-                                // Whether it was the answer to the request cannot be told.
-                                c.give_up_entitlement(false);
+                                c.give_up_for_undecodable(dec.peek().map_or(Lead::Unknown, |(_, p)| lead(p)));
                                 conn.protocol_error(&fault.to_string()).await;
                                 return;
                             }
@@ -1002,7 +1025,7 @@ impl Ctl {
         let sh = &conn.sh;
         set.drop_ignored();
         if set.request_id.is_empty() {
-            sh.emit_identity(IdentityEvent::EntitlementUnasked(set));
+            sh.hold_unasked_set(set);
             return;
         }
         let (matched, qlen) = sh.up_queue.lock().map_or((false, 0), |mut q| {
@@ -1033,6 +1056,17 @@ impl Ctl {
         }
         if by_set || given_up.is_some() {
             sh.emit_identity(IdentityEvent::EntitlementTunnelClosed { given_up });
+        }
+    }
+
+    /// REQ: CLD-912 (§6.9, §4.5) — a frame that does not decode, judged by its first field key: a
+    /// set starts the wait also with no request open; another known frame leaves the request, which
+    /// goes again on the next tunnel; and when it cannot be told, the request is given up.
+    fn give_up_for_undecodable(&mut self, lead: Lead) {
+        match lead {
+            Lead::Set => self.give_up_entitlement(true),
+            Lead::Other => {}
+            Lead::Unknown => self.give_up_entitlement(false),
         }
     }
 

@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::p256_det;
 use crate::entitlement::MAX_SET_FRAME;
 use crate::vector_judge::{
-    Ctx, body_from_fields, ed25519_sign, ed25519_spki, framed, hx, judge_frame, payload_of,
+    Ctx, body_from_fields, ed25519_sign, ed25519_spki, framed, hx, judge_frame, payload_of, unhx,
 };
 
 pub(crate) const DAY: u64 = 86_400;
@@ -60,6 +60,22 @@ pub(crate) fn canon(v: &Value) -> String {
 fn signature(key: (&str, u8), domain: &str, signed: &str) -> String {
     let msg = [domain.as_bytes(), &[0], signed.as_bytes()].concat();
     hx(&p256_det::sign(&[key.1; 32], &msg))
+}
+
+/// The DER form of the 64 bytes r and s, which a verifier has to refuse.
+fn der(raw: &[u8]) -> Vec<u8> {
+    let integer = |v: &[u8]| {
+        let first = v.iter().position(|&b| b != 0).unwrap_or(v.len() - 1);
+        let mut x = v[first..].to_vec();
+        if x[0] & 0x80 != 0 {
+            x.insert(0, 0);
+        }
+        let len = u8::try_from(x.len()).expect("an integer of 32 bytes");
+        [vec![0x02, len], x].concat()
+    };
+    let body = [integer(&raw[..32]), integer(&raw[32..])].concat();
+    let len = u8::try_from(body.len()).expect("two integers");
+    [vec![0x30, len], body].concat()
 }
 
 /// A statement and its envelope; the defaults are a good one.
@@ -603,8 +619,8 @@ fn statement_vectors(v: &mut Sets) {
                 &[why, "taken"],
                 "taken",
                 &[
-                    // The held 4 counts, and the timestamp names 5.
-                    (PRODUCT, licence("fetch_needed", NOW + 60 * DAY)),
+                    // The held 4 counts. The timestamp names 5, and `not_after` has not passed.
+                    (PRODUCT, licensed()),
                     (SECOND, licensed()),
                 ],
             ),
@@ -738,10 +754,11 @@ fn statement_vectors(v: &mut Sets) {
         changed("signature", json!("11".repeat(64))),
         "refused:signature",
     );
+    let raw = unhx(st.object()["signature"].as_str().expect("hex"));
     refused(
         "der_signature",
-        "Check 7: 70 bytes where 64 are the only form.",
-        changed("signature", json!("30".repeat(70))),
+        "Check 7: the statement's own good signature in DER, where 64 bytes r and s are the only form.",
+        changed("signature", json!(hx(&der(&raw)))),
         "refused:signature",
     );
     refused(
@@ -769,11 +786,7 @@ fn statement_vectors(v: &mut Sets) {
         "Check 1: of 33 statements none is taken, and the timestamp is.",
         &node,
         ok(many, Some(ts.clone())),
-        results(
-            &["refused:size"; 33],
-            "taken",
-            &[(PRODUCT, licence("fetch_needed", NOW + 60 * DAY))],
-        ),
+        results(&["refused:size"; 33], "taken", &[(PRODUCT, licensed())]),
     );
 
     let later = St {
@@ -783,11 +796,7 @@ fn statement_vectors(v: &mut Sets) {
     .object();
     let mut later_ts = Ts::new(&[(STREAM, 5)]);
     later_ts.manifest_seq = 3;
-    let mut unknown = results(
-        &["refused:unknown_key"],
-        "taken",
-        &[(PRODUCT, licence("fetch_needed", NOW + 60 * DAY))],
-    );
+    let mut unknown = results(&["refused:unknown_key"], "taken", &[(PRODUCT, licensed())]);
     unknown["manifest_needed"] = json!(true);
     v.add("key_of_a_later_manifest", "A key that the node's manifest does not name: it fetches the manifest and checks the set again.", &node, ok(vec![later.clone()], Some(later_ts.object())), unknown);
     let newer = Node {
@@ -896,8 +905,9 @@ fn timestamp_vectors(v: &mut Sets) {
     );
     refused(
         "timestamp_expires_at_issued",
-        "expires is not after issued.",
+        "expires is not after issued: the two are equal, and have not passed.",
         with(Ts {
+            issued: NOW + 60,
             lifetime: 0,
             ..good.clone()
         }),

@@ -223,12 +223,13 @@ impl UpQueue {
     }
 
     /// Acknowledges an inbound answer carrying `request_id`. Returns `true` if a matching
-    /// outstanding request existed and was removed.
+    /// outstanding request existed and was removed. The entitlement request is left: only a set
+    /// answers it ([`Self::ack_entitlement`]).
     pub(crate) fn ack(&mut self, request_id: &[u8]) -> bool {
         let Some(pos) = self
             .entries
             .iter()
-            .position(|e| e.request_id.as_slice() == request_id)
+            .position(|e| e.kind != UpKind::Entitlement && e.request_id.as_slice() == request_id)
         else {
             return false;
         };

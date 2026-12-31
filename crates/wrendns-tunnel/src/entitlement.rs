@@ -8,7 +8,11 @@
 //! the two signed objects, their signatures, their tenant and their numbers are passed on as they
 //! arrived and are judged for each object alone by the node's store (§6.9 "What the node checks").
 
-use crate::proto::{Body, Fault, is_code, is_id};
+use bytes::{Buf, BufMut};
+use prost::Message as _;
+use prost::encoding::{self, DecodeContext, WireType};
+
+use crate::proto::{Body, Fault, TunnelFrame, is_code, is_id};
 
 /// The feature group of tags 80 and 81 (§3, §6.9).
 pub const ENTITLEMENT_V1: &str = "entitlement-v1";
@@ -16,6 +20,11 @@ pub const ENTITLEMENT_V1: &str = "entitlement-v1";
 pub const MAX_SET_FRAME: usize = 262_144;
 /// The largest `retry_after_s` of a set (Appendix A).
 pub const MAX_RETRY_AFTER_S: u32 = 86_400;
+/// How many statements of a set the decoder keeps. A set has at most 32 (§6.9); one more says that
+/// there were more, and then none is taken.
+pub const KEPT_STATEMENTS: usize = 33;
+/// The tag of `EntitlementSet` in `TunnelFrame`.
+const SET_TAG: u32 = 81;
 
 /// The status of a set that is complete for the tenant (§6.9).
 pub const STATUS_OK: &str = "ok";
@@ -56,19 +65,125 @@ pub struct TimestampObject {
 }
 
 /// `EntitlementSet` (tag 81, down).
-#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+///
+/// The `prost::Message` of this type is written out, so that the decoder keeps no more than
+/// [`KEPT_STATEMENTS`] statements, however many a frame has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EntitlementSet {
-    /// The request that it answers; empty in a set that is sent unasked.
-    #[prost(bytes = "vec", tag = "1")]
+    /// Field 1: the request that it answers; empty in a set that is sent unasked.
     pub request_id: Vec<u8>,
-    #[prost(string, tag = "2")]
+    /// Field 2.
     pub status: String,
-    #[prost(uint32, tag = "3")]
+    /// Field 3.
     pub retry_after_s: u32,
-    #[prost(message, repeated, tag = "4")]
+    /// Field 4, repeated.
     pub statements: Vec<EntitlementObject>,
-    #[prost(message, optional, tag = "5")]
+    /// Field 5.
     pub timestamp: Option<TimestampObject>,
+}
+
+// REQ: CLD-912 (CLU-004) — decoding a set takes a bounded amount of memory.
+impl prost::Message for EntitlementSet {
+    fn encode_raw(&self, buf: &mut impl BufMut) {
+        if !self.request_id.is_empty() {
+            encoding::bytes::encode(1, &self.request_id, buf);
+        }
+        if !self.status.is_empty() {
+            encoding::string::encode(2, &self.status, buf);
+        }
+        if self.retry_after_s != 0 {
+            encoding::uint32::encode(3, &self.retry_after_s, buf);
+        }
+        for s in &self.statements {
+            encoding::message::encode(4, s, buf);
+        }
+        if let Some(t) = &self.timestamp {
+            encoding::message::encode(5, t, buf);
+        }
+    }
+
+    fn merge_field(
+        &mut self,
+        tag: u32,
+        wire_type: WireType,
+        buf: &mut impl Buf,
+        ctx: DecodeContext,
+    ) -> Result<(), prost::DecodeError> {
+        match tag {
+            1 => encoding::bytes::merge(wire_type, &mut self.request_id, buf, ctx),
+            2 => encoding::string::merge(wire_type, &mut self.status, buf, ctx),
+            3 => encoding::uint32::merge(wire_type, &mut self.retry_after_s, buf, ctx),
+            4 => {
+                // One past the bound is read, so that a set that does not decode still says so,
+                // and dropped.
+                let mut s = EntitlementObject::default();
+                encoding::message::merge(wire_type, &mut s, buf, ctx)?;
+                if self.statements.len() < KEPT_STATEMENTS {
+                    self.statements.push(s);
+                }
+                Ok(())
+            }
+            5 => encoding::message::merge(
+                wire_type,
+                self.timestamp.get_or_insert_with(TimestampObject::default),
+                buf,
+                ctx,
+            ),
+            _ => encoding::skip_field(wire_type, tag, buf, ctx),
+        }
+    }
+
+    fn encoded_len(&self) -> usize {
+        let mut n = encoding::message::encoded_len_repeated(4, &self.statements);
+        if !self.request_id.is_empty() {
+            n += encoding::bytes::encoded_len(1, &self.request_id);
+        }
+        if !self.status.is_empty() {
+            n += encoding::string::encoded_len(2, &self.status);
+        }
+        if self.retry_after_s != 0 {
+            n += encoding::uint32::encoded_len(3, &self.retry_after_s);
+        }
+        if let Some(t) = &self.timestamp {
+            n += encoding::message::encoded_len(5, t);
+        }
+        n
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// What the first field key of a frame's payload says, read without a decode of the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lead {
+    /// Field 81: the frame is an `EntitlementSet`.
+    Set,
+    /// Another frame type that this build knows.
+    Other,
+    /// No key can be read, or it is of no known type: what the frame was cannot be told.
+    Unknown,
+}
+
+/// REQ: CLD-912 (§6.9) — reads the first field key of a payload.
+pub(crate) fn lead(payload: &[u8]) -> Lead {
+    let mut rest = payload;
+    let Ok((tag, _)) = encoding::decode_key(&mut rest) else {
+        return Lead::Unknown;
+    };
+    if tag == SET_TAG {
+        return Lead::Set;
+    }
+    // Every frame type is a message: an empty one of this tag decodes to a body when it is known.
+    let mut probe = Vec::with_capacity(8);
+    encoding::encode_key(tag, WireType::LengthDelimited, &mut probe);
+    probe.push(0);
+    if TunnelFrame::decode(probe.as_slice()).is_ok_and(|f| f.body.is_some()) {
+        Lead::Other
+    } else {
+        Lead::Unknown
+    }
 }
 
 impl EntitlementSet {

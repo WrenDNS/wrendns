@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use ring::digest::{SHA256, digest};
-use ring::signature::{ECDSA_P256_SHA256_FIXED, ED25519, UnparsedPublicKey};
+use ring::signature::{
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED, ED25519, UnparsedPublicKey,
+};
 use serde_json::{Value, json};
 
 use super::entitlement::{DAY, PRODUCT, canon, root_public};
@@ -246,10 +248,14 @@ fn licence_of(
         if again {
             ends = ends.min(seen.expect("seen") + 7 * DAY);
         }
-        let state = if newer || (again && !naming.is_empty() && !proof) {
+        // Contract §14.3: at or before `not_after` is licensed, and "fetch again" comes after it.
+        // A statement that counts again with an older timestamp says so at once (§14.12).
+        let state = if again && !naming.is_empty() && !proof {
             "fetch_needed"
-        } else if now < h.not_after {
+        } else if now <= h.not_after {
             "licensed"
+        } else if newer {
+            "fetch_needed"
         } else if proof {
             "billing_grace"
         } else {
@@ -259,6 +265,42 @@ fn licence_of(
     };
     let state = if now >= ends { "ended" } else { state };
     json!({"has_licence": now < ends, "state": state, "ends_at": ends})
+}
+
+// REQ: CLD-912 (§6.9 "What the node checks") — the two vectors that each break one rule alone: the
+// DER signature is a good one of the same statement, and the timestamp's two times are equal and
+// have not passed.
+#[test]
+fn cld_912_entitlement_vectors_break_one_rule_alone() {
+    let file = set_file();
+    let get = |id: &str| {
+        let full = format!("entitlement_set/{id}");
+        list(&file, "vectors")
+            .iter()
+            .find(|v| v["id"] == full.as_str())
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+
+    let v = get("der_signature");
+    let o = &v["fields"]["statements"][0];
+    let m = &file["manifests"][text(&v["node"], "manifest")]["manifest"];
+    let key = list(m, "keys")
+        .iter()
+        .find(|k| k["id"] == o["key_id"])
+        .expect("the key");
+    let msg = [
+        b"wrendns-content-v1\0".as_slice(),
+        text(o, "envelope").as_bytes(),
+    ]
+    .concat();
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, b64(text(key, "public")))
+        .verify(&msg, &unhx(text(o, "signature")))
+        .expect("a good signature in DER");
+
+    let v = get("timestamp_expires_at_issued");
+    let stamp = canonical(text(&v["fields"]["timestamp"], "statement")).expect("canonical");
+    assert_eq!(num(&stamp, "expires"), num(&stamp, "issued"));
+    assert!(num(&stamp, "expires") > num(&v["node"], "now"));
 }
 
 // REQ: CLD-912 (§14.12) — what each vector states is what the rules give.
@@ -379,6 +421,10 @@ fn cld_912_entitlement_vectors_hold_every_case() {
         ("billing_grace", "billing_grace"),
         ("other_clusters", "other_clusters"),
         ("revoked_old_timestamp", "fetch_needed"),
+        // The paid period runs: a newer number in the timestamp changes nothing yet.
+        ("wrong_signature", "licensed"),
+        ("33_statements", "licensed"),
+        ("key_of_a_later_manifest", "licensed"),
         ("revoked_older_by_both", "revoked_billing_grace"),
     ] {
         assert_eq!(

@@ -12,8 +12,8 @@ use tokio::time::Instant;
 
 use crate::conn::IdentityEvent;
 use crate::entitlement::{
-    ENTITLEMENT_V1, EntitlementObject, EntitlementRequest, EntitlementSet, MAX_SET_FRAME,
-    TimestampObject,
+    ENTITLEMENT_V1, EntitlementObject, EntitlementRequest, EntitlementSet, KEPT_STATEMENTS, Lead,
+    MAX_SET_FRAME, TimestampObject, lead,
 };
 use crate::fake_broker::fixture::{Fixture, Opts};
 use crate::fake_broker::server::{BrokerConn, Control};
@@ -109,6 +109,13 @@ impl Rig {
             .expect("the channel")
     }
 
+    /// The unasked set that the next event announces.
+    async fn unasked(&mut self) -> EntitlementSet {
+        let e = self.next_event().await;
+        assert!(matches!(e, IdentityEvent::EntitlementUnasked), "{e:?}");
+        self.f.tunnel.take_unasked_entitlements().expect("a set")
+    }
+
     fn ask(&self, id: u8) {
         self.f.tunnel.send_identity(request(id)).expect("queued");
     }
@@ -177,7 +184,7 @@ async fn cld_912_a_request_is_answered_and_a_pushed_set_is_unasked() {
         ..EntitlementObject::default()
     }];
     r.ctl.push_entitlements(pushed.clone()).await;
-    assert!(matches!(r.next_event().await, IdentityEvent::EntitlementUnasked(s) if s == pushed));
+    assert_eq!(r.unasked().await, pushed);
 
     // The same answer again matches no request any more: ignored and counted.
     let before = ignored(&r.f);
@@ -199,10 +206,7 @@ async fn cld_912_what_stands_beside_another_status_is_left_out() {
         r.ctl.push_entitlements(s).await;
         let mut want = set(status);
         want.retry_after_s = wait;
-        assert!(
-            matches!(r.next_event().await, IdentityEvent::EntitlementUnasked(s) if s == want),
-            "{status}"
-        );
+        assert_eq!(r.unasked().await, want, "{status}");
     }
 }
 
@@ -248,7 +252,7 @@ async fn cld_912_a_set_on_a_renew_only_tunnel_is_ignored() {
     while let Ok(e) = events.try_recv() {
         assert!(!matches!(
             e,
-            IdentityEvent::EntitlementAnswer(_) | IdentityEvent::EntitlementUnasked(_)
+            IdentityEvent::EntitlementAnswer(_) | IdentityEvent::EntitlementUnasked
         ));
     }
 }
@@ -423,4 +427,154 @@ fn cld_912_the_largest_set_fits() {
     let body = largest.body.expect("body");
     assert!(crate::entitlement::check_entitlement_frame(&body).is_ok());
     assert!(crate::entitlement::check_frame_len(&body, len).is_ok());
+}
+
+/// A frame of field 81 with `n` empty statements, two bytes each, and the status `ok`.
+fn many_statements(n: usize) -> Vec<u8> {
+    let mut inner = vec![0x12, 0x02, b'o', b'k'];
+    for _ in 0..n {
+        inner.extend_from_slice(&[0x22, 0x00]);
+    }
+    let mut payload = vec![0x8a, 0x05];
+    prost::encoding::encode_varint(inner.len() as u64, &mut payload);
+    payload.extend_from_slice(&inner);
+    let len = u32::try_from(payload.len()).expect("len");
+    [&len.to_be_bytes()[..], &payload].concat()
+}
+
+// REQ: CLD-912 (CLU-004) — the decoder keeps 33 statements of however many a set has, and a set
+// whose 34th does not decode still does not decode.
+#[test]
+fn cld_912_the_decoder_keeps_a_bounded_number_of_statements() {
+    let bytes = many_statements(100_000);
+    let f = TunnelFrame::decode(&bytes[4..]).expect("decodes");
+    let Some(Body::EntitlementSet(s)) = f.body else {
+        panic!("not a set");
+    };
+    assert_eq!(s.statements.len(), KEPT_STATEMENTS);
+    assert_eq!(s.status, "ok");
+
+    let mut inner = [0x22, 0x00].repeat(KEPT_STATEMENTS);
+    inner.extend_from_slice(&[0x22, 0x01, 0x0a]);
+    assert!(EntitlementSet::decode(inner.as_slice()).is_err());
+}
+
+async fn close_reason(ctl: &mut Control) -> String {
+    loop {
+        if let Some(Body::Close(c)) = ctl.recv().await.expect("a Close").body {
+            return c.reason;
+        }
+    }
+}
+
+// REQ: CLD-912 (Appendix A, CLU-004) — a long frame of many empty statements closes the tunnel, on
+// a node that lists the group and on one that does not.
+#[tokio::test]
+async fn cld_912_a_long_frame_of_empty_statements_is_refused() {
+    for node in [true, false] {
+        let mut r = rig(node, true).await;
+        let bytes = many_statements(MAX_SET_FRAME / 2);
+        assert!(bytes.len() > MAX_SET_FRAME);
+        r.ctl.send_raw(bytes).await;
+        assert_eq!(close_reason(&mut r.ctl).await, "protocol_error", "{node}");
+        if node {
+            assert!(matches!(
+                r.next_event().await,
+                IdentityEvent::EntitlementTunnelClosed { given_up: None }
+            ));
+        }
+    }
+}
+
+// REQ: CLD-912 (CLU-004) — the length of a set is judged before its payload has arrived in whole,
+// so nothing of it is decoded.
+#[tokio::test]
+async fn cld_912_the_length_of_a_set_is_judged_before_the_decode() {
+    let mut r = rig(true, true).await;
+    let len = u32::try_from(MAX_SET_FRAME + 1).expect("len");
+    r.ctl
+        .send_raw([&len.to_be_bytes()[..], &[0x8a, 0x05]].concat())
+        .await;
+    assert_eq!(close_reason(&mut r.ctl).await, "protocol_error");
+}
+
+// REQ: CLD-912 (§6.9) — unasked sets that the owner has not taken are one set: the newest, with one
+// event, and the replaced ones are counted.
+#[tokio::test]
+async fn cld_912_waiting_unasked_sets_are_one() {
+    let mut r = rig(true, true).await;
+    for n in 1..=20u32 {
+        let mut s = set("rate_limited");
+        s.retry_after_s = n;
+        r.ctl.push_entitlements(s).await;
+    }
+    let replaced = || {
+        r.f.tunnel
+            .status
+            .metrics
+            .entitlement_sets_replaced
+            .load(Ordering::Relaxed)
+    };
+    until("19 replaced", || replaced() == 19).await;
+    assert_eq!(r.unasked().await.retry_after_s, 20);
+    assert!(r.events.try_recv().is_err(), "one event");
+    assert!(r.f.tunnel.take_unasked_entitlements().is_none());
+}
+
+// REQ: CLD-912 (§6.9) — an unasked set that does not decode tells the owner, with no request open.
+#[tokio::test]
+async fn cld_912_an_undecodable_unasked_set_is_reported() {
+    let mut r = rig(true, true).await;
+    r.ctl
+        .send_raw(vec![0, 0, 0, 5, 0x8a, 0x05, 0x02, 0x22, 0x64])
+        .await;
+    assert_eq!(close_reason(&mut r.ctl).await, "protocol_error");
+    assert!(matches!(
+        r.next_event().await,
+        IdentityEvent::EntitlementTunnelClosed { given_up: None }
+    ));
+}
+
+// REQ: CLD-912 (§4.5) — a frame of another type that does not decode leaves the request, which goes
+// again on the next tunnel.
+#[tokio::test]
+async fn cld_912_an_undecodable_frame_of_another_type_leaves_the_request() {
+    let mut r = rig(true, true).await;
+    r.ask(7);
+    r.request_arrives().await;
+    // Field 16, two bytes: a nested field that claims more than there is.
+    r.ctl
+        .send_raw(vec![0, 0, 0, 5, 0x82, 0x01, 0x02, 0x0a, 0x64])
+        .await;
+    assert_eq!(close_reason(&mut r.ctl).await, "protocol_error");
+    r.redial().await;
+    assert_eq!(
+        r.ctl.answer_entitlements(set("ok")).await.expect("again"),
+        ID
+    );
+    assert!(matches!(
+        r.next_event().await,
+        IdentityEvent::EntitlementAnswer(_)
+    ));
+}
+
+// REQ: CLD-912 (§6.9) — the first field key says what an undecodable frame was.
+#[test]
+fn cld_912_the_first_key_says_what_a_frame_was() {
+    assert_eq!(lead(&[0x8a, 0x05, 0x02]), Lead::Set);
+    assert_eq!(lead(&[0x82, 0x01, 0x02]), Lead::Other);
+    // Field 40 is of no type that this build knows.
+    assert_eq!(lead(&[0xc2, 0x02, 0x00]), Lead::Unknown);
+    assert_eq!(lead(&[]), Lead::Unknown);
+    assert_eq!(lead(&[0x8a]), Lead::Unknown);
+}
+
+// REQ: CLD-912 — the answer of another kind of request does not remove the entitlement request.
+#[test]
+fn cld_912_another_answer_leaves_the_entitlement_request() {
+    let mut q = queue(true);
+    q.push(request(1)).expect("queued");
+    assert!(!q.ack(&[1; 16]));
+    assert_eq!(q.len(), 1);
+    assert!(q.ack_entitlement(&[1; 16]));
 }

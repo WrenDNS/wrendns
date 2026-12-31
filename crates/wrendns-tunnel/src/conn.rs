@@ -461,8 +461,9 @@ pub enum IdentityEvent {
     /// REQ: CLD-912 (§6.9) — the set that answers the outstanding request. Its objects are not
     /// judged yet.
     EntitlementAnswer(EntitlementSet),
-    /// REQ: CLD-912 — a set that the cloud sent unasked, after a change.
-    EntitlementUnasked(EntitlementSet),
+    /// REQ: CLD-912 — a set that the cloud sent unasked, after a change, waits. The set is not in
+    /// the event: take it with [`crate::client::Tunnel::take_unasked_entitlements`].
+    EntitlementUnasked,
     /// REQ: CLD-912 — the node closed the tunnel for a set, or for a frame it could not read while
     /// a request was open. `given_up` is that request, which is not sent again.
     EntitlementTunnelClosed {
@@ -570,6 +571,8 @@ pub(crate) struct Shared {
     pub up_wake: Notify,
     pub redial_now: Notify,
     pub identity_tx: Mutex<Option<mpsc::UnboundedSender<IdentityEvent>>>,
+    /// REQ: CLD-912 — the newest unasked set that the owner has not taken yet.
+    pub unasked_set: Mutex<Option<EntitlementSet>>,
     pub pins: Mutex<PinSet>,
     pub status: Arc<Status>,
     pub view: Arc<dyn ClusterView>,
@@ -587,6 +590,20 @@ impl Shared {
             && let Some(tx) = g.as_ref()
         {
             let _ = tx.send(ev);
+        }
+    }
+
+    /// REQ: CLD-912 (§6.9, CLU-004) — one place for an unasked set: a set is a whole state, so a
+    /// later one takes the place of one that still waits, and the owner gets one event for the
+    /// place. An owner that is busy therefore holds no more than one set.
+    pub(crate) fn hold_unasked_set(&self, set: EntitlementSet) {
+        let Ok(mut slot) = self.unasked_set.lock() else {
+            return;
+        };
+        if slot.replace(set).is_some() {
+            Metrics::bump(&self.status.metrics.entitlement_sets_replaced);
+        } else {
+            self.emit_identity(IdentityEvent::EntitlementUnasked);
         }
     }
 }

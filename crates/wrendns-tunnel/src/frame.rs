@@ -79,6 +79,15 @@ impl Decoder {
         self.buf.len() - self.off
     }
 
+    /// The declared length of the next frame and as much of its payload as has arrived, for a
+    /// check that comes before the decode. `None` until the length is there.
+    #[must_use]
+    pub fn peek(&self) -> Option<(usize, &[u8])> {
+        let (head, rest) = self.buf[self.off..].split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_be_bytes(*head)).unwrap_or(usize::MAX);
+        Some((len, &rest[..rest.len().min(len)]))
+    }
+
     /// The next complete frame, or `None` when more bytes are needed.
     pub fn next<M: Message + Default>(&mut self) -> Result<Option<M>, FrameFault> {
         Ok(self.next_sized()?.map(|(m, _)| m))
