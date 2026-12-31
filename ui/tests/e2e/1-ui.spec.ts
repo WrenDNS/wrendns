@@ -5561,7 +5561,7 @@ test('dns_911 the card says what the domain itself does, and why', async () => {
   // The words beside the choice.
   await card.getByTestId('device-names-edit').click();
   await expect(page.getByTestId('device-names-form')).toContainText('or one of another server at home');
-  await expect(page.getByTestId('device-names-form')).not.toContainText('is not looked');
+  await expect(page.getByTestId('device-names-form')).not.toContainText('An address inside a network is not a public one');
   await page.getByTestId('device-names-form').getByRole('button', { name: 'Cancel' }).click();
   await page.unroute(url);
 });
