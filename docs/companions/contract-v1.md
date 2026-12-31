@@ -866,11 +866,11 @@ Browser behaviour was measured across:
 
 ### 14.1 What the answer carries
 
-`GET /api/v1/companions/self/entitlement` answers with `signed` (the statement's envelope, key ID and signature), `payload` (the statement's bytes, base64), `manifest` (the key manifest, signed by a root key) and, when the node holds one, `timestamp` (`statement`, `key_id`, `signature`: the freshest timestamp statement that the node verified, as the cloud signed it). Older nodes leave `timestamp` out. `statement`, `status` and `days_left` beside them are the node's reading and are not signed: decide from the signed parts.
+`GET /api/v1/companions/self/entitlement` answers with `signed` (the statement's envelope, key ID and signature), `payload` (the statement's bytes, base64), `manifest` (the key manifest, signed by a root key) and, when the node holds one, `timestamp` (`statement`, `key_id`, `signature`: the latest timestamp statement that the node verified and that it uses for this licence, as the cloud signed it). Older nodes leave `timestamp` out. `statement`, `status` and `days_left` beside them are the node's reading and are not signed: decide from the signed parts.
 
 **The answer may have dates that have passed:** `not_after` (during a grace), the envelope's `expires`, the manifest's `expires` and the timestamp's `expires`. A node that was offline sends what it holds.
 
-Every signature is made over a domain string, one zero byte and the JCS form (RFC 8785) of the signed object. Signatures and public keys are base64. A key's `alg` is `ed25519` or `ecdsa_p256`.
+Every signature is made over a domain string, one zero byte and the JCS form (RFC 8785) of the signed object. Signatures and public keys are base64. A key's `alg` is `ed25519` or `ecdsa_p256`. An `ecdsa_p256` signature is over SHA-256 and is the 64 bytes r and s, not DER. Support both: the cloud signs statements and timestamps with `ecdsa_p256`.
 
 | Signed object | Domain string | Signed by |
 |---|---|---|
@@ -890,7 +890,7 @@ Every signature is made over a domain string, one zero byte and the JCS form (RF
 
 **Age:** there is no limit. Its `expires` does not end the proof: what was true at `issued` stays true. Don't refuse a timestamp because it has expired.
 
-**Never go back:** keep the verified timestamp with the latest `issued`. Take another one only when its `issued` is later and its `manifest_seq` is not smaller.
+**Never go back:** keep the verified timestamp with the latest `issued`. Take another one only when its `issued` is later and its `manifest_seq` is not smaller. When the one that you hold has an entry for your stream, a new one that has no entry for your stream, or a smaller number for it, does not replace it.
 
 **When it is missing or does not verify:** act as if there is none. Nothing proves that there is no renewal, so the offline grace is the outer bound. A missing or bad timestamp never takes a right from a paying customer, and it never removes a good one that you hold. Only the revocation rule above removes a held one.
 
@@ -898,22 +898,35 @@ Every signature is made over a domain string, one zero byte and the JCS form (RF
 
 The time `now` is the later of your clock and the latest `issued` of the signed objects that you hold (and of your count of running time, 14.4 point 4). The billing grace is the smaller of `billing_grace_days` and 7, the offline grace the smaller of `offline_grace_days` and 30. A day is 86400 seconds; a grace is over when `now` reaches its end. In this order:
 
-1. The entitlement key is in the manifest's `revoked`: the licence ends the billing grace after the earlier of `not_after` and the time when you first saw the revocation.
+1. The entitlement key is in the manifest's `revoked`. Compare the envelope's `issued` with that entry's `compromised_after` (ADR-1062 point 2):
+   - **Signed at or after it:** drop the statement at once, without a grace. The last good statement that you verified before it counts again, with its own `sequence`: start again at point 1 with that one. When there is none, you are not licensed until you get a new one.
+   - **Signed earlier:** the licence ends the billing grace after the earlier of `not_after` and the time when you first saw the revocation. A timestamp that names a newer sequence does not change this.
 2. `now` is at or before `not_after`: licensed.
 3. A held timestamp proves that there is no renewal (14.2): licensed until `not_after` plus the billing grace.
 4. Otherwise: licensed until `not_after` plus the offline grace. This includes "fetch again".
 
+**By which time a new manifest is judged:** by the time `now` without a timestamp that this manifest itself revokes. First check its root signature and its `seq`. Then take `now` as above, but leave out the held timestamp when the manifest's `revoked` drops it (14.2), and a held statement that it drops (point 1). Judge the manifest's `expires` by that time. When you take the manifest, drop them. When you refuse it, nothing changes.
+
+**After a drop, ask again.** When a revocation reaches a statement that you hold, fetch the node's answer again soon. The cloud signs every live statement again with a new key, and sends it, before it publishes a revocation.
+
 ### 14.4 After a restart
 
-1. Store the last statement that you fully verified, with its payload, its manifest, the highest `sequence` and manifest `seq`, the timestamp, and each revocation that you saw with the time you first saw it. Check the signatures again after a restart. A timestamp that you verified stays verified: keep the manifest under which you first verified it, and check the signature against that one, without the key's window or the manifest's end. A later manifest changes nothing for it except by the revocation rule (14.2).
+1. Store the last statement that you fully verified, with its payload, its manifest, its `sequence`, the highest manifest `seq`, the timestamp, and each revocation that you saw with the time you first saw it. Store earlier good statements too, at least the one before and better the last 4: a revocation can make one of them count again (14.3 point 1). Check the signatures again after a restart. A timestamp that you verified stays verified: keep the manifest under which you first verified it, and check the signature against that one, without the key's window or the manifest's end. A later manifest changes nothing for it except by the revocation rule (14.2).
 2. A stored licence ends by `not_after` plus the grace, or by a revocation. The end of the envelope or of the manifest alone does not end it.
-3. A first statement is checked strictly: the envelope and the manifest have not expired. The same is true for a newer statement and a newer manifest. Never take a lower `sequence` or manifest `seq` than you hold.
-4. `now` never goes before the latest **signed** time that you hold. Do not store the highest clock reading that you saw: one wrong reading, far ahead, would end a paid licence. The signed time alone does not stop a clock that is set back at each start while no newer signed object arrives: time then stands still. So you SHOULD also count the time that you run, by a monotonic clock, since you took that signed time. Store the count at least once an hour, start it again at 0 with a later signed time, and take `now` as the latest of your clock, the signed time and the signed time plus the count. The count is never ahead of the real time. A copy of your storage that is put back (a machine snapshot) still puts the count back.
+3. A first statement is checked strictly: the envelope and the manifest have not expired. The same is true for a newer statement and a newer manifest. Never take a lower `sequence` or manifest `seq` than you hold. After a statement was dropped (14.3 point 1), the `sequence` that you hold is that of the statement that counts again, not that of the dropped one; with none left, any.
+4. `now` never goes before the latest **signed** time that you hold. Do not store the highest clock reading that you saw: one wrong reading, far ahead, would end a paid licence. The signed time alone does not stop a clock that is set back at each start while no newer signed object arrives: time then stands still. So you SHOULD also count the time that you run, by a monotonic clock, since you took that signed time. Store the count at least once an hour, and take `now` as the latest of your clock, the signed time and the signed time plus the count. **With a later signed time, carry over what is left:** the new count is the old signed time plus the old count, minus the new signed time, and at least 0. So time does not go back when a newer signed object arrives, and the count is never ahead of the real time. When you drop the object that gave the signed time, keep the count as it is and add it to the latest signed time that is left. A copy of your storage that is put back (a machine snapshot) still puts the count back.
 5. The node's answer may have dates that have passed (14.1). That alone is not a reason to refuse it.
 
 ### 14.5 Samples
 
 [`vectors/entitlement-vectors.json`](vectors/entitlement-vectors.json) has signed samples: root keys, manifest, statement and timestamp for paid, billing grace, offline grace, ended and revoked, and ones to refuse (a changed signature, another tenant, an older sequence, a wrong scope, a revoked timestamp key). Each names the time `now`. `expect` is what the node's own code gives. Where a companion decides otherwise ("fetch again", which the node leaves open), `companion_expect` gives the result of 14.3: use it.
+
+**Samples to come** (ADR-1249; they are added to the same file with the node's build, task T31.42; until then the text above is what counts, and the node follows it with the same build). The format does not change, and nor does what a companion makes of the samples of today.
+- *The manifest's time:* a new manifest that revokes the key of the held timestamp is judged by the clock without that timestamp, and taken; one that has expired by that time too is refused, and the timestamp stays.
+- *Running time,* as numbers only: a later signed time with something left over; one with nothing left; and a dropped signed time.
+- *Which timestamp to keep:* a later one without an entry for the stream, and a later one with a smaller number, do not replace the held one; a later one with the same number does.
+- *A revoked entitlement key:* a statement signed at `compromised_after`, and one signed after it, are dropped and the one before counts again; the same with none before; a new statement with the next sequence after the drop is taken; one signed earlier keeps the billing grace, also when a timestamp names a newer sequence.
+- *`ecdsa_p256`:* paid, billing grace, "fetch again", a changed statement signature and a changed timestamp signature, all with P-256 test keys; and a signature in DER, which is refused.
 
 **The sample keys are for tests only, and their private halves are public:** they come from fixed seeds in this repository, so anyone can sign with them. A product MUST refuse them. The real root keys do not exist yet; they will be published for companion authors (`docs/design/companion-plugins.md` section 8.18, need 9).
 
