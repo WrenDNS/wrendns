@@ -622,6 +622,13 @@ impl std::fmt::Debug for FileUse {
 }
 
 impl OutOffer {
+    /// REQ: CLD-924 — a stream of the file runs and has not been told to stop. It can run on after the
+    /// time for a new one ended.
+    pub(crate) fn streaming(&self) -> bool {
+        let runs = (self.file.as_ref()).is_some_and(|f| f.running.load(Ordering::Acquire));
+        runs && !*self.withdrawn.borrow()
+    }
+
     /// The offer is over, however it ended: taken back, answered by a `BlobDone`, or run out. No new
     /// stream is served, and one of a file that still runs is reset, so that nothing runs on that
     /// could not be taken back.

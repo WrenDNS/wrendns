@@ -201,12 +201,15 @@ impl Tunnel {
         }
     }
 
-    /// Whether the offer of `sha256` still stands: neither answered nor run out.
+    /// Whether the offer of `sha256` is still on its way: it is neither answered nor run out, or a
+    /// stream of its file still runs (REQ: CLD-924; one can, for the last 30 s before the offer's slot
+    /// is freed).
     #[must_use]
     pub fn offering(&self, sha256: &[u8; 32]) -> bool {
         let c = self.shared.current.lock().ok().and_then(|g| g.clone());
         c.is_some_and(|c| {
-            (c.blob.lock()).is_ok_and(|b| b.outbound.get(sha256).is_some_and(|o| !o.ended))
+            (c.blob.lock())
+                .is_ok_and(|b| (b.outbound.get(sha256)).is_some_and(|o| !o.ended || o.streaming()))
         })
     }
 

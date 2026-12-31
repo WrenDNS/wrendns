@@ -160,7 +160,9 @@ pub(crate) fn prepare(
         }));
     }
     // REQ: CLD-924 — a view of the build before did not count its lists: counted from the view itself,
-    // while it can be made again. Until then it goes only to a cloud that takes lists.
+    // while it can be made again. Until then it goes only to a cloud that takes lists. After an
+    // upgrade it can often not be made again, and stays so until the next view takes its place; the
+    // page does not take it for a view with a list by that alone.
     if v.newest.as_ref().is_some_and(|m| m.lists.is_none())
         && let Some(made) = newest(src, cluster, &v)?
     {
@@ -211,6 +213,20 @@ pub(crate) fn prepare(
     }
     let all_have = has_newest(cluster, &v);
     Ok(Some(Now { view: v, all_have }))
+}
+
+/// Tests: the newest view's mark as [`forget_list_count`] leaves it, and with the hash of bytes that this
+/// build does not make: after an upgrade.
+#[cfg(test)]
+pub(crate) fn of_the_build_before(src: &Sources, cluster: &Arc<Cluster>) {
+    let m = meta("cloud.sync_view", serde_json::json!({}));
+    store(src, cluster, &m, |cur| {
+        let mut next = cur?.clone();
+        let newest = next.newest.as_mut()?;
+        (newest.lists, newest.sha256) = (None, "1".repeat(64));
+        Some(next)
+    })
+    .unwrap();
 }
 
 /// Tests: the newest view's mark as the build before stored it, without a count of its lists.

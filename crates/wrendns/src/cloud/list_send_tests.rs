@@ -25,7 +25,7 @@ use super::cluster_ops_tests::{Look, NodeHarness, recv_matching, silent};
 use super::list_send::{DAY_BYTES, LATER_SECS, Limits, REREAD_SECS, SAME_SECS, open_as};
 use super::runtime::hex_bytes;
 use super::sync_ops::status;
-use super::view_send::forget_list_count;
+use super::view_send::{forget_list_count, of_the_build_before};
 use super::view_send_tests::{Got, Home, look, publish, quiet};
 use super::view_source::{sources, unhex};
 
@@ -650,6 +650,31 @@ async fn cld_924_a_stored_view_without_a_count_of_its_lists_is_counted() {
     let (_conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
     look(&h.p);
     assert!(quiet(&h, &mut ctrl).await);
+    h.end();
+}
+
+// ADR-1192 point 7: after an upgrade the stored view cannot be made again, so its lists stay uncounted.
+// The page says that it was not sent for its lists only when the view of this configuration names one.
+#[tokio::test]
+async fn cld_924_an_uncounted_view_is_shown_as_kept_only_when_there_is_a_list() {
+    let mut h = Home::new().await;
+    set(&h.p, "[cloud.sync]\nenabled = true\n");
+    publish(&h.p, 1);
+    let (mut conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
+    look(&h.p);
+    assert_eq!(h.view(&mut conn, &mut ctrl).await.view.lists, []);
+    let cluster = h.p.src.cluster.clone().unwrap();
+    of_the_build_before(&h.p.src, &cluster);
+    let state = || async {
+        let s = status(Arc::clone(&h.p.src)).await.unwrap();
+        assert_eq!(s.lists_taken, Some(false));
+        s.progress.unwrap().state
+    };
+    assert_ne!(state().await, "lists_not_taken");
+    // With a list that has a text, and no version yet for this configuration.
+    set(&h.p, ON);
+    fetched(&h.p, b"||ads.example^");
+    assert_eq!(state().await, "lists_not_taken");
     h.end();
 }
 

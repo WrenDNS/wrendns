@@ -296,6 +296,11 @@ fn status_now(src: &Sources) -> CloudSyncStatus {
         .status_snapshot()
         .filter(|_| out.offered == Some(true))
         .map(|s| s.broker_features.iter().any(|f| f == LIST_TEXT_V1));
+    let made = plain_view(&cfg, &file, now, &view_source::running(src));
+    // REQ: CLD-924 — a view of the build before has no count of its lists, and after an upgrade it can
+    // often not be made again to count them. The view of this configuration then says whether there
+    // is a list.
+    let names_a_list = made.as_ref().is_ok_and(|b| !b.view.lists.is_empty());
     out.progress = state.map(|s| {
         let mut p = progress(src, &s, out.enabled, now);
         if out.offered == Some(false) {
@@ -308,13 +313,16 @@ fn status_now(src: &Sources) -> CloudSyncStatus {
             }
         }
         let kept = out.lists_taken == Some(false)
-            && s.view.as_ref().is_some_and(|v| !view_sync::taken(v, false));
+            && s.view.as_ref().is_some_and(|v| {
+                let uncounted = v.newest.as_ref().is_some_and(|m| m.lists.is_none());
+                !view_sync::taken(v, false) && (!uncounted || names_a_list)
+            });
         if kept && out.enabled && p.state != "stale" {
             "lists_not_taken".clone_into(&mut p.state);
         }
         p
     });
-    match plain_view(&cfg, &file, now, &view_source::running(src)) {
+    match made {
         Ok(b) => {
             out.lists = lists(&cfg, &b);
             out.omitted = omitted(&b.view);

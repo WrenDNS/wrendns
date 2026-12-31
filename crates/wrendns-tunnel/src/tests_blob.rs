@@ -569,13 +569,52 @@ async fn cld_924_a_stream_of_a_file_ends_with_its_offer() {
             assert!(tokio::time::Instant::now() < end, "over");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        // The offer has left the table: there is nothing left to take back, and nothing left to send.
-        f.tunnel.withdraw_files();
+        // Nothing is taken back here: the answer alone, or the time alone, resets the stream.
         let (reset, got) = read_to_end(&mut body).await;
         assert!(
             reset && got < data.len(),
             "answered {answered}: {got} bytes"
         );
+    }
+}
+
+// REQ: CLD-924 (§6.5) — after the time for a new stream has ended, an offer is still on its way while a
+// stream of it runs, so no other list is offered beside it; taking it back stops it then too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_an_offer_is_on_its_way_while_its_stream_runs() {
+    for taken_back in [true, false] {
+        let mut o = Opts::default();
+        // New streams end 30 s before the slot: after 2 s here.
+        o.timeouts.blob_free = Duration::from_secs(32);
+        let mut f = Fixture::with(o).await;
+        let (mut conn, _ctl, _) = up(&mut f).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list");
+        let data = vec![7u8; 16 << 20];
+        std::fs::write(&path, &data).unwrap();
+        let h = sha(&data);
+        offer_file(
+            &f,
+            std::fs::File::open(&path).unwrap(),
+            h,
+            data.len() as u64,
+        );
+        let mut body = conn.blob_get_open(&hexs(&h)).await.expect("200");
+        let end = tokio::time::Instant::now() + WAIT;
+        while conn.blob_get(&hexs(&h)).await.0.as_u16() != 404 {
+            assert!(tokio::time::Instant::now() < end, "no new stream any more");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(f.tunnel.offering(&h), "its stream still runs");
+        if taken_back {
+            f.tunnel.withdraw_files();
+            assert!(!f.tunnel.offering(&h));
+            let (reset, got) = read_to_end(&mut body).await;
+            assert!(reset && got < data.len(), "{got} bytes");
+        } else {
+            assert_eq!(read_to_end(&mut body).await, (false, data.len()));
+            assert!(!f.tunnel.offering(&h), "it ran to its end");
+        }
     }
 }
 
