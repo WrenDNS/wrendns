@@ -51,6 +51,8 @@ const SECOND_LEVEL_PUBLIC: &[&str] = &[
 /// Multi-label public and multi-tenant hosting suffixes refused as block targets.
 const MULTI_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
     "github.io",
+    "gitlab.io",
+    "blogspot.com",
     "githubusercontent.com",
     "pages.dev",
     "workers.dev",
@@ -66,6 +68,7 @@ const MULTI_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
     "azurewebsites.net",
     "azurestaticapps.net",
     "cloudapp.azure.com",
+    "amazonaws.com",
     "s3.amazonaws.com",
     "execute-api.amazonaws.com",
     "blob.core.windows.net",
@@ -209,6 +212,11 @@ pub(crate) fn is_public_suffix(domain: &str) -> bool {
         return true;
     }
     if MULTI_LABEL_PUBLIC_SUFFIXES.contains(&domain) {
+        return true;
+    }
+    // A name below a reverse tree stands for a range of addresses (`10.in-addr.arpa` is all of
+    // 10/8). Hosts below a special-use zone, such as `printer.home.arpa`, are not such a range.
+    if domain.ends_with(".in-addr.arpa") || domain.ends_with(".ip6.arpa") {
         return true;
     }
     let labels: Vec<&str> = domain.split('.').collect();

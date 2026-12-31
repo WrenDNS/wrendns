@@ -1941,18 +1941,18 @@ fn render_upstream_quality(
     router: &Router,
 ) {
     let ups = router.upstreams();
-    let name = |id: u16| {
-        ups.iter()
-            .find(|u| u.id == id)
-            .map_or("unknown", |u| u.name.as_str())
-    };
+    // REQ: OBS-019 (ADR-1208) — the configured upstreams, as in the other metrics of upstreams.
+    let rows: Vec<_> = ups
+        .iter()
+        .map(|u| (u.name.as_str(), q.row(&u.name)))
+        .collect();
     w.family(
         "wrendns_upstream_dnssec_total",
         "counter",
         "DNSSEC verdicts on each upstream's answers (when validating).",
     );
-    for u in ups {
-        let c = q.dnssec_counts(u.id);
+    for (name, row) in &rows {
+        let c = row.dnssec();
         if c.iter().sum::<u64>() == 0 {
             continue;
         }
@@ -1962,7 +1962,7 @@ fn render_upstream_quality(
         {
             w.sample(
                 "wrendns_upstream_dnssec_total",
-                &[("upstream", u.name.as_str()), ("result", result)],
+                &[("upstream", name), ("result", result)],
                 n,
             );
         }
@@ -1972,14 +1972,20 @@ fn render_upstream_quality(
         "counter",
         "Answers from each upstream carrying an Extended DNS Error code (RFC 8914; 15 Blocked, 16 Censored, 17 Filtered: the upstream filters).",
     );
-    for ((id, code), n) in q.ede_counts() {
-        w.sample(
-            "wrendns_upstream_ede_total",
-            &[("upstream", name(id)), ("code", code.to_string().as_str())],
-            n,
-        );
+    for (name, row) in &rows {
+        for (code, n) in row.ede() {
+            w.sample(
+                "wrendns_upstream_ede_total",
+                &[("upstream", name), ("code", code.to_string().as_str())],
+                n,
+            );
+        }
     }
-    let checks = q.check_counts();
+    let checks: Vec<_> = rows
+        .iter()
+        .map(|(name, row)| (name, row.checks()))
+        .filter(|(_, c)| *c != [0; 5])
+        .collect();
     if checks.is_empty() {
         return;
     }
@@ -1988,11 +1994,11 @@ fn render_upstream_quality(
         "counter",
         "Second opinions ([upstream_check]) on each upstream's answers, by how they compared.",
     );
-    for (id, counts) in checks {
+    for (name, counts) in checks {
         for (a, n) in crate::upstream_checks::Agreement::ALL.iter().zip(counts) {
             w.sample(
                 "wrendns_upstream_check_total",
-                &[("upstream", name(id)), ("result", a.label())],
+                &[("upstream", name), ("result", a.label())],
                 n,
             );
         }
@@ -2192,9 +2198,11 @@ fn render_groups(
 
 fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::Dynamic) {
     // REQ: OBS-005 (ADR-1206) — read in one step: the counters go by the groups' numbers.
-    let (ex, groups) = {
+    // REQ: OBS-005 (ADR-1208) — and by the upstreams'.
+    let (ex, groups, upstreams) = {
         let agg = src.pipeline.telemetry.aggregates();
-        (agg.exported.clone(), Arc::clone(agg.groups()))
+        let (groups, ups) = (agg.groups(), agg.upstreams());
+        (agg.exported.clone(), Arc::clone(groups), Arc::clone(ups))
     };
     w.family(
         "wrendns_stage_duration_seconds",
@@ -2213,7 +2221,8 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
         "Upstream exchange time, including prefetches.",
     );
     for u in state.router.upstreams() {
-        if let Some(t) = ex.upstreams.get(usize::from(u.id)) {
+        let number = upstreams.number(&u.name).map(usize::from);
+        if let Some(t) = number.and_then(|n| ex.upstreams.get(n)) {
             let endpoint = u.endpoint.to_string();
             let protocol = endpoint.split_once("://").map_or("udp", |(p, _)| p);
             w.histogram(

@@ -1966,6 +1966,7 @@ pub(crate) fn build_self_entitlement_at(
         .get_mut("manifest")
         .map(serde_json::Value::take)
         .filter(|v| !v.is_null());
+    let timestamp = bundle_val.get_mut("timestamp").map(serde_json::Value::take);
     Ok(CompanionEntitlementAnswer {
         schema: "wrendns.companion.entitlement/1".to_owned(),
         status: entitlement_status_str(&status).to_owned(),
@@ -1974,6 +1975,7 @@ pub(crate) fn build_self_entitlement_at(
         payload,
         statement,
         manifest,
+        timestamp,
     })
 }
 

@@ -287,7 +287,7 @@ Companions granted the opt-in `block:write` scope (never granted by default) can
   `reason` is required (1–200 Unicode characters, no control, bidi, or format characters). Give either `expires` (RFC 3339) or `forMinutes` (1–43,200), not both; when omitted, defaults to 24 hours. `action`, if sent, must be `"block"`. `devices` and `groups` default to `[]` (everyone); `null` is treated as absent.
 - **`CompanionBlockEntry`:** `{"entry", "id": "c-<id>-<entry>", "companion", "domain", "reason", "devices"?, "groups"?, "expires": rfc3339, "expiresInSeconds", "created"?}`.
 - **`DELETE /api/v1/companions/self/blocks/{entry}`** and **`DELETE /api/v1/companions/{id}/blocks/{entry}`** (admin): `204`. **`DELETE /api/v1/companions/{id}/blocks`** (admin): `{"companion": string, "removed": int}`.
-- **Limits & refused names:** 500 active entries per companion (counting toward 1,000 total quick rules); 60 `PUT`/`DELETE` requests per minute per token (per receiving node, `429 rate_limited` with `Retry-After`, counted before JSON body parsing). Refuses the root, single-label TLDs, 2-label ccTLD/shared-hosting public suffixes, `localhost`/`*.localhost`, `wrendns.internal`/`*.wrendns.internal`, `device_domain`, node names, `public_url`, `companion_origins`, cluster member hostnames, the cluster's WrenDNS Cloud names, the API certificate's non-wildcard names, and their ancestors. One entry takes at most 32 `devices` and `groups` together (`422 invalid_config`). Block writes are refused while the cluster is pinned (`409 cluster_pinned`), while its configuration comes from Git (`409 gitops_managed`), and while the primary has no lease (`503 unavailable`).
+- **Limits & refused names:** 500 active entries per companion (counting toward 1,000 total quick rules); 60 `PUT`/`DELETE` requests per minute per token (per receiving node, `429 rate_limited` with `Retry-After`, counted before JSON body parsing). Refuses the root, single-label TLDs, reverse lookup names (under `in-addr.arpa` or `ip6.arpa`), two-label `.arpa` names such as `home.arpa`, 2-label ccTLD/shared-hosting public suffixes, `localhost`/`*.localhost`, `wrendns.internal`/`*.wrendns.internal`, `device_domain`, node names, `public_url`, `companion_origins`, cluster member hostnames, the cluster's WrenDNS Cloud names, the API certificate's non-wildcard names, and their ancestors. One entry takes at most 32 `devices` and `groups` together (`422 invalid_config`). Block writes are refused while the cluster is pinned (`409 cluster_pinned`), while its configuration comes from Git (`409 gitops_managed`), and while the primary has no lease (`503 unavailable`).
 - **Isolation & audit:** Entries are stored as quick rules (`created_by = "companion:<id>"`, `match = "subdomains"`). Ownership checks compare `created_by` exactly (preventing hyphenated-ID prefix collisions). Non-admin callers receive `403` on `/api/v1/rules/{id}` for any `c-`-prefixed ID. Adds, removals, and expiries emit `companion.block.add`, `companion.block.remove` (with `"via": "companion.removed"` when deleting a companion removes its entries), and `companion.block.expire`.
 
 ---
@@ -863,6 +863,59 @@ Browser behaviour was measured across:
   1. Fetch the cloud-signed entitlement statement and ADR-1062 platform key manifest from `GET /api/v1/companions/self/entitlement` (using the companion token).
   2. Verify the key manifest against the published offline root Ed25519 public keys, verify the entitlement signature under a non-revoked key authorized for scope `entitlement`, verify `product`, optional `clusters`, monotonic `sequence`, and `not_after` plus grace bounds (capped at **7 days billing grace** and **30 days offline grace**).
   3. Verify on every ticket (and Stage 2 assertion) that `tenant` is present and equals the entitlement's `tenant`; refuse missing or mismatched `tenant` with `403 ticket_tenant` (or `403 not_licensed` when unlicensed/expired).
+
+### 14.1 What the answer carries
+
+`GET /api/v1/companions/self/entitlement` answers with `signed` (the statement's envelope, key ID and signature), `payload` (the statement's bytes, base64), `manifest` (the key manifest, signed by a root key) and, when the node holds one, `timestamp` (`statement`, `key_id`, `signature`: the freshest timestamp statement that the node verified, as the cloud signed it). Older nodes leave `timestamp` out. `statement`, `status` and `days_left` beside them are the node's reading and are not signed: decide from the signed parts.
+
+**The answer may have dates that have passed:** `not_after` (during a grace), the envelope's `expires`, the manifest's `expires` and the timestamp's `expires`. A node that was offline sends what it holds.
+
+Every signature is made over a domain string, one zero byte and the JCS form (RFC 8785) of the signed object. Signatures and public keys are base64. A key's `alg` is `ed25519` or `ecdsa_p256`.
+
+| Signed object | Domain string | Signed by |
+|---|---|---|
+| `manifest.manifest` | `wrendns-manifest-v1` | a published root key |
+| `signed.envelope` (its `sha256` and `size` must match the bytes of `payload`) | `wrendns-content-v1` | a manifest key with scope `entitlement` |
+| `timestamp.statement` | `wrendns-timestamp-v1` | a manifest key with scope `timestamp` |
+
+### 14.2 The timestamp
+
+**To verify a new one:** the manifest verifies; `key_id` names a key in it with scope `timestamp`; the signature verifies; `issued` is inside the key's `not_before` to `not_after`; `expires` is after `issued` and at most 24 hours after it.
+
+**Revocation** (the one rule for it): when the manifest's `revoked` lists `key_id`, refuse or drop the timestamp if its `issued` is at or after that entry's `compromised_after`. One with an earlier `issued` stays good. The node treats a timestamp that it holds the same way.
+
+**Which statement it belongs to:** `streams` is a list of stream names and their newest sequences at the time `issued`. Your stream is `signed.envelope.stream`; compare `streams[signed.envelope.stream]` with `signed.envelope.seq` (equal to the statement's `sequence`). The name is opaque text that the cloud chooses. The rule below needs a stream that belongs to one tenant and one product: with a shared stream, another customer's renewal would look like yours. The cloud signs the timestamp for one tenant, so its entries are that tenant's. The list can have entries that are not your product's. Ignore them: don't store them apart, show them or log them.
+
+**What proves "the cloud was reached after `not_after`"** (the node's own rule): the timestamp verifies, its `issued` is later than `not_after`, and `streams[signed.envelope.stream]` exists and **equals** the sequence that you hold. Then there is no renewal. A larger number means "fetch again" and starts no grace. A smaller number, or no entry for your stream, proves nothing.
+
+**Age:** there is no limit. Its `expires` does not end the proof: what was true at `issued` stays true. Don't refuse a timestamp because it has expired.
+
+**Never go back:** keep the verified timestamp with the latest `issued`. Take another one only when its `issued` is later and its `manifest_seq` is not smaller.
+
+**When it is missing or does not verify:** act as if there is none. Nothing proves that there is no renewal, so the offline grace is the outer bound. A missing or bad timestamp never takes a right from a paying customer, and it never removes a good one that you hold. Only the revocation rule above removes a held one.
+
+### 14.3 The decision
+
+The time `now` is the later of your clock and the latest `issued` of the signed objects that you hold (and of your count of running time, 14.4 point 4). The billing grace is the smaller of `billing_grace_days` and 7, the offline grace the smaller of `offline_grace_days` and 30. A day is 86400 seconds; a grace is over when `now` reaches its end. In this order:
+
+1. The entitlement key is in the manifest's `revoked`: the licence ends the billing grace after the earlier of `not_after` and the time when you first saw the revocation.
+2. `now` is at or before `not_after`: licensed.
+3. A held timestamp proves that there is no renewal (14.2): licensed until `not_after` plus the billing grace.
+4. Otherwise: licensed until `not_after` plus the offline grace. This includes "fetch again".
+
+### 14.4 After a restart
+
+1. Store the last statement that you fully verified, with its payload, its manifest, the highest `sequence` and manifest `seq`, the timestamp, and each revocation that you saw with the time you first saw it. Check the signatures again after a restart. A timestamp that you verified stays verified: keep the manifest under which you first verified it, and check the signature against that one, without the key's window or the manifest's end. A later manifest changes nothing for it except by the revocation rule (14.2).
+2. A stored licence ends by `not_after` plus the grace, or by a revocation. The end of the envelope or of the manifest alone does not end it.
+3. A first statement is checked strictly: the envelope and the manifest have not expired. The same is true for a newer statement and a newer manifest. Never take a lower `sequence` or manifest `seq` than you hold.
+4. `now` never goes before the latest **signed** time that you hold. Do not store the highest clock reading that you saw: one wrong reading, far ahead, would end a paid licence. The signed time alone does not stop a clock that is set back at each start while no newer signed object arrives: time then stands still. So you SHOULD also count the time that you run, by a monotonic clock, since you took that signed time. Store the count at least once an hour, start it again at 0 with a later signed time, and take `now` as the latest of your clock, the signed time and the signed time plus the count. The count is never ahead of the real time. A copy of your storage that is put back (a machine snapshot) still puts the count back.
+5. The node's answer may have dates that have passed (14.1). That alone is not a reason to refuse it.
+
+### 14.5 Samples
+
+[`vectors/entitlement-vectors.json`](vectors/entitlement-vectors.json) has signed samples: root keys, manifest, statement and timestamp for paid, billing grace, offline grace, ended and revoked, and ones to refuse (a changed signature, another tenant, an older sequence, a wrong scope, a revoked timestamp key). Each names the time `now`. `expect` is what the node's own code gives. Where a companion decides otherwise ("fetch again", which the node leaves open), `companion_expect` gives the result of 14.3: use it.
+
+**The sample keys are for tests only, and their private halves are public:** they come from fixed seeds in this repository, so anyone can sign with them. A product MUST refuse them. The real root keys do not exist yet; they will be published for companion authors (`docs/design/companion-plugins.md` section 8.18, need 9).
 
 ---
 

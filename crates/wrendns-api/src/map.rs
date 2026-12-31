@@ -818,12 +818,6 @@ pub fn build(parts: &MapParts, ctx: &Context<'_>, filter: &Filter) -> MapSnapsho
     let mut breakers: BTreeMap<String, Breaker> = BTreeMap::new();
     let mut up_breaker_edge: BTreeMap<(usize, String), Breaker> = BTreeMap::new();
     let mut anomalous: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let name_of = |p: &MapPart, id: u16| -> String {
-        p.upstreams
-            .iter()
-            .find(|u| u.id == id)
-            .map_or_else(|| format!("upstream {id}"), |u| u.name.clone())
-    };
     let group_name =
         |p: &MapPart, g: u16| -> Option<String> { p.groups.get(usize::from(g)).cloned() };
     // Group names come from the answering node's view of the first part that has them.
@@ -899,7 +893,7 @@ pub fn build(parts: &MapParts, ctx: &Context<'_>, filter: &Filter) -> MapSnapsho
                     ans.entry((i, e.kind)).or_default().add(&e.c);
                 }
                 AnswerKind::Upstream => {
-                    let name = name_of(p, e.upstream);
+                    let name = upstream_name(p, e.upstream);
                     up_edge.entry((i, name)).or_default().add(&e.c);
                 }
                 AnswerKind::Other => {}
@@ -2013,6 +2007,19 @@ fn rate(count: u64, secs: f64) -> f64 {
     ((count as f64 / secs) * 100.0).round() / 100.0
 }
 
+/// The name of the upstream at place `id` of the part's node.
+///
+/// REQ: OBS-901 (ADR-1208) — [`u16::MAX`] is an upstream that the node's configuration no longer has.
+fn upstream_name(p: &MapPart, id: u16) -> String {
+    if id == u16::MAX {
+        return "removed upstream".to_owned();
+    }
+    p.upstreams
+        .iter()
+        .find(|u| u.id == id)
+        .map_or_else(|| format!("upstream {id}"), |u| u.name.clone())
+}
+
 /// The parts of every node merged for a reader that wants one window (the cluster read): the
 /// same edge on two nodes adds, and a device that asked both lists once.
 ///
@@ -2023,10 +2030,7 @@ pub fn merged_totals(parts: &MapParts) -> BTreeMap<(ClientKey, AnswerKind, Strin
     for p in &parts.parts {
         for e in &p.window.entries {
             let up = if e.kind == AnswerKind::Upstream {
-                p.upstreams
-                    .iter()
-                    .find(|u| u.id == e.upstream)
-                    .map_or_else(|| format!("upstream {}", e.upstream), |u| u.name.clone())
+                upstream_name(p, e.upstream)
             } else {
                 String::new()
             };

@@ -17,8 +17,8 @@ use wrendns_cluster::node::Identity;
 use wrendns_config::{CompanionConfig, Config, SafeString};
 
 use crate::companion_blocks::{
-    MAX_BLOCK_TARGETS, MAX_COMPANION_BLOCKS, delete_all_blocks, delete_block, list_blocks,
-    owned_by_companion, protected_names, put_block, read_reply_for_test,
+    MAX_BLOCK_TARGETS, MAX_COMPANION_BLOCKS, delete_all_blocks, delete_block, is_public_suffix,
+    list_blocks, owned_by_companion, protected_names, put_block, read_reply_for_test,
     run_cluster_blocks_for_test, validate_block_domain, validate_expiry, validate_reason,
 };
 use crate::http::Sources;
@@ -843,4 +843,43 @@ async fn api_912_pinned_refusal_keeps_its_code_through_a_replica() {
     let err = read_reply_for_test(&reply).unwrap_err();
     assert_eq!(err.code, Code::ClusterPinned, "{err:?}");
     assert!(err.hint.is_some(), "{err:?}");
+}
+
+// REQ: API-912 (T55.2 AC 4) — a companion cannot block a whole shared hosting suffix, a country
+// second level or a reverse zone with one entry; a name one label below a suffix, and a host below
+// `home.arpa`, stay allowed.
+#[test]
+fn api_912_shared_hosting_suffixes_and_reverse_zones_are_refused() {
+    for suffix in [
+        "amazonaws.com",
+        "gitlab.io",
+        "blogspot.com",
+        "github.io",
+        "herokuapp.com",
+        "cloudfront.net",
+        "co.uk",
+        "com.au",
+        "in-addr.arpa",
+        "ip6.arpa",
+        "home.arpa",
+        "e164.arpa",
+        "8.b.d.0.1.0.0.2.ip6.arpa",
+        "10.in-addr.arpa",
+        "0.10.in-addr.arpa",
+        "1.0.0.10.in-addr.arpa",
+    ] {
+        assert!(is_public_suffix(suffix), "{suffix}");
+        assert!(validate_block_domain(suffix, &[]).is_err(), "{suffix}");
+    }
+    for name in [
+        "tracker.amazonaws.com",
+        "tracker.gitlab.io",
+        "tracker.blogspot.com",
+        "tracker.github.io",
+        "tracker.example.co.uk",
+        "printer.home.arpa",
+    ] {
+        assert!(!is_public_suffix(name), "{name}");
+        assert!(validate_block_domain(name, &[]).is_ok(), "{name}");
+    }
 }

@@ -23,7 +23,7 @@ use parking_lot::Mutex;
 use wrendns_proto::{NameBuf, Query};
 
 pub use entry::{ANSWER_V6, Client, Uncacheable, answer_span};
-pub use singleflight::{Flight, FlightGuard, Singleflight};
+pub use singleflight::{AnsweredBy, Flight, FlightGuard, Singleflight};
 
 /// One cached answer, as [`Cache::inspect`] reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]

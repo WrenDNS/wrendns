@@ -23,10 +23,11 @@ use wrendns_upstream::{Group, Question, Router};
 
 /// Second opinions running at once; more are skipped (DNS never waits for them).
 const MAX_IN_FLIGHT: usize = 8;
-/// Distinct (upstream, EDE code) pairs counted; the rest are dropped (bounded memory).
-const MAX_EDE_PAIRS: usize = 2048;
-/// Upstream IDs with their own DNSSEC counters.
-const MAX_UPSTREAMS: usize = 256;
+/// EDE codes counted per upstream; the rest are dropped (bounded memory; RFC 8914's registry has
+/// about 30).
+const MAX_EDE_CODES: usize = 64;
+/// Rows kept, those of upstreams that are gone included; every configured upstream has one.
+const KEPT_ROWS: usize = 64;
 
 /// How a second opinion compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -203,56 +204,42 @@ struct Disagreement {
     name: String,
     qtype: u16,
     result: Agreement,
-    upstream: u16,
+    upstream: String,
     answer: String,
     reference: String,
     reference_answer: String,
 }
 
-/// Counters and history, per node, kept across reloads.
-#[derive(Debug)]
-pub(crate) struct Quality {
-    /// By upstream ID: secure, insecure, bogus, indeterminate.
-    dnssec: Box<[[AtomicU64; 4]]>,
-    ede: Mutex<BTreeMap<(u16, u16), u64>>,
-    /// By upstream ID: one count per [`Agreement`].
-    checks: Mutex<BTreeMap<u16, [u64; 5]>>,
-    recent: Mutex<VecDeque<Disagreement>>,
+/// What one upstream's answers said, since the process started.
+#[derive(Debug, Default)]
+pub(crate) struct Row {
+    /// Secure, insecure, bogus, indeterminate.
+    dnssec: [AtomicU64; 4],
+    ede: Mutex<BTreeMap<u16, u64>>,
+    /// One count per [`Agreement`].
+    checks: [AtomicU64; 5],
 }
 
-impl Default for Quality {
-    fn default() -> Self {
-        Self {
-            dnssec: (0..MAX_UPSTREAMS)
-                .map(|_| std::array::from_fn(|_| AtomicU64::new(0)))
-                .collect(),
-            ede: Mutex::default(),
-            checks: Mutex::default(),
-            recent: Mutex::default(),
-        }
-    }
+fn read<const N: usize>(counts: &[AtomicU64; N]) -> [u64; N] {
+    std::array::from_fn(|i| counts[i].load(Ordering::Relaxed))
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Quality {
-    /// An upstream's answer: counts its EDE code, if it carries one (the lock only then).
-    pub(crate) fn note_answer(&self, upstream: u16, msg: &[u8]) {
+impl Row {
+    /// An answer: counts its EDE code, if it carries one (the lock only then).
+    pub(crate) fn note_answer(&self, msg: &[u8]) {
         if let Some(code) = first_ede(msg) {
             let mut ede = lock(&self.ede);
             let n = ede.len();
-            if let Some(c) = ede.get_mut(&(upstream, code)) {
+            if let Some(c) = ede.get_mut(&code) {
                 *c += 1;
-            } else if n < MAX_EDE_PAIRS {
-                ede.insert((upstream, code), 1);
+            } else if n < MAX_EDE_CODES {
+                ede.insert(code, 1);
             }
         }
     }
 
-    /// The DNSSEC verdict on an upstream's answer.
-    pub(crate) fn note_dnssec(&self, upstream: u16, verdict: wrendns_upstream::dnssec::Verdict) {
+    /// The DNSSEC verdict on an answer.
+    pub(crate) fn note_dnssec(&self, verdict: wrendns_upstream::dnssec::Verdict) {
         use wrendns_upstream::dnssec::Verdict;
         let i = match verdict {
             Verdict::Secure => 0,
@@ -260,13 +247,86 @@ impl Quality {
             Verdict::Bogus => 2,
             Verdict::Indeterminate => 3,
         };
-        if let Some(row) = self.dnssec.get(usize::from(upstream)) {
-            row[i].fetch_add(1, Ordering::Relaxed);
-        }
+        self.dnssec[i].fetch_add(1, Ordering::Relaxed);
     }
 
-    fn note_check(&self, upstream: u16, result: Agreement, keep: usize, d: Option<Disagreement>) {
-        lock(&self.checks).entry(upstream).or_default()[result as usize] += 1;
+    /// The DNSSEC verdicts: secure, insecure, bogus, indeterminate.
+    pub(crate) fn dnssec(&self) -> [u64; 4] {
+        read(&self.dnssec)
+    }
+
+    /// The answers by EDE code.
+    pub(crate) fn ede(&self) -> Vec<(u16, u64)> {
+        lock(&self.ede).iter().map(|(k, v)| (*k, *v)).collect()
+    }
+
+    /// The second opinions, by [`Agreement`].
+    pub(crate) fn checks(&self) -> [u64; 5] {
+        read(&self.checks)
+    }
+}
+
+/// An upstream's name and its row.
+#[derive(Debug)]
+struct Known {
+    name: Box<str>,
+    row: Arc<Row>,
+    /// The table of [`Quality::rows`] in which the name was last.
+    seen: u64,
+}
+
+/// Counters and history, per node, kept across reloads.
+///
+/// REQ: OBS-019 (ADR-1208) — a row is an upstream's by its name: each configuration holds the rows of
+/// its own upstreams, so an answer counts for the upstream that gave it wherever a reload puts it.
+#[derive(Debug, Default)]
+pub(crate) struct Quality {
+    rows: Mutex<Vec<Known>>,
+    tables: AtomicU64,
+    recent: Mutex<VecDeque<Disagreement>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Quality {
+    /// The rows of the upstreams `names`, in that order. Rows of upstreams that are gone are kept
+    /// for when they come back, the latest gone first, while there are at most [`KEPT_ROWS`].
+    pub(crate) fn rows(&self, names: &[&str]) -> Box<[Arc<Row>]> {
+        let now = self.tables.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut known = lock(&self.rows);
+        let rows = names
+            .iter()
+            .map(|name| {
+                if let Some(k) = known.iter_mut().find(|k| &*k.name == *name) {
+                    k.seen = now;
+                    return Arc::clone(&k.row);
+                }
+                let row = Arc::<Row>::default();
+                known.push(Known {
+                    name: (*name).into(),
+                    row: Arc::clone(&row),
+                    seen: now,
+                });
+                row
+            })
+            .collect();
+        known.sort_by_key(|k| std::cmp::Reverse(k.seen));
+        let configured = known.iter().take_while(|k| k.seen == now).count();
+        known.truncate(configured.max(KEPT_ROWS));
+        rows
+    }
+
+    /// What the answers of the upstream `name` said (nothing for one never configured).
+    pub(crate) fn row(&self, name: &str) -> Arc<Row> {
+        let known = lock(&self.rows);
+        let k = known.iter().find(|k| &*k.name == name);
+        k.map(|k| Arc::clone(&k.row)).unwrap_or_default()
+    }
+
+    fn note_check(&self, row: &Row, result: Agreement, keep: usize, d: Option<Disagreement>) {
+        row.checks[result as usize].fetch_add(1, Ordering::Relaxed);
         if let Some(d) = d {
             let mut recent = lock(&self.recent);
             recent.push_front(d);
@@ -274,48 +334,23 @@ impl Quality {
         }
     }
 
-    /// For `/metrics`: (upstream ID, counts by [`Agreement`]).
-    pub(crate) fn check_counts(&self) -> Vec<(u16, [u64; 5])> {
-        lock(&self.checks).iter().map(|(u, c)| (*u, *c)).collect()
-    }
-
-    /// For `/metrics`: ((upstream ID, code), count).
-    pub(crate) fn ede_counts(&self) -> Vec<((u16, u16), u64)> {
-        lock(&self.ede).iter().map(|(k, v)| (*k, *v)).collect()
-    }
-
-    /// For `/metrics`: the DNSSEC verdicts of `upstream`.
-    pub(crate) fn dnssec_counts(&self, upstream: u16) -> [u64; 4] {
-        self.dnssec.get(usize::from(upstream)).map_or([0; 4], |r| {
-            std::array::from_fn(|i| r[i].load(Ordering::Relaxed))
-        })
-    }
-
-    /// The API's view; `names` maps upstream IDs to names.
+    /// The API's view, of the upstreams `names`.
     pub(crate) fn view(
         &self,
         settings: &wrendns_config::UpstreamCheckConfig,
-        names: &[(u16, String)],
+        names: &[String],
     ) -> UpstreamChecks {
-        let name = |id: u16| {
-            names
-                .iter()
-                .find(|(i, _)| *i == id)
-                .map_or_else(|| format!("#{id}"), |(_, n)| n.clone())
-        };
-        let checks = lock(&self.checks).clone();
-        let ede = lock(&self.ede).clone();
         let mut upstreams = Vec::new();
-        for (id, n) in names {
-            let c = checks.get(id).copied().unwrap_or_default();
-            let d = self.dnssec_counts(*id);
-            let codes: Vec<EdeCount> = ede
-                .iter()
-                .filter(|((u, _), _)| u == id)
-                .map(|((_, code), count)| EdeCount {
-                    code: *code,
-                    name: ede_name(*code).to_owned(),
-                    count: *count,
+        for n in names {
+            let row = self.row(n);
+            let (c, d) = (row.checks(), row.dnssec());
+            let codes: Vec<EdeCount> = row
+                .ede()
+                .into_iter()
+                .map(|(code, count)| EdeCount {
+                    code,
+                    name: ede_name(code).to_owned(),
+                    count,
                 })
                 .collect();
             if c.iter().sum::<u64>() + d.iter().sum::<u64>() == 0 && codes.is_empty() {
@@ -342,7 +377,7 @@ impl Quality {
                 name: d.name.clone(),
                 qtype: crate::api_backend::qtype_name(d.qtype),
                 result: d.result.label().to_owned(),
-                upstream: name(d.upstream),
+                upstream: d.upstream.clone(),
                 answer: d.answer.clone(),
                 reference: d.reference.clone(),
                 reference_answer: d.reference_answer.clone(),
@@ -402,7 +437,7 @@ impl Checker {
         question: &Question,
         answer: &[u8],
         upstream: u16,
-        quality: Arc<Quality>,
+        (quality, row): (Arc<Quality>, Arc<Row>),
         at_us: u64,
     ) {
         let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
@@ -413,6 +448,8 @@ impl Checker {
         };
         let this = Arc::clone(self);
         let question = *question;
+        let ups = router.upstreams().iter();
+        let name = (ups.clone().find(|u| u.id == upstream)).map(|u| u.name.clone());
         rt.spawn(async move {
             let _permit = permit;
             let Some((reference, second)) =
@@ -433,7 +470,7 @@ impl Checker {
                 name: this.shown_name(&question),
                 qtype: question.qtype,
                 result,
-                upstream,
+                upstream: name.unwrap_or_default(),
                 answer: first.text(),
                 reference,
                 reference_answer: second
@@ -441,7 +478,7 @@ impl Checker {
                     .and_then(Gist::of)
                     .map_or_else(String::new, |g| g.text()),
             });
-            quality.note_check(upstream, result, this.keep, d);
+            quality.note_check(&row, result, this.keep, d);
         });
     }
 
@@ -567,15 +604,16 @@ mod tests {
         assert_eq!(ede_name(15), "Blocked");
         assert_eq!(ede_name(999), "Unknown");
         let q = Quality::default();
-        q.note_answer(2, &answer(rcode::NXDOMAIN, &[], Some(17)));
-        q.note_answer(2, &answer(rcode::NXDOMAIN, &[], Some(17)));
-        q.note_answer(3, &answer(rcode::NOERROR, &[A], None));
-        q.note_dnssec(2, wrendns_upstream::dnssec::Verdict::Bogus);
-        assert_eq!(q.ede_counts(), vec![((2, 17), 2)]);
-        assert_eq!(q.dnssec_counts(2), [0, 0, 1, 0]);
+        let rows = q.rows(&["", "family-dns", "quad9"]);
+        rows[1].note_answer(&answer(rcode::NXDOMAIN, &[], Some(17)));
+        rows[1].note_answer(&answer(rcode::NXDOMAIN, &[], Some(17)));
+        rows[2].note_answer(&answer(rcode::NOERROR, &[A], None));
+        rows[1].note_dnssec(wrendns_upstream::dnssec::Verdict::Bogus);
+        assert_eq!(q.row("family-dns").ede(), [(17, 2)]);
+        assert_eq!(q.row("family-dns").dnssec(), [0, 0, 1, 0]);
         for i in 0..5 {
             q.note_check(
-                2,
+                &rows[1],
                 Agreement::Filtered,
                 3,
                 Some(Disagreement {
@@ -583,20 +621,20 @@ mod tests {
                     name: format!("n{i}.example"),
                     qtype: 1,
                     result: Agreement::Filtered,
-                    upstream: 2,
+                    upstream: "family-dns".into(),
                     answer: "NXDOMAIN".into(),
                     reference: "quad9".into(),
                     reference_answer: "NOERROR 192.0.2.1".into(),
                 }),
             );
         }
-        q.note_check(2, Agreement::Same, 3, None);
+        q.note_check(&rows[1], Agreement::Same, 3, None);
         let v = q.view(
             &wrendns_config::UpstreamCheckConfig {
                 sample_every: 1000,
                 ..wrendns_config::UpstreamCheckConfig::default()
             },
-            &[(2, "family-dns".into()), (3, "quad9".into())],
+            &["family-dns".into(), "quad9".into()],
         );
         assert!(v.enabled);
         assert_eq!(v.upstreams.len(), 1, "quad9 has nothing to report");
@@ -606,6 +644,31 @@ mod tests {
         assert_eq!(v.recent.len(), 3, "kept at most 3");
         assert_eq!(v.recent[0].name, "n4.example", "newest first");
         assert_eq!(v.recent[0].upstream, "family-dns");
+    }
+
+    /// REQ: OBS-019 (ADR-1208) — an upstream's row follows its name; those of upstreams that are gone
+    /// are bounded, and a configured one is never dropped.
+    #[test]
+    fn obs_019_rows_follow_the_names_and_are_bounded() {
+        let q = Quality::default();
+        let secure = wrendns_upstream::dnssec::Verdict::Secure;
+        let old = q.rows(&["", "a", "b"]);
+        old[1].note_dnssec(secure);
+        let new = q.rows(&["", "b", "a"]);
+        new[2].note_dnssec(secure);
+        old[1].note_dnssec(secure); // began before the reload
+        assert_eq!((q.row("a").dnssec()[0], q.row("b").dnssec()[0]), (3, 0));
+        for n in 0..200 {
+            q.rows(&["", "a", &format!("n{n}")]);
+        }
+        assert_eq!(lock(&q.rows).len(), KEPT_ROWS);
+        assert_eq!(q.row("a").dnssec()[0], 3);
+        let many: Vec<String> = (0..100).map(|n| format!("m{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        q.rows(&many)[99].note_dnssec(secure);
+        assert_eq!(lock(&q.rows).len(), 100);
+        assert_eq!(q.row("m99").dnssec()[0], 1);
+        assert_eq!(q.row("a").dnssec()[0], 0, "gone, and given up");
     }
 
     // REQ: OBS-019 — one forwarded answer in `sample_every` is sampled; off by default.

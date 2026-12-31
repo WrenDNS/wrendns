@@ -54,15 +54,15 @@ pub(crate) type ExemplarTable = [[Option<Exemplar>; N_BUCKET]; N_PATH];
 pub(crate) const RING: usize = 512;
 
 /// REQ: OBS-030 — one exemplar as the heatmap draws it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RingExemplar {
     pub(crate) trace: [u8; 16],
     pub(crate) ts_us: u64,
     pub(crate) value_us: u32,
     /// [`Path`] index.
     pub(crate) path: usize,
-    /// Upstream ID (0: none).
-    pub(crate) upstream: u16,
+    /// REQ: OBS-030 (ADR-1208) — the upstream that answered, named when the query was seen.
+    pub(crate) upstream: Option<Arc<str>>,
 }
 
 /// A query to send as a trace, as the privacy level keeps it.
@@ -107,7 +107,7 @@ impl Traces {
             .iter()
             .rev()
             .filter(|x| x.ts_us >= from_us && x.ts_us < to_us && path.is_none_or(|p| p == x.path))
-            .copied()
+            .cloned()
             .collect()
     }
 
@@ -139,6 +139,7 @@ fn trace_of(e: &QueryEvent, name: &Name) -> [u8; 16] {
 /// Picks exemplars and the queries to trace, on the telemetry thread.
 pub(crate) struct TraceSink {
     shared: Arc<Traces>,
+    telemetry: Arc<wrendns_telemetry::Hub>,
     privacy: u8,
     sample_every: u64,
     slow_us: u32,
@@ -148,11 +149,16 @@ pub(crate) struct TraceSink {
 }
 
 impl TraceSink {
-    pub(crate) fn new(shared: Arc<Traces>, cfg: &wrendns_config::Config) -> Self {
+    pub(crate) fn new(
+        shared: Arc<Traces>,
+        telemetry: Arc<wrendns_telemetry::Hub>,
+        cfg: &wrendns_config::Config,
+    ) -> Self {
         let o = cfg.telemetry.otlp_effective();
         let tracing = o.endpoint.is_some();
         Self {
             shared,
+            telemetry,
             privacy: cfg.telemetry.qlog.privacy_level,
             sample_every: if tracing {
                 u64::from(o.traces_sample_every)
@@ -194,6 +200,10 @@ impl Sink for TraceSink {
         if exemplar {
             self.filled[path][slot] = e.ts_us;
             {
+                let ups = self.telemetry.upstreams();
+                let upstream = (e.upstream > 0)
+                    .then(|| ups.name_of(e.numbered, e.upstream).cloned())
+                    .flatten();
                 let mut ring = self
                     .shared
                     .ring
@@ -207,7 +217,7 @@ impl Sink for TraceSink {
                     ts_us: e.ts_us,
                     value_us: e.t_total_us,
                     path,
-                    upstream: e.upstream,
+                    upstream,
                 });
             }
             self.shared
@@ -347,7 +357,7 @@ pub(crate) fn wants_openmetrics(accept: Option<&str>) -> bool {
 /// Names the exporter resolves from the running configuration.
 pub(crate) struct Names<'a> {
     pub(crate) node: &'a str,
-    pub(crate) upstreams: &'a [(u16, String)],
+    pub(crate) upstreams: &'a wrendns_telemetry::groups::Groups,
     pub(crate) groups: &'a wrendns_telemetry::groups::Groups,
 }
 
@@ -424,9 +434,9 @@ fn spans(t: &Traced, n: &Names<'_>) -> Vec<Value> {
     if e.t_upstream_us > 0 {
         let upstream = n
             .upstreams
-            .iter()
-            .find(|(id, _)| *id == e.upstream)
-            .map_or_else(|| "upstream".to_owned(), |(_, name)| name.clone());
+            .name_of(e.numbered, e.upstream)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| "upstream".to_owned(), ToString::to_string);
         let wait_ns = u64::from(e.t_upstream_us).saturating_mul(1000);
         out.push(json!({
             "traceId": trace,
@@ -489,14 +499,9 @@ pub(crate) async fn run(
             crate::otlp_proto::Signal::Traces,
         );
         let node = crate::http::node_name(&cfg);
-        let state = sources.pipeline.current();
-        let upstreams: Vec<(u16, String)> = state
-            .router
-            .upstreams()
-            .iter()
-            .map(|u| (u.id, u.name.clone()))
-            .collect();
-        // REQ: OBS-902 (ADR-1206) — a query is named by the groups of its own configuration.
+        // REQ: OBS-902 (ADR-1206, ADR-1208) — a query is named by the groups and the upstreams of its
+        // own configuration.
+        let upstreams = sources.pipeline.telemetry.upstreams();
         let groups = sources.pipeline.telemetry.groups();
         let names = Names {
             node: &node,
@@ -557,6 +562,12 @@ pub(crate) async fn run(
 mod tests {
     use super::*;
 
+    fn quad9() -> wrendns_telemetry::groups::Groups {
+        let mut g = wrendns_telemetry::groups::Groups::default();
+        g.put(0, &["", "quad9"]);
+        g
+    }
+
     fn lab() -> wrendns_telemetry::groups::Groups {
         let mut g = wrendns_telemetry::groups::Groups::default();
         g.put(0, &["lab"]);
@@ -605,7 +616,11 @@ mod tests {
             .unwrap()
             .config;
         let shared = Arc::new(Traces::default());
-        let s = TraceSink::new(Arc::clone(&shared), &cfg);
+        let s = TraceSink::new(
+            Arc::clone(&shared),
+            wrendns_telemetry::Hub::new(1 << 12),
+            &cfg,
+        );
         (shared, s)
     }
 
@@ -831,7 +846,7 @@ mod tests {
             };
             let names = Names {
                 node: "pi-a",
-                upstreams: &[(1, "quad9".to_owned())],
+                upstreams: &quad9(),
                 groups: &lab(),
             };
             let doc = traces_body(&[traced], &names, &crate::otlp::resource("pi-a"));
@@ -876,7 +891,7 @@ mod tests {
         };
         let names = Names {
             node: "pi-a",
-            upstreams: &[(1, "quad9".to_owned())],
+            upstreams: &quad9(),
             groups: &lab(),
         };
         let doc = traces_body(&[traced], &names, &crate::otlp::resource("pi-a"));
@@ -923,7 +938,7 @@ mod tests {
         };
         let names = Names {
             node: "pi-a",
-            upstreams: &[(1, "quad9".to_owned())],
+            upstreams: &quad9(),
             groups: &lab(),
         };
         let doc = traces_body(&[traced], &names, &crate::otlp::resource("pi-a"));
@@ -986,7 +1001,7 @@ mod tests {
         };
         let names = Names {
             node: "pi",
-            upstreams: &[(1, "quad9".to_owned())],
+            upstreams: &quad9(),
             groups: &lab(),
         };
         let body = traces_body(&[traced], &names, &crate::otlp::resource("pi"));

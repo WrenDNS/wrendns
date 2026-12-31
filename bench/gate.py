@@ -448,18 +448,25 @@ def run_dhcp_18_replication_case(args, tmp_root, settle_secs=20):
         s_log.close()
 
 
+# REQ: NFR-001 (ADR-1247) - the idle gate, and how long a node runs before it is read.
+IDLE_RSS_MIB = 40
+IDLE_SETTLE_SECS = 180
+
+
 def run_dhcp_18_case(args, tmp_root):
     """REQ: OPS-008, CLU-903 (T51.3 AC8, T51.6 AC8) — measures DHCP-off baseline idle RSS, DHCP-on
-    idle RSS (<= 32 MiB unchanged), standalone full /18 leased (16,384 active rows) RSS (<= 128 MiB),
+    idle RSS (<= 40 MiB, ADR-1247), standalone full /18 leased (16,384 active rows) RSS (<= 128 MiB),
     and 2-node clustered /18 replication RSS (<= 128 MiB), plus fsync and rewrite."""
     settle_secs = 20
+    # Idle is what a node settles at: background jobs bring code back in for a few minutes (ADR-1247).
+    idle_settle_secs = IDLE_SETTLE_SECS
 
     d_off = pathlib.Path(tmp_root) / "dhcp_off_idle"
     d_off.mkdir()
     st_off = Stack(args, d_off)
     try:
         st_off.start()
-        time.sleep(settle_secs)
+        time.sleep(idle_settle_secs)
         baseline_idle_rss, baseline_idle_hwm = st_off.rss_mib()
     finally:
         st_off.close()
@@ -470,7 +477,7 @@ def run_dhcp_18_case(args, tmp_root):
     try:
         t0, ready = st_idle.start()
         idle_ready_ms = round((ready - t0) * 1000, 1)
-        time.sleep(settle_secs)
+        time.sleep(idle_settle_secs)
         idle_rss, idle_hwm = st_idle.rss_mib()
     finally:
         st_idle.close()
@@ -504,8 +511,8 @@ def run_dhcp_18_case(args, tmp_root):
         **repl_stats,
     }
     print(
-        f"dhcp_18_leased (settled {settle_secs}s): baseline off idle {baseline_idle_rss} MiB, "
-        f"DHCP-on idle {idle_rss} MiB (delta {res['dhcp_idle_delta_mib']:+.1f} MiB, gate <= 32), "
+        f"dhcp_18_leased (idle after {idle_settle_secs}s, loaded after {settle_secs}s): baseline off idle {baseline_idle_rss} MiB, "
+        f"DHCP-on idle {idle_rss} MiB (delta {res['dhcp_idle_delta_mib']:+.1f} MiB, gate <= {IDLE_RSS_MIB}), "
         f"16,384-row RSS {loaded_rss} MiB (delta {res['dhcp_16k_delta_mib']:+.1f} MiB, peak {loaded_hwm}, "
         f"gate <= 128), cluster /18 repl primary={repl_stats['repl_primary_rss_mib']} MiB "
         f"standby={repl_stats['repl_standby_rss_mib']} MiB (catchup={repl_stats['repl_catchup_ms']} ms, "
@@ -540,14 +547,14 @@ def main():
             tmp.cleanup()
         print(json.dumps({"dhcp_18_leased": d18}, indent=2))
         if (
-            d18["idle_rss_mib"] > 32
+            d18["idle_rss_mib"] > IDLE_RSS_MIB
             or d18["loaded_rss_mib"] > 128
             or d18["repl_primary_rss_mib"] > 128
             or d18["repl_standby_rss_mib"] > 128
             or not d18["repl_standby_checked"]
         ):
             sys.exit(
-                f"DHCP memory/replication gate exceeded (idle={d18['idle_rss_mib']} MiB <= 32, "
+                f"DHCP memory/replication gate exceeded (idle={d18['idle_rss_mib']} MiB <= {IDLE_RSS_MIB}, "
                 f"loaded={d18['loaded_rss_mib']} MiB <= 128, "
                 f"repl_primary={d18['repl_primary_rss_mib']} MiB <= 128, "
                 f"repl_standby={d18['repl_standby_rss_mib']} MiB <= 128, "
@@ -570,7 +577,7 @@ def main():
     try:
         t0, ready = st.start()
         r["ready_ms_no_lists"] = round((ready - t0) * 1000, 1)
-        time.sleep(5)
+        time.sleep(IDLE_SETTLE_SECS)
         r["idle_rss_mib"] = st.rss_mib()[0]
         print(f"idle RSS {r['idle_rss_mib']} MiB, ready in {r['ready_ms_no_lists']} ms", file=sys.stderr)
         r["cache_hit"] = max_and_p99(hot, args, "cache-hit")
@@ -662,7 +669,7 @@ def report(r):
         ("Added latency, cache hit (p99 at 50 % load)", "≤ 250 µs", f"{ch['p99_at_50_us']} µs", ch["p99_at_50_us"] <= 250),
         ("Added latency, blocked answer (p99 at 50 % load)", "≤ 250 µs", f"{bl['p99_at_50_us']} µs",
          bl["p99_at_50_us"] <= 250),
-        ("Idle RSS, no lists", "≤ 32 MiB", f"{r['idle_rss_mib']} MiB", r["idle_rss_mib"] <= 32),  # ADR-1031
+        ("Idle RSS, no lists", f"≤ {IDLE_RSS_MIB} MiB", f"{r['idle_rss_mib']} MiB", r["idle_rss_mib"] <= IDLE_RSS_MIB),
         ("RSS, 1M blocked names + 100k cache entries + telemetry", "≤ 128 MiB",  # ADR-1031
          f"{rss['rss_mib']} MiB ({rss['cache_entries'] or 0:.0f} entries; compile peak {rss['peak_mib']} MiB)",
          rss["rss_mib"] <= 128),
@@ -677,7 +684,7 @@ def report(r):
     if "dhcp_18_leased" in r:
         d18 = r["dhcp_18_leased"]
         rows.append((
-            "DHCP on idle RSS", "≤ 32 MiB", f"{d18['idle_rss_mib']} MiB", d18["idle_rss_mib"] <= 32
+            "DHCP on idle RSS", f"≤ {IDLE_RSS_MIB} MiB", f"{d18['idle_rss_mib']} MiB", d18["idle_rss_mib"] <= IDLE_RSS_MIB
         ))
         rows.append((
             "DHCP on, 16,384 active leases (/18) RSS", "≤ 128 MiB",

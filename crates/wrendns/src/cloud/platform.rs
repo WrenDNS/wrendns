@@ -162,6 +162,10 @@ struct CompanionEntitlementBundle<'a> {
     statement: &'a EntitlementStatement,
     #[serde(skip_serializing_if = "Option::is_none")]
     manifest: Option<&'a SignedManifest>,
+    /// The freshest verified timestamp statement, with its signature (`ADR-1244`). The typed form
+    /// keeps every signed field, so the signature can be checked from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timestamp: Option<&'a SignedTimestamp>,
 }
 
 /// Snapshot of serialized `state.db` `meta` entries captured under a short read lock so SQLite
@@ -735,6 +739,7 @@ impl PlatformService {
                 payload: payload_b64,
                 statement: &entry.statement,
                 manifest: st.manifest.as_ref().and_then(ManifestStore::current_signed),
+                timestamp: st.timestamps.freshest(),
             };
             serde_json::to_vec(&doc).ok()
         });
