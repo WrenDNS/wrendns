@@ -56,6 +56,10 @@ struct Home {
 
 async fn home_with(slug: &str, more: &str) -> Home {
     let (h, root) = node(&format!("{}{more}", toml(slug))).await;
+    home_of(slug, h, root).await
+}
+
+async fn home_of(slug: &str, h: Harness, root: Session) -> Home {
     store_secret(&h).await;
     let provider = format!("fake-{slug}");
     Home {
@@ -70,6 +74,16 @@ async fn home_with(slug: &str, more: &str) -> Home {
 
 async fn home(slug: &str) -> Home {
     home_with(slug, "").await
+}
+
+/// A home whose node is the primary of a cluster.
+async fn clustered(slug: &str) -> (Home, Arc<wrendns_cluster::net::Cluster>, tempfile::TempDir) {
+    let (c, dir) = crate::secrets_api_tests::lone_primary("api");
+    let h = harness_in(&format!("{SETTINGS}{}", toml(slug)), Some(Arc::clone(&c)));
+    ready(&h);
+    cluster::refresh_members(&h.src, 1).await;
+    let root = sign_in(&h, "root");
+    (home_of(slug, h, root).await, c, dir)
 }
 
 /// A certificate key of the companion's.
@@ -284,7 +298,7 @@ impl Home {
         let f = Box::pin(f);
         self.fake.set_latency(Duration::from_millis(60));
         let before = self.fake.writes();
-        tokio::join!(self.once(secs), async {
+        tokio::join!(Box::pin(self.once(secs)), async {
             while self.fake.writes() == before {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -292,6 +306,16 @@ impl Home {
         });
         self.fake.set_latency(Duration::ZERO);
     }
+}
+
+/// `blob` as a primary of a build without certificates for companions publishes it.
+fn as_an_older_build(blob: &[u8]) -> Vec<u8> {
+    let none = crate::node_managed::encode(&[]);
+    crate::node_managed::with_those_of(blob, &none, |e| e.kind == issued::KIND)
+}
+
+fn rows_in(blob: &[u8]) -> Vec<(String, ByName)> {
+    issued::of_entries(&crate::node_managed::parse(blob).unwrap())
 }
 
 /// What a test breaks.
@@ -1421,10 +1445,23 @@ async fn api_918_a_new_primary_goes_on() {
 
     // A pinned version keeps the rows of now.
     old.change(|k| k.remember("spki_sha256:gone"));
+    let what = issued::For::Certificate;
+    issued::count(old.h.auth.state(), "music.home.example.net", old.t0, what).unwrap();
     let now = crate::node_managed::export(old.h.auth.state());
     let pinned = crate::node_managed::with_rows_of_now(Some(blob), &now).unwrap();
     let rows = issued::of_entries(&crate::node_managed::parse(&pinned).unwrap());
     assert!(rows[0].1.revoked("spki_sha256:gone"));
+    let counted = |blob: &[u8]| {
+        let all = crate::node_managed::parse(blob).unwrap();
+        let of_all = |e: &&crate::node_managed::Entry| e.name == "_companions";
+        let row = all.iter().find(of_all).unwrap();
+        (
+            row.kind.clone(),
+            row.body["orders"].as_array().unwrap().len(),
+        )
+    };
+    let kind = crate::acme::orders::KIND.to_owned();
+    assert_eq!(counted(&pinned), (kind, 3), "and the count for all");
 }
 
 /// A restore takes the right, the request and the chain. After the confirmation the box is offered again,
@@ -1538,4 +1575,379 @@ async fn api_918_the_actions_need_a_recent_sign_in() {
     }
     let e = certificate_ops::revoke(&r.h.src, "x.example.net", false, &Actor::system("t")).await;
     assert_eq!(e.unwrap_err().code, Code::NotFound);
+}
+
+/// REQ: section 11, threat 11 - a key that was revoked after the backup was made comes back as one that the
+/// companion used. After the restore it is judged as a new one: from an address that nobody confirmed it
+/// waits. What another companion got says nothing either.
+#[tokio::test]
+async fn api_918_a_restore_brings_no_revoked_key_back() {
+    let r = home("cc-stolen").await;
+    let mut app = r.films().await;
+    let key = Key::new();
+    r.asks(&mut app, &key).await;
+    r.at(0).await;
+    assert!(r.kept().has_for("films-app", &key.name()));
+    assert!(!r.kept().has_for("films-two", &key.name()));
+    let db = r.h.dir_path().join("state.db");
+    store::mark_restored(&db, crate::pipeline::unix_now()).unwrap();
+    assert!(!r.kept().has_for("films-app", &key.name()));
+    assert_eq!(r.kept().valid(r.t0).count(), 1, "it can still be revoked");
+    r.rest();
+    let c = "/api/v1/name-grants/confirm";
+    ok(&r.h, &r.root, "POST", c, json!({ "ids": ["films-app"] })).await;
+    let (s, v) = r.patch(json!({ "certificate": { "allowed": true } })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // The copied data volume has the approval key and the certificate's.
+    app.address = THERE.parse().unwrap();
+    assert_eq!(app.put(&r.h).await.0, StatusCode::OK);
+    let v = r.asks(&mut app, &key).await;
+    assert_eq!(
+        (&v["state"], &v["reason"], &v["waitingKey"]),
+        (&json!("waiting"), &json!("admin"), &json!(key.name()))
+    );
+    r.at(60).await;
+    assert_eq!(r.ca.orders().len(), 1);
+    // From the confirmed address it is ordered, and is the companion's own again.
+    app.address = HERE.parse().unwrap();
+    r.rest();
+    app.put(&r.h).await;
+    r.change_row(|w| {
+        w.findings.clear();
+        w.certificate.as_mut().unwrap().waiting = None;
+    });
+    let v = r.asks(&mut app, &key).await;
+    assert_eq!(v["reason"], "queued", "{v}");
+    r.at(120).await;
+    assert_eq!(r.ca.orders().len(), 2);
+    assert!(r.kept().has_for("films-app", &key.name()));
+}
+
+/// CLU-010, CLU-015 - a primary of an older build publishes no rows by host name. The next one of this build
+/// brings back what it knew: what is to be revoked, and which keys were.
+#[tokio::test]
+async fn api_918_an_older_primary_makes_nobody_forget() {
+    let old = home("cc-older").await;
+    let mut app = old.films().await;
+    let key = Key::new();
+    old.asks(&mut app, &key).await;
+    old.at(0).await;
+    let used = crate::node_managed::export(old.h.auth.state());
+    assert_eq!(old.revoke(HOST).await.0, StatusCode::OK);
+    let marked = crate::node_managed::export(old.h.auth.state());
+
+    let new = home("cc-older").await;
+    let new = Home {
+        ca: Arc::clone(&old.ca),
+        t0: old.t0,
+        ..new
+    };
+    fake_ca::also("fake-cc-older", &old.ca);
+    let pem = old.h.src.secrets.get_pem("acme.account").unwrap();
+    let pem = zeroize::Zeroizing::new(pem.expose().to_owned());
+    crate::acme::store::put_for_test(&new.h.src, pem).await;
+    let state = Arc::clone(new.h.auth.state());
+    // A replica sees both versions, and then the older primary's.
+    for blob in [&used, &marked, &as_an_older_build(&marked)] {
+        issued::learn(&state, &rows_in(blob), new.t0).unwrap();
+    }
+    assert!(new.kept().issued.is_empty(), "a replica has no rows");
+    let dir = wrendns_cluster::node::dir_of(new.h.dir_path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = new.h.dir_path().join("state.db");
+    let blob = as_an_older_build(&marked);
+    assert_eq!(rows_in(&blob), []);
+    assert!(crate::node_managed::seed_once(&db, &dir, "x", &blob));
+    new.config(|_| ()).await;
+    let kept = new.kept();
+    assert!(kept.issued[0].pending() && kept.revoked(&key.name()));
+    assert_eq!(kept.orders, old.kept().orders);
+    new.at(1).await;
+    assert_eq!(new.ca.revoked(), [(new.ca.signed()[0].clone(), 1)]);
+    app.instance = "instance-001-0002".to_owned();
+    let (_, v) = new.send_key(&mut app, &key).await;
+    assert_eq!(v["reason"], "csr_key_revoked", "{v}");
+
+    // A former primary keeps its own rows in the same way, and what it did meanwhile counts.
+    crate::node_managed::clear_stale(&db, &dir);
+    assert_eq!(new.kept().issued, []);
+    assert!(crate::node_managed::seed_once(&db, &dir, "y", &blob));
+    assert!(!new.kept().issued[0].pending(), "it is revoked");
+    assert!(new.kept().revoked(&key.name()));
+
+    // A node that knew nothing finds the certificate in use by its chain, so that it can be revoked.
+    let third = home("cc-older").await;
+    let third = Home {
+        ca: Arc::clone(&old.ca),
+        t0: old.t0,
+        ..third
+    };
+    fake_ca::also("fake-cc-older", &old.ca);
+    let dir = wrendns_cluster::node::dir_of(third.h.dir_path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = third.h.dir_path().join("state.db");
+    let blob = as_an_older_build(&used);
+    assert!(crate::node_managed::seed_once(&db, &dir, "x", &blob));
+    third.config(|_| ()).await;
+    third.once(2).await;
+    let kept = third.kept();
+    assert_eq!(
+        (kept.issued[0].leaf.as_str(), kept.issued[0].unsure),
+        (third.cert().chain.unwrap().leaf.as_str(), true)
+    );
+    assert_eq!(third.page().await["revocable"], true);
+}
+
+/// Step 5 - when a signed certificate can't be noted its order stays, so it is found again.
+#[tokio::test]
+async fn api_918_a_certificate_that_cannot_be_noted_is_read_again() {
+    let r = home("cc-unnoted").await;
+    let mut app = r.films().await;
+    let key = Key::new();
+    r.asks(&mut app, &key).await;
+    r.ca.set(|k| k.processing = usize::MAX);
+    let state = Arc::clone(r.h.auth.state());
+    let put = |body: &str| {
+        state
+            .put_managed(issued::KIND, HOST, body, None, None, 1, "t")
+            .unwrap();
+    };
+    let mut good = String::new();
+    tokio::join!(r.once(0), async {
+        while r.ca.signed().is_empty() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        good = state.managed(issued::KIND).unwrap()[0].body.clone();
+        put("damaged");
+        r.ca.finish();
+    });
+    assert!(r.cert().chain.is_none());
+    put(&good);
+    assert_eq!((r.kept().sent.len(), r.kept().issued.len()), (1, 0));
+    r.at(600).await;
+    assert_eq!(r.get(&mut app).await["state"], "ready");
+    assert_eq!(r.ca.orders().len(), 1);
+    assert!(r.kept().sent.is_empty() && r.kept().issued[0].kept);
+}
+
+/// REQ: section 11, threat 1 - a caller at an address that nobody confirmed neither starts the day after which
+/// the earlier key's certificate is revoked, nor hides that one was revoked.
+#[tokio::test]
+async fn api_918_a_thief_ends_and_hides_nothing() {
+    let r = home("cc-hide").await;
+    let mut app = r.films().await;
+    let (old, new) = (Key::new(), Key::new());
+    r.asks(&mut app, &old).await;
+    r.at(0).await;
+    r.asks(&mut app, &new).await;
+    r.at(60).await;
+    let move_to = async |app: &mut App, at: &str| {
+        app.address = at.parse().unwrap();
+        r.rest();
+        assert_eq!(app.put(&r.h).await.0, StatusCode::OK);
+    };
+    move_to(&mut app, THERE).await;
+    assert_eq!(r.get(&mut app).await["chainKey"], json!(new.name()));
+    r.at(2 * DAY).await;
+    assert_eq!(r.ca.revoked(), [], "the companion hasn't fetched it");
+    move_to(&mut app, HERE).await;
+    r.get(&mut app).await;
+    r.at(2 * DAY + 60).await;
+    assert_eq!(r.ca.revoked().len(), 1);
+
+    r.revoke(HOST).await;
+    move_to(&mut app, THERE).await;
+    let v = r.asks(&mut app, &Key::new()).await;
+    assert_eq!(v["state"], "waiting", "{v}");
+    move_to(&mut app, HERE).await;
+    assert_eq!(r.told(&mut app).await["state"], "revoked");
+    assert_eq!(r.page().await["state"], "waiting", "for the administrator");
+    // Its own new key goes on, and ends that.
+    r.change_row(|w| w.findings.clear());
+    let own = Key::new();
+    let v = r.asks(&mut app, &own).await;
+    assert_eq!(
+        (&v["state"], &v["requestKey"]),
+        (&json!("waiting"), &json!(own.name()))
+    );
+    assert!(!r.cert().is_revoked());
+}
+
+/// A companion whose first key was refused doesn't read that it should make another one. One at another
+/// address isn't meant, and the refusal ends with the administrator's next yes.
+#[tokio::test]
+async fn api_918_a_refused_first_key_makes_no_other_one() {
+    let r = home("cc-refuse").await;
+    let mut app = r.films().await;
+    app.address = THERE.parse().unwrap();
+    app.put(&r.h).await;
+    let key = Key::new();
+    r.asks(&mut app, &key).await;
+    let refuse = json!({ "action": "refuse_key", "key": key.name() });
+    let (s, v) = r.act(refuse).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let v = &v["certificate"];
+    assert_eq!(
+        (&v["state"], &v["reason"]),
+        (&json!("waiting"), &json!("admin"))
+    );
+    assert!(v["detail"].as_str().unwrap().contains("refused"), "{v}");
+    let v = r.get(&mut app).await;
+    assert_eq!(
+        (&v["state"], &v["reason"]),
+        (&json!("waiting"), &json!("admin"))
+    );
+    assert_eq!(r.told(&mut app).await["state"], "waiting");
+    let (_, v) = r.send_key(&mut app, &key).await;
+    assert_eq!(v["reason"], "csr_key_refused", "{v}");
+    // The companion at the confirmed address.
+    app.address = HERE.parse().unwrap();
+    assert_eq!(r.told(&mut app).await["state"], "request_needed");
+    // Its own administrator asks for another one, and this one is allowed.
+    app.address = THERE.parse().unwrap();
+    r.told(&mut app).await;
+    r.change_row(|w| w.findings.clear());
+    let other = Key::new();
+    let v = r.asks(&mut app, &other).await;
+    assert_eq!(v["waitingKey"], json!(other.name()), "{v}");
+    let allow = json!({ "action": "allow_key", "key": other.name() });
+    assert_eq!(r.act(allow).await.0, StatusCode::OK);
+    let c = r.cert();
+    assert_eq!((c.refused, c.refused_from), (None, None));
+    r.at(0).await;
+    assert_eq!(r.get(&mut app).await["state"], "ready");
+}
+
+/// REQ: section 4 - the card shows the address of the account whose key is stored now: not that of the backup,
+/// and on a node that has only the key it is asked for, without an order.
+#[tokio::test]
+async fn api_918_the_accounts_address_is_the_one_of_now() {
+    let more = "[[certificate]]\nname = \"cluster\"\nnames = [\"dns.example.net\"]\nprovider = \"fake-cc-acct\"\nagree_terms = true\nstaging = false\n";
+    let r = home_with("cc-acct", more).await;
+    r.at(0).await;
+    let first = r.card().await["account"].clone();
+    assert!(first.as_str().unwrap().contains("/acct/"), "{first}");
+    // An upgraded node, or one that was a replica: the key is there, and no address.
+    issued::forget_account(r.h.auth.state());
+    assert_eq!(r.card().await["account"], Value::Null);
+    r.once(HOUR).await;
+    assert_eq!(r.card().await["account"], first);
+
+    let db = r.h.dir_path().join("state.db");
+    store::mark_restored(&db, crate::pipeline::unix_now()).unwrap();
+    crate::acme::store::drop_account_for_test(&r.h.src).await;
+    assert_eq!(r.card().await["account"], Value::Null);
+    // The renewal window of the cluster's own certificate is asked for: with a new account.
+    r.once(7 * HOUR).await;
+    assert_eq!((r.ca.accounts(), r.ca.orders().len()), (2, 1));
+    let second = r.card().await["account"].clone();
+    assert!(second.is_string() && second != first, "{second}");
+}
+
+/// CLU-004 - a node that stops ordering in the middle of an order had no failure. A former primary keeps no
+/// note of it, also when the order ends after its notes were cleared.
+#[tokio::test]
+async fn api_918_a_lost_role_is_no_failure() {
+    use wrendns_cluster::node::Role;
+    for what in ["write", "announce", "signed"] {
+        for back in [true, false] {
+            let (r, c, _dir) = clustered(&format!("cc-role-{what}-{back}")).await;
+            let mut app = r.films().await;
+            r.asks(&mut app, &Key::new()).await;
+            let state = r.h.auth.state();
+            let lose = || {
+                c.set_role(Role::Replica, c.role().1).unwrap();
+                issued::forget_notes(state);
+            };
+            match what {
+                "write" => r.during(0, async { lose() }).await,
+                "announce" => {
+                    r.ca.set(|k| k.hidden = true);
+                    r.during(0, async {
+                        while r.ca.orders().is_empty() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        lose();
+                        r.ca.set(|k| k.hidden = false);
+                    })
+                    .await;
+                }
+                _ => {
+                    r.ca.set(|k| k.processing = usize::MAX);
+                    tokio::join!(r.once(0), async {
+                        while r.ca.signed().is_empty() {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                        lose();
+                        r.ca.finish();
+                    });
+                }
+            }
+            assert_eq!(r.ca.signed().len(), usize::from(what == "signed"), "{what}");
+            assert_eq!(issued::noted(state), Vec::<String>::new(), "{what}");
+            let log = r.h.audit_text();
+            assert!(!log.contains("certificate_failed"), "{what}: {log}");
+            if back {
+                c.set_role(Role::Primary, c.role().1 + 1).unwrap();
+                r.at(120).await;
+                assert!(r.cert().chain.is_some(), "{what}");
+                let n = issued::note(state, HOST);
+                assert_eq!((n.failures, n.error), (0, None), "{what}");
+                let orders = if what == "signed" { 1 } else { 2 };
+                assert!(r.ca.orders().len() <= orders, "{what}");
+            }
+        }
+    }
+}
+
+/// REQ: section 6 - with 8 valid certificates of an account that is gone, *Revoke* still proves the name: the
+/// limit is for certificates, and that order gives none.
+#[tokio::test]
+async fn api_918_eight_certificates_of_another_account_can_be_revoked() {
+    let r = home("cc-eight").await;
+    let mut app = r.films().await;
+    r.asks(&mut app, &Key::new()).await;
+    r.at(0).await;
+    r.change(|k| {
+        let one = k.issued[0].clone();
+        for n in 1..issued::VALID {
+            let leaf = format!("sha256:{n}");
+            k.issued.push(issued::Issued {
+                leaf,
+                ..one.clone()
+            });
+        }
+    });
+    crate::acme::store::drop_account_for_test(&r.h.src).await;
+    assert_eq!(r.revoke(HOST).await.0, StatusCode::OK);
+    r.at(10).await;
+    assert_eq!(r.kept().valid(r.t0 + 10).count(), 0, "{:?}", r.kept());
+    assert_eq!(r.ca.revoked().len(), 1);
+    assert_eq!((r.ca.orders().len(), r.ca.signed().len()), (2, 1));
+    // The other limits are for this order too.
+    let state = r.h.auth.state();
+    r.change(|k| k.orders = vec![r.t0; issued::PER_NAME]);
+    let may = |what| issued::may(state, HOST, r.t0, what);
+    assert!(may(issued::For::Proof).is_err() && may(issued::For::Certificate).is_err());
+}
+
+/// REQ: section 12 - the trial's answer was lost, the next trial only had to wait, and then the companion was
+/// removed: the first value is taken away all the same.
+#[tokio::test]
+async fn api_918_a_trial_that_only_waits_forgets_no_value() {
+    let r = home("cc-lost3").await;
+    let mut app = r.films().await;
+    r.asks(&mut app, &Key::new()).await;
+    let e = |kind| ProviderError::new(kind, "no".to_owned());
+    r.fake.lose_next_answer(e(ProviderErrorKind::Timeout));
+    r.once(0).await;
+    assert!(r.proof().is_some());
+    r.fake.fail_next_write(e(ProviderErrorKind::RateLimited));
+    r.once(1000).await;
+    assert_eq!(r.asked(), 0);
+    assert!(r.proof().is_some(), "for now");
+    ok(&r.h, &r.root, "DELETE", GRANT, Value::Null).await;
+    crate::dns_provider::engine::engine().advance(Duration::from_secs(60));
+    r.at(1100).await;
+    assert_eq!(r.proof(), None);
 }
