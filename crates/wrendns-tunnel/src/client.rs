@@ -176,6 +176,23 @@ impl Tunnel {
         c.is_some_and(|c| c.try_queue(proto::frame(proto::Body::ListBlobResult(r))))
     }
 
+    /// REQ: CLD-924 (`spec/14` §6.4 "Switching off", §6.5) — takes back every offer of an open file, which
+    /// is what a list's text goes as: a new `GET` finds nothing, and a stream that runs is reset. The few
+    /// frames that the connection holds already can still arrive.
+    pub fn withdraw_files(&self) {
+        let Some(c) = self.shared.current.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        if let Ok(mut b) = c.blob.lock() {
+            for o in b.outbound.values_mut() {
+                if matches!(o.body, crate::conn::OutBody::File(..)) {
+                    o.ended = true;
+                    o.withdrawn.send_replace(true);
+                }
+            }
+        }
+    }
+
     /// Whether the offer of `sha256` still stands: neither answered nor run out.
     #[must_use]
     pub fn offering(&self, sha256: &[u8; 32]) -> bool {

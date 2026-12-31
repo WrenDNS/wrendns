@@ -14,7 +14,7 @@ use wrendns_tunnel::cloud::{CLOUD_VIEW_V1, LIST_KIND, ListBlobRequest, ListBlobR
 use wrendns_tunnel::fake_broker::server::{BrokerConn, Control};
 use wrendns_tunnel::proto::{BlobDone, BlobOffer, Body, frame};
 
-use super::cluster_ops_tests::{NodeHarness, recv_matching};
+use super::cluster_ops_tests::{Look, NodeHarness, recv_matching, silent};
 use super::list_send::{DAY_BYTES, Limits, SAME_SECS, open_as};
 use super::runtime::hex_bytes;
 use super::sync_ops::status;
@@ -49,7 +49,7 @@ fn sha(text: &[u8]) -> [u8; 32] {
     unhex(&SourceInfo::of(text).sha256).unwrap()
 }
 
-async fn ask(ctrl: &mut Control, g: &Got, text: &[u8; 32], now: u64) -> ListBlobResult {
+async fn request(ctrl: &mut Control, g: &Got, text: &[u8; 32]) {
     ctrl.send(&frame(Body::ListBlobRequest(ListBlobRequest {
         request_id: vec![7; 16],
         generation: g.view.generation,
@@ -58,11 +58,19 @@ async fn ask(ctrl: &mut Control, g: &Got, text: &[u8; 32], now: u64) -> ListBlob
         source_sha256: text.to_vec(),
     })))
     .await;
-    let r = recv_matching(ctrl, now, "ok", |b| match b {
+}
+
+async fn answered(ctrl: &mut Control, now: u64) -> ListBlobResult {
+    recv_matching(ctrl, now, "ok", |b| match b {
         Body::ListBlobResult(r) => Some(r),
         _ => None,
     })
-    .await;
+    .await
+}
+
+async fn ask(ctrl: &mut Control, g: &Got, text: &[u8; 32], now: u64) -> ListBlobResult {
+    request(ctrl, g, text).await;
+    let r = answered(ctrl, now).await;
     assert_eq!(
         (r.request_id.as_slice(), &r.source_sha256),
         (&[7; 16][..], &text.to_vec())
@@ -137,6 +145,13 @@ async fn cld_924_the_cloud_gets_the_text_that_the_view_names_and_no_other() {
         r = ask(&mut ctrl, &g, &want, h.now).await;
     }
     assert_eq!((r.result.as_str(), r.retry_after_s), ("list_limit", 500));
+    // The bound holds before the file is read: one that is no frame now is not even opened.
+    let file = h.p.dir.path().join("lists/ads.src.zst");
+    let held = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"no frame").unwrap();
+    let r = ask(&mut ctrl, &g, &want, h.now).await;
+    assert_eq!((r.result.as_str(), r.retry_after_s), ("list_limit", 500));
+    std::fs::write(&file, held).unwrap();
     h.clock.advance(SAME_SECS);
     let r = ask(&mut ctrl, &g, &want, h.now).await;
     assert_eq!(r.result, "list_offered");
@@ -358,4 +373,105 @@ async fn cld_924_an_account_that_is_not_cleared_sends_no_policy_with_a_list() {
     let g = h.view(&mut conn, &mut ctrl).await;
     assert_eq!(g.view.lists, []);
     h.end();
+}
+
+/// A primary with one list, and the view that names it at the cloud.
+async fn named() -> (Home, BrokerConn, Control, Got, [u8; 32]) {
+    let mut h = Home::new().await;
+    set(&h.p, ON);
+    let text = b"||ads.example^\n".repeat(50);
+    fetched(&h.p, &text);
+    publish(&h.p, 1);
+    let (mut conn, mut ctrl) = h.up().await;
+    look(&h.p);
+    let g = h.view(&mut conn, &mut ctrl).await;
+    (h, conn, ctrl, g, sha(&text))
+}
+
+/// No list's text is offered, although the node had its turn.
+async fn no_list(h: &Home, ctrl: &mut Control) -> bool {
+    silent(&h.p, ctrl, h.now, "ok", Look::Regular, |b| match b {
+        Body::BlobOffer(o) => o.kind == LIST_KIND,
+        Body::ListBlobResult(r) => r.result == "list_offered",
+        _ => false,
+    })
+    .await
+}
+
+fn off() -> String {
+    ON.replace("enabled = true", "enabled = false")
+}
+
+// §6.4 "Switching off": the sync is switched off while a list's file is read. Nothing has taken anything
+// back yet: the last look before the offer holds it.
+#[tokio::test]
+async fn cld_924_a_sync_switched_off_while_the_file_is_read_sends_nothing() {
+    let (h, _conn, mut ctrl, g, want) = named().await;
+    let (read, go) = h.p.src.cloud.hold_next_list();
+    request(&mut ctrl, &g, &want).await;
+    read.await.unwrap();
+    set(&h.p, &off());
+    go.send(()).unwrap();
+    assert_eq!(answered(&mut ctrl, h.now).await.result, "sync_off");
+    assert!(no_list(&h, &mut ctrl).await);
+    h.end();
+}
+
+// §9: the node unlinks while a list's file is read: nothing goes, although the tunnel still stands.
+#[tokio::test]
+async fn cld_924_an_unlink_while_the_file_is_read_sends_nothing() {
+    let (h, _conn, mut ctrl, g, want) = named().await;
+    let (read, go) = h.p.src.cloud.hold_next_list();
+    request(&mut ctrl, &g, &want).await;
+    read.await.unwrap();
+    h.p.src.cloud.request_disconnect("unlink").unwrap();
+    go.send(()).unwrap();
+    assert_eq!(answered(&mut ctrl, h.now).await.result, "sync_off");
+    assert!(no_list(&h, &mut ctrl).await);
+    h.end();
+}
+
+// ADR-1192 point 8: the tunnel is another one when the file is read, and its cloud takes no lists from
+// this account. The text that was asked for on the old one does not go on it.
+#[tokio::test]
+async fn cld_924_a_text_asked_for_on_another_tunnel_does_not_go() {
+    let (mut h, conn, mut ctrl, g, want) = named().await;
+    let (read, go) = h.p.src.cloud.hold_next_list();
+    request(&mut ctrl, &g, &want).await;
+    read.await.unwrap();
+    drop((conn, ctrl));
+    let (_conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
+    go.send(()).unwrap();
+    assert!(no_list(&h, &mut ctrl).await);
+    h.end();
+}
+
+// §6.4 "Switching off" and §9: an offer that stands, and that the cloud has not fetched, is taken back.
+#[tokio::test]
+async fn cld_924_an_offer_that_stands_is_taken_back_when_the_sync_or_the_link_ends() {
+    for unlink in [false, true] {
+        let (h, mut conn, mut ctrl, g, want) = named().await;
+        assert_eq!(
+            ask(&mut ctrl, &g, &want, h.now).await.result,
+            "list_offered"
+        );
+        let o = recv_matching(&mut ctrl, h.now, "ok", |b| match b {
+            Body::BlobOffer(o) if o.kind == LIST_KIND => Some(o),
+            _ => None,
+        })
+        .await;
+        if unlink {
+            h.p.src.cloud.request_disconnect("unlink").unwrap();
+        } else {
+            set(&h.p, &off());
+            look(&h.p);
+        }
+        let (status, reason, bytes) = conn.blob_get(&hex_bytes(&o.sha256)).await;
+        assert_eq!(
+            (status.as_u16(), reason.as_deref(), bytes.len()),
+            (404, Some("blob_unknown"), 0),
+            "unlink: {unlink}"
+        );
+        h.end();
+    }
 }

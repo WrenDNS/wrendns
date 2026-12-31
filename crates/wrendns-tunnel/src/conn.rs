@@ -595,6 +595,8 @@ pub(crate) struct OutOffer {
     pub sent: Instant,
     pub streams: u32,
     pub ended: bool,
+    /// REQ: CLD-924 — `true` once the node took the offer back: a stream that runs is reset.
+    pub withdrawn: tokio::sync::watch::Sender<bool>,
 }
 
 /// The shared parts of a tunnel, for its lifetime.

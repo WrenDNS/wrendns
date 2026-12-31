@@ -451,3 +451,49 @@ async fn cld_924_a_file_that_got_shorter_is_an_error() {
     assert!(body.read(30, 30).await.is_err(), "ten bytes are missing");
     assert!(body.read(50, 30).await.unwrap().is_empty(), "the end");
 }
+
+// REQ: CLD-924 (§6.4 "Switching off") — a file that is taken back: the stream that runs is reset and never
+// looks whole, a new one finds nothing, and an object that is no file stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_a_file_that_is_taken_back_stops_on_its_way() {
+    use http_body_util::BodyExt as _;
+
+    let mut f = Fixture::new().await;
+    let (mut conn, _ctl, _) = up(&mut f).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    // More than the windows of the connection hold, so most of it is still here when it is taken back.
+    let data = vec![7u8; 16 << 20];
+    std::fs::write(&path, &data).unwrap();
+    let h = sha(&data);
+    let open = std::fs::File::open(&path).unwrap();
+    let size = data.len() as u64;
+    f.tunnel.offer_file("test", open, h, size).unwrap();
+    let view = f.tunnel.offer_blob("view", b"view".to_vec()).await.unwrap();
+
+    let mut body = conn.blob_get_open(&hexs(&h)).await.expect("200");
+    let first = body.frame().await.unwrap().unwrap();
+    let mut got = first.into_data().unwrap().len();
+    f.tunnel.withdraw_files();
+    let reset = tokio::time::timeout(WAIT, async {
+        loop {
+            match body.frame().await {
+                Some(Ok(frame)) => got += frame.into_data().map_or(0, |d| d.len()),
+                Some(Err(_)) => return true,
+                None => return false,
+            }
+        }
+    })
+    .await
+    .expect("the stream ends");
+    assert!(reset && got < data.len(), "reset {reset} after {got} bytes");
+
+    assert!(!f.tunnel.offering(&h));
+    let (st, reason, _) = conn.blob_get(&hexs(&h)).await;
+    assert_eq!(
+        (st.as_u16(), reason.as_deref()),
+        (404, Some("blob_unknown"))
+    );
+    let (st, _, bytes) = conn.blob_get(&hexs(&view)).await;
+    assert_eq!((st.as_u16(), bytes.as_slice()), (200, &b"view"[..]));
+}

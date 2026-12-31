@@ -322,7 +322,7 @@ fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
             Metrics::bump(&conn.metrics().refused_blob);
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "blob_offer_streams", None);
         }
-        let source = o.body.clone();
+        let source = (o.body.clone(), o.withdrawn.subscribe());
         if b.gets_active >= sh.cfg.limits.blob_each_way {
             Metrics::bump(&conn.metrics().refused_blob);
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "budget_blob", None);
@@ -336,6 +336,7 @@ fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
     c.active.fetch_add(1, Ordering::AcqRel);
     tokio::spawn(async move {
         let _guard = guard;
+        let (source, mut withdrawn) = source;
         // The send buffer of a blob stream is 64 KiB: four frames of 16 KiB queue at most.
         // What is read ahead is one frame more, whatever the object's size.
         let mut at = 0u64;
@@ -347,8 +348,17 @@ fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
                 }
                 Ok(chunk) => {
                     at += chunk.len() as u64;
-                    if tx.send_data(Bytes::from(chunk)).await.is_err() {
-                        break;
+                    tokio::select! {
+                        // REQ: CLD-924 — an offer that was taken back goes no further, also while the
+                        // send waits for room.
+                        biased;
+                        () = taken_back(&mut withdrawn) => {
+                            tx.abort(h2::Reason::CANCEL.into());
+                            break;
+                        }
+                        sent = tx.send_data(Bytes::from(chunk)) => if sent.is_err() {
+                            break;
+                        }
                     }
                 }
                 // A short object must not look like a whole one.
@@ -364,6 +374,14 @@ fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
         c.active.fetch_sub(1, Ordering::AcqRel);
     });
     Response::new(body.boxed())
+}
+
+/// Waits until the offer is taken back. An offer that ended in another way drops the sender, and its
+/// streams go on.
+async fn taken_back(withdrawn: &mut tokio::sync::watch::Receiver<bool>) {
+    if withdrawn.wait_for(|w| *w).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// What a `PUT` found for its hash.
@@ -640,6 +658,7 @@ fn offer_body(
                 sent: Instant::now(),
                 streams: 0,
                 ended: false,
+                withdrawn: tokio::sync::watch::Sender::new(false),
             },
         );
     }

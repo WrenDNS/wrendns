@@ -26,7 +26,7 @@ const UNKNOWN: &str = "list_unknown";
 const CHANGED: &str = "list_changed";
 pub(crate) const UNAVAILABLE: &str = "list_unavailable";
 const LIMIT: &str = "list_limit";
-const SYNC_OFF: &str = "sync_off";
+pub(crate) const SYNC_OFF: &str = "sync_off";
 
 /// The same text goes at most once in this time (§6.5 "Bounds").
 pub(crate) const SAME_SECS: u64 = 600;
@@ -47,6 +47,8 @@ pub(crate) struct Limits {
     sent: VecDeque<(u64, u64)>,
     /// The object that was offered last, by its own hash.
     pub(crate) offered: Option<[u8; 32]>,
+    /// The node unlinks or stops its tunnel: no text goes from now on.
+    pub(crate) stopped: bool,
 }
 
 impl Limits {
@@ -87,6 +89,8 @@ impl Limits {
 #[derive(Debug)]
 pub(crate) struct Offer {
     pub(crate) file: File,
+    /// The hash of the text, as the view names it.
+    pub(crate) text: [u8; 32],
     /// Of the file, as it travels.
     pub(crate) sha256: [u8; 32],
     pub(crate) size: u64,
@@ -152,6 +156,7 @@ pub(super) fn open_as(mut file: File, text: &[u8; 32], size: u64) -> io::Result<
     file.rewind()?;
     Ok(Some(Offer {
         file,
+        text: *text,
         sha256,
         size: sent,
     }))
@@ -220,9 +225,6 @@ pub(crate) fn answer(
     if let Err(wait) = room(offer.size) {
         return Ok(Answer::No(LIMIT, wait));
     }
-    limits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .note(text, offer.size, now);
+    // It counts when it is offered: the caller looks once more before that.
     Ok(Answer::Offer(offer))
 }

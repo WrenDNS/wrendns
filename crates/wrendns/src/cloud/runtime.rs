@@ -327,6 +327,9 @@ struct ActiveRuntime {
     hooks: Arc<Mutex<HookState>>,
     /// REQ: CLD-924 — which list texts went lately.
     lists: Mutex<list_send::Limits>,
+    /// Tests: what the next list's text waits for, between the reading of its file and its offer.
+    #[cfg(test)]
+    hold_list: Mutex<Option<ListHold>>,
     /// Tests: how often the hook's loop ended a regular look, and one after a change, with no answer of the
     /// broker waiting.
     #[cfg(test)]
@@ -370,6 +373,20 @@ pub(crate) struct CloudRuntime {
     fallback_stop: OnceLock<watch::Sender<bool>>,
     #[cfg(test)]
     test_start_opts: Mutex<Option<TestStartOptions>>,
+}
+
+/// Tests: says that a list's file is read, and waits for the word to go on.
+#[cfg(test)]
+type ListHold = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+impl ActiveRuntime {
+    /// REQ: CLD-924 (spec/14 §6.4 "Switching off", §9) — the sync was switched off, or, with `for_good`, the
+    /// node unlinks or stops its tunnel: a list's text that is on its way goes no further.
+    fn take_lists_back(&self, for_good: bool) {
+        let mut l = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        l.stopped |= for_good;
+        self.tunnel.withdraw_files();
+    }
 }
 
 /// RAII guard held across cloud key rotation (`needs_new_key`, `Close{key_replaced}`, and
@@ -909,6 +926,8 @@ impl CloudRuntime {
         let active = Arc::new(ActiveRuntime {
             lists: Mutex::default(),
             #[cfg(test)]
+            hold_list: Mutex::default(),
+            #[cfg(test)]
             turns: Default::default(),
             tunnel,
             identity,
@@ -970,7 +989,23 @@ impl CloudRuntime {
         active
             .tunnel
             .set_own_name(validate_node_name(&crate::http::node_name(cfg)));
+        // REQ: CLD-924 — at once, not with the hook's next look.
+        if !cfg.cloud.sync.enabled {
+            active.take_lists_back(false);
+        }
         active.changed.notify_one();
+    }
+
+    /// Tests: holds the next list's text once its file is read; the first says that it is, the second
+    /// lets it go on.
+    #[cfg(test)]
+    pub(crate) fn hold_next_list(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (read, was_read) = oneshot::channel();
+        let (go, gone) = oneshot::channel();
+        if let Some(a) = self.active() {
+            *a.hold_list.lock().unwrap() = Some((read, gone));
+        }
+        (was_read, go)
     }
 
     /// REQ: CLD-922 — an admin asked for it: the cloud view goes with the next look, now, without the waits.
@@ -994,6 +1029,8 @@ impl CloudRuntime {
             return;
         };
         let _ = active.stop_tx.send(true);
+        // Before the tunnel drains: a stream that runs would go on until it is done.
+        active.take_lists_back(true);
         active.tunnel.stop().await;
         let task = active
             .hook_task
@@ -1201,6 +1238,7 @@ impl CloudRuntime {
         let active = self
             .active()
             .ok_or_else(|| "node is not linked to WrenDNS Cloud".to_owned())?;
+        active.take_lists_back(true);
         active.tunnel.disconnect(Disconnect {
             request_id: random_16().to_vec(),
             reason: reason.to_owned(),
@@ -2604,7 +2642,25 @@ async fn on_list_request(
             say(code, after);
         }
         list_send::Answer::Offer(o) => {
-            if !say(list_send::OFFERED, 0) {
+            #[cfg(test)]
+            {
+                let hold = active.hold_list.lock().unwrap().take();
+                if let Some((read, go)) = hold {
+                    let _ = read.send(());
+                    let _ = go.await;
+                }
+            }
+            // REQ: CLD-924 (§6.4 "Switching off", ADR-1192 point 8) — the last look. Reading the file takes
+            // a while, and what switched the sync off or ended the link in between had nothing to take
+            // back then. The lock is the one of the taking back, so that runs before this or after it.
+            let mut l = active.lists.lock().unwrap_or_else(PoisonError::into_inner);
+            if l.stopped || !sources.config.load().cloud.sync.enabled {
+                say(list_send::SYNC_OFF, 0);
+                return;
+            }
+            // On another tunnel nobody asked, and its cloud may not take lists from this account.
+            if active.tunnel.status.snapshot().tunnel != snap.tunnel || !say(list_send::OFFERED, 0)
+            {
                 return;
             }
             let (sha, size) = (o.sha256, o.size);
@@ -2613,8 +2669,8 @@ async fn on_list_request(
                 .offer_file(LIST_KIND, o.file, sha, size)
                 .is_ok()
             {
-                let mut l = active.lists.lock().unwrap_or_else(PoisonError::into_inner);
                 l.offered = Some(sha);
+                l.note(o.text, size, now);
             }
         }
     }
