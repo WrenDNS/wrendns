@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::Config;
 use wrendns_config::companion::{
-    CompanionConfig, CompanionRecord, companion_widened, parse_upstream,
+    CompanionConfig, CompanionNodeFacts, CompanionRecord, companion_widened, parse_upstream,
 };
 
 use super::engine::{Applier, CheckCx, Checked};
@@ -89,6 +89,22 @@ pub(crate) fn audit_deltas(
         }
     }
     events
+}
+
+/// REQ: API-920 — the entries whose right to read the node facts is changed, with the entry before (none
+/// for a new one that sets it) and after.
+pub(crate) fn node_facts_changes<'a>(
+    before: &'a [CompanionConfig],
+    after: &'a [CompanionConfig],
+) -> Vec<(String, Option<&'a CompanionConfig>, &'a CompanionConfig)> {
+    after
+        .iter()
+        .filter_map(|c| {
+            let prev = before.iter().find(|p| p.id == c.id);
+            let was = prev.map_or_else(Default::default, |p| p.node_facts);
+            (was != c.node_facts).then(|| (c.id.to_string(), prev, c))
+        })
+        .collect()
 }
 
 /// REQ: API-906 (issue #555, ADR-1236) — what an existing pairing comes to when an entry becomes a link,
@@ -340,14 +356,27 @@ impl Applier for Companions {
                 ));
                 continue;
             }
+            // REQ: API-920 - a right that comes by the default gets a line of its own.
+            let had = cx
+                .cfg
+                .companion
+                .iter()
+                .any(|p| p.id == c.id && p.node_facts_allowed());
+            if c.node_facts == CompanionNodeFacts::Automatic && c.node_facts_allowed() && !had {
+                warnings.push(format!(
+                    "{}: Can read what this node is and which DNS servers it asks (on by default for the ID `{}`; the switch at its entry turns it off).",
+                    c.label, c.id
+                ));
+            }
             summaries.push(format!(
-                "{} ({}) at {} [{}]; claims: {}; scopes: {}; min role: {}",
+                "{} ({}) at {} [{}]; claims: {}; scopes: {}; node facts: {}; min role: {}",
                 c.label,
                 c.id,
                 c.upstream,
                 dns_text,
                 claims_text,
                 scopes_text,
+                if c.node_facts_allowed() { "yes" } else { "no" },
                 c.min_role.as_str()
             ));
         }

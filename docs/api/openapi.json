@@ -11474,6 +11474,58 @@
         }
       }
     },
+    "/api/v1/companions/self/node-facts": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-920 (issue #612) — what this node is and which upstreams it asks.",
+        "description": "Authenticated by a companion token. Each node answers for itself only. The answer is the node's\nown statement: a companion uses it only for DNS traffic from that node to what is stated. It\nholds no secret. `403 companion_node_facts_off` without the right (on by default for the\ncompanion `xdr` only).",
+        "operationId": "companion_self_node_facts",
+        "responses": {
+          "200": {
+            "description": "What this node is and what it asks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionNodeFacts"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, disabled, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required, or the companion has no right to the node facts (`companion_node_facts_off`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Per-token rate limit exceeded (60/min).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/companions/self/token/rotated": {
       "post": {
         "tags": [
@@ -11820,6 +11872,59 @@
           },
           "404": {
             "description": "No block entry with that identifier owned by this companion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/node-facts": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-920 (issue #612) — what a companion would read of this node, for its card.",
+        "description": "Requires a full administrator session or token. It is this node's own answer, also while the\ncompanion has no right to read it.",
+        "operationId": "admin_companion_node_facts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What this node is and what it asks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionNodeFacts"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No companion with that ID that can read it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -39328,6 +39433,7 @@
           "no_second_factor",
           "step_up_too_soon",
           "companion_token_refused",
+          "companion_node_facts_off",
           "token_invalid",
           "token_rotated",
           "companion_removed",
@@ -40216,6 +40322,24 @@
               "null"
             ]
           },
+          "nodeFacts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NodeFactsSetting",
+                "description": "REQ: API-920 — the setting `node_facts` of the entry (administrators; not for a link)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nodeFactsAllowed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "REQ: API-920 — what the setting comes to: whether the companion may read the node facts."
+          },
           "nodes": {
             "type": [
               "array",
@@ -40503,6 +40627,100 @@
           "kind": {
             "type": "string",
             "description": "`record`, `zone`, `hosts`, `device`, `companion`, or `node`."
+          }
+        }
+      },
+      "CompanionNodeFacts": {
+        "type": "object",
+        "description": "REQ: API-920 — the answer of `GET /api/v1/companions/self/node-facts`.",
+        "required": [
+          "schema",
+          "issuer",
+          "node",
+          "time",
+          "valid_for_s",
+          "addresses",
+          "dns_server",
+          "listeners",
+          "shared_addresses",
+          "resolves_from_root",
+          "upstreams",
+          "dns_traffic",
+          "links",
+          "planned"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The node's own addresses."
+          },
+          "dns_server": {
+            "type": "boolean",
+            "description": "Always `true`: the node answers DNS."
+          },
+          "dns_traffic": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeFactsTraffic"
+            }
+          },
+          "issuer": {
+            "type": "string",
+            "description": "As `Self.issuer`."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeFactsLink"
+            }
+          },
+          "listeners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeFactsListener"
+            }
+          },
+          "node": {
+            "type": "string",
+            "description": "As `Self.node`."
+          },
+          "planned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeFactsPlanned"
+            }
+          },
+          "resolves_from_root": {
+            "type": "boolean",
+            "description": "The node asks the root servers and the name servers below them itself."
+          },
+          "schema": {
+            "type": "string"
+          },
+          "shared_addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeFactsShared"
+            }
+          },
+          "time": {
+            "type": "string",
+            "description": "When the node made the answer (RFC 3339)."
+          },
+          "upstreams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeFactsUpstream"
+            }
+          },
+          "valid_for_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The answer counts this long after `time`.",
+            "minimum": 0
           }
         }
       },
@@ -40833,6 +41051,17 @@
           },
           "link": {},
           "minRole": {},
+          "nodeFacts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NodeFactsSetting",
+                "description": "REQ: API-920 — the right to read the node facts. `off`, and anything else that gives no new\nright, is taken here; a change that gives it goes through the guarded row."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pages": {
             "type": [
               "array",
@@ -40934,6 +41163,10 @@
           },
           "node": {
             "type": "string"
+          },
+          "node_facts": {
+            "type": "boolean",
+            "description": "REQ: API-920 — whether this companion may read `/self/node-facts`. A node that doesn't know\nthe call leaves the field out."
           },
           "product": {
             "type": [
@@ -57867,6 +58100,269 @@
             "type": "string"
           }
         }
+      },
+      "NodeFactsLink": {
+        "type": "object",
+        "required": [
+          "kind",
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NodeFactsLinkKind"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "NodeFactsLinkKind": {
+        "type": "string",
+        "description": "An outbound link that looks regular from outside.",
+        "enum": [
+          "cloud_tunnel"
+        ]
+      },
+      "NodeFactsListener": {
+        "type": "object",
+        "description": "Where the node answers DNS.",
+        "required": [
+          "protocol",
+          "port",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/NodeFactsListenerProtocol"
+          }
+        }
+      },
+      "NodeFactsListenerProtocol": {
+        "type": "string",
+        "description": "A protocol of one of the node's own DNS listeners.",
+        "enum": [
+          "udp",
+          "tcp",
+          "dot",
+          "doh",
+          "doh3",
+          "doq"
+        ]
+      },
+      "NodeFactsPlanned": {
+        "type": "object",
+        "description": "Work that is running or has a set time.",
+        "required": [
+          "kind",
+          "state"
+        ],
+        "properties": {
+          "end": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; `null` when not known."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NodeFactsPlannedKind"
+          },
+          "start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; `null` when not known."
+          },
+          "state": {
+            "$ref": "#/components/schemas/NodeFactsPlannedState"
+          }
+        }
+      },
+      "NodeFactsPlannedKind": {
+        "type": "string",
+        "enum": [
+          "update_rollout",
+          "certificate_renewal"
+        ]
+      },
+      "NodeFactsPlannedState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "scheduled"
+        ]
+      },
+      "NodeFactsServer": {
+        "type": "object",
+        "description": "A server that the node asks.",
+        "required": [
+          "host",
+          "port",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "host": {
+            "type": "string",
+            "description": "A name or an address."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "NodeFactsSetting": {
+        "type": "string",
+        "description": "The setting of a companion's entry: `automatic` (on for the companion `xdr`, off otherwise), `on`\nor `off`.",
+        "enum": [
+          "automatic",
+          "on",
+          "off"
+        ]
+      },
+      "NodeFactsShared": {
+        "type": "object",
+        "description": "A shared address of the cluster, or of a load balancer in front of it.",
+        "required": [
+          "address",
+          "held"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "held": {
+            "type": "boolean",
+            "description": "Whether this node holds the address now."
+          }
+        }
+      },
+      "NodeFactsTraffic": {
+        "type": "object",
+        "description": "One kind of other DNS traffic that is configured.",
+        "required": [
+          "kind",
+          "servers",
+          "zones"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/NodeFactsTrafficKind"
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeFactsServer"
+            },
+            "description": "The servers, as far as the node knows them already."
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The zones it is about."
+          }
+        }
+      },
+      "NodeFactsTrafficKind": {
+        "type": "string",
+        "description": "A kind of DNS traffic that the node makes besides asking its upstreams.",
+        "enum": [
+          "name_lookup",
+          "certificate_check",
+          "record_check",
+          "dns_update",
+          "network_dns_check",
+          "listener_probe",
+          "root_zone_copy"
+        ]
+      },
+      "NodeFactsUpstream": {
+        "type": "object",
+        "description": "One upstream of the node.",
+        "required": [
+          "name",
+          "protocol",
+          "port",
+          "addresses",
+          "host_shortened",
+          "through_proxy"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses that the node knows for it now; empty when it has none yet."
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A host name or an address; `null` for `recursive`, which has none."
+          },
+          "host_shortened": {
+            "type": "boolean",
+            "description": "The host name is cut to its registrable domain, because a label of it may be an account ID."
+          },
+          "name": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/NodeFactsUpstreamProtocol"
+          },
+          "through_proxy": {
+            "type": "boolean",
+            "description": "The node reaches it through a proxy or a relay, so its traffic goes there instead."
+          }
+        }
+      },
+      "NodeFactsUpstreamProtocol": {
+        "type": "string",
+        "description": "How the node talks to an upstream.",
+        "enum": [
+          "udp",
+          "tcp",
+          "tls",
+          "https",
+          "h3",
+          "quic",
+          "dnscrypt",
+          "recursive"
+        ]
       },
       "NodeFinding": {
         "type": "object",

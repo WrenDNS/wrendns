@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 import { createCompanionStub } from './stub.mjs';
 import { assertValid, loadSchemas, validateSchema } from './validate.mjs';
-import { CompanionState, callMember, rand22 } from './verifier.mjs';
+import { CompanionState, callMember, expectedByNodeFacts, rand22 } from './verifier.mjs';
+import { createNodeStub } from './node-stub.mjs';
 import * as helper from '../../docs/companions/wrendns-companion.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2011,6 +2012,73 @@ await test('Section 17.8: the certificate request of the vectors has the one for
 });
 
 // ============================================================================================
+// Node facts (contract section 18, REQ: API-920)
+// ============================================================================================
+
+const NODE_FACTS = JSON.parse(readFileSync(join(ROOT, 'docs', 'companions', 'vectors', 'node-facts-samples.json'), 'utf8'));
+
+await test('Section 18: the samples match node-facts.schema.json, and what the contract forbids does not', () => {
+  const schema = SCHEMAS['node-facts'];
+  for (const [name, sample] of Object.entries(NODE_FACTS)) assertValid(schema, sample, name);
+  const broken = (change) => {
+    const facts = structuredClone(NODE_FACTS.forwarding);
+    change(facts);
+    return validateSchema(schema, facts).length > 0;
+  };
+  for (const host of ['dns.example.org/dns-query', 'user@dns.example.org', 'dns.example.org?id=1', 'x'.repeat(254)]) {
+    assert.ok(broken((f) => (f.upstreams[0].host = host)), `host ${host}`);
+  }
+  assert.ok(broken((f) => (f.upstreams = Array(65).fill(f.upstreams[0]))), 'more than 64 upstreams');
+  assert.ok(broken((f) => (f.addresses = Array(17).fill('192.0.2.1'))), 'more than 16 addresses');
+  assert.ok(broken((f) => delete f.valid_for_s), 'an answer says how long it counts');
+});
+
+await test('Section 18: the call answers 200 with no-store, 403 without the right, and 404 on an older node', async () => {
+  const node = await createNodeStub({ facts: NODE_FACTS.forwarding, token: 'wdt_a_b' });
+  const call = (token) =>
+    reqRaw(`${node.url}/api/v1/companions/self/node-facts`, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    const ok = await call('wdt_a_b');
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers['cache-control'], 'no-store');
+    assertValid(SCHEMAS['node-facts'], ok.json, 'answer');
+    assert.equal((await call('wdt_c_d')).status, 401);
+    node.state.mode = 'off';
+    assert.equal((await call('wdt_a_b')).json.code, 'companion_node_facts_off');
+    node.state.mode = 'old';
+    assert.equal((await call('wdt_a_b')).status, 404);
+  } finally {
+    await node.close();
+  }
+});
+
+await test('Section 18.2: only traffic from the node to what is stated, for as long as the answer counts', () => {
+  const facts = NODE_FACTS.forwarding;
+  const now = Date.parse(facts.time) + 1000;
+  const flow = { from: '192.0.2.11', to: '203.0.113.5', port: 443, transport: 'tcp' };
+  const is = (change, f = facts, at = now) => expectedByNodeFacts(f, { ...flow, ...change }, at);
+  assert.ok(is({}));
+  assert.ok(is({ from: '192.0.2.10' }), 'the shared address while the node holds it');
+  assert.ok(is({ to: '198.51.100.20', port: 853 }));
+  assert.ok(is({ to: '192.0.2.1', port: 53, transport: 'udp' }), 'the lookup of a host name');
+  assert.ok(is({ to: '198.51.100.99', toName: 'tunnel.example.com', port: 443 }));
+  assert.ok(!is({ from: '192.0.2.99' }), 'another device');
+  assert.ok(!is({ port: 8443 }), 'another port');
+  assert.ok(!is({ transport: 'udp' }), 'another transport');
+  assert.ok(!is({ to: '203.0.113.99' }), 'another server');
+  assert.ok(!is({ to: '203.0.113.99', port: 53, transport: 'udp' }));
+  assert.ok(!is({}, facts, now + 300_000), 'the answer is old');
+  assert.ok(!is({}, null), 'the pairing ended');
+
+  const root = NODE_FACTS.from_root;
+  const ask = { from: '192.0.2.12', to: '203.0.113.99', port: 53, transport: 'udp' };
+  assert.ok(expectedByNodeFacts(root, ask, now), 'every name server on port 53');
+  assert.ok(expectedByNodeFacts(root, { ...ask, transport: 'tcp' }, now));
+  for (const port of [443, 853, 5353]) assert.ok(!expectedByNodeFacts(root, { ...ask, port }, now), `port ${port}`);
+  assert.ok(!expectedByNodeFacts(root, { ...ask, from: '192.0.2.10' }, now), 'a shared address it does not hold');
+});
+
+// ============================================================================================
 // Summary
 // ============================================================================================
 
@@ -2018,4 +2086,4 @@ if (failures.length > 0) {
   console.error(`\nCompanion conformance suite FAILED: ${failures.length} failed, ${passed} passed.`);
   process.exit(1);
 }
-console.log(`Companion conformance suite OK: ${passed} test group(s) passed (45 ticket vectors, 8 Stage 2 assertion vectors, 11 JSON Schemas, all AC 2a & AC 3 flows).`);
+console.log(`Companion conformance suite OK: ${passed} test group(s) passed (45 ticket vectors, 8 Stage 2 assertion vectors, 12 JSON Schemas, all AC 2a & AC 3 flows).`);

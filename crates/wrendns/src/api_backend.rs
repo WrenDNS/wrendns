@@ -6226,6 +6226,15 @@ impl Backend for ApiBackend {
         crate::companion_keys::introspect_precheck(&self.src, id)
     }
 
+    fn companion_node_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<wrendns_api::node_facts::CompanionNodeFacts, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::node_facts::build(&src, &id, as_companion).await })
+    }
+
     fn companion_self_entitlement(
         &self,
         id: String,

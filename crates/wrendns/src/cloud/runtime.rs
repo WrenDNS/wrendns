@@ -105,7 +105,7 @@ const UI_H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 const UI_H2_MAX_PENDING_RESET_STREAMS: usize = 64;
 const UI_H2_MAX_LOCAL_ERROR_RESET_STREAMS: usize = 256;
 /// Default HTTPS port of the tunnel edge (`spec/14` §2.1).
-const TUNNEL_PORT: u16 = 443;
+pub(crate) const TUNNEL_PORT: u16 = 443;
 /// Primary lease lifetime in seconds (`spec/14` §5).
 const LEASE_LIFETIME_SECS: u64 = 60;
 /// Countersignature lifetime in seconds (`spec/14` §4: 10 minutes).
@@ -2096,6 +2096,10 @@ async fn handle_identity_event(
         IdentityEvent::ClusterKeyResult(res) => on_cluster_key_result(active, sources, res).await,
         IdentityEvent::DeviceKeyResult(res) => on_device_key_result(active, sources, res).await,
         IdentityEvent::CertChain(res) => on_cert_chain(active, res).await,
+        // REQ: CLD-912 — the node does not list `entitlement-v1` yet (T36.39), so none arrives.
+        IdentityEvent::EntitlementAnswer(_)
+        | IdentityEvent::EntitlementUnasked
+        | IdentityEvent::EntitlementTunnelClosed { .. } => {}
         IdentityEvent::CloudViewStatus(res) => {
             on_view_status(active, sources, res).await;
             sync_view(active, sources).await;

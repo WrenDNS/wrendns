@@ -158,7 +158,7 @@ pub(crate) fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn rfc3339_utc(unix_secs: u64) -> String {
+pub(crate) fn rfc3339_utc(unix_secs: u64) -> String {
     crate::companions::format_rfc3339_unix(i64::try_from(unix_secs).unwrap_or(0))
 }
 
@@ -611,8 +611,9 @@ pub(crate) fn node_name_of(src: &Sources) -> String {
     }
 }
 
-/// Reads the cluster's linked cloud `(tenant_id, slug, suffix)` from `<data_dir>/cloud/binding.json`.
-pub(crate) fn cloud_binding_of(src: &Sources) -> Option<(String, String, String)> {
+/// Reads the cluster's cloud binding from `<data_dir>/cloud/binding.json`, if linked (and not
+/// unlinked).
+fn linked_binding(src: &Sources) -> Option<crate::cloud::binding::BindingFile> {
     let cfg = src.config.load();
     let kind = crate::cloud::identity::NodeKind {
         witness: src
@@ -627,14 +628,19 @@ pub(crate) fn cloud_binding_of(src: &Sources) -> Option<(String, String, String)
     )
     .ok()?;
     let file = id.load_binding().ok().flatten()?;
-    if file.state.unlink.is_some() {
-        return None;
-    }
-    Some((
-        file.state.binding.tenant_id,
-        file.state.binding.slug,
-        file.state.binding.suffix,
-    ))
+    file.state.unlink.is_none().then_some(file)
+}
+
+/// The linked cloud's `(tenant_id, slug, suffix)`.
+pub(crate) fn cloud_binding_of(src: &Sources) -> Option<(String, String, String)> {
+    let b = linked_binding(src)?.state.binding;
+    Some((b.tenant_id, b.slug, b.suffix))
+}
+
+/// REQ: API-920 - the host that the cloud tunnel goes to, when the cluster is linked.
+pub(crate) fn cloud_tunnel_host_of(src: &Sources) -> Option<String> {
+    let host = linked_binding(src)?.state.binding.tunnel_host;
+    (!host.is_empty()).then_some(host)
 }
 
 /// Reads the cluster's linked cloud tenant ID from `<data_dir>/cloud/binding.json`, if linked
@@ -681,6 +687,7 @@ const fn entitlement_status_str(status: &EntitlementStatus) -> &'static str {
         EntitlementStatus::RevokedBillingGrace { .. } => "revoked_billing_grace",
         EntitlementStatus::NeedsCloudLink => "needs_cloud_link",
         EntitlementStatus::NotLicensed => "not_licensed",
+        EntitlementStatus::OtherClusters => "other_clusters",
         EntitlementStatus::Ended { .. } => "ended",
     }
 }
@@ -707,6 +714,13 @@ pub(crate) fn entitlement_refusal_problem(
             ),
         )
         .hint("Verify your subscription for this product in WrenDNS Cloud and wait for the platform entitlement sync."),
+        EntitlementStatus::OtherClusters => Problem::new(
+            Code::CompanionNotLicensed,
+            format!(
+                "the WrenDNS Cloud entitlement for companion `{companion_id}` (product `{product}`) is for other clusters"
+            ),
+        )
+        .hint("Add this cluster to the product's licence in WrenDNS Cloud."),
         EntitlementStatus::Ended { reason } => {
             let why = match reason {
                 EndedReason::BillingGraceExpired => "billing grace period has expired",
@@ -1887,6 +1901,9 @@ pub(crate) async fn build_self(
         launch_origins,
         shells,
         time: rfc3339_utc(now_secs()),
+        // REQ: API-920
+        node_facts: crate::node_facts::entry(src, companion_id)
+            .is_some_and(|c| crate::node_facts::allowed(src, &c)),
     })
 }
 

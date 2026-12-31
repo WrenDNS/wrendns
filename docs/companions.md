@@ -189,6 +189,38 @@ Any companion may be granted the opt-in **`block:write`** scope (never granted b
 - **Visibility & safety:** Expired entries stop blocking immediately at lookup time and are removed by the expiry sweeper (`companion.block.expire`). **Explain** names the companion, reason, targets, and RFC 3339 expiry. Every add, removal, and expiry is recorded in the audit log (`companion.block.add`, `companion.block.remove`, `companion.block.expire`).
 - **Administrator controls:** While a companion has active block entries, its row in **Settings → Companions** displays a warning banner with **View blocks** and **Remove all** (`GET` / `DELETE /api/v1/companions/{id}/blocks` and `DELETE /api/v1/companions/{id}/blocks/{entry}`). Removing a companion removes all block entries it owns in the same transaction (`companion.block.remove` with `"via": "companion.removed"`).
 
+## What a companion can read of a node
+
+A companion that watches the network, such as WrenXDR, sees a WrenDNS node ask public resolvers and name servers. It can't know that this is the node's normal work. A companion with the right can read this from each node:
+
+- the node's name, its own addresses, and on which addresses and ports it answers DNS;
+- the shared address, when the node knows it, and whether this node holds it now;
+- each upstream: its name, protocol, host, port and the addresses in use, and whether the node resolves from the root servers itself;
+- the other DNS traffic that is configured: lookups of the servers that the node calls, checks and updates at a DNS provider, checks of the network's DNS servers, extra listener probes and the copy of the root zone;
+- the WrenDNS Cloud tunnel's host and port, when the cluster is linked;
+- an update rollout or a certificate renewal that runs or has a set time.
+
+A node tells only about itself. It gives no path, query or user part of a DoH address. Some services put your account ID into the host name; the node then gives only the registrable domain (`nextdns.io` for `abc123.dns.nextdns.io`) and the addresses. It tells nothing of filter lists, clients, tokens or other companions. An upstream's **name** is given as you wrote it, so do not put an account ID into it.
+
+**Who has the right.** On the companion's entry in **Settings → Companions**, the line **Can read what this node is and which DNS servers it asks** shows the state and has the switch.
+
+| State | Meaning |
+|---|---|
+| On (automatic) | The default for the companion with the id `xdr`. You do nothing for it. |
+| Off (automatic) | The default for every other companion. |
+| On | You turned it on. This is a guarded change, like a new scope. |
+| Off | You turned `xdr` off. This is saved at once. |
+
+**What it sees** on the same line shows the real answer of the node whose web UI you use. A link has no such line. The audit log records each change (`companion.node_facts`).
+
+In a configuration file the setting is `node_facts = "on"` or `"off"` on a `[[companion]]` entry. Leave it out for the default. A member of an older version does not know the key. So a value other than the default waits until every node is upgraded. An older node has no such call and answers `404`; the companion then goes on without the facts.
+
+**While the cluster has mixed versions**, the default gives nothing: a node answers `403` to `xdr` until it knows that every member is upgraded, so there is nothing to turn off in that time. The default starts when the upgrade is complete. A member that is off the whole time counts as not upgraded; remove it if it is gone for good. The default also waits on a member that has no connection to every other member (for example a replica in a cluster of three or more with manual failover). Such a replica is connected to the primary only, so the default stays off on it. A change that must first be sure of every member, such as turning the switch off there, is refused. The reason says that the node has no connection to a member: make the change on the primary, or on a node that sees all members. To give the right on every node, set it to **on**: use the switch in the web UI of that replica, or `node_facts = "on"` in the configuration file.
+
+If a node starts while a member does not know the setting, a stored value stays as it was. You cannot change it until every member is upgraded. A reviewed change of the companion list is also refused (`409 upgrade_required`) when its value for an entry is not the stored one. In such a change, no `node_facts` for an entry means the default. So send the stored value.
+
+The answer is the node's statement, not a proof. See [Section 18 of the contract](companions/contract-v1.md#18-node-facts-optional) for how a companion uses it.
+
 ## 7C. A companion that sets its own DNS names
 
 An app with an address of its own, such as a container on a macvlan network, can set its own DNS names and set them again when its address changes. You approve it once with a short code. You make no API token, type no address, and nothing waits for the router.

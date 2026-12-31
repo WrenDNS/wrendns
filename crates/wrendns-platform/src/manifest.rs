@@ -273,6 +273,23 @@ impl ManifestHealth {
     }
 }
 
+/// A held signed object as far as the clock goes: its signing key and its signed time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedTime<'a> {
+    pub key_id: &'a str,
+    pub issued: u64,
+}
+
+impl KeyManifest {
+    /// REQ: CLD-912 (ADR-1249 point 12) — whether this manifest drops an object that the key
+    /// `key_id` signed at `issued`: at or after the revocation's `compromised_after`.
+    pub fn drops(&self, key_id: &str, issued: u64) -> bool {
+        self.revoked
+            .iter()
+            .any(|r| r.id == key_id && issued >= r.compromised_after)
+    }
+}
+
 /// Stateful verifier and store for the node's highest-sequence platform [`KeyManifest`].
 #[derive(Debug, Clone)]
 pub struct ManifestStore {
@@ -345,20 +362,44 @@ impl ManifestStore {
         let canonical = canonical_json(raw_manifest)?;
         let signed: SignedManifest = serde_json::from_value(value)
             .map_err(|e| PlatformError::InvalidManifestStructure(e.to_string()))?;
-        self.apply_with_canonical(signed, &canonical, now)
+        self.apply_with_canonical(signed, &canonical, now, &[])
+    }
+
+    /// REQ: CLD-912 (ADR-1249 points 9 and 13) — [`ManifestStore::apply_json`] for a caller that
+    /// holds signed objects. The manifest's end is judged by the latest of `clock`, the held
+    /// manifest's `issued` and the signed times in `held`, without those that the new manifest
+    /// itself drops. A refused manifest drops nothing.
+    pub fn apply_json_judged(
+        &mut self,
+        raw_json: &[u8],
+        clock: u64,
+        held: &[SignedTime<'_>],
+    ) -> Result<RootSlot, PlatformError> {
+        let value = parse_strict_ijson(raw_json)?;
+        let raw_manifest = value
+            .as_object()
+            .and_then(|obj| obj.get("manifest"))
+            .ok_or_else(|| {
+                PlatformError::InvalidManifestStructure("missing 'manifest' object".to_owned())
+            })?;
+        let canonical = canonical_json(raw_manifest)?;
+        let signed: SignedManifest = serde_json::from_value(value)
+            .map_err(|e| PlatformError::InvalidManifestStructure(e.to_string()))?;
+        self.apply_with_canonical(signed, &canonical, clock, held)
     }
 
     /// Verifies and adopts a typed [`SignedManifest`].
     pub fn apply(&mut self, signed: SignedManifest, now: u64) -> Result<RootSlot, PlatformError> {
         let canonical = canonical_json_of(&signed.manifest)?;
-        self.apply_with_canonical(signed, &canonical, now)
+        self.apply_with_canonical(signed, &canonical, now, &[])
     }
 
     fn apply_with_canonical(
         &mut self,
         signed: SignedManifest,
         canonical_manifest: &[u8],
-        now: u64,
+        clock: u64,
+        held: &[SignedTime<'_>],
     ) -> Result<RootSlot, PlatformError> {
         // 1. Verify offline root signature over `wrendns-manifest-v1 || 0x00 || JCS(manifest)`.
         let sig_bytes = decode_base64(&signed.signature)?;
@@ -386,6 +427,12 @@ impl ManifestStore {
                 end: manifest.expires,
             });
         }
+        let now = held
+            .iter()
+            .filter(|object| !manifest.drops(object.key_id, object.issued))
+            .map(|object| object.issued)
+            .chain(self.current().map(|cur| cur.issued))
+            .fold(clock, u64::max);
         if now >= manifest.expires {
             return Err(PlatformError::ManifestExpiredOnArrival {
                 expires: manifest.expires,
@@ -475,6 +522,7 @@ impl ManifestStore {
                 scope: scope.to_string(),
             });
         }
+        check_signature_form(key, scope, signature_b64)?;
         let message = domain_input(domain, canonical_payload);
         key.verify_signature(&message, signature_b64)?;
         Ok(key)
@@ -556,10 +604,29 @@ impl ManifestStore {
         now: u64,
     ) -> Result<&ManifestKey, PlatformError> {
         let key = self.lookup_key(key_id, scope, now)?;
+        check_signature_form(key, scope, signature_b64)?;
         let message = domain_input(domain, canonical_payload);
         key.verify_signature(&message, signature_b64)?;
         Ok(key)
     }
+}
+
+/// REQ: CLD-912 (`spec/14` §6.9, contract §14.1) — a statement and a timestamp signed with P-256
+/// have the 64 bytes r and s, never DER.
+fn check_signature_form(
+    key: &ManifestKey,
+    scope: &PlatformScope,
+    signature_b64: &str,
+) -> Result<(), PlatformError> {
+    if key.alg == KeyAlgorithm::EcdsaP256
+        && matches!(scope, PlatformScope::Entitlement | PlatformScope::Timestamp)
+        && decode_base64(signature_b64)?.len() != 64
+    {
+        return Err(PlatformError::InvalidSignatureEncoding(
+            "a statement or timestamp has a 64-byte signature (r, s), not DER".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_manifest_contents(manifest: &KeyManifest) -> Result<(), PlatformError> {

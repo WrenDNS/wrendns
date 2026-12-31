@@ -30,8 +30,9 @@ use tokio_rustls::LazyConfigAcceptor;
 
 use super::pki::{TestCa, ids_of};
 use super::wire::{Capture, Tap, Wire};
+use crate::entitlement::EntitlementSet;
 use crate::frame::{Decoder, encode};
-use crate::proto::{Body, CertIds, TunnelFrame};
+use crate::proto::{Body, CertIds, TunnelFrame, frame};
 
 /// What the fake broker saw of one connection.
 #[derive(Debug, Clone, Default)]
@@ -465,6 +466,7 @@ impl BrokerConn {
             body: resp.into_body(),
             dec: Decoder::new(),
             acks: 0,
+            entitlement_requests: 0,
         })
     }
 
@@ -630,6 +632,8 @@ pub struct Control {
     dec: Decoder,
     /// How many acknowledgements were sent: compare with the node's `Snapshot::acks`.
     pub acks: u64,
+    /// REQ: CLD-912 — how many `EntitlementRequest` frames this stream has carried.
+    pub entitlement_requests: u64,
 }
 
 impl Control {
@@ -653,11 +657,34 @@ impl Control {
         self.tx = None;
     }
 
+    /// REQ: CLD-912 (§6.9) — waits for the next `EntitlementRequest`, passing over other frames,
+    /// and answers it with `set`. Gives back the request's ID; `None` when the stream ended.
+    pub async fn answer_entitlements(&mut self, mut set: EntitlementSet) -> Option<Vec<u8>> {
+        loop {
+            if let Some(Body::EntitlementRequest(r)) = self.recv().await?.body {
+                set.request_id.clone_from(&r.request_id);
+                self.send(&frame(Body::EntitlementSet(set))).await;
+                return Some(r.request_id);
+            }
+        }
+    }
+
+    /// REQ: CLD-912 — sends a set unasked, after a change.
+    pub async fn push_entitlements(&mut self, mut set: EntitlementSet) {
+        set.request_id.clear();
+        self.send(&frame(Body::EntitlementSet(set))).await;
+    }
+
     /// The next frame from the node; `None` when its half ended or the stream was reset.
     pub async fn recv(&mut self) -> Option<TunnelFrame> {
         loop {
             match self.dec.next::<TunnelFrame>() {
-                Ok(Some(f)) => return Some(f),
+                Ok(Some(f)) => {
+                    if matches!(f.body, Some(Body::EntitlementRequest(_))) {
+                        self.entitlement_requests += 1;
+                    }
+                    return Some(f);
+                }
                 Ok(None) => {}
                 Err(_) => return None,
             }

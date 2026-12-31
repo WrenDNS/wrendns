@@ -30,6 +30,8 @@ wrendns-snmp = { path = "../crates/wrendns-snmp" }
 wrendns-dhcp = { path = "../crates/wrendns-dhcp" }
 # `discovery/inventory.rs` carries ranked serials from `wrendns-observation` (T31.9d).
 wrendns-observation = { path = "../crates/wrendns-observation" }
+# `take_set` reads a set from the cloud link (CLD-912).
+wrendns-platform = { path = "../crates/wrendns-platform" }
 serde = { version = "1.0.229", features = ["derive"] }
 # The async frame reader (`discovery/frames.rs`) is fuzzed beside the sync one (DSC-002).
 tokio = { version = "1.53.1", features = ["io-util"] }
@@ -159,6 +161,13 @@ bench = false
 [[bin]]
 name = "csr_parse"
 path = "fuzz_targets/csr_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "entitlement_set"
+path = "fuzz_targets/entitlement_set.rs"
 test = false
 doc = false
 bench = false
