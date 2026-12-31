@@ -90,7 +90,7 @@
   <button class="link small" onclick={show} data-testid={`companion-node-facts-show-${c.id}`}>{seen ? 'Hide' : 'What it sees'}</button>
   <ErrorNote {error} />
   {#if waits}
-    <div class="muted" data-testid={`companion-node-facts-waits-${c.id}`}>The default starts when this node knows that every node is upgraded. If all are upgraded already, turn it on here.</div>
+    <div class="muted" data-testid={`companion-node-facts-waits-${c.id}`}>The default starts when this node knows that every node is upgraded. It also waits on a member that has no connection to every other member (for example a replica in a cluster of three or more with manual failover). If all nodes are upgraded already, turn it on here.</div>
   {/if}
   {#if asking && !c.nodeFactsAllowed}
     <GuardedChange

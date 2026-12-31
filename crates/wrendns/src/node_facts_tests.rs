@@ -733,6 +733,114 @@ async fn api_920_a_start_up_hold_keeps_a_stored_off() {
     assert_eq!(stored[0].1.node_facts.as_str(), "off");
 }
 
+/// Publishes `list` in a guarded change and starts a hold on it, as a primary's start-up does.
+async fn held(f: &Fixture, list: Vec<Value>) {
+    let _ = f.src.guarded.set(Arc::clone(&f.engine));
+    f.put(&admin_caller(), list).await.unwrap();
+    let mut served = (**f.src.config.load()).clone();
+    f.src.unheld.store(Some(Arc::new(served.clone())));
+    let hold = &crate::upgrade_gate::HOLD;
+    assert!(hold.at_start_for(&mut served, true, &[Feature::Companions]));
+    f.src.config.store(Arc::new(served));
+}
+
+fn stored(f: &Fixture) -> Vec<CompanionConfig> {
+    let state = Arc::clone(f.src.auth.get().unwrap().state());
+    let entries = crate::managed::entries(&state).companions;
+    entries.into_iter().map(|(_, c)| c).collect()
+}
+
+/// REQ: API-920, CLU-010 - during a start-up hold an entry with a stored value can become a link: the
+/// write succeeds and the stored row has no `node_facts`.
+#[tokio::test]
+async fn api_920_a_held_entry_can_become_a_link() {
+    let _turn = GATE.lock().await;
+    let f = Fixture::new(|_, _| {});
+    held(&f, vec![entry_json("xdr", Some("off"))]).await;
+    let link = json!({
+        "id": "xdr", "label": "App xdr", "upstream": "https://xdr.home.example.net",
+        "address": ["192.0.2.20"], "link": true
+    });
+    let got = f.put(&admin_caller(), vec![link]).await;
+    crate::upgrade_gate::HOLD.clear();
+
+    got.unwrap();
+    let rows = stored(&f);
+    assert!(rows[0].link, "{rows:?}");
+    let text = serde_json::to_string(&rows).unwrap();
+    assert!(!text.contains("node_facts"), "{text}");
+}
+
+/// REQ: API-920, API-902, CLU-010 - during a start-up hold a guarded change that names another value
+/// than the stored one is refused, in both directions; one without a value keeps it.
+#[tokio::test]
+async fn api_920_a_held_value_is_not_changed_by_a_guarded_change() {
+    let _turn = GATE.lock().await;
+    for (was, to) in [("off", "on"), ("on", "off")] {
+        let f = Fixture::new(|_, _| {});
+        held(&f, vec![entry_json("xdr", Some(was))]).await;
+        let served = f.src.config.load_full();
+        let refused = f
+            .put(&admin_caller(), vec![entry_json("xdr", Some(to))])
+            .await;
+        f.src.config.store(served);
+        let mut renamed = entry_json("xdr", None);
+        renamed["label"] = json!("Renamed");
+        let kept = f.put(&admin_caller(), vec![renamed]).await;
+        crate::upgrade_gate::HOLD.clear();
+
+        assert_eq!(refused.unwrap_err().code, Code::UpgradeRequired, "{was}");
+        kept.unwrap();
+        let rows = stored(&f);
+        assert_eq!(rows[0].label.as_str(), "Renamed");
+        assert_eq!(rows[0].node_facts.as_str(), was);
+    }
+}
+
+/// REQ: API-920, CLU-010 - a member that this node has no connection to is not called too old.
+#[test]
+fn api_920_a_member_without_a_connection_is_not_called_too_old() {
+    use wrendns_cluster::gate::check_members;
+    let refused =
+        check_members(&[], &["node-c".to_owned()], Feature::CompanionNodeFacts).unwrap_err();
+    let reason = |primary| crate::companions::unseen_members_reason(&refused, primary).unwrap();
+    let replica = reason(false);
+    assert!(
+        replica.contains("no connection to node node-c"),
+        "{replica}"
+    );
+    assert!(replica.contains("on the primary"), "{replica}");
+    assert!(!replica.contains("upgrade"), "{replica}");
+    let primary = reason(true);
+    assert!(!primary.contains("on the primary"), "{primary}");
+
+    let none: Vec<String> = Vec::new();
+    let old = wrendns_cluster::gate::check(
+        [("node-b", "1.1.1", none.as_slice())],
+        Feature::CompanionNodeFacts,
+    )
+    .unwrap_err();
+    assert_eq!(crate::companions::unseen_members_reason(&old, false), None);
+}
+
+/// REQ: API-920 - the judgement of the members is kept for a few seconds; a change of the member list
+/// counts at once, and any other change when that time has passed.
+#[test]
+fn api_920_the_judgement_is_kept_until_the_member_list_changes() {
+    let cache = KnownCache::default();
+    let t0 = Instant::now();
+    let one = vec![("node-b".to_owned(), "1.2.0".to_owned(), own_features())];
+    let mut two = one.clone();
+    two.push(("node-c".to_owned(), "1.1.1".to_owned(), Vec::new()));
+    let soon = t0 + KNOWN_FOR / 2;
+    assert!(cache.get(one.clone(), t0, || true));
+    assert!(cache.get(one.clone(), soon, || panic!("judged again")));
+    assert!(!cache.get(two.clone(), soon, || false));
+    assert!(!cache.get(two.clone(), soon, || panic!("judged again")));
+    assert!(cache.get(one.clone(), soon, || true));
+    assert!(!cache.get(one, soon + KNOWN_FOR, || false));
+}
+
 /// REQ: API-920 - the addresses of a cluster URL are taken as they are; a name is not looked up.
 #[test]
 fn api_920_advertised_addresses() {

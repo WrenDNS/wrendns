@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use wrendns_api::node_facts::{
     CompanionNodeFacts, MAX_ADDRESSES, MAX_LISTENERS, MAX_PLANNED, MAX_SERVER_ADDRESSES,
@@ -50,9 +52,56 @@ pub(crate) fn entry(src: &Sources, id: &str) -> Option<CompanionConfig> {
 /// can't be written for all of them, and a node can't know of one that is written. A value that is
 /// set counts as it stands.
 pub(crate) fn allowed(src: &Sources, c: &CompanionConfig) -> bool {
-    c.node_facts_allowed()
-        && (c.node_facts != Setting::Automatic
-            || crate::upgrade_gate::known(src.cluster.as_deref(), Feature::CompanionNodeFacts))
+    c.node_facts_allowed() && (c.node_facts != Setting::Automatic || every_member_knows(src))
+}
+
+/// Whether every member is known to have `node_facts`. The judgement reads the registry and the
+/// removed nodes from disk, and the callers are async handlers, so it is kept for a short time.
+fn every_member_knows(src: &Sources) -> bool {
+    let Some(cluster) = src.cluster.as_deref() else {
+        return true;
+    };
+    let members = cluster
+        .members()
+        .into_iter()
+        .map(|m| (m.node_id, m.version, m.features))
+        .collect();
+    src.companions
+        .node_facts_known
+        .get(members, Instant::now(), || {
+            crate::upgrade_gate::known(Some(cluster), Feature::CompanionNodeFacts)
+        })
+}
+
+/// How long [`KnownCache`] keeps a judgement while the member list stays the same.
+pub(crate) const KNOWN_FOR: Duration = Duration::from_secs(5);
+
+/// The member list as far as the judgement depends on it: node ID, version and features.
+type MemberList = Vec<(String, String, Vec<String>)>;
+
+/// The last judgement of the feature `companion_node_facts`, with the member list it was made for.
+#[derive(Debug, Default)]
+pub(crate) struct KnownCache(Mutex<Option<(Instant, MemberList, bool)>>);
+
+impl KnownCache {
+    /// The kept judgement, or `judge()` when the member list changed or [`KNOWN_FOR`] has passed.
+    pub(crate) fn get(
+        &self,
+        members: MemberList,
+        now: Instant,
+        judge: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, of, known)) = kept.as_ref()
+            && *of == members
+            && now.saturating_duration_since(*at) < KNOWN_FOR
+        {
+            return *known;
+        }
+        let known = judge();
+        *kept = Some((now, members, known));
+        known
+    }
 }
 
 /// REQ: API-920 - the answer of this node. With `as_companion` the companion `id` must have the right;
