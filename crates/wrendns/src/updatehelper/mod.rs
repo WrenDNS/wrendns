@@ -269,7 +269,7 @@ pub(crate) struct Build {
 impl Build {
     /// This binary's own stamp and the built-in release key.
     pub(crate) fn this() -> Self {
-        let releases = "https://github.com/nbacheller/wrendns/releases";
+        let releases = "https://github.com/WrenDNS/wrendns/releases";
         let default_index = if crate::build_info::CHANNEL == "edge" {
             format!("{releases}/download/edge/releases.json")
         } else {

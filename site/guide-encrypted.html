@@ -132,19 +132,19 @@ url = "sdns://AQMAAAAAAAAAETk0LjE0MC4xNC4xNDo1NDQzINErR_JS3PLCu_iZEIbq95zkSV2LFs
   <div class="grid">
     <div class="card">
       <h3>Client subnet (ECS)</h3>
-      <p>Your devices' subnets are never sent. <code>ecs = "203.0.113.0/24"</code> sends a subnet you choose, for better CDN answers; <code>ecs = "client"</code> suits clients on public addresses. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#client-subnet-ecs">Details</a>.</p>
+      <p>Your devices' subnets are never sent. <code>ecs = "203.0.113.0/24"</code> sends a subnet you choose, for better CDN answers; <code>ecs = "client"</code> suits clients on public addresses. <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#client-subnet-ecs">Details</a>.</p>
     </div>
     <div class="card">
       <h3>Through a proxy (Tor)</h3>
-      <p><code>proxy = "socks5://127.0.0.1:9050"</code> sends an upstream's traffic through SOCKS5 or HTTP, so the resolver never sees your address. Use <code>tcp://</code> or <code>tls://</code> with Tor. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#through-a-proxy-tor">Details</a>.</p>
+      <p><code>proxy = "socks5://127.0.0.1:9050"</code> sends an upstream's traffic through SOCKS5 or HTTP, so the resolver never sees your address. Use <code>tcp://</code> or <code>tls://</code> with Tor. <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#through-a-proxy-tor">Details</a>.</p>
     </div>
     <div class="card">
       <h3>Pinning and client certificates</h3>
-      <p><code>tls_ca</code>, <code>tls_client_cert</code>, <code>tls_client_key</code>, and <code>spki_pins</code> for an office server with its own CA, mTLS, or a pinned key. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#pinning-and-client-certificates">Details</a>.</p>
+      <p><code>tls_ca</code>, <code>tls_client_cert</code>, <code>tls_client_key</code>, and <code>spki_pins</code> for an office server with its own CA, mTLS, or a pinned key. <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#pinning-and-client-certificates">Details</a>.</p>
     </div>
     <div class="card">
       <h3>Plugin upstreams</h3>
-      <p><code>unix://</code> or <code>exec://</code>: anything that speaks DNS over a Unix socket can be an upstream. A dead plugin is a failing upstream like any other. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#plugin-upstreams">Details</a>.</p>
+      <p><code>unix://</code> or <code>exec://</code>: anything that speaks DNS over a Unix socket can be an upstream. A dead plugin is a failing upstream like any other. <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#plugin-upstreams">Details</a>.</p>
     </div>
   </div>
 </section>
@@ -227,7 +227,7 @@ addr = "203.0.113.5:853"
 tls = { cert = "/etc/wrendns/tls.crt", key = "/etc/wrendns/tls.key" }
 require_client_id = true</code></pre>
   </div>
-  <p class="muted">Metrics, timeouts, and HTTP details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#encrypted-dns-for-your-devices-dot-doh-and-doq">Encrypted DNS for your devices in the docs</a>.</p>
+  <p class="muted">Metrics, timeouts, and HTTP details: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#encrypted-dns-for-your-devices-dot-doh-and-doq">Encrypted DNS for your devices in the docs</a>.</p>
 </section>
 
 <section id="routes">
@@ -347,7 +347,7 @@ members = ["recursive"]
     <li><b>You can watch it.</b> <span class="pill planned">Coming in 1.1</span> <code>wrendns_recursor_queries_total</code> counts the queries it sends by what came back, and its siblings count changed letter case, stray replies and cached delegations. Under <b>Why?</b>, <b>Trace the lookup</b> resolves the name again and lists every server it asked, with the answer and the time (the same as <code>wrendns ctl trace www.example.com</code>). With <code>resolver = true</code> under <code>[telemetry.dnstap]</code>, each query and answer is also sent to your dnstap reader; that one is set in the config file or by an admin in <b>Settings → System</b>.</li>
   </ul>
   <div class="callout"><p><b>Upgrading a recursive setup to 1.1.</b> <span class="pill planned">Coming in 1.1</span> A <code>recursive://</code> upstream with <code>ecs</code> set to anything but <code>strip</code> no longer loads (it never did anything). A stub zone whose servers are on this machine (loopback or link-local) needs <code>allow_local_servers = true</code>, and a real domain whose servers are on your own network needs <code>allow_private_servers = true</code>. Both can be set in <b>Upstreams → Advanced</b>. The configuration check warns about both.</p></div>
-  <p class="muted">Limits, root priming, and safety details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#recursive-resolution-no-forwarder">Recursive resolution in the docs</a>.</p>
+  <p class="muted">Limits, root priming, and safety details: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#recursive-resolution-no-forwarder">Recursive resolution in the docs</a>.</p>
 </section>
 
 <section id="dnssec">
@@ -374,7 +374,7 @@ negative_trust_anchors = ["corp.example"]   # internal zones that aren't signed<
     <li>It works on cache misses only, and a validated answer is cached with its AD bit.</li>
     <li>The root's 2017 and 2024 keys are built in, so the root key rollover needs nothing from you.</li>
   </ul>
-  <p class="muted">NSEC proofs, unsigned-zone handling, and trust anchors: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#dnssec-validation">DNSSEC validation in the docs</a>.</p>
+  <p class="muted">NSEC proofs, unsigned-zone handling, and trust anchors: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#dnssec-validation">DNSSEC validation in the docs</a>.</p>
 </section>
 
 <section id="failures">
@@ -385,7 +385,7 @@ negative_trust_anchors = ["corp.example"]   # internal zones that aren't signed<
     <li><b>Stale answers keep you going.</b> If upstreams don't answer within 1.8 s and an expired answer is still cached (up to a day old by default), it's served with TTL 30 and Extended DNS Error 3 ("Stale Answer") while the refresh continues.</li>
     <li><b>All failed:</b> the client gets SERVFAIL with Extended DNS Error 22, and the SERVFAIL is cached for 5 seconds.</li>
   </ul>
-  <p class="muted">The <b>Upstreams</b> page's <b>Answer quality</b> card shows each upstream's DNSSEC verdicts and the error codes it attached. More in <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#how-a-query-is-answered">How a query is answered</a> and <a href="how-it-works.html">How it works</a>.</p>
+  <p class="muted">The <b>Upstreams</b> page's <b>Answer quality</b> card shows each upstream's DNSSEC verdicts and the error codes it attached. More in <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#how-a-query-is-answered">How a query is answered</a> and <a href="how-it-works.html">How it works</a>.</p>
 </section>
 
 <section id="trouble">

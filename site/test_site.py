@@ -148,8 +148,8 @@ class Licence(unittest.TestCase):
     def test_the_footer_faq_and_download_say_agpl_commercial_and_the_baseline(self):
         pages = {n: read(n) for n in build.LICENCE_PAGES}
         self.assertEqual(build.licence_errors(self.footer, pages), [])
-        self.assertIn("https://github.com/nbacheller/wrendns/blob/main/LICENSING.md", self.footer)
-        self.assertIn("https://github.com/nbacheller/wrendns/releases/tag/permissive-final", self.footer)
+        self.assertIn("https://github.com/WrenDNS/wrendns/blob/main/LICENSING.md", self.footer)
+        self.assertIn("https://github.com/WrenDNS/wrendns/releases/tag/permissive-final", self.footer)
         self.assertIn("support@wrendns.com", read("faq.html"))
 
     def test_a_missing_licence_word_is_found(self):
@@ -349,7 +349,7 @@ class RepoLinks(unittest.TestCase):
     def test_header_footer_and_download_links_become_plain_text(self):
         page = read("partials", "header.html") + read("download.html") + read("partials", "footer.html")
         out = build.unlink_repo(page)
-        self.assertNotRegex(out, r'href="https://(github\.com|raw\.githubusercontent\.com)/nbacheller/wrendns')
+        self.assertNotRegex(out, r'href="https://(github\.com|raw\.githubusercontent\.com)/WrenDNS/wrendns')
         self.assertNotIn('class="icon-link"', out)
         self.assertIn('<span class="repo-pending" title="Source and downloads open at launch"><code>install.sh</code></span>', out)
         self.assertIn("AGPL-3.0-or-later, with a commercial licence available</span>", out)
@@ -364,11 +364,11 @@ class RepoLinks(unittest.TestCase):
     def test_other_links_are_left_alone(self):
         page = ('<a href="https://github.com/paimonsoror/telltaledns/issues/58">up</a> '
                 '<a href="https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt">list</a> '
-                '<a href="https://github.com/nbacheller/wrendnsx">other</a> <a href="faq.html">FAQ</a>')
+                '<a href="https://github.com/WrenDNS/wrendnsx">other</a> <a href="faq.html">FAQ</a>')
         self.assertEqual(build.unlink_repo(page), page)
 
     def test_a_left_over_link_fails_the_build_only_while_private(self):
-        page = {"x.html": '<a href="https://github.com/nbacheller/wrendns/issues">open an issue</a>'}
+        page = {"x.html": '<a href="https://github.com/WrenDNS/wrendns/issues">open an issue</a>'}
         self.assertEqual(len(build.repo_link_errors({"repoPublic": False}, page)), 1)
         self.assertEqual(build.repo_link_errors({"repoPublic": True}, page), [])
         self.assertEqual(build.repo_link_errors({"repoPublic": "no"}, {}), ["site.json: repoPublic must be true or false"])

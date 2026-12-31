@@ -80,7 +80,7 @@ wrendns ctl lists refresh --wait       # update every list now (or name some; --
     </div>
   </div>
   <div class="callout"><p><b>A failed refresh never loses a list.</b> The last good copy stays in use, and a failing list is retried after 5 minutes, then 10, 20, and so on up to hourly. Downloads that can't be a list (an empty body, a captive portal's HTML page, mostly invalid lines) are refused.</p></div>
-  <p class="muted">Every <code>[[list]]</code> and <code>[filter]</code> key is in the <a href="config.html">configuration reference</a>; compiling and memory sizing are in the <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#compiling">detailed docs</a>.</p>
+  <p class="muted">Every <code>[[list]]</code> and <code>[filter]</code> key is in the <a href="config.html">configuration reference</a>; compiling and memory sizing are in the <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#compiling">detailed docs</a>.</p>
 </section>
 
 <section id="formats">
@@ -100,8 +100,8 @@ wrendns ctl lists refresh --wait       # update every list now (or name some; --
       <tr><td><code>/^ad[0-9]+\./</code> or <code>(^|\.)doubleclick\.net$</code></td><td>AdBlock regex, or Pi-hole regex</td></tr>
     </tbody>
   </table></div>
-  <p class="muted">A threat feed that comes as a response policy zone (a DNS zone file with <code>name CNAME .</code> records) works too: choose the <b>rpz</b> format for the list. Each record becomes the answer it names (no such name, no data, let through, refused, or a local answer); triggers on the answer's address or the name server are counted as unsupported. See <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#response-policy-zones-rpz">Response policy zones</a>.</p>
-  <p class="muted">Rules that only make sense in a browser (cosmetic <code>##</code> rules, URL paths, <code>$third-party</code>) are counted as <i>unsupported</i> and skipped, not treated as errors. The <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#list-syntax">full syntax table</a> has every modifier.</p>
+  <p class="muted">A threat feed that comes as a response policy zone (a DNS zone file with <code>name CNAME .</code> records) works too: choose the <b>rpz</b> format for the list. Each record becomes the answer it names (no such name, no data, let through, refused, or a local answer); triggers on the answer's address or the name server are counted as unsupported. See <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#response-policy-zones-rpz">Response policy zones</a>.</p>
+  <p class="muted">Rules that only make sense in a browser (cosmetic <code>##</code> rules, URL paths, <code>$third-party</code>) are counted as <i>unsupported</i> and skipped, not treated as errors. The <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#list-syntax">full syntax table</a> has every modifier.</p>
 </section>
 
 <section id="answers">
@@ -244,7 +244,7 @@ window = [{ days = ["weekdays"], start = "08:00", end = "15:00" }]</code></pre>
   </ol>
   <ul>
     <li>A device in two profiles gets both. An allow rule, a quick rule or a group's own allow list beats a category block, and <b>Why?</b> names the category and the list.</li>
-    <li><b>DNS blocks names, not content.</b> A site on a name that is also used for something else (a CDN, a video host) is blocked or allowed with it. A browser using its own encrypted DNS, a VPN or a hard-coded resolver skips WrenDNS, and lists lag new sites by hours or days. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#content-categories-and-filter-profiles">Details</a>.</li>
+    <li><b>DNS blocks names, not content.</b> A site on a name that is also used for something else (a CDN, a video host) is blocked or allowed with it. A browser using its own encrypted DNS, a VPN or a hard-coded resolver skips WrenDNS, and lists lag new sites by hours or days. <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#content-categories-and-filter-profiles">Details</a>.</li>
   </ul>
   <p><b>Five more categories from blocklist.packettale.com</b> <span class="pill planned">Coming in 1.1</span>. The last group on the Categories view offers stalkerware, typosquatting, violence and gore, remote-access tools and push notifications, each marked "(packettale)". They are off until you tick them. Your node then downloads each list straight from <a href="https://blocklist.packettale.com/">blocklist.packettale.com</a> once a day, and WrenDNS ships and redistributes nothing. The site republishes other people's lists and each keeps its own terms: these five are under CC BY 4.0, the Unlicense and Dandelion Sprout's own licence (part of that one is to be treated as GPL-3.0). <b>Sources and licences</b> shows each list's terms, and other lists on the site with copyleft or non-commercial terms are not offered. Two come with a warning on their row: remote-access tools includes AnyDesk, and typosquatting can block a real site now and then.</p>
 </section>
@@ -300,7 +300,7 @@ mode = "shadow"          # enforce (the default) or shadow</code></pre>
       </ul>
     </div>
   </div>
-  <p class="muted">Explain covers the query name only. To see why a CNAME target was blocked, explain the target name. More in the <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#why-was-it-blocked-explain">detailed docs</a>.</p>
+  <p class="muted">Explain covers the query name only. To see why a CNAME target was blocked, explain the target name. More in the <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#why-was-it-blocked-explain">detailed docs</a>.</p>
 </section>
 
 <section id="trouble">

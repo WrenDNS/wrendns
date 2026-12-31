@@ -5,7 +5,7 @@
 # the token exists the companion runs with the pull off and says so; restart it once it is there.
 [Unit]
 Description=WrenDNS CMDB companion
-Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/running.md
+Documentation=https://github.com/WrenDNS/wrendns/blob/main/docs/running.md
 Wants=network-online.target
 After=network-online.target wrendns.service
 

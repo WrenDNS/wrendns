@@ -27,7 +27,7 @@
     <li><a href="#movein">Move in from Pi-hole or Technitium</a></li>
     <li><a href="#trouble">Troubleshooting</a></li>
   </ul>
-  <div class="callout"><p><b>Read the release notes first.</b> A release can change a configuration key or an API, and its notes list every change that needs you to act under <b>Upgrading</b>. They're on the <a href="https://github.com/nbacheller/wrendns/releases">releases page</a>.</p></div>
+  <div class="callout"><p><b>Read the release notes first.</b> A release can change a configuration key or an API, and its notes list every change that needs you to act under <b>Upgrading</b>. They're on the <a href="https://github.com/WrenDNS/wrendns/releases">releases page</a>.</p></div>
 </section>
 
 <section id="version">
@@ -113,7 +113,7 @@ sudo wrendns self-update --channel edge --restart  # builds from main</code></pr
     <li><b>A half-upgraded cluster is fine.</b> Versions one cluster protocol apart work together (N and N−1, either way round).</li>
     <li><b>A replica older than its primary keeps working</b>, unless the primary starts using settings the older version doesn't know. Then the replica keeps serving its last version, and its sync status says to upgrade it.</li>
   </ul>
-  <p class="muted">More in <a href="guide-cluster.html#upgrade">Build a cluster</a> and the <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#clusters">cluster docs</a>.</p>
+  <p class="muted">More in <a href="guide-cluster.html#upgrade">Build a cluster</a> and the <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#clusters">cluster docs</a>.</p>
 </section>
 
 <section id="backup">
@@ -162,9 +162,9 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
     <li><b>A cluster member</b> starts on its own after a restore: run <code>wrendns cluster init</code>, or join it again (<a href="guide-cluster.html#create">Build a cluster</a>).</li>
   </ul>
   <div class="callout warn" id="dhcp-restore-exception">
-    <p><b>Restoring a single-node DHCP server (documented exception).</b> On a single node that serves DHCPv4, two cases are not caught automatically and add no extra wait: (1) restoring from an <b>old disk image</b> (or an older copy of the data directory) and (2) rebuilding from a <b>configuration backup taken before a raise of a pool's lease time</b>, without running the typed <b>Mark lease store restored</b> action. Without that action, WrenDNS cannot see newer or longer leases still held on the network and <b>can hand one IPv4 address to two devices at once</b>. After restoring (and updating <code>lease_time_secs</code> if the backup predated a raise), open <b>DHCP → Safety wait actions</b> and run the typed <b>Mark lease store restored</b> action before serving new addresses. Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#restoring-a-single-node-dhcp-server">Restoring a single-node DHCP server</a>.</p>
+    <p><b>Restoring a single-node DHCP server (documented exception).</b> On a single node that serves DHCPv4, two cases are not caught automatically and add no extra wait: (1) restoring from an <b>old disk image</b> (or an older copy of the data directory) and (2) rebuilding from a <b>configuration backup taken before a raise of a pool's lease time</b>, without running the typed <b>Mark lease store restored</b> action. Without that action, WrenDNS cannot see newer or longer leases still held on the network and <b>can hand one IPv4 address to two devices at once</b>. After restoring (and updating <code>lease_time_secs</code> if the backup predated a raise), open <b>DHCP → Safety wait actions</b> and run the typed <b>Mark lease store restored</b> action before serving new addresses. Details: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#restoring-a-single-node-dhcp-server">Restoring a single-node DHCP server</a>.</p>
   </div>
-  <p class="muted">Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#backups-and-moving-to-a-new-machine">Backups and moving to a new machine</a>.</p>
+  <p class="muted">Details: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#backups-and-moving-to-a-new-machine">Backups and moving to a new machine</a>.</p>
 </section>
 
 <section id="movein">
@@ -189,7 +189,7 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
       </ol>
       <p><b>Or from the admin page:</b> <b>Settings → Pi-hole and Unbound</b> (admins only) takes the same export. It shows what would be added, changed or skipped, and nothing changes until you type <code>IMPORT</code> and apply the preview. The apply is one configuration change, recorded in the audit log as <code>import.pihole</code>. Names your config files define are skipped, and the DNSSEC mode stays in the file.</p>
       <p><b>Check the answers match:</b> <code>wrendns import pihole PATH --compare 192.168.1.251</code> (or the same address in the page's "Compare" box) resolves a sample of your names through the Pi-hole and through the node's resolver, and lists each name whose answers differ. Run the imported configuration first, or the comparison shows what the node answers now.</p>
-      <p class="muted">Every row of the mapping: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#moving-from-pi-hole">Moving from Pi-hole</a>.</p>
+      <p class="muted">Every row of the mapping: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#moving-from-pi-hole">Moving from Pi-hole</a>.</p>
     </div>
 
     <div class="panel" id="from-unbound"><h3>From Unbound</h3> <span class="pill planned">Coming in 1.1</span>
@@ -198,7 +198,7 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
       <p><b>What comes over:</b> forward zones (with DNS over TLS), stub zones, local zones and local data, DNSSEC settings and the domains you don't validate, cache times, serve-expired, private addresses, and who may ask. Without a forwarder for everything, WrenDNS resolves from the root servers itself, as Unbound does.</p>
       <p><b>What doesn't:</b> listeners, <code>auth-zone</code> (except the root zone), <code>rpz</code>, <code>view</code> and rate limits. The header of <code>unbound.toml</code> lists every option without an equivalent, with its file and line.</p>
       <p><b>Or from the admin page:</b> <b>Settings → Pi-hole and Unbound → Import from Unbound</b> (admins only). Choose the files together and read the preview; nothing changes until you type <code>IMPORT</code>. Allowed networks and cache settings are shown there, not applied.</p>
-      <p class="muted">Every row of the mapping: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#coming-from-unbound">Coming from Unbound</a>.</p>
+      <p class="muted">Every row of the mapping: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#coming-from-unbound">Coming from Unbound</a>.</p>
     </div>
 
     <div class="panel" id="from-technitium"><h3>From Technitium</h3>
@@ -207,7 +207,7 @@ wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk   # a backup t
       <p>Pass the token in <code>TECHNITIUM_TOKEN</code> or in a file with <code>--token-file</code>. It's never a command-line argument, so it doesn't show up in <code>ps</code>, and it never appears in the output.</p>
       <p><b>What comes over:</b> forwarders, primary zones as local records, forwarder zones (conditional forwarding), block list URLs and blocked and allowed zones, the blocking type, Advanced Blocking app groups, the blocking bypass list, DHCP reservations as named devices, and the DNSSEC, rate-limit, and cache-saving settings.</p>
       <p><b>What doesn't:</b> the header lists it, including secondary and stub zones, forwarders given only by name, the DHCP server, and encrypted listeners (set those up in <a href="guide-encrypted.html">Encrypted DNS</a>).</p>
-      <p class="muted">Technitium's backup files use a private binary format, so the importer reads the documented API instead. Every row of the mapping: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#moving-from-technitium">Moving from Technitium</a>.</p>
+      <p class="muted">Technitium's backup files use a private binary format, so the importer reads the documented API instead. Every row of the mapping: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#moving-from-technitium">Moving from Technitium</a>.</p>
     </div>
   </div>
   <p><b>Zone files from any DNS server</b> (Technitium's <b>Zones → Export Zone</b>, BIND, PowerDNS) become <code>[[record]]</code> entries for your config:</p>

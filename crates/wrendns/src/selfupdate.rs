@@ -21,7 +21,7 @@ use wrendns_filter::fetch::{Client, Conditional, Response};
 
 /// The release signing key (`deploy/release/wrendns-release.pub`).
 pub(crate) const RELEASE_KEY: &str = "RWRXU7+PSlC/THqf7tUqrCWT0rNnxIU3Z+bxy85CoSNkTzYQzOa+qMln";
-const RELEASES: &str = "https://github.com/nbacheller/wrendns/releases";
+const RELEASES: &str = "https://github.com/WrenDNS/wrendns/releases";
 const MAX_SUMS: u64 = 64 * 1024;
 const MAX_BINARY: u64 = 128 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(300);

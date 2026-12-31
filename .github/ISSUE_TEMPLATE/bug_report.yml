@@ -9,8 +9,8 @@ body:
         facts a maintainer needs, with addresses and names replaced by pseudonyms and secrets removed.
         It is made on your machine and nothing is uploaded; you look it over and attach it yourself.
 
-        A security problem? Please don't report it here: follow the [security policy](https://github.com/nbacheller/wrendns/security/policy).
-        A question? Ask in [Discussions](https://github.com/nbacheller/wrendns/discussions).
+        A security problem? Please don't report it here: follow the [security policy](https://github.com/WrenDNS/wrendns/security/policy).
+        A question? Ask in [Discussions](https://github.com/WrenDNS/wrendns/discussions).
   - type: textarea
     id: what
     attributes:
