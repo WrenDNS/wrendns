@@ -876,6 +876,7 @@ pub(crate) fn shared_name_addresses(src: &Sources, cfg: &Config) -> Vec<IpAddr> 
         zones: state.policy.zones.iter().map(|z| &z.data).collect(),
         devices: &devices.data,
         published: &published,
+        located: Some(&devices),
     };
     home.addresses(&name)
 }
