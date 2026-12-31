@@ -615,6 +615,22 @@ impl Router {
         })
     }
 
+    /// REQ: DNS-911 — the selection of every group that `q` can go to, whatever groups its client is
+    /// in: each group once. One client group at a time is enough: of several, the winning route is
+    /// the winning route of one of them.
+    pub fn selections(&self, q: &Question) -> Vec<Selection<'_>> {
+        let none: [&str; 0] = [];
+        let theirs = self.routes.iter().flat_map(|r| &r.client_groups);
+        let each = theirs.filter_map(|g| self.select(q, &[g.as_str()]));
+        let mut out: Vec<Selection<'_>> = Vec::new();
+        for s in self.select(q, &none).into_iter().chain(each) {
+            if !out.iter().any(|o| o.view == s.view) {
+                out.push(s);
+            }
+        }
+        out
+    }
+
     pub fn group(&self, name: &str) -> Option<&Arc<Group>> {
         self.by_name.get(name).map(|&i| &self.groups[i])
     }

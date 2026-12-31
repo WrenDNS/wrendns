@@ -10,6 +10,7 @@
 //! - [`reads`]: the two narrow reads that an administrator may give a companion.
 //! - [`cluster`]: how another node passes a companion's call on.
 //! - [`beacon`]: how a companion finds WrenDNS, and the list of services (API-919).
+//! - [`home_public`]: whether the home's domain has a public address (DNS-911).
 //! - [`certificate`], [`certificate_ops`] and [`issued`]: a companion's certificate (API-918).
 //! - [`upkeep`]: silence, a lost address, and the end of a grant.
 //!
@@ -23,6 +24,7 @@ pub(crate) mod certificate;
 pub(crate) mod certificate_ops;
 pub(crate) mod cluster;
 pub(crate) mod desk;
+pub(crate) mod home_public;
 pub(crate) mod issued;
 pub(crate) mod reads;
 pub(crate) mod rules;

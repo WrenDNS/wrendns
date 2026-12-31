@@ -268,6 +268,7 @@ value = "10.10.0.5"</code></pre>
   <ul>
     <li>A name becomes one label: <code>Kitchen Tablet</code> is <code>kitchen-tablet.home.arpa</code>. If two devices end up with the same label, the one you named keeps it, then a router's name, then an mDNS name, then the lower address.</li>
     <li>Your own records win over a device name. Names follow the router's lists and appear within about 10 seconds of a read.</li>
+    <li><span class="pill planned">Coming in 1.2</span> Your home domain itself answers too, for devices at home: with the address your nodes share, or with each node's address. A domain with a public address, such as your public web site, is left alone until you choose <b>Always</b>. An address inside your network does not count as public: if your upstream server answers the domain with one, choose <b>Never</b> or add your own record. Your own record for the domain wins, and <b>Local DNS → Device names in DNS</b> has the choice: Automatic, Always or Never.</li>
   </ul>
 </section>
 

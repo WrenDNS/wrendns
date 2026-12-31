@@ -63,8 +63,17 @@ fn two() -> Vec<Node> {
     ]
 }
 
+/// What a lookup said that found no public address for the home's domain of `cfg`.
+fn no_public(cfg: &Config) -> Known {
+    Known::new(&name_grant::zone(cfg).unwrap_or_default(), Vec::new())
+}
+
 /// The local data of `cfg` and what is found with it.
 fn found(cfg: &Config, nodes: &[Node]) -> (LocalData, Found) {
+    found_knowing(cfg, nodes, &no_public(cfg))
+}
+
+fn found_knowing(cfg: &Config, nodes: &[Node], public: &Known) -> (LocalData, Found) {
     let (data, report) = LocalData::from_config(cfg);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let none = LocalData::default();
@@ -75,7 +84,7 @@ fn found(cfg: &Config, nodes: &[Node]) -> (LocalData, Found) {
         published: &[],
     };
     let v6 = vec![("2001:db8:7::1".parse().unwrap(), 64)];
-    let f = work_out(cfg, &home, nodes, v6, true);
+    let f = work_out(cfg, &home, nodes, v6, true, public);
     (data, f)
 }
 
@@ -254,7 +263,14 @@ fn api_919_off_means_no_answer() {
         }
     }
     // A member that answers plain HTTP only can't be called by a companion.
-    assert_eq!(Node::of("http://10.20.0.11:8053", &[], |_| true), None);
+    let plain = Node::of("http://10.20.0.11:8053", &[], |_| true).unwrap();
+    assert!(!plain.https);
+    let (_, f) = found(&cfg(""), &[plain]);
+    assert_eq!(f.shown.state, "no_address");
+    assert_eq!(
+        ask(&f, "companion.home.example.net", rtype::A, Some(HOME)),
+        None
+    );
 }
 
 /// Only a client at home gets an answer: a private address, the home's own IPv6, or this machine.
@@ -387,7 +403,7 @@ fn api_919_a_published_name_wins() {
         devices: &none,
         published: &published,
     };
-    let f = work_out(&c, &home, &two(), Vec::new(), true);
+    let f = work_out(&c, &home, &two(), Vec::new(), true, &Known::default());
     let name = "companion.home.example.net";
     assert_eq!(f.shown.own_records, [name]);
     assert_eq!(ask(&f, name, rtype::A, Some(HOME)), None);
@@ -491,4 +507,358 @@ fn api_919_the_calls_are_limited() {
     }
     assert!(a.let_in(ip("10.9.9.9".into()), now).is_err());
     a.let_in(ip("10.9.9.9".into()), now + 60).unwrap();
+}
+
+const APEX: &str = "home.example.net";
+const VIP: &str =
+    "[[record]]\nname = \"dns.home.example.net\"\ntype = \"A\"\nvalue = \"10.20.0.53\"\n";
+
+/// `local` lines with `tables` of records and the like.
+fn with(lines: &str, tables: &str) -> Config {
+    let toml = BASE.replace("[api.tls]", &format!("{lines}\n[api.tls]"));
+    wrendns_config::Loader::new()
+        .toml_str("t.toml", format!("{toml}{tables}"))
+        .load()
+        .unwrap()
+        .config
+}
+
+fn v4(last: u8) -> (u16, Vec<u8>) {
+    (rtype::A, vec![10, 20, 0, last])
+}
+
+/// What the home's domain answers from `HOME`.
+fn at_apex(f: &Found, qtype: u16) -> Answer {
+    ask(f, APEX, qtype, Some(HOME))
+}
+
+/// Two members as the cluster lists them, the second the primary; `down` wasn't heard from lately.
+fn members(down: &str) -> Vec<Node> {
+    let now = 1_000_000;
+    let member = |id: &str, at: &str, primary: bool| Member {
+        node_id: id.into(),
+        api_url: format!("https://{at}"),
+        primary,
+        last_seen_ms: if id == down { 0 } else { now },
+        ..Member::default()
+    };
+    let list = vec![
+        member("b", "10.20.0.12", true),
+        member("a", "10.20.0.11", false),
+    ];
+    peers(list, now, false, |ip| near(ip, &[]))
+}
+
+/// REQ: DNS-911 - the home's domain answers with the cluster's shared address, which stays when a node is
+/// down. Another type that says where to connect is no data; other types are left to whoever has them.
+#[test]
+fn dns_911_the_home_domain_answers_with_the_shared_address() {
+    let shared = with("shared_name = \"dns.home.example.net\"", VIP);
+    let cloud = cfg("[cloud]\nhome_addresses = [\"10.20.0.53\"]\n");
+    for c in [shared, cloud] {
+        for nodes in [members(""), members("b")] {
+            let (_, f) = found(&c, &nodes);
+            assert_eq!(at_apex(&f, rtype::A), Some((rcode::NOERROR, vec![v4(53)])));
+            for none in [rtype::AAAA, rtype::HTTPS, rtype::SVCB] {
+                assert_eq!(at_apex(&f, none), Some((rcode::NOERROR, vec![])), "{none}");
+            }
+            for theirs in [rtype::MX, rtype::TXT, rtype::NS, rtype::SOA, rtype::ANY] {
+                assert_eq!(at_apex(&f, theirs), None, "{theirs}");
+            }
+            assert_eq!(ask(&f, "www.home.example.net", rtype::A, Some(HOME)), None);
+            assert_eq!(ask(&f, "example.net", rtype::A, Some(HOME)), None);
+        }
+    }
+}
+
+/// REQ: DNS-911 - without a shared address it answers each node that is up, also when companions may not
+/// find WrenDNS or the node has no HTTPS.
+#[test]
+fn dns_911_without_a_shared_address_the_nodes_answer_and_a_down_one_does_not() {
+    let mut plain = cfg("");
+    plain.api.tls = None;
+    for c in [cfg(""), with("companion_discovery = false", ""), plain] {
+        let (_, f) = found(&c, &members(""));
+        assert_eq!(
+            at_apex(&f, rtype::A),
+            Some((rcode::NOERROR, vec![v4(11), v4(12)]))
+        );
+        let (_, f) = found(&c, &members("a"));
+        assert_eq!(at_apex(&f, rtype::A), Some((rcode::NOERROR, vec![v4(12)])));
+        // None is up, or none has an address: left as it was.
+        let (_, f) = found(&c, &[]);
+        assert_eq!(at_apex(&f, rtype::A), None);
+    }
+    // A node with another API port serves DNS all the same.
+    let mut nodes = two();
+    nodes.push(node("https://10.20.0.13:8443", "https://10.20.0.13:1"));
+    let (_, f) = found(&cfg(""), &nodes);
+    assert_eq!(at_apex(&f, rtype::A).unwrap().1.len(), 3);
+}
+
+/// REQ: DNS-911 - with IPv6 addresses only, AAAA answers and A is no data.
+#[test]
+fn dns_911_ipv6_only() {
+    let at = "2001:db8:7::11";
+    let (_, f) = found(
+        &cfg(""),
+        &[node(&format!("https://[{at}]"), "https://[::1]:1")],
+    );
+    // `near` of the test knows no interfaces, so a global address needs the node's own list.
+    assert_eq!(at_apex(&f, rtype::AAAA), None);
+    let (_, f) = found(&cfg(""), &[node("https://[fd00::11]", "https://[::1]:1")]);
+    let want = "fd00::11".parse::<std::net::Ipv6Addr>().unwrap();
+    assert_eq!(
+        at_apex(&f, rtype::AAAA),
+        Some((rcode::NOERROR, vec![(rtype::AAAA, want.octets().to_vec())]))
+    );
+    assert_eq!(at_apex(&f, rtype::A), Some((rcode::NOERROR, vec![])));
+}
+
+/// REQ: DNS-911 - a client outside the home, one on this machine and a relayed query are told nothing.
+#[test]
+fn dns_911_a_client_outside_the_home_is_told_nothing() {
+    let (_, f) = found(&cfg(""), &two());
+    for away in [
+        Some("198.51.100.7"),
+        Some("2001:db8:8::99"),
+        Some("127.0.0.1"),
+        None,
+    ] {
+        for t in [rtype::A, rtype::AAAA, rtype::HTTPS] {
+            assert_eq!(ask(&f, APEX, t, away), None, "{away:?} {t}");
+        }
+    }
+}
+
+/// REQ: DNS-911, DNS-010 - what the owner set for the domain wins, one record of one type included; so does
+/// a route or a rewrite; nothing without a domain or when switched off.
+#[test]
+fn dns_911_what_the_owner_set_wins() {
+    let record = |t: &str, v: &str| {
+        format!("[[record]]\nname = \"{APEX}\"\ntype = \"{t}\"\nvalue = \"{v}\"\n")
+    };
+    let route = "[[upstream_group]]\nname = \"corp\"\nmembers = []\n[[route]]\nupstream_group = \"corp\"\nmatch_suffix = [\"example.net\"]\n";
+    let rewrite = "[[group]]\nname = \"default\"\n[[group.rewrite]]\ndomain = \"*.example.net\"\nanswer = \"10.20.0.9\"\n";
+    for (why, tables) in [
+        ("an A record", record("A", "10.20.0.99")),
+        ("a TXT record", record("TXT", "hello")),
+        (
+            "a wildcard above",
+            "[[record]]\nname = \"*.example.net\"\ntype = \"A\"\nvalue = \"10.20.0.99\"\n"
+                .to_owned(),
+        ),
+        ("a route", route.to_owned()),
+        ("a rewrite", rewrite.to_owned()),
+    ] {
+        let mut c = cfg("");
+        let t: Config = toml::from_str(&tables).unwrap();
+        c.record = t.record;
+        c.route = t.route;
+        c.group = t.group;
+        let (_, f) = found(&c, &two());
+        for t in [rtype::A, rtype::AAAA, rtype::HTTPS] {
+            assert_eq!(at_apex(&f, t), None, "{why} {t}");
+        }
+    }
+    // A rewrite of the names below doesn't cover the domain itself.
+    let mut c = cfg("");
+    let t: Config =
+        toml::from_str(&rewrite.replace("*.example.net", "*.home.example.net")).unwrap();
+    c.group = t.group;
+    assert!(at_apex(&found(&c, &two()).1, rtype::A).is_some());
+
+    let mut no_domain = cfg("");
+    no_domain.local.device_domain = None;
+    for c in [no_domain, with("home_domain_answer = false", "")] {
+        let (_, f) = found(&c, &two());
+        assert_eq!(at_apex(&f, rtype::A), None);
+        assert!(f.names(Some(HOME.parse().unwrap())).is_none());
+    }
+}
+
+/// REQ: DNS-911 - the nodes are named by names that exist in the domain, the primary's first: the one a node
+/// announces or the one the reverse record of its address says. Without either, the shared name.
+#[test]
+fn dns_911_the_nodes_are_named_by_names_that_exist() {
+    let home = HOME.parse().ok();
+    let names = |c: &Config, nodes: &[Node]| -> Vec<String> {
+        let (_, f) = found(c, nodes);
+        f.names(home).map_or_else(Vec::new, |a| {
+            a.servers()
+                .iter()
+                .map(|n| n.display().to_string())
+                .collect()
+        })
+    };
+    let records = "[[record]]\nname = \"pi-a.home.example.net\"\ntype = \"A\"\nvalue = \"10.20.0.11\"\n[[record]]\nname = \"pi-b.home.example.net\"\ntype = \"A\"\nvalue = \"10.20.0.12\"\n";
+    // `two()`: neither announces a name of the home, the reverse records give them.
+    let c = with("", records);
+    let mut nodes = members("");
+    assert!(nodes[1].primary);
+    let got = names(&c, &nodes);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got[0].starts_with("pi-b.") && got[1].starts_with("pi-a."),
+        "{got:?}"
+    );
+    // An announced name counts when it has an address.
+    nodes[0].name = Some("nope.home.example.net".into());
+    assert_eq!(names(&c, &nodes), got);
+    // No name of their own: the shared name, else the companions' name, else none.
+    let shared = with("shared_name = \"dns.home.example.net\"", VIP);
+    assert!(names(&shared, &two())[0].starts_with("dns."));
+    assert!(names(&cfg(""), &two())[0].starts_with("companion."));
+    let none = names(&with("companion_discovery = false", ""), &two());
+    assert_eq!(none, [""; 0]);
+}
+
+/// REQ: DNS-911 - the SOA and name servers of the domain are answered only where no public zone can be, and
+/// name the primary, not `localhost.`.
+#[test]
+fn dns_911_soa_and_name_servers_of_a_private_domain() {
+    let private = |domain: &'static str| {
+        let mut c = cfg("");
+        c.local.device_domain = Some(domain.into());
+        found(&c, &members("")).1
+    };
+    for domain in ["home.arpa", "lan", "cabin.home.arpa", "site.internal"] {
+        let f = private(domain);
+        let server = wire(&format!("companion.{domain}"));
+        let (rc, ns) = ask(&f, domain, rtype::NS, Some(HOME)).unwrap();
+        assert_eq!(
+            (rc, ns),
+            (rcode::NOERROR, vec![(rtype::NS, server.clone())])
+        );
+        let (_, soa) = ask(&f, domain, rtype::SOA, Some(HOME)).unwrap();
+        assert!(soa[0].1.starts_with(&server), "{domain}: the MNAME");
+        assert_eq!(ask(&f, domain, rtype::NS, Some("198.51.100.7")), None);
+        for other in [rtype::MX, rtype::TXT] {
+            let none = Some((rcode::NOERROR, vec![]));
+            assert_eq!(ask(&f, domain, other, Some(HOME)), none, "{domain}");
+            assert_eq!(ask(&f, domain, other, Some("198.51.100.7")), None);
+        }
+    }
+    // It may be in a public zone: left to it.
+    for domain in [APEX, "example.net"] {
+        let f = private(domain);
+        assert_eq!(ask(&f, domain, rtype::NS, Some(HOME)), None);
+        assert_eq!(ask(&f, domain, rtype::SOA, Some(HOME)), None);
+    }
+    // A made-up SOA gets the primary's name, a zone file's own stays.
+    let f = private("home.arpa");
+    let a = f.names(HOME.parse().ok()).unwrap();
+    let mut buf = [0; crate::zone_apex::SOA_MAX];
+    let made = [
+        wire("localhost"),
+        wire("hostmaster.corp.example"),
+        vec![0; 20],
+    ]
+    .concat();
+    let named = a.name_primary(&made, &mut buf);
+    assert!(named.starts_with(&wire("companion.home.arpa")));
+    assert!(named.ends_with(&made[wire("localhost").len()..]));
+    let own = [wire("ns1.corp.example"), vec![0; 20]].concat();
+    assert_eq!(
+        a.name_primary(&own, &mut [0; crate::zone_apex::SOA_MAX]),
+        own
+    );
+}
+
+/// REQ: DNS-911 - not set, an address is answered only after a lookup that found no public one; "always"
+/// answers whatever is known and "never" adds nothing. The card is told which of these it is.
+#[test]
+fn dns_911_a_public_address_is_left_alone_until_someone_says_always() {
+    let at = |a: &str| a.parse::<IpAddr>().unwrap();
+    let unknown = Known::default();
+    let other = Known::new("example.org", Vec::new());
+    let none = Known::new(APEX, Vec::new());
+    let public = Known::new(APEX, vec![at("192.0.2.7")]);
+    // One of the addresses that is answered here: it takes nothing away.
+    let ours = Known::new(APEX, vec![at("10.20.0.53")]);
+    let set = |line: &str| {
+        with(
+            &format!("shared_name = \"dns.home.example.net\"\n{line}"),
+            VIP,
+        )
+    };
+    let automatic = set("");
+    let always = set("home_domain_answer = true");
+    let never = set("home_domain_answer = false");
+    for (c, known, state, answers, listed) in [
+        (&automatic, &unknown, "looking", false, 0),
+        (&automatic, &other, "looking", false, 0),
+        (&automatic, &none, "answers", true, 0),
+        (&automatic, &public, "public_address", false, 1),
+        (&automatic, &ours, "answers", true, 0),
+        (&always, &unknown, "answers", true, 0),
+        (&always, &public, "answers", true, 1),
+        (&never, &none, "off", false, 0),
+    ] {
+        let (_, f) = found_knowing(c, &two(), known);
+        let why = format!("{:?} {known:?}", c.local.home_domain_answer);
+        assert_eq!(f.home.state, state, "{why}");
+        assert_eq!(f.home.public.len(), listed, "{why}");
+        assert_eq!(
+            f.home.addresses,
+            if answers {
+                vec![at("10.20.0.53")]
+            } else {
+                vec![]
+            }
+        );
+        for t in [rtype::A, rtype::AAAA, rtype::HTTPS] {
+            assert_eq!(at_apex(&f, t).is_some(), answers, "{why} {t}");
+        }
+        assert_eq!(
+            f.holds_home(&f.apex.domain().clone(), Some(at(HOME))),
+            answers,
+            "{why}"
+        );
+        // The nodes are named in the other zones' SOA either way, but not when switched off.
+        assert_eq!(f.names(Some(at(HOME))).is_some(), state != "off", "{why}");
+        // The upstreams are asked unless the setting is "never".
+        assert_eq!(f.asks(), (state != "off").then_some(APEX), "{why}");
+    }
+}
+
+/// REQ: DNS-911 - a domain that no public zone can have, and one with a zone of the owner's, have no public
+/// site: they answer at once and nobody is asked. What the owner set is named.
+#[test]
+fn dns_911_where_no_public_address_can_be_nothing_is_waited_for() {
+    let unknown = Known::default();
+    let state = |c: &Config| {
+        let (_, f) = found_knowing(c, &two(), &unknown);
+        (f.home.state, f.asks().map(str::to_owned))
+    };
+    let mut private = cfg("");
+    private.local.device_domain = Some("home.arpa".into());
+    assert_eq!(state(&private), ("answers", None));
+    let zone = format!(
+        "[[zone]]\nname = \"{APEX}\"\n[[zone.record]]\nname = \"x.{APEX}\"\ntype = \"A\"\nvalue = \"10.20.0.9\"\n"
+    );
+    assert_eq!(state(&cfg(&zone)), ("answers", None));
+    let record = format!("[[record]]\nname = \"{APEX}\"\ntype = \"A\"\nvalue = \"10.20.0.99\"\n");
+    assert_eq!(state(&cfg(&record)), ("own_record", None));
+    for (why, tables) in [
+        (
+            "own_route",
+            "[[upstream_group]]\nname = \"corp\"\nmembers = []\n[[route]]\nupstream_group = \"corp\"\nmatch_suffix = [\"example.net\"]\n",
+        ),
+        (
+            "own_rewrite",
+            "[[group]]\nname = \"default\"\n[[group.rewrite]]\ndomain = \"*.example.net\"\nanswer = \"10.20.0.9\"\n",
+        ),
+    ] {
+        let t: Config = toml::from_str(tables).unwrap();
+        let mut c = cfg("");
+        c.route = t.route;
+        c.group = t.group;
+        assert_eq!(state(&c), (why, None));
+    }
+    let mut no_domain = cfg("");
+    no_domain.local.device_domain = None;
+    assert_eq!(state(&no_domain), ("no_domain", None));
+    let (_, f) = found(&cfg(""), &[]);
+    assert_eq!(f.home.state, "no_address");
 }
