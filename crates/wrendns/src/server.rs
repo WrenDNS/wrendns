@@ -1664,8 +1664,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     )) as Box<dyn wrendns_telemetry::ring::Sink>;
     // REQ: OBS-017 (T11.6) — latency exemplars and queries to trace, on the same pass.
     let traces = Arc::new(crate::traces::Traces::default());
-    let trace_sink = Box::new(crate::traces::TraceSink::new(Arc::clone(&traces), &cfg))
-        as Box<dyn wrendns_telemetry::ring::Sink>;
+    let trace_sink = Box::new(crate::traces::TraceSink::new(
+        Arc::clone(&traces),
+        Arc::clone(&pipeline.telemetry),
+        &cfg,
+    )) as Box<dyn wrendns_telemetry::ring::Sink>;
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last seen off the query path.
     let device_last_seen = Arc::new(crate::device_last_seen::DeviceLastSeen::new(&cfg));
     let last_seen_sink = Box::new(crate::device_last_seen::DeviceSeenSink::new(

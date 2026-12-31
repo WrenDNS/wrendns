@@ -8914,7 +8914,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Alternatives rejected.** Clearing the counts at a reload that moves groups: it loses good data at every change. The number in the event in place of the place: the stored log keeps the event's value, and a number of a process that has ended says less than the place. A group ID in the configuration: a new field that every file and node would need, for a gain only at a rename.
 
-**Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (ADR-1207), those that another node ships included. The per-upstream counts have the same fault: an upstream's ID is its place in the configuration.
+**Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (ADR-1207), those that another node ships included. The per-upstream counts had the same fault: ADR-1208.
 
 ## ADR-1207 — The query log keeps the names of its groups, lists and upstreams (Accepted 2026-12-26, owner decision, not built; OBS-003, OBS-010, CLU-010, NFR-007; follows ADR-1205 and ADR-1206; amends ADR-027, ADR-1122 section 2 and ADR-1225 point 5)
 
@@ -8985,6 +8985,23 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
    Six pairs of the smoke benchmark did not show it: they vary by far more. Moving the query path into a crate of its own, so that only the rest is built for size, was not tried.
 4. **Not worth it.** 39 more crates off the DNS path at `"s"`: 0.07 MiB. `ring` beside `aws-lc-rs`: about 0.05 MiB. `-C force-unwind-tables=no`: nothing, and the watchdog's stacks (ADR-163) need the tables.
+
+## ADR-1208 — The analytics count by a number that an upstream's name keeps (Accepted 2026-12-31, owner decision; OBS-001, OBS-005, OBS-008, OBS-019, OBS-027, OBS-030, OBS-032, OBS-901; amends ADR-108 and ADR-1205; follows ADR-1206)
+
+**Context.** ADR-1206 left the per-upstream counts out. They had the same fault: an upstream's ID is its place in the configuration, the counts were kept by the ID, and the names were those of now. After a reload that adds, removes or moves an upstream, what was counted before stood under another one: the exchange times and the EDE, DNSSEC and second-opinion counters in the metrics, the hour's latency, the latency heatmap and its exemplars, the query flow, the attribution of bad answers, the live map. Up to three stored minutes got wrong names for good. There is one difference to the groups: a query that misses the cache is resolved with the configuration of the moment it goes upstream, and may join a query that began before a reload, so the ID on its event could be a place in another configuration than the event's own.
+
+**Decision.**
+1. **An upstream's name has a number while the process runs,** in a second table of the kind of ADR-1206, with the same rules: a renamed upstream is a new one, a name that comes back goes on, at most 63 numbers are kept (0, "no upstream", is one of them), and one that is given up moves its counts to "other"; the hour's latency of an upstream that gives its number up ends.
+2. **An upstream exchange carries the number of its configuration** (two bytes more in its record in the ring; a query's record is unchanged).
+3. **An answer says which configuration its upstream ID is of,** also to the queries that share it. When that is not the query's own, the ID is looked up by name in the query's own configuration, and is 0 (no upstream known) when that one does not have the upstream. A cache hit does none of this.
+4. **The answer quality** (DNSSEC verdicts, EDE codes, second opinions) has a row for each upstream's name, and each configuration holds the rows of its own upstreams. Counting stays an atomic increment. At most 64 rows are kept, or one for each configured upstream, and 64 EDE codes for each.
+5. **The ID stays a place** in the query log, in the API (`upstream` as a filter) and in the configuration's readers. A live view that filters by an ID takes it as a place of the moment it is opened, and goes on with that upstream.
+
+**Alternatives rejected.** The configuration of the query's start for the exchange too: a query that waits would ask an upstream that was just removed. The number on the event in place of the ID: nodes with the same configuration share the ID, and the stored log keeps it.
+
+**Measured** against `main` (callgrind, `scripts/callgrind-per-query.sh`, thin LTO, medians, 2026-12-26): a cache hit takes 4,533 instructions and 4,527 without the change, one on a node with lists 6,495 and 6,484 (the gate is +40), and a miss 132,131 and 132,368. After the merge with the `main` of 2026-12-30: 4,575 and 4,575, 6,515 and 6,514, and 131,650 and 131,714 (a miss: 3 runs). On 2026-12-31, with the number set before a query is parsed, against the `main` of that day (3 runs each): 4,557 and 4,559, 6,487 and 6,489, and 128,375 and 128,341.
+
+**Consequences.** `/metrics` names configured upstreams only: `wrendns_upstream_ede_total` and `wrendns_upstream_check_total` had a series `upstream="unknown"` for those that are gone. With more than 62 upstreams the rest share "other" in the time series. On the live map, what an upstream answered that is no longer configured stands under "removed upstream". **Not covered:** the rows of the query log, which keep the place (ADR-1207, not built yet).
 
 ## ADR-1209 — An upstream group keeps its cache view by its name (Accepted 2026-12-26, owner decision; DNS-006, UPS-007, DNS-009, OPS-009)
 

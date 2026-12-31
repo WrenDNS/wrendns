@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use tokio::sync::Semaphore;
-use wrendns_cache::{Cache, CacheKey, Client, Flight, Lookup, Singleflight};
+use wrendns_cache::{AnsweredBy, Cache, CacheKey, Client, Flight, Lookup, Singleflight};
 use wrendns_config::{Cidr, RateLimitAction, SpecialConfig};
 use wrendns_filter::matcher::Matcher;
 use wrendns_net::{QueryHandler, RelayedMeta, RequestMeta, Response, Transport};
@@ -261,6 +261,22 @@ pub(crate) struct Dynamic {
     /// The number of this configuration, which its events carry
     /// ([`wrendns_telemetry::numbered`]).
     pub(crate) number: u16,
+    /// REQ: OBS-019 (ADR-1208) — by upstream ID, where what its answers said is counted.
+    pub(crate) quality: Box<[Arc<crate::upstream_checks::Row>]>,
+}
+
+impl Dynamic {
+    fn quality(&self, upstream: u16) -> Option<&Arc<crate::upstream_checks::Row>> {
+        self.quality.get(usize::from(upstream))
+    }
+
+    /// The upstream `id` of this configuration, as an answer's origin.
+    const fn by(&self, id: u16) -> AnsweredBy {
+        AnsweredBy {
+            upstream: id,
+            numbered: self.number,
+        }
+    }
 }
 
 /// Shared state for every query.
@@ -424,6 +440,25 @@ fn put_groups(telemetry: &Hub, number: u16, policy: &Policy) {
     telemetry.put_groups(number, &groups);
 }
 
+/// REQ: OBS-005, OBS-019 (ADR-1208) — and the upstreams of `router`. Returns their rows of `quality`.
+fn put_upstreams(
+    telemetry: &Hub,
+    quality: &crate::upstream_checks::Quality,
+    number: u16,
+    router: &Router,
+) -> Box<[Arc<crate::upstream_checks::Row>]> {
+    let mut names = vec![""]; // ID 0: no upstream
+    for u in router.upstreams() {
+        let i = usize::from(u.id);
+        if names.len() <= i {
+            names.resize(i + 1, "");
+        }
+        names[i] = &u.name;
+    }
+    telemetry.put_upstreams(number, &names);
+    quality.rows(&names)
+}
+
 impl Pipeline {
     pub(crate) fn new(
         settings: Settings,
@@ -434,6 +469,8 @@ impl Pipeline {
         policy.warn_passed_over();
         let telemetry = Hub::new(settings.ring_bytes);
         put_groups(&telemetry, 0, &policy);
+        let quality = Arc::<crate::upstream_checks::Quality>::default();
+        let rows = put_upstreams(&telemetry, &quality, 0, &router);
         Arc::new(Self {
             inflight: Arc::new(Semaphore::new(settings.max_inflight.max(1))),
             metrics: Arc::new(Metrics::new(wrendns_net::default_workers() * 2 + 4)),
@@ -444,6 +481,7 @@ impl Pipeline {
                 router,
                 policy,
                 number: 0,
+                quality: rows,
             }),
             filter: ArcSwapOption::empty(),
             filter_lock: std::sync::Mutex::new(()),
@@ -475,7 +513,7 @@ impl Pipeline {
             dnssec_stats: Arc::default(),
             rollover: Arc::default(),
             edns: crate::edns_answers::EdnsAnswers::default(),
-            quality: Arc::default(),
+            quality,
             checker: ArcSwapOption::empty(),
         })
     }
@@ -503,7 +541,10 @@ impl Pipeline {
         answer: &[u8],
         upstream: u16,
     ) {
-        self.quality.note_answer(upstream, answer);
+        let Some(row) = st.quality(upstream) else {
+            return;
+        };
+        row.note_answer(answer);
         let Some(c) = self.checker.load_full() else {
             return;
         };
@@ -520,7 +561,7 @@ impl Pipeline {
             question,
             answer,
             upstream,
-            Arc::clone(&self.quality),
+            (Arc::clone(&self.quality), Arc::clone(row)),
             self.telemetry.ts_us(Instant::now()),
         );
     }
@@ -653,10 +694,12 @@ impl Pipeline {
         }
         let number = self.next_number();
         put_groups(&self.telemetry, number, &policy);
+        let quality = put_upstreams(&self.telemetry, &self.quality, number, &router);
         retire(self.state.swap(Arc::new(Dynamic {
             router,
             policy,
             number,
+            quality,
         })));
         // Group/client changes re-derive the per-client list masks for the current snapshot.
         self.set_filter(None);
@@ -793,8 +836,10 @@ impl Pipeline {
     ) -> Response {
         let st = self.state.load();
         oc.status = Status::Malformed;
-        // A query that can't be parsed has no device: it counts for `default`.
+        // A query that can't be parsed has no device: it counts for `default`. The number before any
+        // way out: the places on the event are of this configuration (REQ: OBS-005, ADR-1208).
         oc.group = st.policy.clients.default_group_id();
+        oc.numbered = st.number;
         let q = match parse_query(req) {
             Ok(q) => q,
             Err(QueryError::Drop) => {
@@ -831,7 +876,6 @@ impl Pipeline {
                 ATTEMPTS_BY_ID
             };
         }
-        oc.numbered = st.number;
         oc.group = st
             .policy
             .clients
@@ -1916,9 +1960,17 @@ impl Pipeline {
             let mut answer = Arc::clone(&this)
                 .resolve_for_client(req.clone(), key, view, stale_ok, transport)
                 .await
-                .map(|(bytes, status, upstream, answer_at)| {
+                .map(|(bytes, status, by, answer_at)| {
                     // REQ: OBS-001 (review 04-07) — the upstream that answered.
-                    oc.upstream = upstream;
+                    // REQ: OBS-005 (ADR-1208) — by its place in this query's own configuration;
+                    // none when a newer one answered, with an upstream this one does not have.
+                    oc.upstream = if by.numbered == oc.numbered || by.upstream == 0 {
+                        by.upstream
+                    } else {
+                        let ups = this.telemetry.upstreams();
+                        ups.place_in(by.numbered, by.upstream, oc.numbered)
+                            .unwrap_or(0)
+                    };
                     // REQ: OBS-902 — the address's offset, which a blocked answer (the status
                     // below) and the DNS64 rewrites that follow drop.
                     oc.answer_at = answer_at;
@@ -1991,7 +2043,7 @@ impl Pipeline {
         view: u16,
         stale_ok: bool,
         transport: Transport,
-    ) -> Option<(Vec<u8>, Status, u16, u16)> {
+    ) -> Option<(Vec<u8>, Status, AnsweredBy, u16)> {
         let q = parse_query(&req).ok()?;
         // REQ: NFR-002 (T10.2) — the client's response buffer is allocated once the answer is
         // in, sized to it. Allocated here, a 64 KiB buffer per query waiting upstream added up
@@ -2011,7 +2063,7 @@ impl Pipeline {
                     &mut full(),
                     transport,
                 )
-                .map(|(b, s, a)| (b, s, 0, a));
+                .map(|(b, s, a)| (b, s, AnsweredBy::default(), a));
         };
         // Run the resolution as its own task so that, if we give up waiting and serve stale,
         // it still completes and refreshes the cache (RFC 8767 §5).
@@ -2032,7 +2084,8 @@ impl Pipeline {
                 _ => None,
             }
         };
-        let fallen = |r: Option<(Vec<u8>, Status, u16)>| r.map(|(b, s, a)| (b, s, 0, a));
+        let fallen =
+            |r: Option<(Vec<u8>, Status, u16)>| r.map(|(b, s, a)| (b, s, AnsweredBy::default(), a));
         match answer {
             // REQ: DNS-011 — validation failed: SERVFAIL with EDE 6 (or why: T9.8), never a
             // stale answer.
@@ -2092,7 +2145,7 @@ impl Pipeline {
                     } else {
                         s
                     };
-                    (b, s, 0, a)
+                    (b, s, AnsweredBy::default(), a)
                 }),
             None => fallen(self.fallback(
                 &q,
@@ -2113,7 +2166,7 @@ impl Pipeline {
         key: CacheKey,
         view: u16,
         _permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> Option<(Arc<[u8]>, u16)> {
+    ) -> Option<(Arc<[u8]>, AnsweredBy)> {
         let q = parse_query(&req).ok()?;
         let guard = match self.flights.join(key, q.qname.as_wire()) {
             Flight::Leader(g) => g,
@@ -2125,18 +2178,18 @@ impl Pipeline {
                 return self.resolve_upstream(&q, key, view).await;
             }
         };
-        let (answer, upstream) = self.resolve_upstream(&q, key, view).await?;
-        guard.complete(Arc::clone(&answer), upstream);
-        Some((answer, upstream))
+        let (answer, by) = self.resolve_upstream(&q, key, view).await?;
+        guard.complete(Arc::clone(&answer), by);
+        Some((answer, by))
     }
 
-    /// The answer and the ID of the upstream that gave it (REQ: OBS-001, review 04-07).
+    /// The answer and the upstream that gave it (REQ: OBS-001, review 04-07).
     async fn resolve_upstream(
         &self,
         q: &Query<'_>,
         key: CacheKey,
         view: u16,
-    ) -> Option<(Arc<[u8]>, u16)> {
+    ) -> Option<(Arc<[u8]>, AnsweredBy)> {
         // A full Arc (not a borrowed guard): it's held across the upstream round trip.
         let st = self.state.load_full();
         let mut question = Question::from_query(q);
@@ -2172,6 +2225,7 @@ impl Pipeline {
             .map_or((0, 0), |a| (a.upstream_id, a.attempts));
         self.telemetry.emit_upstream(&UpstreamEvent {
             ts_us: self.telemetry.ts_us(started),
+            numbered: st.number,
             upstream,
             latency_us: micros(started.elapsed()),
             ok: result.is_ok(),
@@ -2180,7 +2234,7 @@ impl Pipeline {
         let answer = result.ok()?;
         let _ = self.cache.insert(&key, q, &answer.bytes, Instant::now());
         self.after_upstream(&st, &group, &question, &answer.bytes, upstream);
-        Some((answer.bytes.into(), upstream))
+        Some((answer.bytes.into(), st.by(upstream)))
     }
 
     /// One upstream answer, DNSSEC-validated (DNS-011). Bogus answers come back as an empty
@@ -2195,7 +2249,7 @@ impl Pipeline {
         question: &Question,
         d: &Dnssec,
         started: Instant,
-    ) -> Option<(Arc<[u8]>, u16)> {
+    ) -> Option<(Arc<[u8]>, AnsweredBy)> {
         use wrendns_upstream::dnssec::Verdict;
         let client_do = q.edns.is_some_and(|e| e.dnssec_ok);
         let result = d
@@ -2216,6 +2270,7 @@ impl Pipeline {
             .map_or((0, 0), |v| (v.upstream_id, v.attempts));
         self.telemetry.emit_upstream(&UpstreamEvent {
             ts_us: self.telemetry.ts_us(started),
+            numbered: st.number,
             upstream,
             latency_us: micros(started.elapsed()),
             ok: result.is_ok(),
@@ -2223,7 +2278,9 @@ impl Pipeline {
         });
         let v = result.ok()?;
         // REQ: OBS-019 (T11.4) — the verdict, per upstream.
-        self.quality.note_dnssec(upstream, v.verdict);
+        if let Some(row) = st.quality(upstream) {
+            row.note_dnssec(v.verdict);
+        }
         // REQ: DNS-011 (ADR-098) — which names fail, while trying validation out.
         if v.verdict == Verdict::Bogus && d.permissive {
             tracing::info!(
@@ -2234,7 +2291,7 @@ impl Pipeline {
             );
         }
         if v.verdict == Verdict::Bogus && !d.permissive {
-            return Some((bogus_marker(v.ede), upstream));
+            return Some((bogus_marker(v.ede), st.by(upstream)));
         }
         if v.bytes.is_empty() && v.verdict != Verdict::Secure {
             // Nothing validated to serve (permissive, validation couldn't finish, or a zone
@@ -2243,17 +2300,17 @@ impl Pipeline {
             without_ad(&mut a.bytes);
             let _ = self.cache.insert(&key, q, &a.bytes, Instant::now());
             self.after_upstream(st, group, question, &a.bytes, a.upstream_id);
-            return Some((a.bytes.into(), a.upstream_id));
+            return Some((a.bytes.into(), st.by(a.upstream_id)));
         }
         // REQ: DNS-902 (RFC 9276 §3.2) — insecure because of the NSEC3 iteration count: EDE 27,
         // so the answer is not cached (a cache hit would lose it).
         if v.verdict == Verdict::Insecure && v.ede == ede::UNSUPPORTED_NSEC3_ITERATIONS {
             self.after_upstream(st, group, question, &v.bytes, upstream);
-            return Some((mark_nsec3_ede(v.bytes), upstream));
+            return Some((mark_nsec3_ede(v.bytes), st.by(upstream)));
         }
         let _ = self.cache.insert(&key, q, &v.bytes, Instant::now());
         self.after_upstream(st, group, question, &v.bytes, upstream);
-        Some((v.bytes.into(), upstream))
+        Some((v.bytes.into(), st.by(upstream)))
     }
 
     /// Stale answer with EDE 3 if allowed and available; otherwise SERVFAIL with `code`.
@@ -6352,7 +6409,6 @@ members = [\"u\"]
             .unwrap()
             .config;
         pipe.set_upstream_check(&cfg);
-        let family = pipe.current().router.upstreams()[0].id;
         let meta = RequestMeta {
             peer: "10.0.0.9:1000".parse().unwrap(),
             local: None,
@@ -6373,16 +6429,15 @@ members = [\"u\"]
             "the first upstream's answer"
         );
         for _ in 0..100 {
-            if !pipe.quality.check_counts().is_empty() {
+            if pipe.quality.row("family").checks() != [0; 5] {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(pipe.quality.check_counts(), vec![(family, [0, 0, 0, 1, 0])]);
-        assert_eq!(pipe.quality.ede_counts(), vec![((family, 17), 1)]);
-        let view = pipe
-            .quality
-            .view(&cfg.upstream_check, &[(family, "family".into())]);
+        let family = pipe.quality.row("family");
+        assert_eq!(family.checks(), [0, 0, 0, 1, 0]);
+        assert_eq!(family.ede(), [(17, 1)]);
+        let view = pipe.quality.view(&cfg.upstream_check, &["family".into()]);
         let d = &view.recent[0];
         assert_eq!(
             (d.result.as_str(), d.upstream.as_str(), d.reference.as_str()),

@@ -3785,6 +3785,11 @@ primary kept can't be pinned there.
   reordering groups doesn't mislabel history. A renamed group starts at zero, and the past stays
   under the old name. Minutes saved before this release have no group
   breakdown.
+- The figures for each upstream (latency, the query flow, bad answers, answer quality, the live
+  map) go by the upstream's name too: a reload that adds, removes, or reorders upstreams leaves
+  them with their upstream, and a renamed upstream starts at zero. The query log is the exception:
+  a row keeps the upstream's place in the configuration, so after such a reload an older row can
+  show another upstream's name.
 - The top lists (Top domains, Top blocked, Top clients) and **Active clients** follow the time
   range, by whole hours: each hour's busiest 100 are saved in `rollups.db` (400 days), and the
   hours the range overlaps are added up, with this hour from memory. So **15 min** and **1 h**
@@ -4094,7 +4099,7 @@ Are your upstreams telling the truth? The **Upstreams** page's **Answer quality*
   ```
   After the device has its answer, a background task asks another upstream the same question and compares: **same**; **other addresses** (both had addresses, none in common: CDNs and geo-DNS answer differently per resolver, usually harmless); **other response** (a different response code); **filtered** (one side had addresses, the other none, or only `0.0.0.0`, `::`, or loopback: one of them filters that name); **no second answer**. The latest disagreements are listed with both answers; names follow the query log's privacy level. A group with a single upstream gets no second opinions unless `reference` names another group. At most 8 run at once; more are skipped.
 - **Privacy:** the second upstream sees the sampled names, which is why it's off by default. One in 1,000 adds 0.1% to upstream traffic.
-- `/metrics`: `wrendns_upstream_dnssec_total{upstream,result}`, `wrendns_upstream_ede_total{upstream,code}`, `wrendns_upstream_check_total{upstream,result}`.
+- `/metrics`: `wrendns_upstream_dnssec_total{upstream,result}`, `wrendns_upstream_ede_total{upstream,code}`, `wrendns_upstream_check_total{upstream,result}`, for the upstreams that are configured now.
 - Cost: on the path to an upstream only (never for cached or blocked answers): one look for an EDE in each upstream answer and a counter per DNSSEC verdict.
 
 ### Query events
