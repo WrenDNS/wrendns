@@ -789,6 +789,7 @@ label = "Own"
         cfg.name_grant = vec![wrendns_config::name_grant::NameGrant {
             findable: false,
             name: "Films".into(),
+            calls_from: None,
             id: "films-app".into(),
             label: "films".into(),
             records,

@@ -605,7 +605,7 @@ impl Desk {
             public_key: &public_key,
             id: &r.ask.id,
             label: &r.ask.label,
-            address: r.source,
+            address: super::separate::reached(r),
             nonce_c: &nonce_c,
             nonce_n: &r.nonce_n,
         }));

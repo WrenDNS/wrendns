@@ -60,7 +60,10 @@ fn ms() -> u64 {
 struct App {
     id: &'static str,
     key: Ed25519KeyPair,
+    /// Where its calls come from.
     address: IpAddr,
+    /// Where it is reached, when that is another address (ADR-1243).
+    reached: Option<IpAddr>,
     mac: Option<&'static str>,
     counter: u64,
     instance: String,
@@ -75,12 +78,18 @@ impl App {
             id: "films-app",
             key: Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap(),
             address: HERE.parse().unwrap(),
+            reached: None,
             mac: Some(MAC),
             counter: ms(),
             instance: format!("instance-{seed:03}-0001"),
             issuer: String::new(),
             reads: json!([]),
         }
+    }
+
+    /// What it states.
+    fn stated(&self) -> IpAddr {
+        self.reached.unwrap_or(self.address)
     }
 
     fn public(&self) -> String {
@@ -102,7 +111,7 @@ impl App {
         self.counter += 1;
         let mut h = SignedHeader {
             id: self.id.to_owned(),
-            address: self.address,
+            address: self.stated(),
             mac: self.mac.map(str::to_owned),
             counter: self.counter,
             instance: self.instance.clone(),
@@ -142,11 +151,15 @@ impl App {
     }
 
     fn asking(&self, nonce: &[u8; 32]) -> Value {
-        json!({
+        let mut ask = json!({
             "publicKey": self.public(), "id": self.id, "label": "films",
-            "displayName": "Films", "address": self.address, "mac": self.mac,
+            "displayName": "Films", "address": self.stated(), "mac": self.mac,
             "commit": proof::text(&proof::commit(nonce)), "reads": self.reads,
-        })
+        });
+        if self.reached.is_some() {
+            ask["separateAddress"] = json!(true);
+        }
+        ask
     }
 
     async fn ask(&self, h: &Harness, nonce: &[u8; 32]) -> (StatusCode, Value) {
@@ -177,7 +190,7 @@ impl App {
             public_key: self.key.public_key().as_ref().try_into().unwrap(),
             id: self.id,
             label: "films",
-            address: self.address,
+            address: self.stated(),
             nonce_c: &nonce,
             nonce_n: &nonce_n,
         });
@@ -185,7 +198,7 @@ impl App {
     }
 
     fn records(&self) -> Value {
-        json!({ "addresses": [self.address], "tcp": { "ports": [443], "txt": ["path=/"] } })
+        json!({ "addresses": [self.stated()], "tcp": { "ports": [443], "txt": ["path=/"] } })
     }
 
     async fn put(&mut self, h: &Harness) -> (StatusCode, Value) {
@@ -199,7 +212,10 @@ impl App {
         let v = ok(h, root, "POST", "/api/v1/name-grants/window", json!({})).await;
         assert_eq!(v["open"], true);
         let (_, code) = self.code(h).await;
-        let body = json!({ "code": code, "label": "films", "replace": true, "sameApp": true });
+        let mut body = json!({ "code": code, "label": "films", "replace": true, "sameApp": true });
+        if self.reached.is_some() {
+            body["separateAddress"] = json!(true);
+        }
         ok(h, root, "POST", "/api/v1/name-grants/approve", body).await;
     }
 }
@@ -1777,3 +1793,5 @@ async fn api_917_a_paired_companion_needs_no_code() {
 
 #[path = "beacon_flow_tests.rs"]
 mod beacon_flow;
+#[path = "separate_tests.rs"]
+mod separate_address;

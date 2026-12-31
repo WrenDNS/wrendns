@@ -85,5 +85,25 @@
       "home_assistant"
     ]
   },
-  "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+  "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+  "separateAddress": {
+    "call": {
+      "body": "{\"addresses\":[\"192.0.2.41\"]}",
+      "header": "id=films-app;address=192.0.2.41;counter=1767100000005;instance=AAECAwQFBgcICQoLDA0ODw;sig=hZzb3i13iwMhP1GKu8Y4sAoC6y03-g83nSuSA1kH_E73UTdArEjYVELJONS1fOuhUVtuno6kFHa4amYDx6IOAQ",
+      "messageHex": "7772656e646e732d6e616d65732d63616c6c2f3100000003505554000000252f6170692f76312f6e616d652d6772616e74732f66696c6d732d6170702f7265636f726473000000206df6da9d5ce26b19e9fb2654130e097f16f65397bb9522b6a4a833b9ff330757000000227772656e646e733a7265673a414141414141414141414141414141414141414141410000000966696c6d732d6170700000000a3139322e302e322e3431000000000000000d313736373130303030303030350000001641414543417751464267634943516f4c4441304f4477",
+      "method": "PUT",
+      "path": "/api/v1/name-grants/films-app/records"
+    },
+    "callsFrom": "192.0.2.80",
+    "code": "XFZEPBH4",
+    "request": {
+      "address": "192.0.2.41",
+      "commit": "dUXQvYeng4ds2LqBnXszYbVzLXBN7LWT1QKeKy83GJg",
+      "displayName": "Films",
+      "id": "films-app",
+      "label": "films",
+      "publicKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "separateAddress": true
+    }
+  }
 }

@@ -187,6 +187,39 @@ async fn api_919_an_administrator_decides_who_is_listed() {
     assert_eq!(listed().await.len(), 1);
 }
 
+/// REQ: API-919, API-917 (ADR-1243) - a companion that is reached at another address than it calls from is listed by
+/// the name that leads to where it is reached. The address that it calls from is told nowhere.
+#[tokio::test]
+async fn api_919_a_companion_is_listed_where_it_is_reached() {
+    const AT: &str = "10.20.0.41";
+    let (h, root) = node(API).await;
+    let mut app = App::new(1);
+    app.reached = Some(AT.parse().unwrap());
+    app.mac = None;
+    app.approved(&h, &root).await;
+    let (s, v) = app.put(&h).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let url = "/api/v1/name-grants/films-app";
+    ok(&h, &root, "PATCH", url, json!({ "findable": true })).await;
+    refreshed(&h).await;
+    assert_eq!(
+        h.src.config.load().name_grant[0].calls_from,
+        Some(HERE.parse().unwrap())
+    );
+    let (s, v) = get(&h, from(THERE).extension(TlsConnection)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["services"][0]["host"], HOST, "{v}");
+    assert!(!v.to_string().contains(HERE), "{v}");
+
+    // What the listed instance leads to.
+    let p = h.src.pipeline.current();
+    let named = |n: &str| wrendns_proto::NameBuf::from_presentation(n).unwrap();
+    let instance = named("films-app._films-app._tcp.home.example.net");
+    assert!(p.policy.local.holds(&instance, wrendns_proto::rtype::SRV).1);
+    let reached: Vec<IpAddr> = vec![AT.parse().unwrap()];
+    assert_eq!(p.policy.local.addresses(&named(HOST)), reached);
+}
+
 /// A row of a build that doesn't know the choice isn't listed.
 #[test]
 fn api_919_a_row_without_the_choice_is_not_listed() {

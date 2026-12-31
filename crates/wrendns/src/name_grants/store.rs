@@ -22,6 +22,8 @@ use wrendns_config::Config;
 use wrendns_config::name_grant::{self, NameGrant, RecordSet, Service};
 use wrendns_store::state::State;
 
+use super::separate::Pair;
+
 /// The node-managed kind.
 pub(crate) const KIND: &str = "name_grant";
 const SEEN: &str = "name_grants.seen.";
@@ -123,6 +125,9 @@ pub(crate) struct Waiting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) mac: Option<String>,
     pub(crate) at: u64,
+    /// REQ: API-917 (ADR-1243) - the two addresses that wait; only on a grant that has a pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pair: Option<Pair>,
 }
 
 /// A new key that the companion sent and has not used yet.
@@ -135,7 +140,7 @@ pub(crate) struct NextKey {
 /// Something that an admin should look at. It stays until one has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Finding {
-    /// `new_machine`, `key_changed`, `address_lost`, `name_taken` or `in_use`.
+    /// `new_machine`, `key_changed`, `address_lost`, `name_taken`, `in_use` or `pair_lost`.
     pub(crate) kind: String,
     pub(crate) at: u64,
     pub(crate) text: String,
@@ -196,6 +201,10 @@ pub(crate) struct Row {
     /// REQ: API-919 (ADR-1242) - *Can be found on the network*. A row without it isn't listed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) findable: bool,
+    /// REQ: API-917 (ADR-1243) - the two addresses of a companion that is reached at another one than it calls
+    /// from. A row that an older build wrote has none, so such a companion states its own address again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pair: Option<Pair>,
 }
 
 impl Row {
@@ -257,6 +266,7 @@ impl Row {
                 .and_then(crate::name_grants::rules::parse_mac),
             // One that came back with a backup may have been removed since: it isn't listed yet.
             findable: self.findable && !self.on_hold,
+            calls_from: self.pair.as_ref().map(|p| p.from),
         }
     }
 }
@@ -332,6 +342,9 @@ fn salvaged(id: &str, body: &serde_json::Value) -> Option<NameGrant> {
         records: set,
         mac: mac.and_then(crate::name_grants::rules::parse_mac),
         findable: false,
+        calls_from: body
+            .pointer("/pair/from")
+            .and_then(|f| f.as_str()?.parse().ok()),
     })
 }
 

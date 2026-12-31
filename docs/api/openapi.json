@@ -54881,6 +54881,13 @@
               "type": "string"
             },
             "description": "The addresses that the administrator saw waiting. When others wait by now, nothing is changed."
+          },
+          "callsFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`waiting.callsFrom` as the administrator saw it."
           }
         },
         "additionalProperties": false
@@ -54977,6 +54984,10 @@
           "sameApp": {
             "type": "boolean",
             "description": "The registered companion with this ID is the same app (`companion` in the preview)."
+          },
+          "separateAddress": {
+            "type": "boolean",
+            "description": "*Yes, this app is reached at another address.* Required when the preview has `callsFrom`."
           }
         },
         "additionalProperties": false
@@ -54995,7 +55006,7 @@
         "properties": {
           "address": {
             "type": "string",
-            "description": "Its own address, which must be the one that the call comes from.",
+            "description": "Its own address, which must be the one that the call comes from; with `separateAddress`, the address\nwhere it is reached.",
             "example": "192.0.2.80"
           },
           "commit": {
@@ -55038,6 +55049,10 @@
               "devices",
               "home_assistant"
             ]
+          },
+          "separateAddress": {
+            "type": "boolean",
+            "description": "It is reached at `address` and calls from another one (a container behind a bridge, or NAT). The\nadministrator sees both and confirms them. The code covers `address`."
           }
         }
       },
@@ -55322,6 +55337,13 @@
           },
           "askFirst": {
             "type": "boolean"
+          },
+          "callsFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where its calls come from, when the administrator confirmed that it is reached somewhere else."
           },
           "changed": {
             "type": [
@@ -55733,7 +55755,21 @@
         "properties": {
           "address": {
             "type": "string",
-            "description": "The address that the request came from: compare it with the one beside the code."
+            "description": "Where the companion is reached: compare it with the one beside the code. The address that the request\ncame from, unless `callsFrom` says another."
+          },
+          "callsFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address that the request came from, when the companion asks to be reached at another one. It isn't\npart of the code."
+          },
+          "callsFromDeviceName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node's own data calls the device with that address."
           },
           "companion": {
             "type": "boolean",
@@ -55976,6 +56012,12 @@
           "at"
         ],
         "properties": {
+          "addressBefore": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "addresses": {
             "type": "array",
             "items": {
@@ -55984,6 +56026,34 @@
           },
           "at": {
             "type": "string"
+          },
+          "callsFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address that the call came from, for a companion that was confirmed with two: the new pair."
+          },
+          "callsFromBefore": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The two that the grant has now, on a companion that was confirmed with two."
+          },
+          "callsFromDeviceName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node's data calls the device at `callsFrom`."
+          },
+          "deviceName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node's data calls the device at the first of `addresses`, for such a companion."
           },
           "mac": {
             "type": [

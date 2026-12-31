@@ -240,6 +240,8 @@ pub struct NameGrant {
     pub mac: Option<[u8; 6]>,
     /// REQ: API-919 - *Can be found on the network*: an administrator lets it be listed.
     pub findable: bool,
+    /// REQ: API-917 (ADR-1243) - where its calls come from, when that isn't where it is reached.
+    pub calls_from: Option<IpAddr>,
 }
 
 /// `[local] device_domain` in the form that the names use, if there is one.
@@ -454,6 +456,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.local.device_domain = Some(crate::SafeString::new("Home.Example.net.").unwrap());
         cfg.name_grant = vec![NameGrant {
+            calls_from: None,
             id: "films-app".into(),
             name: "Films".into(),
             label: "films".into(),

@@ -3,6 +3,7 @@
 //! companions set themselves.
 //!
 //! - [`rules`]: the names and addresses that no companion gets.
+//! - [`separate`]: a companion that is reached at another address than it calls from.
 //! - [`desk`]: the approval window, the open requests and the limits, in the primary's memory.
 //! - [`store`]: the grants, as rows that travel beside the configuration.
 //! - [`calls`] and [`admin`]: what a companion and an administrator do, on the primary only.
@@ -21,6 +22,7 @@ pub(crate) mod cluster;
 pub(crate) mod desk;
 pub(crate) mod reads;
 pub(crate) mod rules;
+pub(crate) mod separate;
 pub(crate) mod store;
 pub(crate) mod upkeep;
 
@@ -272,6 +274,7 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
         state: state.to_owned(),
         records: r.set.as_ref().map(shown_records),
         mac: r.mac.clone(),
+        calls_from: r.pair.as_ref().map(|p| p.from.to_string()),
         key: fingerprint(&r.key),
         approved: rfc3339(r.created),
         approved_by: r.by.clone(),
@@ -289,6 +292,11 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
         waiting: r.waiting.as_ref().map(|w| NameGrantWaiting {
             addresses: w.set.addresses.iter().map(ToString::to_string).collect(),
             mac: w.mac.clone(),
+            calls_from: w.pair.as_ref().map(|p| p.from.to_string()),
+            calls_from_device_name: None,
+            device_name: None,
+            calls_from_before: r.pair.as_ref().map(|p| p.from.to_string()),
+            address_before: r.pair.as_ref().map(|p| p.to.to_string()),
             at: rfc3339(w.at),
         }),
         conflict: live
