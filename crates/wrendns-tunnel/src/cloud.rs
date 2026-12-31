@@ -16,6 +16,9 @@ use crate::tls::CaKey;
 pub const CLOUD_VIEW_V1: &str = "cloud-view-v1";
 /// The feature group of §6.6.
 pub const DEVICE_KEYS_V1: &str = "device-keys-v1";
+/// REQ: CLD-924 (§3, §6.5; ADR-1192 point 8) — the cloud takes the texts of lists from **this tenant**. The
+/// broker lists it only to a tenant that the operator of the service cleared.
+pub const LIST_TEXT_V1: &str = "list-text-v1";
 
 /// The domains of the cluster signing key's objects (§6.3 "Signing domains").
 pub const CLUSTER_KEY_DOMAIN: &str = "wrendns-cluster-key-v1";

@@ -51,8 +51,8 @@ use wrendns_telemetry::prom::PromWriter;
 use wrendns_tunnel::client::Tunnel;
 use wrendns_tunnel::cloud::{
     CLOUD_VIEW_V1, CloudSyncOffResult, CloudViewStatus, ClusterKey, ClusterKeyResult,
-    DEVICE_KEYS_V1, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked, VIEW_KIND,
-    VIEW_REVISION,
+    DEVICE_KEYS_V1, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked, LIST_KIND,
+    LIST_TEXT_V1, ListBlobRequest, ListBlobResult, VIEW_KIND, VIEW_REVISION,
 };
 use wrendns_tunnel::conn::{
     Binding, ClusterView, Config as TunnelConfig, HeartbeatState, HostResolver, IdentityEvent,
@@ -87,7 +87,7 @@ use super::renewal::{
 };
 use super::requests::SlugMovedMarker;
 use super::sync::{self, CommitMeta};
-use super::{view_send, view_sync};
+use super::{list_send, view_send, view_sync};
 use crate::api_tls::ApiTlsSetup;
 use crate::http::Sources;
 
@@ -325,6 +325,8 @@ struct ActiveRuntime {
     hook_tick: Duration,
     signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
     hooks: Arc<Mutex<HookState>>,
+    /// REQ: CLD-924 — which list texts went lately.
+    lists: Mutex<list_send::Limits>,
     /// Tests: how often the hook's loop ended a regular look, and one after a change, with no answer of the
     /// broker waiting.
     #[cfg(test)]
@@ -860,12 +862,11 @@ impl CloudRuntime {
             chain,
             key,
             pins_path: Some(identity.pins_path()),
-            // `cloud-view-v1`: this build knows the signing key's frames of it (§4.6). The others
-            // are ignored and counted until T36.16b and T36.16c.
             features: [
                 IDENTITY_V1,
                 CLOUD_VIEW_V1,
                 DEVICE_KEYS_V1,
+                LIST_TEXT_V1,
                 HOSTED_CERTS_V1,
                 HOSTED_UI_CERTS_V1,
             ]
@@ -906,6 +907,7 @@ impl CloudRuntime {
         let cert_refused = Arc::new(CertRefusedCounts::default());
 
         let active = Arc::new(ActiveRuntime {
+            lists: Mutex::default(),
             #[cfg(test)]
             turns: Default::default(),
             tunnel,
@@ -2047,6 +2049,7 @@ async fn handle_identity_event(
             sync_view(active, sources).await;
         }
         IdentityEvent::CloudSyncOffResult(res) => on_sync_off_result(active, sources, res).await,
+        IdentityEvent::ListBlobRequest(req) => on_list_request(active, sources, req).await,
         IdentityEvent::CloudCert(cert) => on_cloud_cert(active, cert).await,
         IdentityEvent::RenewCertReceived {
             certificate_chain, ..
@@ -2555,6 +2558,68 @@ async fn on_view_status(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>, res
     }
 }
 
+/// REQ: CLD-924 (spec/14 §6.5) — the cloud asks for a list's text by the hash that the view names.
+async fn on_list_request(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    req: ListBlobRequest,
+) {
+    let Some(cluster) = sources.cluster.clone() else {
+        return;
+    };
+    let now = active.clock.now_unix();
+    let snap = active.tunnel.status.snapshot();
+    let texts = snap.broker_features.iter().any(|f| f == LIST_TEXT_V1);
+    let busy = {
+        let l = active.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        l.offered.is_some_and(|sha| active.tunnel.offering(&sha))
+    };
+    let (src, a, r) = (Arc::clone(sources), Arc::clone(active), req.clone());
+    let made = tokio::task::spawn_blocking(move || {
+        if !texts {
+            // It asks for what it does not take.
+            return Ok(list_send::Answer::No(list_send::UNAVAILABLE, 0));
+        }
+        list_send::answer(&src, &cluster, &r, &a.lists, busy, now)
+    })
+    .await;
+    let answer = match made {
+        Ok(Ok(a)) => a,
+        Ok(Err(why)) => {
+            debug!("cloud: no answer about a list: {why}");
+            return;
+        }
+        Err(_) => return,
+    };
+    let say = |result: &str, retry_after_s| {
+        active.tunnel.answer_list(ListBlobResult {
+            request_id: req.request_id.clone(),
+            source_sha256: req.source_sha256.clone(),
+            result: result.to_owned(),
+            retry_after_s,
+        })
+    };
+    match answer {
+        list_send::Answer::No(code, after) => {
+            say(code, after);
+        }
+        list_send::Answer::Offer(o) => {
+            if !say(list_send::OFFERED, 0) {
+                return;
+            }
+            let (sha, size) = (o.sha256, o.size);
+            if active
+                .tunnel
+                .offer_file(LIST_KIND, o.file, sha, size)
+                .is_ok()
+            {
+                let mut l = active.lists.lock().unwrap_or_else(PoisonError::into_inner);
+                l.offered = Some(sha);
+            }
+        }
+    }
+}
+
 async fn on_sync_off_result(
     active: &Arc<ActiveRuntime>,
     sources: &Arc<Sources>,
@@ -2617,11 +2682,13 @@ async fn sync_view(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
         h.view_told.on_tunnel(snap.tunnel, now);
         let off = view_sync::say_off(&ready.view, h.off_told.as_ref(), now);
         // A cloud that cannot serve this revision keeps the policy that it has.
-        let known = snap.view_revision >= VIEW_REVISION;
+        // One that takes no lists from this tenant gets no view that names one.
+        let texts = snap.broker_features.iter().any(|f| f == LIST_TEXT_V1);
+        let known = snap.view_revision >= VIEW_REVISION && view_sync::taken(&ready.view, texts);
         (
             off,
             known && view_sync::offer(&ready.view, &h.view_told, now),
-            view_sync::accept(&ready.view, &h.view_told, ready.all_have, now),
+            known && view_sync::accept(&ready.view, &h.view_told, ready.all_have, now),
         )
     };
     if !(send_off || offer || accept) {

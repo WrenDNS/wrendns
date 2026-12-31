@@ -20,8 +20,8 @@ use wrendns_config::Config;
 use wrendns_store::state::State;
 use wrendns_tunnel::cloud::{
     AcceptedStatement, CLOUD_VIEW_V1, CloudSyncOff, CloudSyncOffResult, CloudView, CloudViewSigned,
-    CloudViewStatus, DEVICE_KEYS_V1, DeviceKeyResult, Owner, VIEW_KIND, open_accepted,
-    open_sync_off, open_view,
+    CloudViewStatus, DEVICE_KEYS_V1, DeviceKeyResult, LIST_TEXT_V1, Owner, VIEW_KIND,
+    open_accepted, open_sync_off, open_view,
 };
 use wrendns_tunnel::fake_broker::server::{BrokerConn, Control, FakeBroker};
 use wrendns_tunnel::fake_broker::wire::contains;
@@ -43,7 +43,7 @@ use crate::device_keys::{self, Transport};
 
 const PHONE: &str = "dev_00000000000000000000000000000001";
 const LOOK: Duration = Duration::from_millis(50);
-const GROUPS: &[&str] = &[CLOUD_VIEW_V1, DEVICE_KEYS_V1];
+const GROUPS: &[&str] = &[CLOUD_VIEW_V1, DEVICE_KEYS_V1, LIST_TEXT_V1];
 /// Everything of home that a view leaves out, each with a word of its own.
 const HOME: &str = r#"
 [cloud.sync]
@@ -58,7 +58,7 @@ action = "block"
 domain = "blocked.example"
 "#;
 
-fn set(p: &NodeHarness, text: &str) {
+pub(super) fn set(p: &NodeHarness, text: &str) {
     let from: Config = toml::from_str(text).unwrap();
     let mut cfg = (**p.src.config.load()).clone();
     (cfg.client, cfg.rule, cfg.cloud) = (from.client, from.rule, from.cloud);
@@ -66,7 +66,7 @@ fn set(p: &NodeHarness, text: &str) {
 }
 
 /// Publishes the configuration in force as version `seq`.
-fn publish(p: &NodeHarness, seq: u64) {
+pub(super) fn publish(p: &NodeHarness, seq: u64) {
     let shared =
         serde_json::to_vec(&wrendns_config::shared::shared_part(&p.src.config.load())).unwrap();
     let epoch = p.cluster.role().1;
@@ -84,16 +84,16 @@ fn publish(p: &NodeHarness, seq: u64) {
     assert!(p.cluster.publish_as(epoch, signed, HashMap::default()));
 }
 
-fn look(p: &NodeHarness) {
+pub(super) fn look(p: &NodeHarness) {
     p.src.cloud.refresh_config(&p.src.config.load());
 }
 
-struct Home {
-    p: NodeHarness,
+pub(super) struct Home {
+    pub(super) p: NodeHarness,
     net: FakeBroker,
     stop: watch::Sender<bool>,
-    clock: Arc<ManualClock>,
-    now: u64,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) now: u64,
     key: CaKey,
 }
 
@@ -116,7 +116,7 @@ impl Home {
         }
     }
 
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::with(start_primary("pi-a").await.0).await
     }
 
@@ -137,12 +137,16 @@ impl Home {
         wait_until(word, Duration::from_secs(5), || self.word() == word).await;
     }
 
-    async fn up(&mut self) -> (BrokerConn, Control) {
-        accept(&mut self.net, GROUPS, self.now).await
+    pub(super) async fn up(&mut self) -> (BrokerConn, Control) {
+        self.up_with(GROUPS).await
+    }
+
+    pub(super) async fn up_with(&mut self, groups: &[&str]) -> (BrokerConn, Control) {
+        accept(&mut self.net, groups, self.now).await
     }
 
     /// The next view: its offer, its bytes, and what they say under the cluster's key.
-    async fn view(&self, conn: &mut BrokerConn, ctrl: &mut Control) -> Got {
+    pub(super) async fn view(&self, conn: &mut BrokerConn, ctrl: &mut Control) -> Got {
         let o = offer(ctrl, self.now).await;
         assert_eq!(o.kind, VIEW_KIND);
         let (status, _, bytes) = conn.blob_get(&hex_bytes(&o.sha256)).await;
@@ -162,15 +166,15 @@ impl Home {
         }
     }
 
-    fn end(self) {
+    pub(super) fn end(self) {
         self.stop.send(true).ok();
         self.p.stop.send(true).ok();
     }
 }
 
-struct Got {
-    sha: Vec<u8>,
-    view: CloudViewSigned,
+pub(super) struct Got {
+    pub(super) sha: Vec<u8>,
+    pub(super) view: CloudViewSigned,
 }
 
 impl Got {
@@ -210,7 +214,7 @@ async fn off(ctrl: &mut Control, now: u64) -> CloudSyncOff {
 }
 
 /// Nothing of the group comes, although the node had its turn: no view and neither statement.
-async fn quiet(h: &Home, ctrl: &mut Control) -> bool {
+pub(super) async fn quiet(h: &Home, ctrl: &mut Control) -> bool {
     silent(&h.p, ctrl, h.now, "ok", Look::Regular, |b| {
         matches!(
             b,
@@ -220,7 +224,7 @@ async fn quiet(h: &Home, ctrl: &mut Control) -> bool {
     .await
 }
 
-async fn say(ctrl: &mut Control, g: &Got, result: &str, reason: &str) {
+pub(super) async fn say(ctrl: &mut Control, g: &Got, result: &str, reason: &str) {
     ctrl.send(&frame(Body::CloudViewStatus(CloudViewStatus {
         generation: g.view.generation,
         epoch: g.view.epoch,

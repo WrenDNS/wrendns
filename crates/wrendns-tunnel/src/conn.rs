@@ -467,6 +467,8 @@ pub enum IdentityEvent {
     CertChain(crate::hosted::CertChain),
     CloudViewStatus(crate::cloud::CloudViewStatus),
     CloudSyncOffResult(crate::cloud::CloudSyncOffResult),
+    /// REQ: CLD-924 (§6.5) — the cloud asks for a list's text; [`crate::client::Tunnel::answer_list`].
+    ListBlobRequest(crate::cloud::ListBlobRequest),
     RenewCertReceived {
         request_id: Vec<u8>,
         node_id: Vec<u8>,
@@ -539,9 +541,57 @@ pub(crate) struct InOffer {
     pub ended: bool,
 }
 
+/// What the node offers: bytes, or an open file, which is read as it is sent (REQ: CLD-924).
+#[derive(Debug, Clone)]
+pub(crate) enum OutBody {
+    Bytes(Arc<Vec<u8>>),
+    File(Arc<std::fs::File>, u64),
+}
+
+impl OutBody {
+    /// At most `max` bytes from `at`; empty at the end. A file is read off the runtime's threads.
+    pub(crate) async fn read(&self, at: u64, max: usize) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Bytes(b) => {
+                let rest = usize::try_from(at).ok().and_then(|at| b.get(at..));
+                let rest = rest.unwrap_or_default();
+                Ok(rest.get(..max).unwrap_or(rest).to_vec())
+            }
+            Self::File(f, size) => {
+                let left = usize::try_from(size.saturating_sub(at)).unwrap_or(max);
+                let (f, n) = (Arc::clone(f), left.min(max));
+                tokio::task::spawn_blocking(move || read_at(&f, at, n))
+                    .await
+                    .map_err(std::io::Error::other)?
+            }
+        }
+    }
+}
+
+/// `n` bytes from `at`, without the file's own position, which other streams share. Fewer is an error:
+/// the file is not the one that was offered.
+fn read_at(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = vec![0; n];
+    #[cfg(unix)]
+    std::os::unix::fs::FileExt::read_exact_at(f, &mut out, at)?;
+    #[cfg(windows)]
+    {
+        let mut done = 0;
+        while done < n {
+            let r =
+                std::os::windows::fs::FileExt::seek_read(f, &mut out[done..], at + done as u64)?;
+            if r == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            done += r;
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug)]
 pub(crate) struct OutOffer {
-    pub bytes: Arc<Vec<u8>>,
+    pub body: OutBody,
     pub sent: Instant,
     pub streams: u32,
     pub ended: bool,

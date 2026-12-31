@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-901 (spec/14 §2.5, §14.5 "Blobs") — blob offers and streams, with every error rule.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -401,4 +402,52 @@ async fn cld_901_blob_done_with_a_header_only_reason_is_counted_as_unknown() {
     assert_eq!(by.get("blob_stalled"), Some(&1), "{by:?}");
     assert!(!by.contains_key("blob_unknown"), "{by:?}");
     assert_eq!(state(&f), crate::status::State::Up);
+}
+
+// REQ: CLD-924 (§6.5) — an open file is sent as it was when it was opened, also when it is replaced and
+// while two streams read it; one that turns out shorter breaks off and never looks whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_an_open_file_is_sent_as_it_was_offered() {
+    let mut f = Fixture::new().await;
+    let (mut conn, mut ctl, _) = up(&mut f).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&path, &data).unwrap();
+    let h = sha(&data);
+    let open = std::fs::File::open(&path).unwrap();
+    let size = data.len() as u64;
+    f.tunnel.offer_file("test", open, h, size).unwrap();
+    assert!(f.tunnel.offering(&h));
+    // As a refresh does: another file under the same name.
+    std::fs::write(dir.path().join("new"), b"new").unwrap();
+    std::fs::rename(dir.path().join("new"), &path).unwrap();
+    for _ in 0..2 {
+        let (st, _, body) = conn.blob_get(&hexs(&h)).await;
+        assert_eq!((st.as_u16(), body == data), (200, true));
+    }
+    ctl.send(&frame(Body::BlobDone(BlobDone {
+        sha256: h.to_vec(),
+        ok: true,
+        reason: String::new(),
+    })))
+    .await;
+    let end = tokio::time::Instant::now() + WAIT;
+    while f.tunnel.offering(&h) {
+        assert!(tokio::time::Instant::now() < end, "answered: over");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+// REQ: CLD-924 — a file that is shorter than it was offered as breaks off: it never looks whole.
+#[tokio::test]
+async fn cld_924_a_file_that_got_shorter_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    std::fs::write(&path, [7u8; 40]).unwrap();
+    let file = Arc::new(std::fs::File::open(&path).unwrap());
+    let body = crate::conn::OutBody::File(file, 50);
+    assert_eq!(body.read(0, 30).await.unwrap(), [7; 30]);
+    assert!(body.read(30, 30).await.is_err(), "ten bytes are missing");
+    assert!(body.read(50, 30).await.unwrap().is_empty(), "the end");
 }

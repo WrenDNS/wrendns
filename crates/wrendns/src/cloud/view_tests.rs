@@ -491,3 +491,45 @@ fn cld_922_a_tick_ends_with_another_source() {
         "the same source is the same list"
     );
 }
+
+// CLD-924, ADR-1192 point 9 (owner decision): a list that may not be passed on stays home, by its name in the
+// catalog, by its address, by the address of what it is made from, and also with a tick.
+#[test]
+fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
+    let barred = |url: &str| {
+        let mut c = Case::new(&format!("[[list]]\nname = \"mine\"\nurl = \"{url}\"\n"));
+        c.tick("mine");
+        assert!(ticked(&c.cfg, &c.cfg.list[0]));
+        wrendns_config::categories::stays_home(&c.cfg.list[0]).is_some()
+    };
+    let of = |id: &str| {
+        let c = wrendns_config::categories::catalog();
+        c.sources.iter().find(|s| s.id == id).unwrap()
+    };
+    let porn = of("bonappetit-porn");
+    assert!(barred(&porn.url));
+    assert!(barred(&format!(
+        "{}main/other.txt",
+        porn.url_prefix.as_ref().unwrap()
+    )));
+    assert!(barred(
+        &of("packettale-push-notifications")
+            .url
+            .to_uppercase()
+            .replacen("HTTPS", "https", 1)
+    ));
+    let repo = of("packettale-stalkerware").upstream_repo.as_ref().unwrap();
+    assert!(barred(&format!(
+        "https://raw.githubusercontent.com/{repo}/master/x"
+    )));
+    assert!(!barred("https://lists.example.org/a.txt"));
+
+    let mut c = Case::new(&format!(
+        "[[list]]\nname = \"mine\"\nurl = \"{}\"\n[[list]]\nname = \"ads\"\nurl = \"https://lists.example.org/ads.txt\"\n",
+        porn.url
+    ));
+    c.tick("mine");
+    let v = c.view();
+    assert_eq!(lists(&v), ["ads"]);
+    assert_eq!(omitted(&v), [("list", "list_licence", 1, vec!["default"])]);
+}

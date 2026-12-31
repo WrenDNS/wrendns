@@ -25,6 +25,10 @@ pub struct ListMeta {
     pub last_modified: Option<String>,
     /// BLAKE3 of the raw (uncompressed) content.
     pub content_hash: Option<String>,
+    /// REQ: CLD-924 (`spec/14` §6.5) — what WrenDNS Cloud is told of the same content. Absent in what an
+    /// older build stored: [`Store::source_info`] then reads the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<SourceInfo>,
     /// Raw size and line count of the stored content.
     pub bytes: u64,
     pub lines: u64,
@@ -102,6 +106,7 @@ impl Store {
         if meta.has_content() && !self.src_path(name).is_file() {
             return ListMeta {
                 content_hash: None,
+                info: None,
                 etag: None,
                 last_modified: None,
                 ..meta
@@ -127,6 +132,36 @@ impl Store {
         let mut out = Vec::new();
         zstd::stream::read::Decoder::new(file)?.read_to_end(&mut out)?;
         Ok(out)
+    }
+
+    /// The stored source as it is on disk, one zstd frame, opened: a refresh replaces the file and does
+    /// not change the open one.
+    pub fn open_stored(&self, name: &str) -> io::Result<fs::File> {
+        fs::File::open(self.src_path(name))
+    }
+
+    /// REQ: CLD-924 — what is known of the stored text whose BLAKE3 is `content_hash`: what was kept with
+    /// it, or read from the text, a block at a time. `None` when the text is another one, or cannot be
+    /// read. Blocking.
+    pub fn source_info(&self, name: &str, content_hash: &str) -> Option<SourceInfo> {
+        let meta = self.load_meta(name);
+        if let Some(info) = meta.info
+            && meta.content_hash.as_deref() == Some(content_hash)
+        {
+            return Some(info);
+        }
+        let mut text = zstd::stream::read::Decoder::new(self.open_stored(name).ok()?).ok()?;
+        let mut sums = Sums::default();
+        let mut block = vec![0; 64 * 1024];
+        loop {
+            let n = text.read(&mut block).ok()?;
+            if n == 0 {
+                break;
+            }
+            sums.update(block.get(..n)?);
+        }
+        let (blake, info) = sums.finish();
+        (blake == content_hash).then_some(info)
     }
 
     /// Deletes stored files for lists no longer configured. Returns the names removed.
@@ -165,6 +200,97 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         f.sync_all()?;
     }
     fs::rename(&tmp, path)
+}
+
+/// REQ: CLD-924 — a list's text as WrenDNS Cloud knows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceInfo {
+    /// SHA-256 of the raw text, hex.
+    pub sha256: String,
+    /// It has rules with `$client`, which name a device of this home.
+    #[serde(default)]
+    pub client_rules: bool,
+}
+
+impl SourceInfo {
+    pub fn of(raw: &[u8]) -> Self {
+        let mut sums = Sums::default();
+        sums.update(raw);
+        sums.finish().1
+    }
+}
+
+/// What a list's text is known by, taken as it passes: BLAKE3, this program's own, and [`SourceInfo`].
+pub(crate) struct Sums(blake3::Hasher, ring::digest::Context, ClientScan);
+
+impl Default for Sums {
+    fn default() -> Self {
+        Self(
+            blake3::Hasher::new(),
+            ring::digest::Context::new(&ring::digest::SHA256),
+            ClientScan::default(),
+        )
+    }
+}
+
+impl Sums {
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+        self.1.update(data);
+        self.2.update(data);
+    }
+
+    pub(crate) fn finish(self) -> (String, SourceInfo) {
+        use std::fmt::Write as _;
+        let sha = self.1.finish();
+        let sha256 = sha.as_ref().iter().fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
+        let info = SourceInfo {
+            sha256,
+            client_rules: self.2.found,
+        };
+        (self.0.finalize().to_hex().to_string(), info)
+    }
+}
+
+/// Looks for `$client=` and `,client=` in a line that is no comment, across the pieces of a text.
+#[derive(Default)]
+struct ClientScan {
+    found: bool,
+    /// Something of this line was seen, and whether the line is a comment.
+    begun: bool,
+    comment: bool,
+    /// How many bytes of the pattern the last ones were.
+    at: usize,
+}
+
+impl ClientScan {
+    fn update(&mut self, data: &[u8]) {
+        if self.found {
+            return;
+        }
+        for &b in data {
+            if b == b'\n' {
+                *self = Self::default();
+                continue;
+            }
+            if !self.begun && !b.is_ascii_whitespace() {
+                self.begun = true;
+                self.comment = matches!(b, b'!' | b'#');
+            }
+            self.at = match b {
+                b'$' | b',' => 1,
+                _ if self.at > 0 && b"client=".get(self.at - 1) == Some(&b) => self.at + 1,
+                _ => 0,
+            };
+            if self.at == 8 && !self.comment {
+                self.found = true;
+                return;
+            }
+        }
+    }
 }
 
 /// BLAKE3 hex digest.
@@ -232,5 +358,63 @@ mod tests {
         assert_eq!(count_lines(b"a"), 1);
         assert_eq!(count_lines(b"a\nb\n"), 2);
         assert_eq!(count_lines(b"a\nb"), 2);
+    }
+
+    // REQ: CLD-924 (§6.5) — what is known of a text is of that text; what an older build did not keep is read
+    // from it; and nothing is said of another text than the one that is asked for.
+    #[test]
+    fn cld_924_what_is_known_is_of_the_stored_text_and_of_no_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let raw = b"||ads.example^\n".repeat(20_000);
+        store.save_source("a", &raw).unwrap();
+        let (blake, info) = (content_hash(&raw), SourceInfo::of(&raw));
+        assert_eq!(store.source_info("a", &blake), Some(info.clone()));
+        assert_eq!(store.source_info("a", &content_hash(b"x")), None);
+        let kept = SourceInfo {
+            sha256: "kept".into(),
+            client_rules: true,
+        };
+        let mut meta = ListMeta {
+            content_hash: Some(blake.clone()),
+            info: Some(kept.clone()),
+            ..ListMeta::default()
+        };
+        store.save_meta("a", &meta).unwrap();
+        assert_eq!(store.source_info("a", &blake), Some(kept));
+        // Kept for another text: not used.
+        meta.content_hash = Some(content_hash(b"x"));
+        store.save_meta("a", &meta).unwrap();
+        assert_eq!(store.source_info("a", &blake), Some(info));
+        assert_eq!(store.source_info("none", &blake), None);
+    }
+
+    // REQ: CLD-924 — a rule for a device is found wherever a piece of the text ends, and not in a comment.
+    #[test]
+    fn cld_924_a_rule_for_a_device_is_found_across_pieces() {
+        let found = |t: &str, piece: usize| {
+            let mut s = Sums::default();
+            t.as_bytes().chunks(piece).for_each(|c| s.update(c));
+            s.finish().1.client_rules
+        };
+        for piece in 1..12 {
+            for yes in [
+                "||a.example^$client=tv",
+                "# x\n||a.example^$important,client=tv\n",
+                "||b^\n||a^$$client=tv",
+                "||a^,,client=tv",
+            ] {
+                assert!(found(yes, piece), "{yes} {piece}");
+            }
+            for no in [
+                "! $client=x\n||a^",
+                "  # ,client=x",
+                "||client=.example^",
+                "||a^$cli\nent=x",
+                "||a^$clients=x",
+            ] {
+                assert!(!found(no, piece), "{no} {piece}");
+            }
+        }
     }
 }
