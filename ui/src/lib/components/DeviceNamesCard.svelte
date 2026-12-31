@@ -61,6 +61,12 @@
         return 'waiting to hear whether another server answers for it';
       case 'own_record':
         return 'your own record is used';
+      case 'own_wildcard':
+        return 'your own wildcard record is used';
+      case 'own_public_name':
+        return 'your public name is used';
+      case 'own_location_record':
+        return 'a device name of a location is used';
       case 'own_route':
         return 'your own route sends it elsewhere';
       case 'own_rewrite':

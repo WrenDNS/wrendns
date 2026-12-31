@@ -5558,6 +5558,17 @@ test('dns_911 the card says what the domain itself does, and why', async () => {
   await expect(notice).toHaveCount(0);
   await expect(other).toHaveCount(0);
 
+  // What holds it back is named.
+  for (const [state, words] of [
+    ['own_wildcard', 'your own wildcard record is used'],
+    ['own_public_name', 'your public name is used'],
+    ['own_location_record', 'a device name of a location is used'],
+  ]) {
+    status = { state, addresses: [], public: [], others: [] };
+    await reopen(page, '/#/local-dns');
+    await expect(card.getByTestId('home-domain-now')).toHaveText(words);
+  }
+
   // The words beside the choice.
   await card.getByTestId('device-names-edit').click();
   await expect(page.getByTestId('device-names-form')).toContainText('or one of another server at home');

@@ -22,7 +22,7 @@ fn ask(c: &Config, domain: &str, qtype: u16) -> Option<(u16, u16, bool)> {
     let name = |n: &str| NameBuf::from_presentation(n).unwrap();
     let addresses = vec!["10.20.0.53".parse().unwrap()];
     let servers = vec![name(&format!("pi-a.{domain}"))];
-    let apex = Apex::new(c, domain, addresses, servers, false);
+    let apex = Apex::new(c, domain, addresses, servers, None);
     let mut qb = [0u8; 512];
     let len = build_query(&mut qb, 1, &name(domain), qtype, 1, true, None).unwrap();
     let mut out = [0u8; 1500];
@@ -105,7 +105,7 @@ fn dns_911_a_route_wins_over_a_zone_for_some_groups() {
         );
         let c: Config = toml::from_str(&text).unwrap();
         let domain = "home.arpa";
-        Apex::new(&c, domain, vec![[10, 20, 0, 53].into()], Vec::new(), false).owners()
+        Apex::new(&c, domain, vec![[10, 20, 0, 53].into()], Vec::new(), None).owners()
     };
     assert_eq!(owners("groups = [\"kids\"]\n"), Some("own_route"));
     assert_eq!(owners(""), None);

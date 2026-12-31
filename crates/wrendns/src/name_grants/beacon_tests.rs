@@ -88,6 +88,7 @@ fn found_seeing(cfg: &Config, nodes: &[Node], seen: &Seen<'_>) -> (LocalData, Fo
         zones: Vec::new(),
         devices: &none,
         published: &[],
+        located: None,
     };
     let v6 = vec![("2001:db8:7::1".parse().unwrap(), 64)];
     let f = work_out(cfg, &home, nodes, v6, true, seen);
@@ -408,6 +409,7 @@ fn api_919_a_published_name_wins() {
         zones: Vec::new(),
         devices: &none,
         published: &published,
+        located: None,
     };
     let seen = Seen {
         known: &Known::default(),
@@ -957,4 +959,261 @@ fn dns_911_what_the_owner_has_is_not_looked_up() {
     assert_eq!(state(&no_domain), ("no_domain", None));
     let (_, f) = found(&cfg(""), &[]);
     assert_eq!(f.home.state, "no_address");
+}
+
+/// A `[[location]]` whose subtree is `<slug>.<domain>`, at the home's addresses.
+fn location(slug: &str, domain: &str) -> String {
+    format!(
+        "[[location]]\nslug = \"{slug}\"\ndomain = \"{domain}\"\nnetworks = [\"10.20.0.0/24\"]\nflat_names = false\n"
+    )
+}
+
+fn device(name: &str) -> String {
+    format!("[[client]]\nname = \"{name}\"\nmatch = [\"10.20.0.30\"]\n")
+}
+
+/// The device names of `cfg` as the node composes them with its locations.
+fn located(cfg: &Config) -> crate::device_dns::DeviceNames {
+    let (local, _) = LocalData::from_config(cfg);
+    let policy = crate::pipeline::Policy::from_config(cfg, local);
+    let none = crate::devices::Leases::new();
+    let inputs = crate::device_dns::Inputs {
+        clients: &policy.clients,
+        routers: [&none, &none],
+        dhcp: [&none, &none],
+        mdns: [&none, &none],
+    };
+    let plan = (*policy.locations).clone();
+    let resolved = crate::locations::Resolved::resolve(&plan, &[], &[]);
+    let domain = cfg.local.device_domain.as_ref().map_or("", |d| d.as_str());
+    let composed = crate::device_dns::compose(
+        &inputs,
+        domain,
+        Some(crate::device_dns::Located {
+            plan: &plan,
+            resolved: &resolved,
+        }),
+    );
+    let uses: Vec<_> = plan.locs.iter().map(|_| Arc::default()).collect();
+    crate::device_dns::build_located(composed, 60, &plan, &resolved, &uses)
+}
+
+/// The device names with what is found for the home's domain, as the query path has them.
+fn with_locations(cfg: &Config, known: &Known) -> (crate::device_dns::DeviceNames, HomeStatus) {
+    let mut names = located(cfg);
+    let (data, _) = LocalData::from_config(cfg);
+    let none = LocalData::default();
+    let nodes = two();
+    let at: Vec<IpAddr> = nodes.iter().flat_map(|n| n.addresses.clone()).collect();
+    let home = Home {
+        local: &data,
+        zones: Vec::new(),
+        devices: &none,
+        published: &[],
+        located: Some(&names),
+    };
+    let seen = Seen { known, nodes: &at };
+    let found = work_out(cfg, &home, &nodes, Vec::new(), true, &seen);
+    let status = found.home.clone();
+    names.companions = Arc::new(found);
+    (names, status)
+}
+
+/// The code, the answers and the SOA of the authority section, from `HOME`.
+type Full = Option<(u16, Vec<(u16, Vec<u8>)>, Option<Vec<u8>>)>;
+
+fn full(names: &crate::device_dns::DeviceNames, name: &str, qtype: u16) -> Full {
+    let q = query(name, qtype);
+    let mut out = [0u8; 1500];
+    let peer = Some(HOME.parse().unwrap());
+    let len = names.answer(&parse_query(&q).unwrap(), peer, &mut out, None)?;
+    let resp = &out[..len];
+    let all: Vec<_> = records(resp).unwrap().map(Result::unwrap).collect();
+    let answers = all
+        .iter()
+        .filter(|r| r.section == Section::Answer)
+        .map(|r| (r.rtype, r.rdata(resp).to_vec()))
+        .collect();
+    let soa = all
+        .iter()
+        .find(|r| r.section == Section::Authority && r.rtype == rtype::SOA)
+        .map(|r| r.rdata(resp).to_vec());
+    Some((summarize(resp).unwrap().rcode, answers, soa))
+}
+
+/// Asserts that `name` exists and has nothing of `qtype`, said with an SOA.
+fn no_data(names: &crate::device_dns::DeviceNames, name: &str, qtype: u16) {
+    let (rc, answers, soa) = full(names, name, qtype).unwrap();
+    assert_eq!((rc, answers), (rcode::NOERROR, vec![]), "{name} {qtype}");
+    assert!(soa.is_some(), "{name} {qtype}");
+}
+
+fn nodes_a() -> Vec<(u16, Vec<u8>)> {
+    [11, 12]
+        .map(|last| (rtype::A, vec![10, 20, 0, last]))
+        .to_vec()
+}
+
+fn answer_of(names: &crate::device_dns::DeviceNames, name: &str, qtype: u16) -> Answer {
+    full(names, name, qtype).map(|(rc, answers, _)| (rc, answers))
+}
+
+/// REQ: DNS-911 - a location whose subtree has the home's domain holds nothing back: the address comes
+/// after the lookup, the subtree says the rest (no data, with its SOA), and its devices answer as before.
+#[test]
+fn dns_911_a_location_of_the_same_name_holds_nothing_back() {
+    let tables = location("home", "example.net") + &device("home");
+    let c = with("", &tables);
+    let (names, status) = with_locations(&c, &Known::default());
+    assert_eq!(status.state, "looking");
+    no_data(&names, APEX, rtype::A);
+
+    let (names, status) = with_locations(&c, &no_public(&c));
+    assert_eq!(status.state, "answers");
+    assert_eq!(
+        answer_of(&names, APEX, rtype::A),
+        Some((rcode::NOERROR, nodes_a()))
+    );
+    for other in [
+        rtype::AAAA,
+        rtype::HTTPS,
+        rtype::SVCB,
+        rtype::SOA,
+        rtype::NS,
+        rtype::MX,
+        rtype::TXT,
+    ] {
+        no_data(&names, APEX, other);
+    }
+    let device = "home.home.example.net";
+    assert_eq!(
+        answer_of(&names, device, rtype::A),
+        answer_of(&located(&c), device, rtype::A)
+    );
+    assert_eq!(
+        answer_of(&names, device, rtype::A),
+        Some((rcode::NOERROR, vec![(rtype::A, vec![10, 20, 0, 30])]))
+    );
+    assert_eq!(
+        full(&names, "nothing.home.example.net", rtype::A)
+            .unwrap()
+            .0,
+        rcode::NXDOMAIN
+    );
+
+    // Another server has the name: left alone until "always".
+    let public = Known::new(APEX, vec!["198.51.100.20".parse().unwrap()]);
+    let (names, status) = with_locations(&c, &public);
+    assert_eq!(status.state, "public_address");
+    no_data(&names, APEX, rtype::A);
+    let always = with("home_domain_answer = true", &tables);
+    let (names, status) = with_locations(&always, &public);
+    assert_eq!(status.state, "answers");
+    assert_eq!(
+        answer_of(&names, APEX, rtype::A),
+        Some((rcode::NOERROR, nodes_a()))
+    );
+}
+
+/// REQ: DNS-911 - what of the owner's has the name still comes first, and the card is told what it is.
+#[test]
+fn dns_911_with_such_a_location_the_owners_own_is_named() {
+    let at = location("home", "example.net");
+    for (state, table) in [
+        (
+            "own_record",
+            format!("[[record]]\nname = \"{APEX}\"\ntype = \"A\"\nvalue = \"10.20.0.99\"\n"),
+        ),
+        (
+            "own_wildcard",
+            "[[record]]\nname = \"*.example.net\"\ntype = \"A\"\nvalue = \"10.20.0.99\"\n"
+                .to_owned(),
+        ),
+    ] {
+        for lines in ["", "home_domain_answer = true"] {
+            let c = with(lines, &(at.clone() + &table));
+            let (names, status) = with_locations(&c, &no_public(&c));
+            assert_eq!(status.state, state, "{lines}");
+            assert_eq!(status.addresses, Vec::<IpAddr>::new());
+            // The record itself is answered by the local data, before the device names.
+            no_data(&names, APEX, rtype::A);
+        }
+    }
+    let c = with("", &at);
+    let data = LocalData::from_config(&c).0;
+    let none = LocalData::default();
+    let published = vec![(APEX.to_owned(), "198.51.100.9".parse().unwrap())];
+    let home = Home {
+        local: &data,
+        zones: Vec::new(),
+        devices: &none,
+        published: &published,
+        located: None,
+    };
+    assert_eq!(held(&c, &home, APEX), Some("own_public_name"));
+    assert!(taken(&c, &home, APEX, APEX));
+}
+
+/// REQ: DNS-911 - a location above the home's domain keeps its zone: the domain has its address and
+/// exists, whatever the type. A device that the location names like the domain comes first.
+#[test]
+fn dns_911_a_location_above_the_home_domain() {
+    let above = location("example", "net");
+    let c = with("", &above);
+    let (names, status) = with_locations(&c, &no_public(&c));
+    assert_eq!(status.state, "answers");
+    assert_eq!(
+        answer_of(&names, APEX, rtype::A),
+        Some((rcode::NOERROR, nodes_a()))
+    );
+    for other in [rtype::AAAA, rtype::SOA, rtype::NS, rtype::TXT] {
+        no_data(&names, APEX, other);
+    }
+
+    let c = with("", &(above + &device("home")));
+    let (names, status) = with_locations(&c, &no_public(&c));
+    assert_eq!(status.state, "own_location_record");
+    assert_eq!(
+        answer_of(&names, APEX, rtype::A),
+        Some((rcode::NOERROR, vec![(rtype::A, vec![10, 20, 0, 30])]))
+    );
+}
+
+/// REQ: DNS-911 - a location below the home's domain changes nothing at it.
+#[test]
+fn dns_911_a_location_below_the_home_domain() {
+    let c = with("", &(location("lab", APEX) + &device("nas")));
+    let (names, status) = with_locations(&c, &no_public(&c));
+    assert_eq!(status.state, "answers");
+    assert_eq!(
+        answer_of(&names, APEX, rtype::A),
+        Some((rcode::NOERROR, nodes_a()))
+    );
+    assert_eq!(
+        answer_of(&names, "nas.lab.home.example.net", rtype::A),
+        Some((rcode::NOERROR, vec![(rtype::A, vec![10, 20, 0, 30])]))
+    );
+    no_data(&names, "lab.home.example.net", rtype::A);
+}
+
+/// REQ: DNS-911 - a private domain that a location has: one zone, with one SOA and the nodes' name servers.
+#[test]
+fn dns_911_a_private_domain_with_a_location_has_one_soa() {
+    let mut c = with("", &location("home", "arpa"));
+    c.local.device_domain = Some("home.arpa".into());
+    let (names, status) = with_locations(&c, &no_public(&c));
+    assert_eq!(status.state, "answers");
+    let (_, address, _) = full(&names, "home.arpa", rtype::A).unwrap();
+    assert_eq!(address, nodes_a());
+    let (_, soa, _) = full(&names, "home.arpa", rtype::SOA).unwrap();
+    let (_, ns, _) = full(&names, "home.arpa", rtype::NS).unwrap();
+    assert_eq!(soa.len(), 1);
+    assert_ne!(ns.len(), 0);
+    assert!(soa[0].1.starts_with(&ns[0].1), "the MNAME");
+    for name in ["home.arpa", "nothing.home.arpa"] {
+        let (_, answers, negative) = full(&names, name, rtype::TXT).unwrap();
+        assert_eq!(answers, vec![]);
+        assert_eq!(negative.as_ref(), Some(&soa[0].1), "{name}");
+    }
+    no_data(&names, "home.arpa", rtype::AAAA);
 }

@@ -9,7 +9,9 @@
 //!
 //! What it holds is worked out off the query path with how companions find WrenDNS
 //! (`name_grants::beacon`), which gives it to clients at home only. What the owner set comes first: a
-//! record at the name (the query path asks for it before), and a route or a rewrite for the domain.
+//! record at the name (the query path asks for it before), and a route or a rewrite for the domain. A
+//! `[[location]]` whose subtree has the domain is not such a setting: it keeps the zone (its SOA and name
+//! servers, and every type that has no address here), and only the addresses come from here.
 
 use std::net::IpAddr;
 
@@ -30,6 +32,8 @@ pub(crate) struct Apex {
     addresses: Vec<IpAddr>,
     /// A zone of the owner's has the domain, and says itself that there is no other address.
     zoned: bool,
+    /// A location's subtree is at the domain or above it, and answers for what has no address here.
+    located: bool,
     /// What of the owner's stands at the domain, so that it gets nothing from here.
     owners: Option<&'static str>,
     /// Names in the domain that lead to the nodes, the primary's first.
@@ -80,13 +84,14 @@ fn elsewhere(cfg: &Config, domain: &NameBuf, zoned: bool) -> Option<&'static str
 
 impl Apex {
     /// `domain` is the home's, `addresses` what was worked out for it, `servers` the nodes' names.
-    /// `taken`: something of the owner's has the name, so it gets no address and no SOA from here.
+    /// `taken`: what of the owner's has the name, in the words of the card, so that it gets no address
+    /// and no SOA from here.
     pub(crate) fn new(
         cfg: &Config,
         domain: &str,
         addresses: Vec<IpAddr>,
         servers: Vec<NameBuf>,
-        taken: bool,
+        taken: Option<&'static str>,
     ) -> Self {
         let Ok(name) = NameBuf::from_presentation(domain) else {
             return Self::default();
@@ -95,19 +100,20 @@ impl Apex {
         let has_zone = zones().next().is_some();
         // A zone for some groups leaves the other clients to a route.
         let for_all = zones().any(|z| z.groups.is_empty());
-        let owners = if taken {
-            Some("own_record")
-        } else {
-            elsewhere(cfg, &name, for_all)
-        };
+        let owners = taken.or_else(|| elsewhere(cfg, &name, for_all));
         let left = owners.is_some();
-        let soa = (!left && !has_zone && never_public(domain))
+        let located = cfg.location.iter().any(|l| {
+            l.parent_domain(cfg)
+                .is_some_and(|p| covers(&format!("{}.{p}", l.slug), &name))
+        });
+        let soa = (!left && !has_zone && !located && never_public(domain))
             .then(|| made_up_soa(servers.first()?, domain))
             .flatten();
         Self {
             domain: name,
             addresses: if left { Vec::new() } else { addresses },
             zoned: for_all,
+            located,
             owners,
             servers,
             soa,
@@ -202,7 +208,8 @@ impl Apex {
             any = true;
         }
         if !any {
-            if self.zoned {
+            // A zone's records, or a location's subtree, say that there is no other address.
+            if self.zoned || (self.located && soa.is_none()) {
                 return None;
             }
             if let Some(soa) = soa {

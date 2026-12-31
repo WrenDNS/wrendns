@@ -304,7 +304,9 @@ impl DeviceNames {
                     return crate::zone_apex::zone_records(q, soa, a.servers(), l.ttl, out, edns)
                         .map(|n| (n, Hit::Location(&l.slug)));
                 }
-                return Self::no_such_name(l, names, q, out, edns)
+                // REQ: DNS-911 - the home's domain in the subtree has an address, so it exists.
+                let exists = q.qname == l.apex || self.companions.holds_home(&q.qname, peer);
+                return Self::no_such_name(l, exists, names, q, out, edns)
                     .map(|n| (n, Hit::NoSuchName(&l.slug)));
             }
         }
@@ -350,15 +352,16 @@ impl DeviceNames {
 
     /// The answer for a name in a location's subtree that no device, node or record holds: the
     /// same to everyone, a member of a private location included, so a private name looks like an
-    /// unknown one to an outsider. The apex itself exists (it has names below it): no data.
+    /// unknown one to an outsider. A name that `exists` (the apex has names below it) gets no data.
     fn no_such_name(
         l: &LocTable,
+        exists: bool,
         names: Option<&crate::zone_apex::Apex>,
         q: &Query<'_>,
         out: &mut [u8],
         edns: Option<EdnsOut<'_>>,
     ) -> Option<usize> {
-        let rc = if q.qname == l.apex {
+        let rc = if exists {
             rcode::NOERROR
         } else {
             rcode::NXDOMAIN
@@ -370,6 +373,17 @@ impl DeviceNames {
             .authority_rdata(&l.apex, rtype::SOA, l.ttl, soa)
             .ok()?;
         b.finish(edns).ok()
+    }
+
+    /// REQ: DNS-911 - whether a location gives a device the name `name`: its own name there or its flat
+    /// alias. Off the query path.
+    pub(crate) fn located_at(&self, name: &NameBuf) -> bool {
+        !self.locs.is_empty()
+            && (self.data.has_exact(name)
+                || self
+                    .locs
+                    .iter()
+                    .any(|l| l.names.has_exact(name) || l.flat.has_exact(name)))
     }
 
     /// [`Self::lookup`] without the source.
