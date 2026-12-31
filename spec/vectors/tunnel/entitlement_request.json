@@ -1,0 +1,108 @@
+{
+  "description": "The request for the tenant's entitlements (spec/14 6.9, 14.12).",
+  "format": 1,
+  "frame": "EntitlementRequest",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1249",
+      "description": "The request names nothing but itself.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "000102030405060708090a0b0c0d0e0f"
+      },
+      "frame": "EntitlementRequest",
+      "framed_hex": "000000158205120a10000102030405060708090a0b0c0d0e0f",
+      "id": "entitlement_request/plain",
+      "payload_hex": "8205120a10000102030405060708090a0b0c0d0e0f",
+      "spec": "14 6.9"
+    },
+    {
+      "adr": "ADR-1249",
+      "description": "A request_id of 15 bytes.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0102030405060708090a0b0c0d0e0f"
+      },
+      "frame": "EntitlementRequest",
+      "framed_hex": "000000148205110a0f0102030405060708090a0b0c0d0e0f",
+      "id": "entitlement_request/short_id",
+      "payload_hex": "8205110a0f0102030405060708090a0b0c0d0e0f",
+      "spec": "14 6.9"
+    },
+    {
+      "adr": "ADR-1249",
+      "description": "A request_id of 17 bytes.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "000102030405060708090a0b0c0d0e0f10"
+      },
+      "frame": "EntitlementRequest",
+      "framed_hex": "000000168205130a11000102030405060708090a0b0c0d0e0f10",
+      "id": "entitlement_request/long_id",
+      "payload_hex": "8205130a11000102030405060708090a0b0c0d0e0f10",
+      "spec": "14 6.9"
+    },
+    {
+      "adr": "ADR-1249",
+      "description": "A request_id of zeros.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "00000000000000000000000000000000"
+      },
+      "frame": "EntitlementRequest",
+      "framed_hex": "000000158205120a1000000000000000000000000000000000",
+      "id": "entitlement_request/zero_id",
+      "payload_hex": "8205120a1000000000000000000000000000000000",
+      "spec": "14 6.9"
+    },
+    {
+      "adr": "ADR-1249",
+      "description": "No request_id.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": ""
+      },
+      "frame": "EntitlementRequest",
+      "framed_hex": "00000003820500",
+      "id": "entitlement_request/no_id",
+      "payload_hex": "820500",
+      "spec": "14 6.9"
+    },
+    {
+      "adr": "ADR-1249",
+      "description": "A field of a newer peer is skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "request_id": "000102030405060708090a0b0c0d0e0f"
+      },
+      "frame": "EntitlementRequest",
+      "framed_hex": "0000001b8205180a10000102030405060708090a0b0c0d0e0f9a0603010203",
+      "id": "entitlement_request/unknown_field",
+      "payload_hex": "8205180a10000102030405060708090a0b0c0d0e0f9a0603010203",
+      "spec": "14 6.9",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1249",
+      "description": "A request that the broker sends: only a node sends it.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "000102030405060708090a0b0c0d0e0f"
+      },
+      "frame": "EntitlementRequest",
+      "framed_hex": "000000158205120a10000102030405060708090a0b0c0d0e0f",
+      "id": "entitlement_request/from_the_broker",
+      "payload_hex": "8205120a10000102030405060708090a0b0c0d0e0f",
+      "spec": "14 6.9"
+    }
+  ]
+}

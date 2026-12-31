@@ -59,6 +59,9 @@ pub(crate) enum UpKind {
     /// REQ: CLD-922 (§6.4) — the policy sync is off. It takes away: it goes first and is never refused
     /// by a full queue.
     SyncOff,
+    /// REQ: CLD-912 (§6.9) — the request for the tenant's entitlements: one outstanding, the newest
+    /// replaces an older one. It counts in T36.5's limit.
+    Entitlement,
 }
 
 impl UpKind {
@@ -79,6 +82,7 @@ impl UpKind {
     const fn group(self) -> Option<&'static str> {
         match self {
             Self::Plain | Self::NodeNames => None,
+            Self::Entitlement => Some(crate::entitlement::ENTITLEMENT_V1),
             Self::ClusterKey | Self::Accepted | Self::SyncOff => Some(crate::cloud::CLOUD_VIEW_V1),
             Self::KeysRevoked | Self::KeySet => Some(crate::cloud::DEVICE_KEYS_V1),
             Self::HostedCert => Some(crate::hosted::HOSTED_CERTS_V1),
@@ -94,6 +98,16 @@ struct Entry {
     frame: TunnelFrame,
     /// When this entry was last transmitted on the current tunnel (`None` = unsent / must send now).
     last_sent: Option<Instant>,
+    /// Sent again on this tunnel already (§4.5: once, then it waits for the next tunnel). Kept for
+    /// [`UpKind::Entitlement`] alone.
+    resent: bool,
+}
+
+impl Entry {
+    /// Whether it has had both of its sends on this tunnel.
+    fn done_on_this_tunnel(&self) -> bool {
+        self.kind == UpKind::Entitlement && self.resent
+    }
 }
 
 /// Bounded queue and cross-tunnel sliding-window rate limiter for `identity-v1` up frames.
@@ -107,6 +121,9 @@ pub(crate) struct UpQueue {
     /// Standing `Disconnect` request waiting for broker confirmation (`Close{removed}` or TLS
     /// `certificate_revoked`).
     disconnect: Option<(Disconnect, Option<Instant>)>,
+    /// REQ: CLD-912 — the node and the broker of the latest full tunnel both list
+    /// `entitlement-v1`. Without it no entitlement request goes out.
+    entitlement: bool,
 }
 
 /// Extracts the 16-byte `request_id` of an `identity-v1` up-request body.
@@ -128,6 +145,7 @@ pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], UpKind)> {
         Body::DeviceKeyRegistered(m) => (m.request_id.as_slice(), UpKind::KeySet),
         Body::CertRequest(m) => (m.request_id.as_slice(), UpKind::HostedCert),
         Body::CloudSyncOff(m) => (m.request_id.as_slice(), UpKind::SyncOff),
+        Body::EntitlementRequest(m) => (m.request_id.as_slice(), UpKind::Entitlement),
         _ => return None,
     };
     let arr: [u8; 16] = raw.try_into().ok()?;
@@ -174,6 +192,7 @@ impl UpQueue {
         };
         if proto::check_identity_frame(body).is_err()
             || crate::cloud::check_cloud_frame(body).is_err()
+            || crate::entitlement::check_entitlement_frame(body).is_err()
         {
             return Err(QueueError::InvalidFrame);
         }
@@ -187,6 +206,7 @@ impl UpQueue {
         if let Some(existing) = self.entries.iter_mut().find(|e| e.request_id == request_id) {
             existing.frame = f;
             existing.last_sent = None;
+            existing.resent = false;
             return Ok(request_id);
         }
         if self.entries.len() >= MAX_QUEUED && !kind.takes_away() {
@@ -197,6 +217,7 @@ impl UpQueue {
             kind,
             frame: f,
             last_sent: None,
+            resent: false,
         });
         Ok(request_id)
     }
@@ -215,6 +236,32 @@ impl UpQueue {
         true
     }
 
+    /// REQ: CLD-912 — whether the tunnel that has just come up offers entitlements: the node and
+    /// the broker both list the group.
+    pub(crate) fn offer_entitlement(&mut self, offered: bool) {
+        self.entitlement = offered;
+    }
+
+    /// REQ: CLD-912 — a set that answers the outstanding entitlement request; only that kind is
+    /// answered by a set.
+    pub(crate) fn ack_entitlement(&mut self, request_id: &[u8]) -> bool {
+        let found = self
+            .entries
+            .iter()
+            .position(|e| e.kind == UpKind::Entitlement && e.request_id.as_slice() == request_id);
+        found.and_then(|i| self.entries.remove(i)).is_some()
+    }
+
+    /// REQ: CLD-912 (§6.9) — gives the outstanding entitlement request up, so that it is not sent
+    /// again on the next tunnel.
+    pub(crate) fn give_up_entitlement(&mut self) -> Option<[u8; 16]> {
+        let i = self
+            .entries
+            .iter()
+            .position(|e| e.kind == UpKind::Entitlement)?;
+        self.entries.remove(i).map(|e| e.request_id)
+    }
+
     /// Marks every standing request (and any pending `Disconnect`) as due for immediate send on a
     /// newly established full tunnel (§4.5). A request of a group that this tunnel's broker does
     /// not list among its `features` is dropped: its owner asks again on a tunnel that does.
@@ -225,6 +272,7 @@ impl UpQueue {
         });
         for e in &mut self.entries {
             e.last_sent = None;
+            e.resent = false;
         }
         if let Some((_, sent)) = &mut self.disconnect {
             *sent = None;
@@ -260,6 +308,9 @@ impl UpQueue {
     /// sees it promptly.
     pub(crate) fn take_due(&mut self, now: Instant, resend_after: Duration) -> Vec<TunnelFrame> {
         self.prune_rate(now);
+        let offered = self.entitlement;
+        self.entries
+            .retain(|e| offered || e.kind != UpKind::Entitlement);
         let mut out = Vec::new();
         if self.sent_at.len() < MAX_UP_PER_MINUTE
             && let Some((d, last)) = &mut self.disconnect
@@ -278,9 +329,11 @@ impl UpQueue {
                 continue;
             }
             let e = &mut self.entries[i];
-            if e.last_sent
-                .is_none_or(|t| now.saturating_duration_since(t) >= resend_after)
+            if !e.done_on_this_tunnel()
+                && e.last_sent
+                    .is_none_or(|t| now.saturating_duration_since(t) >= resend_after)
             {
+                e.resent = e.last_sent.is_some();
                 e.last_sent = Some(now);
                 out.push(e.frame.clone());
                 if kind.cloud() {
@@ -307,7 +360,7 @@ impl UpQueue {
             let due = last.map_or(now, |t| t + resend_after);
             consider(rate_ready_at.map_or(due, |r| due.max(r)));
         }
-        for e in &self.entries {
+        for e in self.entries.iter().filter(|e| !e.done_on_this_tunnel()) {
             let due = e.last_sent.map_or(now, |t| t + resend_after);
             let held = self.held_until(e.kind);
             consider(held.map_or(due, |r| due.max(r)));

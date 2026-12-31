@@ -5,6 +5,9 @@
 //!
 //! The client runs on its own tasks with bounded queues and shares no lock with the DNS path.
 
+use crate::entitlement::{
+    ENTITLEMENT_V1, EntitlementSet, check_entitlement_frame, check_frame_len,
+};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -759,6 +762,8 @@ struct Ctl {
     v0_at: Option<Instant>,
     /// True when the tunnel entered renew-only mode (§4.1).
     in_renew_only: bool,
+    /// REQ: CLD-912 — the node and this tunnel's broker both list `entitlement-v1`.
+    entitlement_offered: bool,
     renew_deadline: Option<Instant>,
     renew_cert: Option<CloudCert>,
     seq: u64,
@@ -812,6 +817,7 @@ pub(crate) async fn control_task(
         expect_unsupported: false,
         v0_at: None,
         in_renew_only: false,
+        entitlement_offered: false,
         renew_deadline: None,
         renew_cert: None,
         seq: 0,
@@ -836,13 +842,22 @@ pub(crate) async fn control_task(
                     let Ok(d) = fr.into_data() else { continue };
                     dec.push(&d);
                     loop {
-                        match dec.next::<TunnelFrame>() {
+                        match dec.next_sized::<TunnelFrame>() {
                             Ok(None) => break,
                             Err(fault) => {
+                                // Whether it was the answer to the request cannot be told.
+                                c.give_up_entitlement(false);
                                 conn.protocol_error(&fault.to_string()).await;
                                 return;
                             }
-                            Ok(Some(f)) => {
+                            Ok(Some((f, len))) => {
+                                if let Some(body) = &f.body
+                                    && let Err(Fault::Protocol(w)) = check_frame_len(body, len)
+                                {
+                                    c.give_up_entitlement(true);
+                                    conn.protocol_error(w).await;
+                                    return;
+                                }
                                 if let Flow::Stop = c.on_frame(f).await { return; }
                             }
                         }
@@ -980,6 +995,47 @@ impl Ctl {
         Flow::Go
     }
 
+    /// REQ: CLD-912 (§6.9) — an event for a set that answers the outstanding request and one for
+    /// an unasked set; a set that matches no request is ignored and counted.
+    fn on_entitlement_set(&mut self, mut set: EntitlementSet) {
+        let conn = &self.conn;
+        let sh = &conn.sh;
+        set.drop_ignored();
+        if set.request_id.is_empty() {
+            sh.emit_identity(IdentityEvent::EntitlementUnasked(set));
+            return;
+        }
+        let (matched, qlen) = sh.up_queue.lock().map_or((false, 0), |mut q| {
+            (q.ack_entitlement(&set.request_id), q.len())
+        });
+        if matched {
+            sh.status.set_identity_queue_len(qlen);
+            sh.emit_identity(IdentityEvent::EntitlementAnswer(set));
+        } else {
+            Metrics::bump(&conn.metrics().frames_ignored);
+        }
+    }
+
+    /// REQ: CLD-912 (§6.9) — the node is about to close the tunnel for a frame: the outstanding
+    /// request is not sent again, and its owner is told. `by_set`: the frame was a set, so the
+    /// owner is told also when no request was open.
+    fn give_up_entitlement(&mut self, by_set: bool) {
+        let sh = &self.conn.sh;
+        if !sh.cfg.features.iter().any(|f| f == ENTITLEMENT_V1) {
+            return;
+        }
+        let (given_up, qlen) = sh
+            .up_queue
+            .lock()
+            .map_or((None, 0), |mut q| (q.give_up_entitlement(), q.len()));
+        if given_up.is_some() {
+            sh.status.set_identity_queue_len(qlen);
+        }
+        if by_set || given_up.is_some() {
+            sh.emit_identity(IdentityEvent::EntitlementTunnelClosed { given_up });
+        }
+    }
+
     async fn flush_up_queue(&mut self) {
         let now = Instant::now();
         let resend_after = self.conn.sh.cfg.timeouts.identity_resend;
@@ -1098,8 +1154,12 @@ impl Ctl {
                     return Flow::Stop;
                 }
                 let ok = proto::check_identity_frame(&other)
-                    .and_then(|()| crate::cloud::check_cloud_frame(&other));
+                    .and_then(|()| crate::cloud::check_cloud_frame(&other))
+                    .and_then(|()| check_entitlement_frame(&other));
                 if let Err(Fault::Protocol(w)) = ok {
+                    if matches!(other, proto::Body::EntitlementSet(_)) {
+                        self.give_up_entitlement(true);
+                    }
                     conn.protocol_error(w).await;
                     return Flow::Stop;
                 }
@@ -1250,6 +1310,11 @@ impl Ctl {
                             Metrics::bump(&conn.metrics().frames_ignored);
                         }
                     }
+                    // REQ: CLD-912 (§6.9) — from a broker that listed the group, to a node that
+                    // lists it.
+                    proto::Body::EntitlementSet(set) if self.entitlement_offered => {
+                        self.on_entitlement_set(set);
+                    }
                     proto::Body::MoveSlugRequest(r) => {
                         // §4.5: ignore unless it names our slug and targets another cluster.
                         if r.slug.eq_ignore_ascii_case(&sh.cfg.binding.slug)
@@ -1366,6 +1431,10 @@ impl Ctl {
         // Re-send every standing `identity-v1` up request on a newly established full tunnel (§4.5).
         if let Ok(mut q) = sh.up_queue.lock() {
             q.on_new_full_tunnel(&h.features);
+            self.entitlement_offered = [&h.features, &sh.cfg.features]
+                .iter()
+                .all(|l| l.iter().any(|f| f == ENTITLEMENT_V1));
+            q.offer_entitlement(self.entitlement_offered);
         }
         self.flush_up_queue().await;
         Flow::Go

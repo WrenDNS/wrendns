@@ -81,6 +81,12 @@ impl Decoder {
 
     /// The next complete frame, or `None` when more bytes are needed.
     pub fn next<M: Message + Default>(&mut self) -> Result<Option<M>, FrameFault> {
+        Ok(self.next_sized()?.map(|(m, _)| m))
+    }
+
+    /// As [`Self::next`], with the length of the encoded frame, for a frame that has a bound of its
+    /// own below the tunnel's.
+    pub fn next_sized<M: Message + Default>(&mut self) -> Result<Option<(M, usize)>, FrameFault> {
         let avail = &self.buf[self.off..];
         let Some(head) = avail.first_chunk::<4>() else {
             return Ok(None);
@@ -97,7 +103,7 @@ impl Decoder {
         }
         let m = M::decode(&avail[4..4 + len]).map_err(|_| FrameFault::Undecodable)?;
         self.off += 4 + len;
-        Ok(Some(m))
+        Ok(Some((m, len)))
     }
 }
 

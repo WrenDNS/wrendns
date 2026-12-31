@@ -2042,6 +2042,10 @@ async fn handle_identity_event(
         IdentityEvent::ClusterKeyResult(res) => on_cluster_key_result(active, sources, res).await,
         IdentityEvent::DeviceKeyResult(res) => on_device_key_result(active, sources, res).await,
         IdentityEvent::CertChain(res) => on_cert_chain(active, res).await,
+        // REQ: CLD-912 — the node does not list `entitlement-v1` yet (T36.39), so none arrives.
+        IdentityEvent::EntitlementAnswer(_)
+        | IdentityEvent::EntitlementUnasked(_)
+        | IdentityEvent::EntitlementTunnelClosed { .. } => {}
         IdentityEvent::CloudViewStatus(res) => {
             on_view_status(active, sources, res).await;
             sync_view(active, sources).await;

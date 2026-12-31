@@ -3,6 +3,7 @@
 //! the node and the cluster plug in (the lease, the relayed-stream acceptors, the blob kinds), and
 //! the state of one connection.
 
+use crate::entitlement::EntitlementSet;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -457,6 +458,16 @@ pub(crate) fn budget_gauge(b: Budget) -> GaugeKind {
 /// Events delivered from `identity-v1` and tunnel lifecycle to the node (T36.5 step B1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum IdentityEvent {
+    /// REQ: CLD-912 (§6.9) — the set that answers the outstanding request. Its objects are not
+    /// judged yet.
+    EntitlementAnswer(EntitlementSet),
+    /// REQ: CLD-912 — a set that the cloud sent unasked, after a change.
+    EntitlementUnasked(EntitlementSet),
+    /// REQ: CLD-912 — the node closed the tunnel for a set, or for a frame it could not read while
+    /// a request was open. `given_up` is that request, which is not sent again.
+    EntitlementTunnelClosed {
+        given_up: Option<[u8; 16]>,
+    },
     CloudCert(crate::proto::CloudCert),
     MemberRemovedResult(crate::proto::MemberRemovedResult),
     MoveSlugRequest(crate::proto::MoveSlugRequest),
