@@ -151,7 +151,6 @@ pub(crate) fn spawn(
     })
 }
 
-/// REQ: OBS-027 — this process's upstream names by ID (index 0 is "no upstream").
 type Tops = Vec<(&'static str, Vec<TopRow>)>;
 type Extras = (Tops, Vec<LatencyRow>);
 

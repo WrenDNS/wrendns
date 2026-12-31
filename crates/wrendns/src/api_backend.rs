@@ -11897,7 +11897,7 @@ fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
 }
 
 /// REQ: OBS-030 — a bucket's latency rows: by path label, and `upstream:<name>` (live buckets by
-/// ID through `ups`, stored ones by name).
+/// number through `ups`, stored ones by name).
 fn lat_rows(b: &mut TimeBucket, lat: &wrendns_telemetry::agg::Lat, ups: &[String]) {
     for (p, row) in wrendns_telemetry::Path::ALL.iter().zip(&lat.by_path) {
         if row.iter().any(|n| *n > 0) {
@@ -11976,7 +11976,7 @@ fn flow_map(
 }
 
 /// REQ: OBS-027 — a bucket's bad answers as the API's maps: statuses by label, upstreams by name
-/// (live buckets by ID through this node's upstream table, `ups`; stored ones carry names), and
+/// (live buckets by number through this node's upstream table, `ups`; stored ones carry names), and
 /// slow answers' response codes by name.
 fn bad_maps(b: &mut TimeBucket, bad: &wrendns_telemetry::agg::Bad, ups: &[String]) {
     for (i, s) in Status::ALL.iter().enumerate() {

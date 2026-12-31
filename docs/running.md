@@ -3795,9 +3795,13 @@ primary kept can't be pinned there.
 - Charts over time come from `<data_dir>/rollups.db`, kept by minute (7 days), hour (400 days)
   and day. That includes traffic by group, which goes by the group's name, so renaming or
   reordering groups doesn't mislabel history. A renamed group starts at zero, and the past stays
-  under the old name. The same holds for upstreams (exchange times, latency, the query flow, answer
-  quality). Minutes saved before this release have no group
+  under the old name. Minutes saved before this release have no group
   breakdown.
+- The figures for each upstream (latency, the query flow, bad answers, answer quality, the live
+  map) go by the upstream's name too: a reload that adds, removes, or reorders upstreams leaves
+  them with their upstream, and a renamed upstream starts at zero. The query log is the exception:
+  a row keeps the upstream's place in the configuration, so after such a reload an older row can
+  show another upstream's name.
 - The top lists (Top domains, Top blocked, Top clients) and **Active clients** follow the time
   range, by whole hours: each hour's busiest 100 are saved in `rollups.db` (400 days), and the
   hours the range overlaps are added up, with this hour from memory. So **15 min** and **1 h**
