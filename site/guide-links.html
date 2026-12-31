@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Link a computer — WrenDNS</title>
-<meta name="description" content="Let the Wren app on a computer show what WrenDNS blocked for it, and nothing else: make a link, confirm it with a fingerprint, and end it at any time.">
+<meta name="description" content="Let the Wren app on a computer show what WrenDNS blocked for it: make a link, confirm it with a fingerprint, and end it at any time.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -16,7 +16,7 @@
 <section>
   <p class="eyebrow">Guide</p>
   <h1>Link a computer</h1>
-  <p class="lede">A device link lets the Wren app on one computer show what WrenDNS blocked for that computer. The person there needs no account, and can change nothing.</p>
+  <p class="lede">A device link lets the Wren app on one computer show what WrenDNS blocked for that computer. The person there needs no account, and can change no setting.</p>
   <ul class="onpage">
     <li><a href="#can">What a link can do</a></li>
     <li><a href="#make">Make and confirm a link</a></li>
@@ -32,6 +32,7 @@
   <ul>
     <li><b>Read</b> its own state, and which of its own queries were blocked: how often, when, and by what kind of rule.</li>
     <li><b>Report</b> what the computer's network side looks like. <span class="pill planned">Coming in 1.2</span></li>
+    <li><b>End</b> its own link, unless the link is managed.</li>
     <li><b>Nothing else.</b> It allows no name, pauses nothing, changes no setting, and sees no other device.</li>
   </ul>
   <p>Links are off until an administrator makes one. Only an administrator who is signed in on the local network can: API tokens and agents are refused.</p>
@@ -76,6 +77,7 @@
   <ul>
     <li><b>Remove</b> is the normal way: the app deletes what it holds and says so.</li>
     <li><b>Revoke</b> is for a lost or stolen computer. It works within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.</li>
+    <li><b>At the computer,</b> the person can end a link that is not managed.</li>
   </ul>
   <div class="callout"><p><b>After you restore a backup, look at the links of each device.</b> A backup that is older than a revoke brings the link back.</p></div>
 </section>

@@ -34,9 +34,9 @@ A device has at most 8 links, unused codes included, and at most 5 unused codes.
 ## Confirm it
 When the app has used the code, the link waits for you. The page shows the addresses that used the code, and what the app claims about its computer.
 
-**Go to the computer and read the fingerprint from its screen.** Type its 8 characters into the page and confirm.
+**Go to the computer and read the fingerprint from its screen.** Type its 8 characters into the page and choose **Confirm the link**.
 
-Why you type it: anyone who saw the line could have used the code before the computer did. The page never shows the fingerprint of a link that waits, so nobody can confirm a stranger by clicking. Choose **Confirm the link**. **If the app shows no fingerprint, someone else used the code: revoke the link.**
+Why you type it: anyone who saw the line could have used the code before the computer did. The page never shows the fingerprint of a link that waits, so nobody can confirm a stranger by clicking. **If the app shows no fingerprint, someone else used the code: revoke the link.**
 
 - The page warns when the code was used from an address that is not this computer's. For a computer that is not matched yet, that is expected.
 - **Match this computer to** the device offers a matcher from what WrenDNS itself saw: the MAC address, or the address if it sees no MAC. The page says whether the app reports the same MAC. **Adopt the match** writes it to the device, and marks an address as fixed to this computer. WrenDNS offers nothing when the app reports another MAC address, when the address is another device's, or when the device already has a match that is this computer alone.
@@ -111,7 +111,7 @@ The device's **Links** tab shows these findings. The API names them as in the fi
 | `report_conflict` | The app reported a MAC address or serial number of another device. | A dock that moved, or a false report. WrenDNS changed nothing. |
 | `other_mac` | On a link that waits: the app reports another MAC address than the one that WrenDNS sees. | Check that this is the computer you meant. |
 
-**Conflicts** are changes that an earlier primary made and the current one never saw. A link that somebody ended goes on working until you choose **End it now**. For a link that the earlier primary made, choose **Bring it back** or **Leave it out**.
+**Conflicts** are changes that an earlier primary made and the current one never saw. A link that somebody ended goes on working until you choose **End it now**. To drop the end instead, choose **Keep the link…**, then **Keep the link working**. For a link that the earlier primary made, choose **Bring it back** or **Leave it out**.
 
 ## In a cluster
 - Every node accepts a link, and the app tries your nodes in turn.

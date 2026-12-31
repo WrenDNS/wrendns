@@ -127,8 +127,32 @@ mod tests {
             "`childUse`",
             "`list_device_links`",
             "wrendns_device_app_requests_total",
+            // The buttons that confirm a link, and that settle an end under Conflicts either way.
+            "choose **Confirm the link**",
+            "**End it now**",
+            "**Keep the link…**, then **Keep the link working**",
         ] {
             assert!(page.contains(setting), "{setting}");
+        }
+    }
+
+    // REQ: API-909, AGT-001 (T42.8) - the tool says all that a link can do, so an agent does not answer that a
+    // linked computer can only read.
+    #[test]
+    fn agt_001_the_tool_says_what_a_link_can_do() {
+        let tools = crate::mcp::catalog();
+        let tool = tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["name"] == "list_device_links");
+        let said = tool.and_then(|t| t["description"].as_str()).unwrap();
+        for can in [
+            "read the computer's own state and its own recent blocks",
+            "report what the computer's network side looks like",
+            "end its own link when it is not managed",
+        ] {
+            assert!(said.contains(can), "{can}: {said}");
         }
     }
 
