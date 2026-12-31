@@ -106,3 +106,33 @@ async fn api_917_no_stranger_has_its_body_read() {
     let req = app.signed_in(method, uri, serde_json::json!({}));
     assert_eq!(told(&app, req).await, (StatusCode::BAD_REQUEST, true));
 }
+
+/// REQ: API-919 - `/.well-known/wrendns` needs no sign-in, so the route itself refuses the remote connection, plain
+/// HTTP and a proxy before the node is asked. Otherwise this app's node says that there is nothing.
+#[tokio::test]
+async fn api_919_the_open_answer_is_never_given_from_afar() {
+    let (app, _) = app();
+    let from = || {
+        Request::get("/.well-known/wrendns").extension(axum::extract::ConnectInfo(
+            "10.20.0.7:40000".parse::<std::net::SocketAddr>().unwrap(),
+        ))
+    };
+    let tls = || from().extension(crate::auth::routes::TlsConnection);
+    for (req, status, code) in [
+        (tls(), StatusCode::NOT_FOUND, "not_found"),
+        (from(), StatusCode::FORBIDDEN, "insecure_transport"),
+        (
+            tls().extension(auth::ThroughTunnel),
+            StatusCode::FORBIDDEN,
+            "remote_not_allowed",
+        ),
+        (
+            tls().header("forwarded", "for=10.20.0.9"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "address_refused",
+        ),
+    ] {
+        let (s, _, v) = send(&app, req.body(Body::empty()).unwrap()).await;
+        assert_eq!((s, v["code"].as_str()), (status, Some(code)), "{v}");
+    }
+}

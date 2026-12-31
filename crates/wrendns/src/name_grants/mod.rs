@@ -9,6 +9,7 @@
 //! - [`calls`] and [`admin`]: what a companion and an administrator do, on the primary only.
 //! - [`reads`]: the two narrow reads that an administrator may give a companion.
 //! - [`cluster`]: how another node passes a companion's call on.
+//! - [`beacon`]: how a companion finds WrenDNS, and the list of services (API-919).
 //! - [`certificate`], [`certificate_ops`] and [`issued`]: a companion's certificate (API-918).
 //! - [`upkeep`]: silence, a lost address, and the end of a grant.
 //!
@@ -16,6 +17,7 @@
 //! configuration in force was built into (`wrendns_policy::local`).
 
 pub(crate) mod admin;
+pub(crate) mod beacon;
 pub(crate) mod calls;
 pub(crate) mod certificate;
 pub(crate) mod certificate_ops;
@@ -183,6 +185,8 @@ async fn commit(src: &Arc<Sources>, change: Change, by: &str) -> Result<(), Prob
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
     if src.reload.send(tx).await.is_ok() && rx.await.unwrap_or(false) {
+        // REQ: API-919 - a companion that was removed or stopped is off the lists at once here.
+        beacon::refresh(src).await;
         return Ok(());
     }
     on_state(&auth, move |state| {
@@ -363,6 +367,7 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
             .collect(),
         companion: cfg.companion.iter().any(|c| c.id.as_str() == id),
         reads: known_reads(&r.reads),
+        findable: r.findable,
         // REQ: API-918 - the caller adds it: it needs more than the row.
         certificate: None,
     }

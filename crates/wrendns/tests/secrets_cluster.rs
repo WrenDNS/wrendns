@@ -26,12 +26,11 @@ fn free_udp() -> u16 {
         .port()
 }
 
-fn free_tcp() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port()
+/// Free TCP ports, all different: each is held until all are chosen, or the system may give one twice.
+fn free_ports<const N: usize>() -> [u16; N] {
+    let held: [TcpListener; N] =
+        std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").expect("bind"));
+    std::array::from_fn(|i| held[i].local_addr().expect("addr").port())
 }
 
 /// The ports and paths one node needs.
@@ -45,11 +44,11 @@ struct Node {
 
 /// Writes a node's configuration. The primary creates the cluster (`[cluster.init]`); a replica
 /// joins it with a token, so it's a full member (a bootstrap-secret join is an ephemeral pod).
-fn node(root: &Path, name: &str, site: &str, primary: bool) -> Node {
+fn node(root: &Path, name: &str, site: &str, primary: bool, tcp: [u16; 3]) -> Node {
     let dir = root.join(name);
     let data = dir.join("data");
     std::fs::create_dir_all(&data).expect("data dir");
-    let (dns, api, metrics, cluster) = (free_udp(), free_tcp(), free_tcp(), free_tcp());
+    let (dns, [api, metrics, cluster]) = (free_udp(), tcp);
     let init = if primary {
         format!("\n[cluster.init]\nadvertise = [\"https://127.0.0.1:{cluster}\"]\n")
     } else {
@@ -373,8 +372,21 @@ fn bytes_under(dir: &Path) -> Vec<u8> {
 #[test]
 fn clu_015_two_processes_set_on_replica_replicates_back() {
     let root = tempfile::tempdir().expect("root");
-    let p = node(root.path(), "primary", "k8s", true);
-    let r = node(root.path(), "replica", "pi", false);
+    let [p_api, p_metrics, p_cluster, r_api, r_metrics, r_cluster] = free_ports();
+    let p = node(
+        root.path(),
+        "primary",
+        "k8s",
+        true,
+        [p_api, p_metrics, p_cluster],
+    );
+    let r = node(
+        root.path(),
+        "replica",
+        "pi",
+        false,
+        [r_api, r_metrics, r_cluster],
+    );
     // The primary creates the cluster on its first start; a token then brings the replica in.
     let mut pr = start(&p);
     let ps = wait_sign_in(60, "the primary", &mut pr, p.api, p.metrics);

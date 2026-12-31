@@ -83,7 +83,11 @@ async fn api_906_managed_companion_dns_reserves_device_name_and_blocks_record_ed
 
     // Device named "xdr" must lose the collision to the companion's reserved managed name.
     let settings = device_dns::Settings::from_config(&cfg).expect("device_dns on");
-    assert_eq!(settings.reserved, vec!["xdr.home.arpa".to_owned()]);
+    // REQ: API-919 - `companion` is always reserved.
+    assert_eq!(
+        settings.reserved,
+        ["companion.home.arpa".to_owned(), "xdr.home.arpa".to_owned()]
+    );
     let mut leases: Leases = HashMap::new();
     let dev_ip = Ipv4Addr::new(192, 168, 1, 55);
     leases.insert(

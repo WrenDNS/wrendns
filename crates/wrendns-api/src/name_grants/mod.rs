@@ -5,11 +5,13 @@
 //!
 //! - [`proof`]: the code and the signatures.
 //! - [`model`]: what goes over the wire.
+//! - [`discovery`]: how a companion finds WrenDNS, which anybody at home may ask (API-919).
 //! - [`routes`]: the companion's routes, which need no sign-in and check each call by its signature,
 //!   and the administrator's.
 //!
 //! The rules and the store are the node's (`crates/wrendns/src/name_grants`): only the primary decides.
 
+pub mod discovery;
 pub mod model;
 pub mod proof;
 pub mod routes;

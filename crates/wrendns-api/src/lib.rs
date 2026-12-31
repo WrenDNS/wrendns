@@ -1980,6 +1980,12 @@ pub trait Backend: Send + Sync + 'static {
         let _ = now;
         Vec::new()
     }
+    /// REQ: API-919 — the answer to `GET /.well-known/wrendns` for a caller at `source`: made ahead, for
+    /// addresses of the home only, and counted.
+    fn companion_discovery(&self, source: std::net::IpAddr) -> Result<Arc<str>, Problem> {
+        let _ = source;
+        Err(name_grants::discovery::nothing_here())
+    }
     /// REQ: API-917 — an administrator's change, on the primary.
     fn name_grant_admin(
         &self,
@@ -3284,6 +3290,10 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         ))
         // REQ: API-917 (ADR-1237) - a companion's own calls, each checked by its signature on the primary; and
         // the removal of a grant, which is the companion's or an administrator's.
+        .merge(name_grants::discovery::route(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         .merge(name_grants::routes::companion_routes(
             Arc::clone(&backend),
             Arc::clone(&auth),
@@ -3386,6 +3396,7 @@ async fn fallback(
         name_grants::routes::request_result, name_grants::routes::put_own_records,
         name_grants::routes::sign_off, name_grants::routes::new_name_key,
         name_grants::routes::read_devices, name_grants::routes::read_home_assistant,
+        name_grants::discovery::find_wrendns,
         name_grants::routes::list_name_grants, name_grants::routes::open_name_window,
         name_grants::routes::close_name_window, name_grants::routes::clear_name_requests,
         name_grants::routes::match_name_code, name_grants::routes::approve_name_grant,
@@ -3458,6 +3469,7 @@ async fn fallback(
         name_grants::model::NameGrantAsk, name_grants::model::NameGrantAsked, name_grants::model::NameGrantReveal, name_grants::model::NameGrantRevealed, name_grants::model::NameGrantMember, name_grants::model::NameGrantResult, name_grants::model::NameGrantService, name_grants::model::NameGrantRecords, name_grants::model::NameGrantAnswer, name_grants::model::NameGrantNewKey, name_grants::model::NameGrantPairedKey, name_grants::model::NameGrantPaired, name_grants::model::NameGrantList, name_grants::model::NameGrantWindow, name_grants::model::NameGrantOpen, name_grants::model::NameGrantMatch, name_grants::model::NameGrantApprove, name_grants::model::NameGrantObstacle, name_grants::model::NameGrantPreview, name_grants::model::NameGrantRefuse, name_grants::model::NameGrantPatch, name_grants::model::NameGrantAddress, name_grants::model::NameGrantConfirm, name_grants::model::NameGrantFinding, name_grants::model::NameGrantWaiting, name_grants::model::NameGrantConflict, name_grants::model::NameGrantInfo,
         name_grants::model::NameGrantCertificateAsk, name_grants::model::NameGrantCertificateRequest, name_grants::model::NameGrantCertificate, name_grants::model::NameGrantCertificateState, name_grants::model::NameGrantCertificateAllow, name_grants::model::NameGrantCertificateOffer, name_grants::model::NameGrantCertificateInfo, name_grants::model::NameGrantCertificateKey, name_grants::model::NameGrantCertificateAction,
         model::CompanionCertificates, model::CompanionCertificateName, model::CertificateRevoke, model::CertificateRevocation,
+        name_grants::discovery::NameGrantDiscovery, name_grants::discovery::DiscoveryDocument, name_grants::discovery::DiscoveryNode, name_grants::discovery::DiscoveryService,
         name_grants::model::NameGrantDevicesAsk, name_grants::model::NameGrantDevice, name_grants::model::NameGrantDevices, name_grants::model::NameGrantHomeAssistant, name_grants::model::NameGrantHomeAssistants
     )),
     modifiers(&Security, &AssistantProposable, &ForwardedAnswers),

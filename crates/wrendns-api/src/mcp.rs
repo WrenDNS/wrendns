@@ -1975,7 +1975,7 @@ pub fn write_tools() -> Vec<WriteTool> {
         // REQ: DNS-023 (T24.13, ADR-901, AGT-007) — the device-name settings, as a plan.
         WriteTool {
             name: "plan_set_device_names",
-            description: "Plans a change (nothing changes until apply_plan). Changes the device-name settings: the domain devices get names under (deviceDomain, e.g. home.arpa; local is refused), the TTL of those answers (deviceTtl), whether names devices announce over mDNS count (deviceMdns; needs the mDNS switch on, which an admin sets), automatic reverse names (autoPtr), and the TTL of other local names (defaultTtl). Fields left out keep their current values; a field the config files set can't be changed here. Names change within about 10 seconds, with no restart. Needs config:write:local (and config:read to read the current settings).",
+            description: "Plans a change (nothing changes until apply_plan). Changes the device-name settings: the domain devices get names under (deviceDomain, e.g. home.arpa; local is refused), the TTL of those answers (deviceTtl), whether names devices announce over mDNS count (deviceMdns; needs the mDNS switch on, which an admin sets), automatic reverse names (autoPtr), the TTL of other local names (defaultTtl), whether companions find WrenDNS by themselves (companionDiscovery), and the name of the address that the nodes share (sharedName). Fields left out keep their current values; a field the config files set can't be changed here. Names change within about 10 seconds, with no restart. Needs config:write:local (and config:read to read the current settings).",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "deviceDomain": {"type": "string", "description": "The domain, such as home.arpa (not local). Empty turns device names off."},
@@ -1983,6 +1983,8 @@ pub fn write_tools() -> Vec<WriteTool> {
                 "deviceMdns": {"type": "boolean", "description": "Also name devices by the names they announce over mDNS."},
                 "autoPtr": {"type": "boolean", "description": "Make reverse names for every local address record."},
                 "defaultTtl": {"type": "integer", "minimum": 0, "description": "Seconds for local names without their own TTL."},
+                "companionDiscovery": {"type": "boolean", "description": "Answer companion.<domain> and the service record by which companions find WrenDNS, for clients at home. On by default."},
+                "sharedName": {"type": "string", "description": "The full name of the address that the nodes share, such as dns.home.example.net; it needs a record of its own. Empty: none."},
                 "reason": reason_schema()
             }, "required": ["reason"], "additionalProperties": false})
             },
@@ -1997,6 +1999,8 @@ pub fn write_tools() -> Vec<WriteTool> {
                         ("deviceMdns", "device_mdns"),
                         ("autoPtr", "auto_ptr"),
                         ("defaultTtl", "default_ttl"),
+                        ("companionDiscovery", "companion_discovery"),
+                        ("sharedName", "shared_name"),
                     ],
                 );
                 if body.is_empty() {

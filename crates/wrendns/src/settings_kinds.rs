@@ -169,6 +169,8 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "device_mdns",
             "auto_ptr",
             "default_ttl",
+            "companion_discovery",
+            "shared_name",
         ],
         ManagedKind::Discovery => DISCOVERY_KEYS,
         ManagedKind::Cmdb => CMDB_KEYS,
@@ -296,8 +298,8 @@ pub(crate) fn section_json(kind: ManagedKind, cfg: &Config) -> Value {
             "snmp_agent" | "snmp_credential" | "targets" | "resolvers"
         ) {
             Value::Array(Vec::new())
-        } else if *k == "own_fetches_bypass_lists" {
-            // REQ: UPS-009 (T26.8) - left out of a serialization while on (the default).
+        } else if matches!(*k, "own_fetches_bypass_lists" | "companion_discovery") {
+            // REQ: UPS-009 (T26.8), API-919 - left out of a serialization while on (the default).
             Value::Bool(true)
         } else if *k == "network_dns" {
             // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) - omitted when at defaults; show defaults.
@@ -508,8 +510,10 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
             }
             // An empty domain is no domain: device names off (the UI and agents send "").
             let mut body = body.clone();
-            if body.get("device_domain").and_then(Value::as_str) == Some("") {
-                body["device_domain"] = Value::Null;
+            for k in ["device_domain", "shared_name"] {
+                if body.get(k).and_then(Value::as_str) == Some("") {
+                    body[k] = Value::Null;
+                }
             }
             cfg.local = serde_json::from_value::<LocalConfig>(body).map_err(bad)?;
         }
@@ -714,6 +718,20 @@ pub(crate) fn prepare(
     {
         o.remove("record_answers");
     }
+    // REQ: API-919, CLU-010 (ADR-1242) - the same for the two settings by which companions find WrenDNS: with
+    // their defaults they are left out, and a member from before them reads the entry.
+    if kind == ManagedKind::Local
+        && let Value::Object(o) = &mut stored
+    {
+        for (k, default) in [
+            ("companion_discovery", Value::Bool(true)),
+            ("shared_name", Value::Null),
+        ] {
+            if o.get(k) == Some(&default) && !file_set(kind, own, k) {
+                o.remove(k);
+            }
+        }
+    }
     for k in keys(kind) {
         if file_set(kind, own, k) && stored.get(*k) != file.get(*k) {
             return Err(Problem::new(
@@ -727,6 +745,25 @@ pub(crate) fn prepare(
         }
     }
     Ok(stored)
+}
+
+/// REQ: API-919 (ADR-1242) - the two settings by which companions find WrenDNS stand in the `[local]` entry beside
+/// the device names, and another page has them. A request that leaves one out keeps what is in force: a
+/// page or a client that doesn't know them would otherwise switch them back.
+pub(crate) fn keep_discovery(kind: ManagedKind, own: &Config, before: &Value, body: &mut Value) {
+    if kind != ManagedKind::Local {
+        return;
+    }
+    if let Value::Object(o) = body {
+        for k in ["companion_discovery", "shared_name"] {
+            if !o.contains_key(k)
+                && !file_set(kind, own, k)
+                && let Some(v) = before.get(k)
+            {
+                o.insert(k.to_owned(), v.clone());
+            }
+        }
+    }
 }
 
 /// The stored section's fields laid over the files' (`cfg` is the files' configuration until

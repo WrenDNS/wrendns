@@ -1684,6 +1684,9 @@ Design: `docs/design/cmdb-companion.md`. These tasks replace T31.3 to T31.7 when
 - [ ] **T31.41 One real certificate.** *(API-918; design track 7; after T31.30, T31.39, the companion's side and the home's zone at the DNS provider)* The right at Azure with a real zone, one trusted certificate, *Order now* once more, then *Revoke* and the new key.
   - *AC:* a browser and a TV open the companion by its name without a warning.
 
+- [x] **T31.36 Companions find WrenDNS: a name, a record and a list of services.** *(API-919, API-917, DNS-010, CLU-010; ADR-1242; issue #592; after T31.34)* `companion.<device_domain>`, `_wrendns._tcp`, the list of service types, the instances for apps that browse, `GET /.well-known/wrendns`, `[local] companion_discovery` and `shared_name` with the feature `companion_discovery` for older members, the box *Can be found on the network* on a grant, the section on *Settings, Companions*, the offer in the certificate form, contract section 17.9, help and a Playwright test.
+  - *AC:* (1) the records follow a change of the domain, the shared name and the port; (2) an administrator's own record wins; (3) off means no answer; (4) a client outside the home, the remote connection, a proxy, a public listener and plain HTTP get nothing; (5) only approved companions that an administrator lets be found are listed, and none on hold; (6) the settings wait for an older member. *Not part of it:* `_wrendns._tcp.local` by mDNS, which needs the announcer of #586. *Not tried yet:* a real companion in a container, on the main network and on one where the gateway answers DNS.
+
 ## M30 — Query-log negation and a cluster-wide support package (GitHub issues #58 and #55; upstream M24)
   - *Upstream numbering (sync, 2026-11-18, ADR-986):* upstream's M24, T24.1 and T24.2 are M30, T30.1 and T30.2 here (the fork's M24 is the Pi-hole milestone), and upstream's T22.2 (Bootstrap Icons) is T29.2; upstream's ADR-170 to 172 keep their numbers.
 
