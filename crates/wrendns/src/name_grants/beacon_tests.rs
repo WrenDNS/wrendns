@@ -724,6 +724,11 @@ fn dns_911_soa_and_name_servers_of_a_private_domain() {
         let (_, soa) = ask(&f, domain, rtype::SOA, Some(HOME)).unwrap();
         assert!(soa[0].1.starts_with(&server), "{domain}: the MNAME");
         assert_eq!(ask(&f, domain, rtype::NS, Some("198.51.100.7")), None);
+        for other in [rtype::MX, rtype::TXT] {
+            let none = Some((rcode::NOERROR, vec![]));
+            assert_eq!(ask(&f, domain, other, Some(HOME)), none, "{domain}");
+            assert_eq!(ask(&f, domain, other, Some("198.51.100.7")), None);
+        }
     }
     // It may be in a public zone: left to it.
     for domain in [APEX, "example.net"] {

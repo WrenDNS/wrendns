@@ -5469,15 +5469,17 @@ test('dns_023 turn on device names from the local DNS page', async () => {
   await expect(card.getByTestId('device-domain')).toContainText('off');
 });
 
-// REQ: DNS-911 — the switch beside the domain: on by default, stored off, and back.
+// REQ: DNS-911 — the switch beside the domain: on by default, stored off, and back. Without a domain it
+// answers nothing, and the card says so.
 test('dns_911 the domain itself answers: the switch', async () => {
   await page.goto('/#/local-dns');
   const card = page.getByTestId('device-names-card');
   const shown = card.getByTestId('home-domain-answer');
-  await expect(shown).toHaveText('on');
+  await expect(shown).toHaveText('off (needs a domain)');
   for (const on of [false, true]) {
     await card.getByTestId('device-names-edit').click();
     const form = page.getByTestId('device-names-form');
+    await form.getByLabel('Domain', { exact: true }).fill('home.arpa');
     await form.getByRole('switch', { name: 'The domain itself answers' }).setChecked(on);
     await form.getByRole('button', { name: 'Check' }).click();
     await form.getByRole('button', { name: 'Apply' }).click();
@@ -5485,6 +5487,27 @@ test('dns_911 the domain itself answers: the switch', async () => {
     await expect(shown).toHaveText(on ? 'on' : 'off');
   }
   await card.getByRole('button', { name: 'Revert to the file' }).click();
+  await expect(card.getByTestId('device-domain')).toContainText('off');
+});
+
+// REQ: DNS-911 — a domain with a public address: the card says that devices at home no longer get it.
+// The test makes the node's answer: it has no public DNS.
+test('dns_911 the card says when the domain has a public address', async () => {
+  const url = '**/api/v1/config/entries?kind=local';
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.items[0].definition, {
+      device_domain: 'example.net',
+      home_domain_public: ['192.0.2.7', '2001:db8::7'],
+    });
+    await route.fulfill({ response, json });
+  });
+  await page.goto('/#/settings');
+  await page.goto('/#/local-dns');
+  const notice = page.getByTestId('device-names-card').getByTestId('home-domain-public');
+  await expect(notice).toContainText('example.net also has a public address (192.0.2.7, 2001:db8::7)');
+  await page.unroute(url);
 });
 
 // The e2e server sets `[clients] mdns = true` in its file (T8.6 needs it), so the real server

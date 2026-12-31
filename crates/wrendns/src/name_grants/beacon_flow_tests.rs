@@ -427,7 +427,7 @@ fn wire(name: &str) -> Vec<u8> {
 async fn dns_911_the_home_domain_on_the_query_path() {
     use wrendns_proto::{rcode, rtype};
     let shared = own("dns.home.example.net", "10.20.0.53");
-    let tables = "[[zone]]\nname = \"20.10.in-addr.arpa\"\n[[zone.record]]\nname = \"1.1.20.10.in-addr.arpa\"\ntype = \"PTR\"\nvalue = \"x.example.org\"\n[[location]]\nslug = \"lab\"\nnetworks = [\"10.21.0.0/16\"]\n";
+    let tables = "[[zone]]\nname = \"20.10.in-addr.arpa\"\n[[zone.record]]\nname = \"1.1.20.10.in-addr.arpa\"\ntype = \"PTR\"\nvalue = \"x.example.org\"\n[[location]]\nslug = \"lab\"\nnetworks = [\"10.21.0.0/16\"]\n[[location]]\nslug = \"shed\"\ndomain = \"cabin.lan\"\nnetworks = [\"10.22.0.0/16\"]\n";
     let a = Asked::of(&format!(
         "shared_name = \"dns.home.example.net\"\n{shared}{tables}"
     ))
@@ -456,20 +456,55 @@ async fn dns_911_the_home_domain_on_the_query_path() {
         Some((rcode::NOERROR, vec![localhost.clone()]))
     );
 
-    // A location's subtree: SOA and name servers, no address.
+    // A location's subtree that no public zone can have: SOA and name servers, no address.
+    let shed = "shed.cabin.lan";
+    assert_eq!(a.ask(shed, rtype::NS, HERE), ns);
+    let (code, soa) = a.ask(shed, rtype::SOA, HERE).unwrap();
+    assert_eq!((code, soa.len()), (rcode::NOERROR, 1));
+    assert!(soa[0].starts_with(&dns));
+    assert_eq!(a.ask(shed, rtype::A, HERE), Some((rcode::NOERROR, vec![])));
+
+    // One that may be in a public zone: no data, so that whoever looks for that zone goes on; the SOA
+    // of the no-data answer names the node.
     let lab = "lab.home.example.net";
-    assert_eq!(a.ask(lab, rtype::NS, HERE), ns);
-    assert!(a.soa(lab, rtype::SOA, HERE).starts_with(&dns));
+    for t in [rtype::SOA, rtype::NS] {
+        assert_eq!(a.ask(lab, t, HERE), Some((rcode::NOERROR, vec![])), "{t}");
+        assert!(a.soa(lab, t, HERE).starts_with(&dns), "{t}");
+        assert!(a.soa(lab, t, AWAY).starts_with(&localhost), "{t}");
+    }
     assert_eq!(a.ask(lab, rtype::A, HERE), Some((rcode::NOERROR, vec![])));
     let missing = "nothing.lab.home.example.net";
     assert!(a.soa(missing, rtype::A, HERE).starts_with(&dns));
     assert!(a.soa(missing, rtype::A, AWAY).starts_with(&localhost));
-    assert_eq!(a.ask(lab, rtype::NS, AWAY), Some((rcode::NOERROR, vec![])));
+    assert_eq!(a.ask(shed, rtype::NS, AWAY), Some((rcode::NOERROR, vec![])));
 
     a.change(|c| c.local.home_domain_answer = false).await;
     assert!(theirs(a.ask(APEX, rtype::A, HERE)));
     assert!(a.soa(reverse, rtype::SOA, HERE).starts_with(&localhost));
-    assert_eq!(a.ask(lab, rtype::NS, HERE), Some((rcode::NOERROR, vec![])));
+    assert_eq!(a.ask(shed, rtype::NS, HERE), Some((rcode::NOERROR, vec![])));
+
+    // A private home domain: the other types are no data, through the query path too.
+    a.change(|c| {
+        c.local.home_domain_answer = true;
+        c.local.device_domain = Some("home.arpa".into());
+        c.local.shared_name = Some("dns.home.arpa".into());
+        let mut record = c.record[0].clone();
+        record.name = "dns.home.arpa".into();
+        c.record.push(record);
+    })
+    .await;
+    for t in [rtype::MX, rtype::TXT] {
+        assert_eq!(
+            a.ask("home.arpa", t, HERE),
+            Some((rcode::NOERROR, vec![])),
+            "{t}"
+        );
+    }
+    a.change(|c| {
+        c.local.device_domain = Some(APEX.into());
+        c.local.shared_name = Some("dns.home.example.net".into());
+    })
+    .await;
 
     a.change(|c| {
         c.local.home_domain_answer = true;
@@ -486,6 +521,71 @@ async fn dns_911_the_home_domain_on_the_query_path() {
             "{peer}"
         );
     }
+}
+
+/// An upstream that has the public address 192.0.2.7 for every `A` question, and nothing else.
+async fn public_upstream() -> SocketAddr {
+    let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = s.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut b = [0u8; 512];
+        while let Ok((n, from)) = s.recv_from(&mut b).await {
+            let q = wrendns_proto::parse_query(&b[..n]).unwrap();
+            let mut out = [0u8; 512];
+            let mut r = wrendns_proto::ResponseBuilder::new(&q, &mut out, 0).unwrap();
+            if q.qtype == wrendns_proto::rtype::A {
+                r.answer_a(60, std::net::Ipv4Addr::new(192, 0, 2, 7))
+                    .unwrap();
+            }
+            let len = r.finish(None).unwrap();
+            let _ = s.send_to(&out[..len], from).await;
+        }
+    });
+    addr
+}
+
+/// REQ: DNS-911 - a home domain that also has a public address: the node's entry says which, so that the
+/// page can. Nothing is asked for a private domain or with the setting off, and it is never stored.
+#[tokio::test]
+async fn dns_911_the_entry_says_when_the_domain_has_a_public_address() {
+    let shared = own("dns.home.example.net", "10.20.0.53");
+    let a = Asked::of(&format!("shared_name = \"dns.home.example.net\"\n{shared}")).await;
+    let upstream: wrendns_config::Config = toml::from_str(&format!(
+        "[[upstream]]\nname = \"u\"\nurl = \"udp://{}\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n",
+        public_upstream().await
+    ))
+    .unwrap();
+    let hidden = || a.h.src.pipeline.home_domain_public.load_full();
+    a.change(|c| {
+        c.upstream = upstream.upstream.clone();
+        c.upstream_group = upstream.upstream_group.clone();
+    })
+    .await;
+    assert_eq!(*hidden(), ["192.0.2.7".parse::<IpAddr>().unwrap()]);
+
+    let root = sign_in(&a.h, "root");
+    let uri = "/api/v1/config/entries?kind=local";
+    let v = ok(&a.h, &root, "GET", uri, Value::Null).await;
+    let mut entry = v["items"][0]["definition"].clone();
+    assert_eq!(entry["home_domain_public"], json!(["192.0.2.7"]), "{v}");
+    // Sent back as read, as the companions' page does.
+    entry["hosts_files"] = Value::Array(vec![]);
+    let set = v["items"][0]["setByFile"].as_array().cloned();
+    for k in set.unwrap_or_default() {
+        entry.as_object_mut().unwrap().remove(k.as_str().unwrap());
+    }
+    ok(&a.h, &root, "PUT", LOCAL, entry).await;
+    let stored = crate::managed::entries(a.h.auth.state()).local.unwrap();
+    assert!(stored.get("home_domain_public").is_none(), "{stored}");
+
+    a.change(|c| c.local.home_domain_answer = false).await;
+    assert!(hidden().is_empty());
+    a.change(|c| {
+        c.local.home_domain_answer = true;
+        c.local.device_domain = Some("home.arpa".into());
+    })
+    .await;
+    assert!(hidden().is_empty());
 }
 
 /// REQ: DNS-911, CLU-010 - the setting through the API: on is left out of what is stored, and a request that

@@ -40,6 +40,7 @@
   const cFileSet = $derived(clients?.setByFile ?? []);
   const setByFile = (k: string) => fileSet.includes(k);
   const domainText = $derived(typeof defs.device_domain === 'string' && defs.device_domain ? String(defs.device_domain) : 'off');
+  const publicHidden = $derived(Array.isArray(defs.home_domain_public) ? (defs.home_domain_public as string[]) : []);
   const hostsFiles = $derived(Array.isArray(defs.hosts_files) ? (defs.hosts_files as string[]) : []);
 
   async function load() {
@@ -182,7 +183,7 @@
       <dd class="mono" data-testid="device-domain">{domainText}{#if fileSet.includes('device_domain')} <span class="muted small">(set by file)</span>{/if}</dd>
       <dt>The domain itself answers</dt>
       <dd data-testid="home-domain-answer">
-        {defs.home_domain_answer === false ? 'off' : 'on'}{#if fileSet.includes('home_domain_answer')} <span class="muted small">(set by file)</span>{/if}
+        {defs.home_domain_answer === false ? 'off' : domainText === 'off' ? 'off (needs a domain)' : 'on'}{#if fileSet.includes('home_domain_answer')} <span class="muted small">(set by file)</span>{/if}
       </dd>
       <dt>Names answered now</dt>
       <dd data-testid="device-names-count">{local.answering ?? 0}</dd>
@@ -200,6 +201,12 @@
       <dt>Hosts files</dt>
       <dd class="mono small">{hostsFiles.length ? hostsFiles.join(', ') : 'none'} <span class="muted small">(read-only: set in the configuration file)</span></dd>
     </dl>
+    {#if publicHidden.length}
+      <p class="notice warn small" data-testid="home-domain-public">
+        <strong>{domainText} also has a public address</strong> ({publicHidden.join(', ')}). Devices at home get
+        WrenDNS instead. To keep that address at home, add your own record for the domain, or switch this off.
+      </p>
+    {/if}
     {#if writable && !form}
       <div class="row">
         <button onclick={open} data-testid="device-names-edit">Change device names</button>

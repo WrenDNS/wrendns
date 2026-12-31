@@ -596,6 +596,11 @@ pub(crate) fn prepare(
     {
         obj.remove("hosts_files");
     }
+    // REQ: DNS-911 - `home_domain_public` comes back in the `local` entry (what this node found), and is
+    // never stored.
+    if kind == ManagedKind::Local {
+        obj.remove("home_domain_public");
+    }
     // `restart_needed` comes back in the dnstap entry (this node's own answer): sending it back as
     // read is fine, and it is never stored.
     if kind == ManagedKind::TelemetryDnstap {

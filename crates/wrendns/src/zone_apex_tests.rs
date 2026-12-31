@@ -78,7 +78,19 @@ fn dns_911_a_zone_of_the_owners() {
         ask(&zoned, "home.arpa", rtype::A),
         Some((rcode::NOERROR, 1, false))
     );
-    for theirs in [rtype::NS, rtype::SOA, rtype::AAAA] {
+    for theirs in [rtype::NS, rtype::SOA, rtype::AAAA, rtype::MX] {
         assert_eq!(ask(&zoned, "home.arpa", theirs), None, "{theirs}");
     }
+}
+
+/// REQ: DNS-911 - where no public zone can have the domain, it exists: every other type is no data with the
+/// SOA, not the upstream's "no such name". DS is the parent's. A domain that may be public keeps them.
+#[test]
+fn dns_911_other_types_of_a_private_domain_are_no_data() {
+    let c = cfg("");
+    for t in [rtype::MX, rtype::TXT, rtype::CAA, rtype::ANY] {
+        assert_eq!(ask(&c, "lan", t), Some((rcode::NOERROR, 0, true)), "{t}");
+        assert_eq!(ask(&c, "home.example.net", t), None, "{t}");
+    }
+    assert_eq!(ask(&c, "lan", rtype::DS), None);
 }

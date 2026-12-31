@@ -2315,9 +2315,9 @@
       "title": "The home domain itself answers",
       "term": "Zone apex",
       "summary": "For clients at home, your home domain answers with the address your nodes share, or with each node's address. The SOA and name server records that WrenDNS makes up name your nodes, not localhost.",
-      "when": "You want http://home.example.net to reach your WrenDNS nodes, also when one node is down.",
+      "when": "You want home.example.net to lead to your WrenDNS nodes, also when one node is down. The page is then at http://home.example.net:8053: the port is needed unless the UI listens on 80 or 443.",
       "example": "With the domain home.example.net and the shared name dns.home.example.net, home.example.net answers the address of dns.home.example.net.",
-      "caution": "Your own record, a route or a rewrite for the domain wins. If the domain is also your public web site, clients at home get WrenDNS instead: add your own record for it, or switch this off. Its SOA and name servers are answered only for a domain that no public zone can have, such as home.arpa or lan.",
+      "caution": "Your own record, a route or a rewrite for the domain wins. If the domain is also your public web site, clients at home get WrenDNS instead: add your own record for it, or switch this off. The card says so when the domain has a public address. Its SOA and name servers are answered only for a domain that no public zone can have, such as home.arpa or lan.",
       "docs": "device-names-in-dns"
     },
     {

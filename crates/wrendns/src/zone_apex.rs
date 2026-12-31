@@ -38,7 +38,7 @@ pub(crate) struct Apex {
 
 /// Whether no public zone can be at `domain`, so that its SOA and name servers can be this node's: a
 /// single label, or a name under a suffix that the public DNS doesn't delegate.
-fn never_public(domain: &str) -> bool {
+pub(crate) fn never_public(domain: &str) -> bool {
     !domain.contains('.')
         || domain == "home.arpa"
         || [".home.arpa", ".internal", ".lan", ".home", ".corp"]
@@ -104,6 +104,16 @@ impl Apex {
         &self.domain
     }
 
+    /// REQ: DNS-911 - whether clients at home get addresses here for a `domain` that may have public
+    /// ones. A domain with a zone of the owner's was never asked in public.
+    pub(crate) fn may_hide_public(&self, domain: &str) -> bool {
+        !self.addresses.is_empty() && !self.zoned && !never_public(domain)
+    }
+
+    pub(crate) fn addresses(&self) -> &[IpAddr] {
+        &self.addresses
+    }
+
     /// Whether `name` is the home's domain and it has an address here, so it exists.
     pub(crate) fn holds(&self, name: &NameBuf) -> bool {
         !self.addresses.is_empty() && *name == self.domain
@@ -142,10 +152,11 @@ impl Apex {
         if matches!(q.qtype, rtype::SOA | rtype::NS) {
             return zone_records(q, soa?, &self.servers, TTL, out, edns);
         }
-        // The types that say where to connect: a public one would lead away from the home.
-        if self.addresses.is_empty()
-            || !matches!(q.qtype, rtype::A | rtype::AAAA | rtype::SVCB | rtype::HTTPS)
-        {
+        // The types that say where to connect: a public one would lead away from the home. Where no
+        // public zone can have the name (`soa`), it exists here, so every other type is no data and
+        // not the upstream's "no such name". DS is the parent's to answer.
+        let connect = matches!(q.qtype, rtype::A | rtype::AAAA | rtype::SVCB | rtype::HTTPS);
+        if q.qtype == rtype::DS || (soa.is_none() && (self.addresses.is_empty() || !connect)) {
             return None;
         }
         let mut b = ResponseBuilder::new(q, out, rcode::NOERROR).ok()?;

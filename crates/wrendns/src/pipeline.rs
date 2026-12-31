@@ -310,6 +310,9 @@ pub(crate) struct Pipeline {
     pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
     /// REQ: API-919 - how companions find WrenDNS, for `device_dns::run`; never read on the query path.
     pub(crate) companion_discovery: arc_swap::ArcSwap<crate::name_grants::beacon::Found>,
+    /// REQ: DNS-911 - the public addresses of the home's domain that clients at home no longer get, for
+    /// the page; never read on the query path.
+    pub(crate) home_domain_public: arc_swap::ArcSwap<Vec<IpAddr>>,
     /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
     /// the query path by `cloud::hosted_names::run`; one branch while there is none.
     pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
@@ -465,6 +468,7 @@ impl Pipeline {
             device_names: arc_swap::ArcSwap::default(),
             published_names: arc_swap::ArcSwap::default(),
             companion_discovery: arc_swap::ArcSwap::default(),
+            home_domain_public: arc_swap::ArcSwap::default(),
             hosted_names: crate::cloud::hosted_names::HostedNames::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),

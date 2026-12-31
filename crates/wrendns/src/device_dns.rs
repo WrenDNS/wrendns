@@ -161,6 +161,8 @@ pub(crate) struct LocTable {
     /// `<slug>.<domain>`: the subtree this node owns.
     apex: NameBuf,
     soa: Box<[u8]>,
+    /// REQ: DNS-911 - no public zone can have the apex, so its SOA and name servers are answered.
+    own_zone: bool,
     ttl: u32,
     pub(crate) private: bool,
     /// Every network of the location, as resolved (the private rule's test).
@@ -290,8 +292,10 @@ impl DeviceNames {
                     return Some(hit);
                 }
                 let names = self.companions.names(peer);
-                // REQ: DNS-911 - the subtree's own SOA and name servers, with no address.
-                if q.qname == l.apex
+                // REQ: DNS-911 - the subtree's own SOA and name servers, with no address. Only where no
+                // public zone can be there: else whoever looks for the public zone would stop here.
+                if l.own_zone
+                    && q.qname == l.apex
                     && matches!(q.qtype, rtype::SOA | rtype::NS)
                     && let Some(a) = names
                 {
@@ -711,6 +715,7 @@ pub(crate) fn build_located(
             LocTable {
                 slug: l.slug.as_str().into(),
                 soa: soa_rdata(&apex_text, ttl).into(),
+                own_zone: crate::zone_apex::never_public(&apex_text),
                 apex,
                 ttl,
                 private: l.private,

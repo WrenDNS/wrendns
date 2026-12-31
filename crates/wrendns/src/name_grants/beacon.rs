@@ -33,7 +33,7 @@ use wrendns_config::name_grant::{
     self, companion_name, service_types, wrendns_instance, wrendns_service,
 };
 use wrendns_policy::LocalData;
-use wrendns_proto::{EdnsOut, NameBuf, Query, rtype};
+use wrendns_proto::{EdnsOut, NameBuf, Query, Section, build_query, records, rtype};
 
 use super::rules::{OnInterface, at_home};
 use crate::http::Sources;
@@ -735,6 +735,60 @@ pub(crate) async fn refresh(src: &Arc<Sources>) {
             .collect();
         work_out(&cfg, &home, &nodes, interfaces, approval)
     };
+    let ask = name_grant::zone(&cfg).filter(|zone| now.apex.may_hide_public(zone));
+    let ours = now.apex.addresses().to_vec();
+    store(src, now);
+    // After the names are in force: the upstreams may be slow to answer, or not at all.
+    let hidden = match ask {
+        Some(domain) => public_addresses(&src.pipeline, &domain, &ours).await,
+        None => Vec::new(),
+    };
+    src.pipeline.home_domain_public.store(Arc::new(hidden));
+}
+
+/// REQ: DNS-911 - the addresses that the upstreams give for `domain` and that are not in `ours`: clients at
+/// home got them before the domain itself answered here. Cached as any lookup.
+async fn public_addresses(
+    pipeline: &Arc<crate::pipeline::Pipeline>,
+    domain: &str,
+    ours: &[IpAddr],
+) -> Vec<IpAddr> {
+    let Ok(name) = NameBuf::from_presentation(domain) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for qtype in [rtype::A, rtype::AAAA] {
+        let mut req = [0u8; 512];
+        let Ok(len) = build_query(&mut req, 1, &name, qtype, 1, true, None) else {
+            continue;
+        };
+        let Some(answer) = pipeline.lookup_internal(req[..len].to_vec(), &[]).await else {
+            continue;
+        };
+        for r in records(&answer).into_iter().flatten().flatten() {
+            if r.section != Section::Answer {
+                continue;
+            }
+            let data = r.rdata(&answer);
+            let ip = match r.rtype {
+                rtype::A => <[u8; 4]>::try_from(data).map(IpAddr::from),
+                rtype::AAAA => <[u8; 16]>::try_from(data).map(IpAddr::from),
+                _ => continue,
+            };
+            out.extend(
+                ip.ok()
+                    .filter(|ip| !ip.is_unspecified() && !ours.contains(ip)),
+            );
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out.truncate(MAX_ADDRESSES);
+    out
+}
+
+/// Stores it when it changed.
+fn store(src: &Sources, now: Found) {
     let slot = &src.pipeline.companion_discovery;
     if **slot.load() == now {
         return;
