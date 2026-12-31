@@ -9351,7 +9351,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 7. When the order fails after the request was sent, the order is read back at the authority, because the certificate may have been signed.
 8. A refused trial write is told from a refused read: only a refused write shows the commands and leaves the provider's own health alone. A refused read of the zone says what the provider says.
 9. The two admin routes (the grant's actions, and *Revoke* for a name) need a sign-in of the last 10 minutes, and the password on a node that isn't the primary, also for a preview.
-10. The certificates card lists the companions that wait, are being ordered or failed, not only those with a valid certificate.
+10. The certificates card lists the companions that wait, are being ordered or failed, and the names being revoked or revoked, not only those with a valid certificate.
 11. While only `_companions` is held for an older member, it is published in a form that older builds skip, and the other entries are released.
 
 **Threats.** The design's section 11. The two that are left: a thief of the approval key who takes over the confirmed address itself while the companion is off, where WrenDNS knows no MAC; and a copied data volume, which has the certificate's key too, against which only *Revoke* helps.

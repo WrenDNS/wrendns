@@ -1569,7 +1569,7 @@ agree_terms = true             # you agree to the Let's Encrypt subscriber agree
 staging = false                # must be written: companions get trusted certificates only
 ```
 
-`names` is left out: an admin allows each companion's name. Without an entry, the approval of a companion that can use a certificate has a small form for the provider and the terms, and **Approve** saves the entry first. Then the box **Give it a certificate that browsers trust**, ticked, gives the right. The companion's page has the same box, to give or take it later; through the API only `"certificate": {"allowed": true}` gives it. A cluster takes the entry when every member knows the feature; until then only this entry waits, and your own certificates go on.
+`names` is left out: an admin allows each companion's name. Without an entry, the approval of a companion that can use a certificate has a small form for the provider and the terms, and **Approve** saves the entry first. Then the box **Give it a certificate that browsers trust**, ticked, gives the right. The companion's page has the same box, to give it later, or to take it away (**Take it away** confirms it); **Set it up** there saves the entry when a companion has the right and the cluster has none yet. While the companion has a finding, tick **I have seen them** first. Through the API, only `"certificate": {"allowed": true}` gives the right. A cluster takes the entry when every member knows the feature; until then only this entry waits, and your own certificates go on.
 
 WrenDNS first writes a trial value at the record, so a missing right costs no order. A trial value never stays.
 
@@ -1585,7 +1585,7 @@ Two warnings before you add it. **Every other program** that gets certificates i
 
 #### When it asks you
 
-Requests, renewals and new chains run by themselves. You are asked when a **new key** doesn't come from the confirmed address (for a companion with [a separate address](companions.md#7c-a-companion-that-sets-its-own-dns-names): the confirmed pair), when the router gives that address to another MAC, or while the companion has a finding that you haven't seen: **Allow** or **Refuse** on the companion's page. The certificate in use goes on meanwhile. After a change of the home's domain nothing is ordered until you allow the new name.
+Requests, renewals and new chains run by themselves. You are asked when a **new key** doesn't come from the confirmed address (for a companion with [a separate address](companions.md#7c-a-companion-that-sets-its-own-dns-names): the confirmed pair), when the router gives that address to another MAC, or while the companion has a finding that you haven't seen: **Allow** or **Refuse** on the companion's page (first choose **I have seen this** at its findings: **Allow** is refused while one is unseen). The certificate in use goes on meanwhile. A refused key stays refused; the companion sends another one only when its own administrator asks for it. After a change of the home's domain nothing is ordered until you choose **Order for the new name**.
 
 **Limits:** 3 orders in 7 days for one name, 20 for all companions, and at most 8 valid certificates for a name. Your own `[[certificate]]` entries keep their own count and go first. **Order now** skips the wait after a failure, not the limits.
 
@@ -1603,7 +1603,7 @@ Requests, renewals and new chains run by themselves. You are asked when a **new 
 
 **After a restore** from a backup the right is off for every companion: give it again on its page. The companion keeps its certificate meanwhile and makes a new key then. As for your own certificates, a restored node orders nothing until an admin says so.
 
-**Health** (none of these affects DNS): `companion_certificate_dns` (the trial write was refused), `companion_certificate_waiting` (a new key or name waits for you), `companion_certificate_overdue` (a renewal or a revocation is more than a day late), `companion_certificate_not_fetched` (3 days after a renewal), `companion_certificate_expiring` (severe: less than 7 days left, for a companion that isn't silent). The alert condition `companion_names` sends these too.
+**Health** (none of these affects DNS): `companion_certificate_dns` (the trial write was refused), `companion_certificate_waiting` (a new key or name waits for you), `companion_certificate_overdue` (a renewal or a revocation is more than a day late), `companion_certificate_not_fetched` (3 days after a new certificate that the companion hasn't fetched), `companion_certificate_expiring` (severe: less than 7 days left, for a companion that isn't silent). The alert condition `companion_names` sends these too.
 
 ### Local zones
 A zone makes WrenDNS the authority for a whole domain: names in it are answered from it, and names it doesn't have get NXDOMAIN (instead of going to the upstreams, as names not in `[[record]]` do).

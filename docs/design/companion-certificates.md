@@ -61,10 +61,11 @@ If there is no such entry, the box opens a small form under it: the DNS provider
 
 | Where | What |
 |---|---|
-| The grant's row, one optional object `certificate` | `asked` (the port), `allowed`; `name`, the full name that the admin allowed; `confirmed`, the addresses and the lease MAC of section 5; `csr` with its time, the request in use; `waiting`, a request that waits for the admin, with its address and time; `refused`, the hash of the last key that the admin refused; `chain`, `fetched`; `ended`, set by a revocation until the next request |
-| A row by **host name**, new node-managed kind `companion_cert` | `orders`, the times of the last 7 days; `issued`, every certificate that was signed and hasn't ended (the certificate itself, because a revocation needs all of it, and which account ordered it), with a mark when it is to be revoked; `revokedKeys`, the hashes of the last 8 |
+| The grant's row, one optional object `certificate` | `asked` (the port), `allowed`; `name`, the full name that the admin allowed; `confirmed`, the addresses and the lease MAC of section 5; `csr` with its time, the request in use; `waiting`, a request that waits for the admin, with its address and time; `refused`, the hash of the last key that the admin refused, and `refused_from`, where it came from; `before`, the request whose certificate stays in use while a newer key has to wait; `chain`, `fetched` (from any registered address), `fetched_confirmed` (from a confirmed one); `ended`, set by a revocation until the next request |
+| A row by **host name**, new node-managed kind `companion_cert` | `orders`, the times of the last 7 days; `sent`, the address of an order whose request went out, kept until its certificate is dealt with or 7 days have passed, so that a certificate signed in a cut-off order is found later; `issued`, every certificate that was signed and hasn't ended (the certificate itself, because a revocation needs all of it, and which account ordered it), each with the companion's ID, `kept` (its chain was stored), `order` (the order's address), `unsure` (it comes out of a backup or an old copy, so its key is judged as a new one) and a mark when it is to be revoked; `revokedKeys`, the hashes of the last 8 |
 | `acme_orders`, row `_companions` | the times of all companions' orders |
 | The primary's `meta`, one note for each companion | failures, next try, last error, renewal time, as `Track` for an entry. A new primary starts without waits, as today |
+| A node's own `meta`, `acme.issued` | the node's copy of the rows by host name. It doesn't replicate, a restore removes it, and a node that is promoted merges it back, so an older primary that dropped the rows loses nothing that this node saw. A node that never saw them finds only the certificate in use, by its chain |
 | Memory | what runs, and *Order now* |
 
 The row by host name outlives the grant, so a new approval doesn't reset a count, and a certificate can be revoked after its companion was removed. It goes when no order in it counts, no certificate in it is valid and no key in it was revoked. Rows of both kinds replicate and are in a backup.
@@ -80,7 +81,7 @@ All words in the object are texts, so an unknown one never makes the row unreada
 
 ## 2. The signed calls
 
-All three have the header, the counter and the errors of the names design. They are answered only by the primary, and only to a call from an address that the grant's records have (422 `address_refused`, reason `not_registered`), as the reads are.
+All three have the header, the counter and the errors of the names design. They are answered only by the primary, and only to a call from an address that the grant's records have (422 `address_refused`, reason `not_registered`), as the reads are. A companion with a pair of addresses (#595) that states another pair than the grant's gets 422 `address_refused`, reason `not_the_pair`, on all three: the new pair waits for an admin after a records call.
 
 | Call | What it does |
 |---|---|
@@ -113,7 +114,7 @@ All three have the header, the counter and the errors of the names design. They 
 |---|---|---|
 | `request_needed` | there is no request for `name` | makes a **new** key and sends a request |
 | `revoked` | the certificate was revoked | stops using that key **at once**, serves its self-signed pair, then as `request_needed` |
-| `waiting` | a request is there; `reason` says why nothing is ordered | asks again after `askAgain` seconds |
+| `waiting` | a request is there, or the admin refused the key that came last; `reason` says why nothing is ordered | asks again after `askAgain` seconds |
 | `ordering` | it is being ordered | the same |
 | `ready` | the chain fits the request in use | fetches it when `leaf` is new |
 
@@ -302,7 +303,7 @@ A companion that moved together with its data volume keeps its key. It is renewe
 
 **The life of a certificate** is 90 days today, 64 from 2027-02-10 and 45 from 2028-02-16. Nothing here depends on the number. A renewal starts with about 21 days left at 64, and 15 at 45. So WrenDNS may be away for about three weeks, later two, before a companion's certificate ends.
 
-**A companion's new key.** It may send one at any time, and should when it thinks that somebody has the old one. The old chain stays available until the new one is there. One day after the companion fetched the chain for the new key, WrenDNS revokes the certificates of its earlier keys (`superseded`), without a question.
+**A companion's new key.** It may send one at any time, and should when it thinks that somebody has the old one. The old chain stays available until the new one is there. One day after the companion fetched the chain for the new key from a confirmed address, WrenDNS revokes the certificates of its earlier keys (`superseded`), without a question.
 
 **The pull.** After a `PUT` as `askAgain` says, later by `leaf` in the records answer. A new chain is in use within about 10 minutes. The companion installs a chain only when `chainKey` is a key that it has.
 
@@ -361,7 +362,7 @@ An entry checks its app with `webpki` (the name against the public roots) or wit
 - **A new entry from the approval** has `https://<name>:<port>` with the port from the companion's request, and `webpki`. Until the certificate is in use, the entry says "waits for its certificate" in place of a TLS error.
 - **An entry that exists** gets *Check it by its name* on the grant's page: the prepared change of the entry through the existing call, with the normal preview and confirmation. It adds `webpki` **beside** the pin. "One of them fits", so nothing breaks before the certificate is there. When the approval says *This is the same app* and gives the certificate, the page makes this change after the approval. If it is refused (a configuration file, a pin of the version, Git), **the approval stands**, and the page shows the offer or the line for the file.
 - It is offered only when the entry's host is the approved name; otherwise the page says that the entry has another address. An entry can have 2 pins. If both places are used, the page says so.
-- The old pin stays until the admin removes it. The entry's page offers that when the chain was fetched and the entry's check by name works.
+- The old pin stays until the admin removes it. The entry's *Edit* form offers that when the chain was fetched, the entry is available and it has `webpki` beside another pin. The API doesn't say which of the two matched.
 
 ## 9. The two paths
 
@@ -382,7 +383,7 @@ The deployment needs nothing of its own in the certificate code, only the functi
 
 - **The approval** (`NameApproval.svelte`): the box of section 1 with the form for the provider and the terms.
 - **The grant's page** (`CompanionNames.svelte`): one line *Certificate* with a word ("valid until 4 May", "being ordered", "waits: permission missing", "waits for you", "not fetched yet", "being revoked", "off"), the box, and what can be done now: *Order now*, *Allow* or *Refuse* the new key, *Order for the new name*, *Check it by its name*, *Revoke*. Problems stand above the facts, as today.
-- **The certificates card** (Locations page): the entry *Companions* with the provider, on or off, the account's address, and the orders of the last 7 days ("4 of 20"). Under it each name with a valid certificate, its end and state, a link to its grant or "removed", and *Revoke*; and each companion that waits, is being ordered or failed, with the reason and no end.
+- **The certificates card** (Locations page): the entry *Companions* with the provider, on or off, the account's address, and the orders of the last 7 days ("4 of 20"). Under it every name that has a certificate that hasn't ended or a request: its end, its state (`valid`, `waiting`, `ordering`, `failed`, `being_revoked`, `revoked`), a link to its grant or "removed", and *Revoke*; one that waits, is being ordered or failed has the reason.
 - **Admin calls,** all with the rules of a change of a grant: never a token, an agent, MCP or a remote connection.
   - `certificate` in the approval, the preview, the patch and the grant's data.
   - `POST /api/v1/name-grants/{id}/certificate` with `{"action": "order"}`, `{"action": "allow_key" | "refuse_key", "key": "spki_sha256:…"}` or `{"action": "confirm_name", "name": "…"}`. A key or a name that isn't the present one is refused (409).
@@ -394,7 +395,7 @@ The deployment needs nothing of its own in the certificate code, only the functi
 | `companion_certificate_dns` | warning | the trial write was refused, with the text of section 4 |
 | `companion_certificate_waiting` | warning | a new key or a new name waits for the admin |
 | `companion_certificate_overdue` | warning | a renewal is more than a day late, or a revocation isn't done after a day, with why |
-| `companion_certificate_not_fetched` | warning | 3 days after a renewal |
+| `companion_certificate_not_fetched` | warning | 3 days after a new certificate, the first one too, that the companion hasn't fetched |
 | `companion_certificate_expiring` | severe | less than 7 days left, for a companion that isn't silent |
 
 - **Alerts:** the condition `companion_names` also sends these. No new condition.

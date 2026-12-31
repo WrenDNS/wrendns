@@ -1037,7 +1037,7 @@ The right is for one name, the one that the administrator allowed. A new approva
 
 #### The calls
 
-All three are signed as in [17.3](#173-a-signed-call), follow the rules of [17.1](#171-rules-for-every-call), and are answered only by the primary, and only to a call from an address that the companion's records have (`422 address_refused` with the reason `not_registered`): set the records first.
+All three are signed as in [17.3](#173-a-signed-call), follow the rules of [17.1](#171-rules-for-every-call), and are answered only by the primary, and only to a call from an address that the companion's records have (`422 address_refused` with the reason `not_registered`): set the records first. A companion that is reached at another address than it calls from ([17.7](#177-reached-at-another-address-than-it-calls-from)) states the grant's pair: with another pair all three calls answer `422 address_refused` with the reason `not_the_pair`, until an administrator has confirmed the new pair, which a records call asks for.
 
 | Call | What it does |
 |---|---|
@@ -1067,14 +1067,14 @@ A `PUT` isn't refused because something isn't set up: the request is kept, and t
 - `waitingKey` is the key of a request that waits for an administrator. The certificate in use goes on meanwhile.
 - `chain` is PEM, the certificate first; `chainKey` is the key that it is for, written as `requestKey`; `leaf` is `sha256:` and the SHA-256 of the certificate's DER.
 - `askAgain` is in seconds: 30 when something is under way, 3600 in `waiting` for another reason; not there in `ready`.
-- `reason` comes with `waiting`, `nextTry` with the reason `failed`.
+- `reason` and `detail` come with `waiting`, `nextTry` with the reason `failed`.
 - `detail` is a sentence for people. It never has the DNS provider's words, a credential or a command.
 
 | `state` | Meaning | What the companion does |
 |---|---|---|
 | `request_needed` | there is no request for `name` | makes a **new** key and sends a request |
 | `revoked` | the certificate was revoked | stops using that key **at once**, serves its self-signed pair, then as `request_needed` |
-| `waiting` | a request is there; `reason` says why nothing is ordered | asks again after `askAgain` seconds |
+| `waiting` | a request is there, or an administrator refused the key that came last; `reason` says why nothing is ordered | asks again after `askAgain` seconds |
 | `ordering` | it is being ordered | the same |
 | `ready` | the chain fits the request in use | fetches it when `leaf` is new |
 
@@ -1084,13 +1084,18 @@ A `PUT` isn't refused because something isn't set up: the request is kept, and t
 | `outside_zone` | no DNS provider of WrenDNS covers the name |
 | `restored` | WrenDNS was restored from a backup |
 | `name_changed` | the home's domain changed, and an administrator has to allow the new name |
-| `admin` | a new key waits for an administrator |
+| `admin` | a new key waits for an administrator, an administrator refused the key, or the companion's names aren't answered |
 | `limit` | the limit of orders is reached |
 | `dns` | WrenDNS couldn't write the proof at the DNS provider |
 | `failed` | an order failed; `nextTry` says when the next one is |
 | `queued` | it is its turn soon |
 
 **The records answer** ([17.3](#173-a-signed-call)) has `"certificate": {"state", "name", "requestKey"?, "waitingKey"?, "leaf"?}` while the companion has the right. So a companion needs no poll of its own: it sends a request in `request_needed` and `revoked`, and also when neither `requestKey` nor `waitingKey` is its own key; it fetches when `leaf` differs from the certificate that it has. When the object is gone, it asks once with `GET` for the reason.
+
+**Two exceptions to that rule.**
+
+- A companion that reads `revoked` and finds its **own key in `waitingKey`** waits. It MUST NOT make another key: its request is there and an administrator has to allow it. This happens when it sent the request from one address family and calls from the other.
+- **After a refusal** the answer to the address that sent the refused key is `waiting` with the reason `admin` and neither `requestKey` nor `waitingKey` for it (with a certificate in use, `requestKey` is still the key of that one). The companion MUST NOT send the refused key again (it gets `csr_key_refused`) and MUST NOT make another one by itself: only when its own administrator asks for it.
 
 **Errors.**
 
@@ -1102,6 +1107,8 @@ A `PUT` isn't refused because something isn't set up: the request is kept, and t
 | the same, `reason` `csr_key_revoked` | a certificate with this key was revoked for this name. Make a new key |
 | the same, `reason` `csr_key_refused` | the administrator refused this key. Don't send another one unless the companion's administrator asks for it |
 | `409 name_grant_on_hold`, `409 name_grant_in_use`, `401 name_grant_removed` | as for the names ([17.4](#174-duties)) |
+| `400 invalid_parameter`, `field` `port` | `port` is 0 (in the request for an approval, the `field` is `certificate`) |
+| `422 address_refused`, `reason` `not_registered`, `not_confirmed` or `not_the_pair` | see above. `not_confirmed` is for `DELETE` only |
 | `429` with `Retry-After` | the limit for changes that the records have: 6 a minute and 60 an hour |
 | `503` | no primary, or one that doesn't know these calls. Keep what you have |
 
@@ -1109,7 +1116,7 @@ A `PUT` isn't refused because something isn't set up: the request is kept, and t
 
 WrenDNS orders a key that has no certificate yet **without a question** only when all of these are true: the call comes from a **confirmed address** (that of the approved request, or the addresses that the grant had when an administrator last gave the right, accepted an address or allowed a key; for a companion reached at another address than it calls from, [17.7](#177-reached-at-another-address-than-it-calls-from), the confirmed **pair**: the call comes from the confirmed calling address and states the confirmed address); the router or the DHCP server gives that address to the same MAC as then, as far as both are known; and the companion has no finding that nobody has seen. Otherwise the request waits (`waitingKey`, reason `admin`) until an administrator allows or refuses that key. A companion sends its requests from the address family that it used for the approval.
 
-WrenDNS renews by itself with the stored request, so with the same key, also while the companion sleeps, as long as its records are answered. The companion learns of the new chain from `leaf`. A companion MAY send a new key at any time, and SHOULD when it thinks that somebody has the old one; the old chain stays until the new one is there, and one day after the companion fetched the new one WrenDNS revokes the certificates of its earlier keys. Certificates last 90 days today and will last less (64 days from 2027-02-10, 45 from 2028-02-16); a companion MUST NOT depend on the number.
+WrenDNS renews by itself with the stored request, so with the same key, also while the companion sleeps, as long as its records are answered. The companion learns of the new chain from `leaf`. A companion MAY send a new key at any time, and SHOULD when it thinks that somebody has the old one; the old chain stays until the new one is there, and one day after the companion fetched the new one from a confirmed address WrenDNS revokes the certificates of its earlier keys. Certificates last 90 days today and will last less (64 days from 2027-02-10, 45 from 2028-02-16); a companion MUST NOT depend on the number.
 
 #### The certificate request (CSR)
 

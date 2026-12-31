@@ -257,7 +257,7 @@ A companion with names of its own can have a certificate that browsers and TV ap
 - **Open the companion by its name.** The certificate isn't valid for its IP address.
 - **Its menu entry** is then checked by name. For an entry that exists, **Check it by its name** adds that beside the old pin, so nothing breaks before the certificate is there.
 - **A companion that has its own certificate** keeps it unless you choose WrenDNS in the companion's settings.
-- **Ending it.** Unticking the box stops the renewal; the certificate stays valid until its end unless you revoke it. **Revoke** revokes every certificate of the name.
+- **Ending it.** Unticking the box and confirming with **Take it away** stops the renewal; the certificate stays valid until its end unless you revoke it. **Revoke** revokes every certificate of the name.
 
 ## 8. Disabling, removing, and troubleshooting
 
