@@ -9390,3 +9390,15 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 17. No call comes from the second address, so the router's and the DHCP server's MAC for it is compared on every records call and every look. Another MAC stops the records (`address_lost`) also while the companion is heard, and the MAC that was kept is not replaced without an administrator. Without any data for the address nothing can be compared.
 18. A new key by companion token is bound to the pair of the grant before; after the grant was given up or ended there is none. A MAC that the router shows at the second address for the first time after the approval is kept and raises `new_machine`, unless it is the calling machine's: stopping the names would end them for every host whose address the router learns of late.
 
+## ADR-1244 — The entitlement answer carries the cloud's signed timestamp (Accepted 2026-12-30, owner decision; the points marked Proposed are the builder's; API-906, CLD-912; issue #599; amends ADR-1121 point 17 and follows ADR-1062 point 2)
+
+**Context.** The node chooses between the billing grace and the offline grace by a signed timestamp statement. A licensed companion did not get it, so it could not make the same choice from signed data.
+
+**Decision.**
+
+1. `GET /api/v1/companions/self/entitlement` has an optional field `timestamp`: the freshest timestamp statement that the node verified, with every signed field, its key ID and its signature. It is left out when the node holds none. Older companions ignore it.
+2. The node already keeps it in that form and across a restart, so nothing new is stored. It is platform state that each node fetches and verifies itself.
+3. Contract section 14 says how a companion verifies and uses it, and what it does after a restart.
+4. The node's own decision between the graces does not change.
+5. (Proposed) For a companion the offline grace is also the outer bound while a timestamp names a newer sequence than it holds.
+6. Signed samples, made with test keys from fixed seeds, are in `docs/companions/vectors/entitlement-vectors.json`; a test checks them against the node's code.
