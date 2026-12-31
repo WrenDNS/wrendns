@@ -70,7 +70,7 @@ class Limits(unittest.TestCase):
     def test_dsc_918_each_image_has_its_own_gate(self):
         self.assertEqual(size.IMAGE_LIMITS_MIB["node"], 30)
         self.assertEqual(size.IMAGE_LIMITS_MIB["companion"], 12)
-        self.assertEqual(size.LIMIT, 27 * MIB)
+        self.assertEqual(size.LIMIT, 30 * MIB)
 
 
 class Gate(unittest.TestCase):

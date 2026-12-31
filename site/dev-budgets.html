@@ -87,7 +87,7 @@
 <section id="ui">
   <h2>The web UI: 620 KiB</h2>
   <ul>
-    <li><b>The budget</b> is 620 KiB gzipped for the whole of <code>ui/dist</code>, lazy chunks included (ADR-1238; it was 400 KiB at first). <code>npm run build</code> prints the total and fails over the limit (<code>ui/scripts/postbuild.mjs</code>). It is about 463 KiB on main now.</li>
+    <li><b>The budget</b> is 620 KiB gzipped for the whole of <code>ui/dist</code>, lazy chunks included (ADR-1238; it was 400 KiB at first). <code>npm run build</code> prints the total and fails over the limit (<code>ui/scripts/postbuild.mjs</code>). It is about 609 KiB on main now.</li>
     <li><b>The help glossary is not in the bundle.</b> <span class="pill planned">Coming in 1.1</span> The node serves it from <code>/help/topics.json</code> the first time a "?" needs it, and the browser keeps it for an hour. That took about 48 KiB off the bundle. The sign-in page has help buttons too, so the file needs no sign-in.</li>
     <li><b>Big data goes in a lazy chunk</b> that loads when something needs it (the icon glyphs are one), so a page that never shows it never pays for it.</li>
     <li><b>The UI is embedded in the binary</b> as gzip only, so every KiB of UI is close to a KiB in the image.</li>
