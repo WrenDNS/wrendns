@@ -28,6 +28,7 @@ export const OFFSETS = {
   rootServer: 19, // where the node looks for the root zone, never listened on (REQ: DNS-909)
   cmdbNode: 18, // the node address that companion is given, never listened on (its pull stays off)
   links: 19, // the API of the node the device link tests start, behind a stand-in for a TLS proxy (REQ: API-909, T42.4)
+  companionNode: 21, // the node with HTTPS that the companion certificate tests start (REQ: API-918)
 } as const;
 
 export type PortName = keyof typeof OFFSETS;
