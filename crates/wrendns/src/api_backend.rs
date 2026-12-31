@@ -2280,9 +2280,10 @@ impl Backend for ApiBackend {
             p.client = Some(resolve_tail_client(c, &policy.clients));
         }
         // REQ: OBS-008 (ADR-1208) — the caller's ID is a place of now; the live rows have numbers.
+        // An ID with no upstream matches no row, not those of "other".
         p.upstream = p.upstream.map(|u| {
             let ups = self.src.pipeline.telemetry.upstreams();
-            ups.of(wrendns_telemetry::numbered::UNNUMBERED, u)
+            ups.at_now(u).unwrap_or(u16::MAX)
         });
         let filter = crate::tail::Filter::parse(&p, &groups, &self.src.pipeline.workloads)?;
         let (events, slot) = tail.subscribe().ok_or_else(|| {

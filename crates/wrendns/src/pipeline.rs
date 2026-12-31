@@ -836,8 +836,10 @@ impl Pipeline {
     ) -> Response {
         let st = self.state.load();
         oc.status = Status::Malformed;
-        // A query that can't be parsed has no device: it counts for `default`.
+        // A query that can't be parsed has no device: it counts for `default`. The number before any
+        // way out: the places on the event are of this configuration (REQ: OBS-005, ADR-1208).
         oc.group = st.policy.clients.default_group_id();
+        oc.numbered = st.number;
         let q = match parse_query(req) {
             Ok(q) => q,
             Err(QueryError::Drop) => {
@@ -874,7 +876,6 @@ impl Pipeline {
                 ATTEMPTS_BY_ID
             };
         }
-        oc.numbered = st.number;
         oc.group = st
             .policy
             .clients

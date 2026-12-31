@@ -1055,7 +1055,7 @@ impl Aggregates {
     fn by_number(&self, e: &QueryEvent) -> QueryEvent {
         QueryEvent {
             group: self.groups.of(e.numbered, e.group),
-            upstream: self.upstreams.of(e.numbered, e.upstream),
+            upstream: self.upstreams.of_upstream(e.numbered, e.upstream),
             ..*e
         }
     }
@@ -1196,7 +1196,7 @@ impl Aggregates {
             }
             Record::Upstream(e) => {
                 let e = &UpstreamEvent {
-                    upstream: self.upstreams.of(e.numbered, e.upstream),
+                    upstream: self.upstreams.of_upstream(e.numbered, e.upstream),
                     ..*e
                 };
                 self.exported.add_upstream(e);

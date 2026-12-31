@@ -130,6 +130,24 @@ impl Groups {
             .unwrap_or(OTHER)
     }
 
+    /// [`Self::of`] for the table of upstreams: place 0 is "no upstream" in every configuration, also
+    /// in one whose table is gone (REQ: OBS-005, ADR-1208).
+    pub fn of_upstream(&self, numbered: u16, place: u16) -> u16 {
+        if place == 0 {
+            0
+        } else {
+            self.of(numbered, place)
+        }
+    }
+
+    /// The number of what the configuration of now has at `place`; `None` when it has nothing there.
+    pub fn at_now(&self, place: u16) -> Option<u16> {
+        let Some((_, t)) = self.places.newest() else {
+            return Some(place);
+        };
+        t.get(usize::from(place)).copied()
+    }
+
     /// The name of the group an event names by its place.
     pub fn name_of(&self, numbered: u16, place: u16) -> Option<&Arc<str>> {
         self.name(self.of(numbered, place))

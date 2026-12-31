@@ -8967,7 +8967,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Measured** against `main` (callgrind, `scripts/callgrind-per-query.sh`, thin LTO, medians, 2026-12-26): a cache hit takes 4,533 instructions and 4,527 without the change, one on a node with lists 6,495 and 6,484 (the gate is +40), and a miss 132,131 and 132,368. After the merge with the `main` of 2026-12-30: 4,575 and 4,575, 6,515 and 6,514, and 131,650 and 131,714 (a miss: 3 runs).
 
-**Consequences.** `/metrics` names configured upstreams only: `wrendns_upstream_ede_total` and `wrendns_upstream_check_total` had a series `upstream="unknown"` for those that are gone. With more than 62 upstreams the rest share "other" in the time series. On the live map, what an upstream answered that is no longer configured stands under "removed upstream". **Not covered:** the rows of the query log, which keep the place (ADR-1207, not decided here).
+**Consequences.** `/metrics` names configured upstreams only: `wrendns_upstream_ede_total` and `wrendns_upstream_check_total` had a series `upstream="unknown"` for those that are gone. With more than 62 upstreams the rest share "other" in the time series. On the live map, what an upstream answered that is no longer configured stands under "removed upstream". **Not covered:** the rows of the query log, which keep the place (a decision of its own).
 
 ## ADR-1209 — An upstream group keeps its cache view by its name (Accepted 2026-12-26, owner decision; DNS-006, UPS-007, DNS-009, OPS-009)
 

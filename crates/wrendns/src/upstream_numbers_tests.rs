@@ -323,3 +323,157 @@ async fn obs_030_exemplars_and_a_live_view_outlive_a_reload() {
     reload(&b, Net::cfg(&[&net.one, &net.two], ["one", "two"]));
     assert_eq!(names(&b), before);
 }
+
+/// The counts that the last stored minutes have under an upstream, by its number.
+fn under_upstreams(b: &ApiBackend) -> (Vec<u64>, Vec<String>) {
+    let now = crate::pipeline::unix_now();
+    let agg = b.src.pipeline.telemetry.aggregates();
+    let minutes = wrendns_telemetry::agg::Resolution::Minute;
+    let (mut counts, mut flows) = (vec![0u64; 64], Vec::new());
+    for (_, mut c) in agg.series(minutes, now - 600, now + 60) {
+        for (u, n) in c.upstreams.iter().enumerate() {
+            counts[u] += u64::from(*n);
+        }
+        c.name_flow(&[], &[]);
+        flows.extend(
+            c.flow
+                .iter()
+                .flat_map(|f| &f.named)
+                .map(|(k, _)| k.to_string()),
+        );
+    }
+    (counts, flows)
+}
+
+/// REQ: OBS-005, OBS-004 (ADR-1208) — a query that can't be parsed carries the number of the
+/// configuration that refused it: after more reloads than tables are kept, it still has no upstream
+/// and counts for `default`.
+#[tokio::test]
+async fn obs_005_an_unparsable_query_after_reloads_has_no_upstream() {
+    let net = Net::new().await;
+    let cfg = || Net::cfg(&[&net.one, &net.two], ["one", "two"]);
+    let b = node(cfg());
+    for _ in 0..5 {
+        reload(&b, cfg());
+    }
+    let hub = Arc::clone(&b.src.pipeline.telemetry);
+    let mut drainer = hub.drainer();
+    // Two questions announced and none there.
+    let q = [0, 7, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0];
+    let meta = RequestMeta {
+        peer: format!("{ONE}:1000").parse().unwrap(),
+        local: None,
+        transport: Transport::Udp,
+        client_id: None,
+        gated: false,
+    };
+    let mut out = [0u8; 512];
+    let handler = Handler(Arc::clone(&b.src.pipeline));
+    let refused = handler.handle(&q, &meta, &mut out);
+    assert!(matches!(refused, Response::Ready(_)));
+    let mut seen = Vec::new();
+    drainer.drain(|r| {
+        if let wrendns_telemetry::event::Record::Query(e, ..) = r {
+            seen.push((e.numbered, e.group, e.upstream));
+        }
+    });
+    let current = b.src.pipeline.current();
+    let default = current.policy.clients.default_group_id();
+    assert_eq!(seen, [(current.number, default, 0)]);
+    let _ = handler.handle(&q, &meta, &mut out);
+    hub.drain_once(&mut drainer);
+    let (_, flows) = under_upstreams(&b);
+    assert!(
+        flows.iter().any(|k| k.starts_with("sr:malformed/")),
+        "{flows:?}"
+    );
+    assert!(
+        !flows
+            .iter()
+            .any(|k| k.starts_with("su:") || k.starts_with("ur:")),
+        "{flows:?}"
+    );
+}
+
+/// REQ: OBS-005, OBS-008, OBS-901 (ADR-1208) — an event whose configuration is gone and that has no
+/// upstream stays without one, for the counts, the live map and a live view; a live view that filters
+/// by an ID with no upstream shows nothing, not the rows of "other".
+#[tokio::test]
+async fn obs_008_no_upstream_stays_none_and_an_unknown_id_matches_no_row() {
+    use wrendns_api::model::{TailItem, TailParams};
+    let net = Net::new().await;
+    let mut src = crate::http::tests::sources();
+    let cfg = Net::cfg(&[&net.one, &net.two], ["one", "two"]);
+    src.pipeline = pipeline_from(&cfg);
+    let map = wrendns_telemetry::map::Settings::default();
+    src.pipeline.telemetry.set_map(Some(map));
+    let tail = crate::tail::Tail::new(0).unwrap();
+    src.tail = Some(Arc::clone(&tail));
+    src.config.store(Arc::new(cfg));
+    let b = ApiBackend { src: Arc::new(src) };
+    let hub = Arc::clone(&b.src.pipeline.telemetry);
+    let view = |upstream| {
+        b.tail(&TailParams {
+            upstream,
+            ..TailParams::default()
+        })
+        .unwrap()
+    };
+    let (mut all, mut none, mut unknown) = (view(None), view(Some(0)), view(Some(999)));
+    let now = crate::pipeline::unix_now();
+    // Of a configuration that no table is kept for: without an upstream, then with one.
+    for upstream in [0, 1] {
+        let e = wrendns_telemetry::QueryEvent {
+            ts_us: now * 1_000_000,
+            client_ip: [7; 16],
+            client_ref: 0,
+            numbered: 99,
+            group: 0,
+            qtype: 1,
+            qclass: 1,
+            rcode: Some(0),
+            status: wrendns_telemetry::Status::Forwarded,
+            proto: wrendns_telemetry::Proto::Udp,
+            flags: 0,
+            rule: None,
+            upstream,
+            attempts: 0,
+            t_total_us: 5,
+            t_upstream_us: 0,
+            resp_size: 60,
+            answers: 0,
+        };
+        hub.emit_query(&e, b"\x01a\x00");
+    }
+    hub.emit_upstream(&wrendns_telemetry::UpstreamEvent {
+        ts_us: now * 1_000_000,
+        numbered: 99,
+        upstream: 0,
+        latency_us: 9,
+        ok: false,
+        attempts: 1,
+    });
+    let sink = crate::tail::combine(None, Some((&tail, &hub)), None);
+    drop(
+        hub.spawn_aggregator(Duration::from_millis(1), sink)
+            .unwrap(),
+    );
+    for _ in 0..2 {
+        let row = tokio::time::timeout(Duration::from_secs(5), all.recv());
+        assert!(matches!(row.await, Ok(Some(TailItem::Query(_)))));
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(matches!(none.try_recv(), Ok(TailItem::Query(_))));
+    assert!(none.try_recv().is_err(), "the other one has an upstream");
+    assert!(
+        unknown.try_recv().is_err(),
+        "no row is of an ID that is not there"
+    );
+    let (counts, _) = under_upstreams(&b);
+    // The failed exchange without an upstream is not one of "other".
+    let other = usize::from(wrendns_telemetry::groups::OTHER);
+    assert_eq!((counts[0], counts[other]), (1, 0));
+    let mapped = hub.map_window(now).unwrap();
+    let of_none = mapped.entries.iter().filter(|e| e.upstream == 0);
+    assert_eq!(of_none.map(|e| e.c.sampled).sum::<u32>(), 1);
+}

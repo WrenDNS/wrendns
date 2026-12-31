@@ -425,7 +425,7 @@ impl Sampler {
         if let Record::Query(e, _, answer) = r {
             let e = QueryEvent {
                 group: groups.of(e.numbered, e.group),
-                upstream: upstreams.of(e.numbered, e.upstream),
+                upstream: upstreams.of_upstream(e.numbered, e.upstream),
                 ..*e
             };
             self.offer_answer(&e, answer);
