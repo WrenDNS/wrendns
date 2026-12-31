@@ -54,7 +54,7 @@
   let certs = $state<string[]>([]);
   onMount(() => {
     void refreshGuarded();
-    if (editable) void api.certificates().then((r) => (certs = r.items.map((x) => x.name))).catch(() => (certs = []));
+    if (editable) void api.certificates().then((r) => (certs = r.items.map((x) => x.name).filter((n) => n !== '_companions'))).catch(() => (certs = []));
   });
 
   const setByFile = $derived(!!guarded.node?.settings.find((s) => s.id === 'listen')?.setByFile);

@@ -8,14 +8,17 @@
   import { findingName, needsYou, READS, stateOf, type LinkDraft } from '../companion-names';
   import { ago, dateTime } from '../format';
   import { poll } from '../poll';
-  import { session, signedIn } from '../session.svelte';
+  import { session } from '../session.svelte';
   import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
+  import GrantCertificate from './GrantCertificate.svelte';
   import HelpButton from './HelpButton.svelte';
   import NameApproval from './NameApproval.svelte';
-  import ProofFields from './ProofFields.svelte';
+  import SignInAgain from './SignInAgain.svelte';
 
-  let { onLink }: { onLink: (d: LinkDraft) => void } = $props();
+  let { onLink, onCheckName }: { onLink: (d: LinkDraft) => void; onCheckName: (at: { id: string; host: string }) => void } = $props();
+  /** REQ: API-918 - the menu entries, read when a companion with a certificate has one. */
+  let entries = $state<S['CompanionEntry'][]>([]);
 
   const words = $derived(uiData.companionNames);
   type Grant = S['NameGrantInfo'];
@@ -43,6 +46,7 @@
       list = l;
       win = l.window?.open ? l.window : null;
       loadError = null;
+      if (l.grants.some((g) => g.companion && g.certificate?.allowed)) entries = (await api.companions().catch(() => null))?.companions ?? [];
     } catch (e) {
       if (mine === reads) loadError = e;
     }
@@ -52,9 +56,6 @@
 
   // A change needs a sign-in of the last 10 minutes: sign in again here, and it goes on.
   let again = $state<(() => Promise<void>) | null>(null);
-  let password = $state('');
-  let totp = $state('');
-  let needTotp = $state(false);
   async function guard(f: () => Promise<void>) {
     again = null;
     try {
@@ -64,27 +65,13 @@
       else error = e;
     }
   }
-  async function signInAgain(e: SubmitEvent) {
-    e.preventDefault();
-    const user = session.user?.username;
+  function signedInAgain(password: string) {
     const f = again;
-    if (!user || !f) return;
-    busy = true;
+    again = null;
+    // On another node than the primary the change asks for the same password: not twice.
+    if (list?.passwordNeeded) keep.password = password;
     error = null;
-    try {
-      signedIn(await api.login({ username: user, password, totp: totp || undefined }));
-      // On another node than the primary the change asks for the same password: not twice.
-      if (list?.passwordNeeded) keep.password = password;
-      password = totp = '';
-      needTotp = false;
-      busy = false;
-      await guard(f);
-    } catch (x) {
-      if (x instanceof ApiError && x.code === 'totp_required') needTotp = true;
-      else error = x;
-    } finally {
-      busy = false;
-    }
+    if (f) void guard(f);
   }
 
   const act = (f: () => Promise<unknown>, said = '') =>
@@ -152,15 +139,24 @@
   const decide = (g: Grant, accept: boolean) =>
     act(() => api.decideNameAddress(g.id, { addresses: g.waiting?.addresses ?? [], callsFrom: g.waiting?.callsFrom, accept }, keep), accept ? 'The new address is answered.' : 'The old address stays.');
   const confirm = (ids: string[]) => act(() => api.confirmNames(ids, keep), ids.length === 1 ? 'Confirmed.' : `${ids.length} companions are confirmed.`);
+  /** REQ: API-918 - *Also revoke*, not ticked at first. */
+  let alsoRevoke = $state(false);
+  const revocable = (id: string) => list?.grants.find((g) => g.id === id)?.certificate;
+  const askToRemove = (id: string) => ((removing = id), (alsoRevoke = false));
   const remove = (id: string) =>
     act(async () => {
+      const c = revocable(id);
+      // Made before the removal.
+      if (alsoRevoke && c?.name) await api.revokeCompanionCertificate(c.name, keep);
       await api.removeNames(id);
       removing = null;
     }, 'Removed. Its names are free again.');
 
-  function approved(g: Grant, link: LinkDraft | null) {
-    done = `${g.displayName} is approved. It sets its names with its next call.`;
+  function approved(g: Grant, link: LinkDraft | null, checkByName: boolean) {
+    done = `${g.displayName} is approved. It sets its names with its next call.${g.certificate?.allowed ? ' Its certificate is ordered when it sends its request.' : ''}`;
     if (link) onLink(link);
+    // REQ: API-918 - the same app as a menu entry: the entry's check by name follows the approval.
+    if (checkByName) onCheckName({ id: g.id, host: g.certificate?.name ?? g.names[0] });
   }
 
   const unix = (s?: string | null) => (s ? Date.parse(s) / 1000 : 0);
@@ -171,6 +167,9 @@
 {#snippet askRemove(id: string, name: string)}
   <div class="notice warn small" role="alert" data-testid="names-remove-ask">
     <p>Take the names away from <strong><bdi>{name}</bdi></strong>? They stop answering at once, and it has to be approved again.</p>
+    {#if revocable(id)?.revocable}
+      <label class="check-line"><input type="checkbox" bind:checked={alsoRevoke} data-testid="names-remove-revoke" /> <span>Also revoke its certificate. {words.cert?.revoke}</span></label>
+    {/if}
     <div class="row">
       <button class="danger small" disabled={busy} onclick={() => remove(id)} data-testid="names-remove-go">Remove</button>
       <button class="small" disabled={busy} onclick={() => (removing = null)}>Keep</button>
@@ -190,15 +189,7 @@
   <div role="status">{#if done}<div class="notice ok small" data-testid="names-done">{done}</div>{/if}</div>
 
   {#if again}
-    <form class="notice warn" onsubmit={signInAgain} data-testid="names-reauth">
-      <strong>Confirm it's you.</strong> This needs a sign-in from the last 10 minutes.
-      <ProofFields bind:password bind:totp showCode={needTotp} passwordTestId="names-reauth-password" codeTestId="names-reauth-code" />
-      <div class="row">
-        <button class="primary" disabled={busy || !password} data-testid="names-reauth-go">Sign in again and go on</button>
-        <button type="button" onclick={() => ((again = null), (password = totp = ''))}>Cancel</button>
-      </div>
-      <p class="muted small">{words.sso}</p>
-    </form>
+    <SignInAgain testId="names-reauth" passwordTestId="names-reauth-password" codeTestId="names-reauth-code" onDone={signedInAgain} onCancel={() => (again = null)} />
   {/if}
 
   {#if list?.blocked}
@@ -219,6 +210,8 @@
     <div class="notice warn" data-testid="names-held">
       <strong>Confirm the companions of the backup.</strong>
       <p class="small">{words.held}</p>
+      <!-- REQ: API-918 (design companion-certificates, section 3) - a restore drops the right to a certificate. -->
+      {#if list?.grants.some((g) => g.onHold && g.certificate)}<p class="small" data-testid="names-held-cert">{words.cert?.held}</p>{/if}
       <button class="small" disabled={busy} onclick={() => confirm(held)} data-testid="names-confirm-all">Confirm all {held.length}</button>
     </div>
   {/if}
@@ -226,7 +219,7 @@
   {#each list?.unreadable ?? [] as id (id)}
     <div class="notice bad small" data-testid={`names-unreadable-${id}`}>
       <strong>The companion <code>{id}</code> can't be read.</strong> {words.unreadable}
-      <button class="small" disabled={busy} onclick={() => (removing = id)} aria-label={`Remove ${id}`}>Remove</button>
+      <button class="small" disabled={busy} onclick={() => askToRemove(id)} aria-label={`Remove ${id}`}>Remove</button>
       {#if removing === id}{@render askRemove(id, id)}{/if}
     </div>
   {/each}
@@ -255,6 +248,10 @@
               </div>
             </div>
           {/each}
+
+          {#if g.certificate}
+            <GrantCertificate {g} entry={g.companion ? entries.find((e) => e.id === g.id) : undefined} {keep} {busy} {act} {onCheckName} />
+          {/if}
 
           <dl class="sys small" data-testid="names-facts">
             {#each factsOf(g) as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
@@ -292,7 +289,7 @@
               aria-label={`New key for ${g.displayName}`}
               data-testid="names-new-key">New key</button
             >
-            <button class="small" disabled={busy} onclick={() => (removing = g.id)} aria-label={`Remove the names of ${g.displayName}`} data-testid="names-remove">Remove</button>
+            <button class="small" disabled={busy} onclick={() => askToRemove(g.id)} aria-label={`Remove the names of ${g.displayName}`} data-testid="names-remove">Remove</button>
           </div>
           {#if removing === g.id}{@render askRemove(g.id, g.displayName)}{/if}
         </li>

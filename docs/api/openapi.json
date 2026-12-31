@@ -55880,7 +55880,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/NameGrantCertificateOffer",
-                "description": "While the right isn't given: what the box needs."
+                "description": "While the right isn't given, and with `reason` `not_set_up`: what the box and the set-up need."
               },
               {
                 "type": "null"

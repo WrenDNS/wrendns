@@ -571,6 +571,8 @@ td.name {
 /* A group of boxes with an explanation each. */
 .boxes {
   display: grid;
+  /* A long name in a list to choose from doesn't widen the box past a narrow screen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
