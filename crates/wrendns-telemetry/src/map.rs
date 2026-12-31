@@ -387,6 +387,20 @@ impl Sampler {
         u64::from((self.settings.event_rate / 4).max(1))
     }
 
+    /// REQ: OBS-901 (ADR-1208) — the same for upstreams.
+    pub(crate) fn give_up_upstreams(&mut self, numbers: &[u16]) {
+        for (k, _) in self.slots.iter_mut().flat_map(|s| &mut s.rows) {
+            if numbers.contains(&k.upstream) {
+                k.upstream = crate::groups::OTHER;
+            }
+        }
+        for r in &mut self.recent {
+            if numbers.contains(&r.upstream) {
+                r.upstream = crate::groups::OTHER;
+            }
+        }
+    }
+
     /// REQ: OBS-901 (ADR-1206) — what is kept of these groups is of groups that are gone.
     pub(crate) fn give_up_groups(&mut self, numbers: &[u16]) {
         for (k, _) in self.slots.iter_mut().flat_map(|s| &mut s.rows) {
@@ -400,11 +414,21 @@ impl Sampler {
     /// the client and the finer keys are reduced here by the level). Upstream exchanges and
     /// unanswered lookups are not part of the map.
     ///
-    /// REQ: OBS-901 (ADR-1206) — the window keeps the group by its number in `groups`.
-    pub fn offer_record(&mut self, r: &Record, groups: &crate::groups::Groups) {
+    /// REQ: OBS-901 (ADR-1206, ADR-1208) — the window keeps the group by its number in `groups`, and
+    /// the upstream by its number in `upstreams`.
+    pub fn offer_record(
+        &mut self,
+        r: &Record,
+        groups: &crate::groups::Groups,
+        upstreams: &crate::groups::Groups,
+    ) {
         if let Record::Query(e, _, answer) = r {
-            let group = groups.of(e.numbered, e.group);
-            self.offer_answer(&QueryEvent { group, ..*e }, answer);
+            let e = QueryEvent {
+                group: groups.of(e.numbered, e.group),
+                upstream: upstreams.of_upstream(e.numbered, e.upstream),
+                ..*e
+            };
+            self.offer_answer(&e, answer);
         }
     }
 

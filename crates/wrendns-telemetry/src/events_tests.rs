@@ -94,6 +94,7 @@ fn obs_001_query_and_upstream_records_round_trip() {
     assert_eq!(n.as_wire(), b"");
 
     let up = UpstreamEvent {
+        numbered: 0,
         ts_us: 5,
         upstream: 2,
         latency_us: 1234,
@@ -282,6 +283,7 @@ fn obs_004_aggregates_windows_top_k_and_latency() {
         agg.record(&Record::Query(e, decoded(name), crate::event::Answer::NONE));
     }
     agg.record(&Record::Upstream(UpstreamEvent {
+        numbered: 0,
         ts_us: t0 * 1_000_000,
         upstream: 1,
         latency_us: 9_000,

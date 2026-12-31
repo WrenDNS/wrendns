@@ -448,6 +448,30 @@ fn obs_901_snapshot_shape() {
     assert_eq!(d.health, MapHealth::Green, "{:?}", d.reasons);
 }
 
+/// REQ: OBS-901 (ADR-1208) — what an upstream answered that is gone now stands under words, not
+/// under a number that no upstream has.
+#[test]
+fn obs_901_an_upstream_that_is_gone_has_no_number() {
+    let parts = MapParts {
+        parts: vec![part(
+            "pi1",
+            vec![entry(
+                client(7),
+                AnswerKind::Upstream,
+                u16::MAX,
+                counts(20, 120, 0, 0, 0),
+            )],
+        )],
+        missing: vec![],
+        unseen: Vec::new(),
+        pending: Vec::new(),
+    };
+    let s = build(&parts, &ctx(&no_names), &Filter::default());
+    assert_eq!(find(&s, "up:removed upstream").count, 120);
+    let totals = merged_totals(&parts);
+    assert!(totals.keys().all(|(_, _, up)| up == "removed upstream"));
+}
+
 /// ADR-958 test plan: the same device and edge on two nodes add up, the device is listed once,
 /// each node is its own resolver, and an upstream both use is one node.
 #[test]

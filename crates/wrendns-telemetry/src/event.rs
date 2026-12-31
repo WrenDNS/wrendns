@@ -15,7 +15,7 @@ pub const MAX_NAME: usize = 255;
 /// Fixed part of a query record, including the length and kind bytes and the answer's tag byte.
 const QUERY_HEADER: usize = 62;
 /// Size of an upstream record.
-const UPSTREAM_LEN: usize = 19;
+const UPSTREAM_LEN: usize = 21;
 /// Largest record: the fixed part, the longest name and an IPv6 answer address.
 pub const MAX_RECORD: usize = QUERY_HEADER + MAX_NAME + 16;
 
@@ -152,6 +152,8 @@ impl QueryEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpstreamEvent {
     pub ts_us: u64,
+    /// The number of the configuration `upstream` is a place of ([`crate::numbered`]).
+    pub numbered: u16,
     /// Upstream ID (config order, from 1) that answered; 0 when every attempt failed.
     pub upstream: u16,
     pub latency_us: u32,
@@ -548,6 +550,7 @@ pub fn encode_upstream(ev: &UpstreamEvent, buf: &mut [u8; MAX_RECORD]) -> usize 
     w.u16(u16::try_from(UPSTREAM_LEN).unwrap_or(0));
     w.u8(KIND_UPSTREAM);
     w.u64(ev.ts_us);
+    w.u16(ev.numbered);
     w.u16(ev.upstream);
     w.u32(ev.latency_us);
     w.u8(u8::from(ev.ok));
@@ -635,6 +638,7 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
         }
         KIND_UPSTREAM => Some(Record::Upstream(UpstreamEvent {
             ts_us: r.u64()?,
+            numbered: r.u16()?,
             upstream: r.u16()?,
             latency_us: r.u32()?,
             ok: r.u8()? != 0,

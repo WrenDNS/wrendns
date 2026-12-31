@@ -339,18 +339,11 @@ async fn dsc_922_no_agent_and_no_cloud_relay_reads_a_report() {
     assert_eq!(s, 200, "{v}");
 
     let state = r.h.auth.state();
-    let (tid, secret) = (crypto::random_id(), crypto::random_secret());
-    let hash = crypto::secret_hash(&secret);
     let made = wrendns_verdict::unix_now();
-    state
-        .create_token(&tid, r.h.admin_id, "bot", &hash, "admin", None, made)
-        .unwrap();
-    state
-        .set_token_agent(&tid, "config:read analytics:read", None, Some(600))
-        .unwrap();
+    let bot = agent(&r);
     let bearer = |path: &str| {
         let mut q = r.h.request("GET", path, None);
-        let v = format!("Bearer tt_{tid}_{secret}").parse().unwrap();
+        let v = format!("Bearer {bot}").parse().unwrap();
         q.headers_mut().insert("authorization", v);
         q
     };
@@ -415,4 +408,26 @@ async fn dsc_922_no_agent_and_no_cloud_relay_reads_a_report() {
     assert!(!v.to_string().contains("PLANTED"), "{v}");
     let (s, v) = relayed(&path).await;
     assert_eq!((s, &v["code"]), (403, &json!("remote_not_allowed")), "{v}");
+}
+
+// REQ: DSC-922, API-909 (T42.8) - the tool for agents says when a computer last reported, and nothing of the report or of
+// what it shares with another device, to an administrator's own token too.
+#[tokio::test]
+async fn dsc_922_the_tool_gives_only_the_time_of_a_report() {
+    let r = rig();
+    r.with_macs();
+    let (id, token) = r.linked(false, true).await;
+    assert_eq!(r.report(&token, &body(TV_MAC)).await.0, 204);
+    let list = r.links().await;
+    let l = ours(&list, &id);
+    assert_eq!(l["findings"], json!(["report_conflict"]));
+    for bearer in [agent(&r), r.h.bearer.clone()] {
+        let v = ask_tool(&r, &bearer, PC).await;
+        let said = &v["structuredContent"]["device"]["links"][0];
+        assert_eq!(said["reportedAt"], l["reportedAt"], "{v}");
+        let text = v.to_string().to_lowercase();
+        for p in ["planted", "conflict\"", "reportconflicts", TV, "5e0053"] {
+            assert!(!text.contains(p), "{p}: {text}");
+        }
+    }
 }
