@@ -86,6 +86,16 @@ pub fn parse_strict_ijson(bytes: &[u8]) -> Result<Value, PlatformError> {
     Ok(value)
 }
 
+/// REQ: CLD-912 (`spec/14` §6.9 check 2) — [`parse_strict_ijson`] for bytes that must already be
+/// the canonical form (RFC 8785). Other bytes are refused, never put right.
+pub fn parse_canonical_ijson(bytes: &[u8]) -> Result<Value, PlatformError> {
+    let value = parse_strict_ijson(bytes)?;
+    if canonical_json(&value)? != bytes {
+        return Err(PlatformError::NotCanonicalJson);
+    }
+    Ok(value)
+}
+
 /// Serializes any [`Serialize`] value into RFC 8785 canonical JSON bytes.
 pub fn canonical_json_of<T: Serialize>(value: &T) -> Result<Vec<u8>, PlatformError> {
     let json_val =

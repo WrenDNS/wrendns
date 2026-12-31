@@ -21,6 +21,8 @@ pub enum PlatformError {
     TrailingJsonData,
     #[error("UTF-8 BOM is not permitted in strict I-JSON")]
     Utf8BomNotAllowed,
+    #[error("the bytes are not the canonical form (RFC 8785)")]
+    NotCanonicalJson,
     #[error("non-finite floating-point number is not permitted in JCS")]
     NonFiniteNumber,
     #[error("integer {value} is outside the I-JSON exact IEEE-754 range")]
@@ -122,6 +124,8 @@ pub enum PlatformError {
     TimestampLifetimeExceeded { lifetime_secs: u64, max_secs: u64 },
     #[error("timestamp statement is already expired on arrival (expires={expires}, now={now})")]
     TimestampExpiredOnArrival { expires: u64, now: u64 },
+    #[error("timestamp names the stream `{stream}`, which its kind does not name")]
+    TimestampStreamKind { stream: String },
     #[error(
         "timestamp rollback: incoming issued={incoming_issued} (manifest_seq={incoming_manifest_seq}) regresses held issued={current_issued} (manifest_seq={current_manifest_seq})"
     )]
@@ -135,8 +139,6 @@ pub enum PlatformError {
     // --- Licensed Companion Entitlements (API-906, ADR-1121 point 17) ---
     #[error("licensed companion entitlements require a linked WrenDNS Cloud cluster")]
     ClusterNotLinked,
-    #[error("cluster '{cluster_id}' is not included in entitlement clusters list")]
-    ClusterNotEntitled { cluster_id: String },
     #[error("entitlement statement does not match its content envelope: {0}")]
     EntitlementStatementMismatch(String),
     #[error(
@@ -149,6 +151,18 @@ pub enum PlatformError {
     },
     #[error("invalid entitlement field: {0}")]
     InvalidEntitlementField(String),
+
+    // --- A set from the cloud link (ADR-1249) ---
+    #[error("a part of the object is outside its length bounds")]
+    ObjectLength,
+    #[error("the set has more statements than a set may have")]
+    TooManyStatements,
+    #[error("the set names this product or stream twice")]
+    NamedTwice,
+    #[error("the tenant is not 32 lowercase hexadecimal characters")]
+    InvalidTenantId,
+    #[error("the key is not an ECDSA P-256 key")]
+    SignatureAlgorithm,
 }
 
 impl PlatformError {
@@ -161,6 +175,7 @@ impl PlatformError {
             Self::JsonInputTooLarge { .. } => "json_input_too_large",
             Self::TrailingJsonData => "trailing_json_data",
             Self::Utf8BomNotAllowed => "utf8_bom_not_allowed",
+            Self::NotCanonicalJson => "not_canonical_json",
             Self::NonFiniteNumber => "non_finite_number",
             Self::IntegerOutOfRange { .. } => "integer_out_of_range",
             Self::InvalidBase64 => "invalid_base64",
@@ -201,10 +216,15 @@ impl PlatformError {
             Self::TimestampExpiredOnArrival { .. } => "timestamp_expired_on_arrival",
             Self::TimestampRollback { .. } => "timestamp_rollback",
             Self::ClusterNotLinked => "companion_needs_cloud_link",
-            Self::ClusterNotEntitled { .. } => "cluster_not_entitled",
+            Self::TimestampStreamKind { .. } => "timestamp_stream_kind",
             Self::EntitlementStatementMismatch(_) => "entitlement_statement_mismatch",
             Self::EntitlementRollback { .. } => "entitlement_rollback",
             Self::InvalidEntitlementField(_) => "invalid_entitlement_field",
+            Self::ObjectLength => "object_length",
+            Self::TooManyStatements => "too_many_statements",
+            Self::NamedTwice => "named_twice",
+            Self::InvalidTenantId => "invalid_tenant_id",
+            Self::SignatureAlgorithm => "signature_algorithm",
         }
     }
 }
