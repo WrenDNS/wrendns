@@ -3,7 +3,8 @@
 //! nothing is known, the automatic setting adds no address, so that a public web site isn't taken away
 //! from the devices at home.
 //!
-//! The upstreams are asked, past the cache and past every name of this node's own, by a task that only
+//! The upstreams are asked (every group that a client can be sent to for the domain), past the cache
+//! and past every name of this node's own, by a task that only
 //! [`super::beacon::run`] starts: nothing that works the names out waits for them. What the last lookup
 //! with an answer said is kept, also in the data directory for the next start, so that a home that is
 //! offline goes on as it was. A lookup that gets no answer changes nothing.
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, info};
 use wrendns_proto::{NameBuf, Section, build_query, rcode, records, rtype, summarize};
@@ -79,13 +81,34 @@ fn public_in(answer: &[u8]) -> Option<Vec<IpAddr>> {
     Some(out)
 }
 
-/// One question to the upstreams.
+/// What the upstream groups said to one question: every public address that one of them gave. `None`:
+/// nothing to go by, because one gave no answer and no other gave a public address.
+fn of_all(said: Vec<Option<Vec<IpAddr>>>) -> Option<Vec<IpAddr>> {
+    let silent = said.is_empty() || said.iter().any(Option::is_none);
+    let all: Vec<IpAddr> = said.into_iter().flatten().flatten().collect();
+    (!silent || !all.is_empty()).then_some(all)
+}
+
+/// One question to every upstream group that a client can be sent to for it, all at once. Dropping
+/// this drops the questions.
 async fn ask(pipeline: &Arc<Pipeline>, name: &NameBuf, qtype: u16) -> Option<Vec<IpAddr>> {
     let mut req = [0u8; 512];
     let len = build_query(&mut req, 1, name, qtype, 1, true, None).ok()?;
-    let answer = Box::pin(pipeline.lookup_upstream(&req[..len]));
-    let answer = tokio::time::timeout(TIMEOUT, answer).await.ok()??;
-    public_in(&answer)
+    let req: Arc<[u8]> = Arc::from(&req[..len]);
+    let mut asked = JoinSet::new();
+    for view in pipeline.upstream_views(&req) {
+        let (pipeline, req) = (Arc::clone(pipeline), Arc::clone(&req));
+        asked.spawn(async move {
+            let answer = Box::pin(pipeline.lookup_upstream(&req, view));
+            let answer = tokio::time::timeout(TIMEOUT, answer).await.ok()??;
+            public_in(&answer)
+        });
+    }
+    let mut said = Vec::new();
+    while let Some(one) = asked.join_next().await {
+        said.push(one.ok().flatten());
+    }
+    of_all(said)
 }
 
 /// What to keep of the two answers for a domain that had `last`; `None`: they say nothing, so nothing
@@ -253,6 +276,19 @@ mod tests {
             judge(Some(ips(&["192.0.2.8"])), none, &last),
             Some(ips(&["192.0.2.8"]))
         );
+    }
+
+    /// REQ: DNS-911 - a public address from one upstream group is enough; only all of them say that there
+    /// is none.
+    #[test]
+    fn dns_911_what_the_groups_say() {
+        let public = Some(ips(&["192.0.2.7"]));
+        let none = Some(Vec::new());
+        assert_eq!(of_all(Vec::new()), None, "nobody to ask");
+        assert_eq!(of_all(vec![none.clone(), None]), None);
+        assert_eq!(of_all(vec![none.clone(), none.clone()]), none);
+        assert_eq!(of_all(vec![none.clone(), public.clone()]), public);
+        assert_eq!(of_all(vec![None, public.clone()]), public);
     }
 
     /// REQ: DNS-911 - addresses of a home don't count as public, and a failure says nothing.

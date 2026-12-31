@@ -91,6 +91,24 @@
   // The node works names out every 10 seconds: what it does is read again after a change.
   let later: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(later));
+  // REQ: DNS-911 — the lookup of public addresses can take longer than that: while the node waits for
+  // it, the card reads again every few seconds, for about 2 minutes.
+  const AGAIN_MS = 3_000;
+  const AGAIN_MAX = 40;
+  let reads = 0;
+  $effect(() => {
+    if (!local) return;
+    if (home.state && home.state !== 'looking') {
+      reads = 0;
+      return;
+    }
+    if (reads >= AGAIN_MAX) return;
+    const again = setTimeout(() => {
+      reads += 1;
+      void load();
+    }, AGAIN_MS);
+    return () => clearTimeout(again);
+  });
 
   function open() {
     preview = null;
@@ -284,7 +302,9 @@
       <p class="muted small">
         At home, the domain (such as home.example.net) can answer with the address your nodes share, or with each
         node's address. Automatic: it does, unless the domain has a public address, such as a public web site's.
-        Always: also then. Never: not at all. A record of your own for it wins.<HelpButton id="home-domain-answer" />
+        Always: also then. Never: not at all. A record of your own for it wins. An address inside a network is not
+        a public one: if your upstream server answers the domain with such an address, choose Never or add your own
+        record.<HelpButton id="home-domain-answer" />
       </p>
       <label>
         TTL of device names (seconds)

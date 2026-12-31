@@ -714,6 +714,72 @@ async fn dns_911_a_public_address_until_the_setting_is_always() {
     assert!(stored.get("home_domain_answer").is_none(), "{stored}");
 }
 
+/// REQ: DNS-911 - the limit of "private addresses don't count": an upstream that answers the domain with
+/// an address inside the home (split DNS) does not hold the automatic answer back. The two ways out
+/// that the documents name: "never", and a record of one's own.
+#[tokio::test]
+async fn dns_911_a_private_address_from_the_upstream_does_not_hold_back() {
+    let (a, _up) = with_upstream(PRIVATE, "").await;
+    assert!(a.looked().await);
+    assert!(a.answers());
+    assert_eq!(a.card(), ("answers", Vec::new()));
+
+    a.change(|c| c.local.home_domain_answer = Some(false)).await;
+    assert!(!a.answers());
+    assert_eq!(a.card().0, "off");
+
+    a.change(|c| {
+        c.local.home_domain_answer = None;
+        let mut record = c.record[0].clone();
+        record.name = APEX.into();
+        record.value = "10.9.9.9".into();
+        c.record.push(record);
+    })
+    .await;
+    assert_eq!(a.card().0, "own_record");
+    let theirs = a.ask(APEX, wrendns_proto::rtype::A, HERE);
+    assert_eq!(theirs.map(|(_, d)| d), Some(vec![vec![10, 9, 9, 9]]));
+}
+
+/// REQ: DNS-911 - a group of clients with its own upstreams (a route for the group, or the group's
+/// `upstreams`) is asked too: a public address there holds the answer back for all, and no answer there
+/// says nothing.
+#[tokio::test]
+async fn dns_911_the_upstreams_of_client_groups_are_asked_too() {
+    let group = "[[group]]\nname = \"guests\"\nnetworks = [\"10.9.0.0/16\"]\n";
+    let routed =
+        format!("{group}[[route]]\nmatch_group = [\"guests\"]\nupstream_group = \"guests\"\n");
+    let own_upstreams = format!("{group}upstreams = \"guests\"\n");
+    for theirs in [routed, own_upstreams] {
+        let (a, _up) = with_upstream(NO_NAME, "").await;
+        let (guests, at) = Upstream::start(SILENT).await;
+        let more: wrendns_config::Config = toml::from_str(&format!(
+            "[[upstream]]\nname = \"g\"\nurl = \"udp://{at}\"\n[[upstream_group]]\nname = \"guests\"\nmembers = [\"g\"]\n{theirs}"
+        ))
+        .unwrap();
+        a.change(|c| {
+            c.upstream.extend(more.upstream.clone());
+            c.upstream_group.extend(more.upstream_group.clone());
+            c.group.extend(more.group.clone());
+            c.route.extend(more.route.clone());
+        })
+        .await;
+
+        assert!(!a.looked().await, "the guests' upstream says nothing");
+        assert!(guests.asked() > 0);
+        assert_eq!(a.card().0, "looking");
+
+        guests.say(PUBLIC);
+        assert!(a.looked().await);
+        assert!(!a.answers());
+        assert_eq!(a.card(), ("public_address", vec!["192.0.2.7".to_owned()]));
+
+        guests.say(NO_NAME);
+        assert!(a.looked().await);
+        assert!(a.answers());
+    }
+}
+
 /// REQ: DNS-911 - a lookup without an answer changes nothing: not before the first, and neither an answer
 /// that is served nor the public addresses that were found.
 #[tokio::test]

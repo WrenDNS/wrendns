@@ -5540,6 +5540,38 @@ test('dns_911 the card says what the domain itself does, and why', async () => {
   await reopen(page, '/#/local-dns');
   await expect(card.getByTestId('home-domain-now')).toHaveText('your own record is used');
   await expect(notice).toHaveCount(0);
+
+  // The words for an upstream that answers the domain with an address inside a network.
+  await card.getByTestId('device-names-edit').click();
+  await expect(page.getByTestId('device-names-form')).toContainText('choose Never or add your own record');
+  await page.getByTestId('device-names-form').getByRole('button', { name: 'Cancel' }).click();
+  await page.unroute(url);
+});
+
+// REQ: DNS-911 — a lookup takes longer than one round of the node: while the node waits, the card
+// reads again by itself, and stops once it knows.
+test('dns_911 the card reads again while the node waits for the lookup', async () => {
+  const url = '**/api/v1/config/entries?kind=local';
+  let reads = 0;
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    reads += 1;
+    Object.assign(json.items[0].definition, {
+      device_domain: 'example.net',
+      home_domain_answer: null,
+      home_domain_status:
+        reads < 3 ? { state: 'looking', addresses: [], public: [] } : { state: 'answers', addresses: ['192.168.1.53'], public: [] },
+    });
+    await route.fulfill({ response, json });
+  });
+  await reopen(page, '/#/local-dns');
+  const now = page.getByTestId('device-names-card').getByTestId('home-domain-now');
+  await expect(now).toHaveText('waiting to hear whether it has a public address');
+  await expect(now).toHaveText('answers with 192.168.1.53', { timeout: 15_000 });
+  const read = reads;
+  await page.waitForTimeout(4_000);
+  expect(reads).toBe(read);
   await page.unroute(url);
 });
 

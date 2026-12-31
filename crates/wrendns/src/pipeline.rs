@@ -1188,17 +1188,22 @@ impl Pipeline {
         Some(a.to_vec())
     }
 
-    /// REQ: DNS-911 - the upstreams' own answer to `req`, past the cache and past every name of this
-    /// node's: what the public DNS has now. `None`: no answer.
-    pub(crate) async fn lookup_upstream(&self, req: &[u8]) -> Option<Arc<[u8]>> {
-        let q = parse_query(req).ok()?;
-        let (key, view) = {
-            let st = self.state.load();
-            let sel = st
-                .router
-                .select(&Question::from_query(&q), &[] as &[&str])?;
-            (self.key(&q, sel.view), sel.view)
+    /// REQ: DNS-911 - the cache view of every upstream group that a client can be sent to for `req`,
+    /// whatever its own groups are.
+    pub(crate) fn upstream_views(&self, req: &[u8]) -> Vec<u16> {
+        let Ok(q) = parse_query(req) else {
+            return Vec::new();
         };
+        let st = self.state.load();
+        let chosen = st.router.selections(&Question::from_query(&q));
+        chosen.iter().map(|s| s.view).collect()
+    }
+
+    /// REQ: DNS-911 - the own answer of the upstream group behind `view` to `req`, past the cache and
+    /// past every name of this node's: what the public DNS has now. `None`: no answer.
+    pub(crate) async fn lookup_upstream(&self, req: &[u8], view: u16) -> Option<Arc<[u8]>> {
+        let q = parse_query(req).ok()?;
+        let key = self.key(&q, view);
         let _permit = self.inflight.try_acquire().ok()?;
         let (answer, _) = self.resolve_upstream(&q, key, view).await?;
         Some(answer)
