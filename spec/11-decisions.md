@@ -1972,7 +1972,7 @@ Why guarded at all: each is a setting that can lock every admin out (listeners, 
 
 ## ADR-916 — The fork's image gate is 25 MiB compressed per architecture (Accepted 2026-11-16)
 
-*Amended 2026-12-26 by ADR-1233: the gate is 27 MiB.*
+*Amended 2026-12-26 by ADR-1233: the gate is 27 MiB. Amended 2026-12-31 by ADR-1246: it is 30 MiB.*
 **Context:** `00` §5 and OPS-001 cap the image at 15 MiB compressed per architecture, from upstream's footprint priority. On 2026-11-16 the fork's merged work (the Pi-hole parity work, the upstream sync and M23 wave 1, about 17,500 lines) took amd64 from 14.76 to 15.13 MiB. Three cuts that drop nothing brought it back under (ADR-915), but M25 (an SNMP codec, `aes`, an XML parser), M26 (the map UI) and M27 (UI for every setting) will add more. The owner runs Pi 4/5 and Linux hosts, where 25 MiB pulls in seconds. Memory (RSS) is the budget that limits small hosts, and it is unchanged (`00` §5: idle ≤ 20 MiB, ≤ 64 MiB loaded).
 **Decision:** the owner chose to raise the fork's gate to **25 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). Upstream's 15 MiB stays upstream's. Every task still reports its image delta (`deploy/image/size.py --oci`) in its Done note, so growth stays visible, and a milestone that adds more than 2 MiB says why. ADR-915's cuts are kept. The RSS budgets, the `FROM scratch` image, the static musl binary and the multi-arch matrix are unchanged.
 **Alternatives rejected:** keeping 15 MiB (constant trimming work for little gain on small hosts); 20 MiB (less room for M25–M27); no gate at all (growth goes unnoticed).
@@ -8916,6 +8916,8 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 ## ADR-1233 — The image gate is 27 MiB compressed per architecture (Accepted 2026-12-26, owner decision; OPS-001, NFR-001; amends ADR-916 and ADR-1085 point 2)
 
+*Amended 2026-12-31 by ADR-1246: the gate is 30 MiB.*
+
 **Context.** ADR-916 set the gate at 25 MiB. The image of `main` measured 24.92 MiB on amd64 at 43571bee, and 25.23 MiB at 2c22de5e after a day of merged features, so the image build of `main` failed. The certificate client of T36.10d will add about 0.21 MiB. Building 39 more crates off the DNS path for size gave back 0.07 MiB.
 
 **Decision.** The gate is **27 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). It stays hard, and every task still reports its delta. The condition of ADR-1085 point 2 is read against this gate. The companion's 12 MiB and the memory gates of ADR-1031 do not change.
@@ -9425,3 +9427,11 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 16. An older build that writes a row again drops the pair. The row has a word among its reads that names no read (`confirmed_pair`), which that build keeps: a node that sees the word without a pair takes no call of the companion (422 `pair_lost`) and no key by token, and raises a finding. Approving again is the way on. A paired grant also gets *Ask me first*, which the older build honours.
 17. No call comes from the second address, so the router's and the DHCP server's MAC for it is compared on every records call and every look. Another MAC stops the records (`address_lost`) also while the companion is heard, and the MAC that was kept is not replaced without an administrator. Without any data for the address nothing can be compared.
 18. A new key by companion token is bound to the pair of the grant before; after the grant was given up or ended there is none. A MAC that the router shows at the second address for the first time after the approval is kept and raises `new_machine`, unless it is the calling machine's: stopping the names would end them for every host whose address the router learns of late.
+
+## ADR-1246 — The image gate is 30 MiB compressed per architecture (Accepted 2026-12-31, owner decision; OPS-001, NFR-001; amends ADR-1233, ADR-916 and ADR-1085 point 2)
+
+**Context.** ADR-1233 set the gate at 27 MiB and left three measured ways to a smaller image for the time when it gets close. At c6b3e55a the image is 26.86 MiB on amd64, 26.26 on arm/v7 and 25.49 on arm64, and several finished features wait to be merged.
+
+**Decision.** The gate is **30 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). It stays hard, and every task still reports its delta. The companion's 12 MiB and the memory gates of ADR-1031 do not change.
+
+**Consequences.** There are about 3.1 MiB of room on amd64. Every update is a somewhat larger download as features use the room. Not taken, and still open for a later look with the figures in ADR-1233: the crate `wrendns` built for size (about 3.5 MiB less, 6 to 9 % more instructions for a cached answer), the query path in a crate of its own, and zstd layers (older container engines refuse them).
