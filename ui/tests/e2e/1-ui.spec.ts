@@ -5511,7 +5511,7 @@ test('dns_911 the domain itself answers: a choice of three', async () => {
 test('dns_911 the card says what the domain itself does, and why', async () => {
   const url = '**/api/v1/config/entries?kind=local';
   let setting: boolean | null = null;
-  let status = { state: 'public_address', addresses: [] as string[], public: ['192.0.2.7', '2001:db8::7'], others: [] as string[] };
+  let status: { state: string; addresses: string[]; public: string[]; others: string[]; located?: boolean } = { state: 'public_address', addresses: [], public: ['192.0.2.7', '2001:db8::7'], others: [] };
   await page.route(url, async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -5557,6 +5557,43 @@ test('dns_911 the card says what the domain itself does, and why', async () => {
   await expect(card.getByTestId('home-domain-now')).toHaveText('your own record is used');
   await expect(notice).toHaveCount(0);
   await expect(other).toHaveCount(0);
+
+  // With a location at or above the domain, nothing upstream is reached by the name: said as it is.
+  const covered = card.getByTestId('home-domain-location');
+  setting = null;
+  status = { state: 'public_address', addresses: [], public: ['192.0.2.7'], others: [], located: true };
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('a location answers it with no address');
+  await expect(covered).toContainText('A location answers example.net with no address. Your upstream servers give it 192.0.2.7');
+  await expect(covered).toContainText('not reached by that name at home');
+  await expect(covered).toContainText('set “The domain itself answers” to Always');
+  await expect(covered).toContainText('add your own record for the domain');
+  await expect(notice).toHaveCount(0);
+  await expect(other).toHaveCount(0);
+
+  status = { state: 'other_server', addresses: [], public: [], others: ['192.168.1.80'], located: true };
+  await reopen(page, '/#/local-dns');
+  await expect(covered).toContainText('Your upstream servers give it 192.168.1.80, which devices at home do not get');
+  await expect(other).toHaveCount(0);
+
+  // Answered: Automatic and Never would give no address, so only an own record is named.
+  setting = true;
+  status = { state: 'answers', addresses: ['192.168.1.53'], public: ['192.0.2.7'], others: [], located: true };
+  await reopen(page, '/#/local-dns');
+  await expect(notice).toContainText('add your own record for the domain');
+  await expect(notice).not.toContainText('choose Automatic or Never');
+  await expect(covered).toHaveCount(0);
+
+  // What holds it back is named.
+  for (const [state, words] of [
+    ['own_wildcard', 'your own wildcard record is used'],
+    ['own_public_name', 'your public name is used'],
+    ['own_location_record', 'a device name of a location is used'],
+  ]) {
+    status = { state, addresses: [], public: [], others: [] };
+    await reopen(page, '/#/local-dns');
+    await expect(card.getByTestId('home-domain-now')).toHaveText(words);
+  }
 
   // The words beside the choice.
   await card.getByTestId('device-names-edit').click();

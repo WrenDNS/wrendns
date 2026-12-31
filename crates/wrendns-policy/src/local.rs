@@ -556,6 +556,12 @@ impl LocalData {
         self.count == 0
     }
 
+    /// REQ: DNS-911 - whether `name` has a record of its own, not only one of a wildcard.
+    #[must_use]
+    pub fn has_exact(&self, name: &NameBuf) -> bool {
+        self.exact.contains_key(name.as_wire())
+    }
+
     /// Records for `name`: exact match first, then the closest wildcard. Allocation-free.
     fn lookup(&self, name: &NameBuf) -> Option<&[Rr]> {
         if self.exact.is_empty() && self.wildcard.is_empty() {

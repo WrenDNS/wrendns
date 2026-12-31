@@ -792,7 +792,7 @@ async fn dns_911_a_public_address_until_the_setting_is_always() {
     assert_eq!(entry["home_domain_answer"], Value::Null, "{v}");
     assert_eq!(
         entry["home_domain_status"],
-        json!({ "state": "public_address", "addresses": [], "public": ["192.0.2.7"], "others": [] }),
+        json!({ "state": "public_address", "addresses": [], "public": ["192.0.2.7"], "others": [], "located": false }),
         "{v}"
     );
     a.change(|c| c.local.home_domain_answer = Some(true)).await;
@@ -838,7 +838,7 @@ async fn dns_911_another_server_at_home_is_left_alone_until_the_setting_is_alway
     let v = ok(&a.h, &root, "GET", uri, Value::Null).await;
     assert_eq!(
         v["items"][0]["definition"]["home_domain_status"],
-        json!({ "state": "other_server", "addresses": [], "public": [], "others": ["10.9.9.9"] }),
+        json!({ "state": "other_server", "addresses": [], "public": [], "others": ["10.9.9.9"], "located": false }),
         "{v}"
     );
 

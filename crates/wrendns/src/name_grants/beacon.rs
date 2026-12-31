@@ -65,13 +65,17 @@ fn txt() -> [String; 2] {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct HomeStatus {
     /// Empty until it was worked out. `answers`, `looking`, `public_address`, `other_server`,
-    /// `no_address`, `own_record`, `own_route`, `own_rewrite`, `no_domain` or `off`.
+    /// `no_address`, `own_record`, `own_wildcard`, `own_public_name`, `own_location_record`,
+    /// `own_route`, `own_rewrite`, `no_domain` or `off`.
     pub(crate) state: &'static str,
     pub(crate) addresses: Vec<IpAddr>,
     /// The public ones of them.
     pub(crate) public: Vec<IpAddr>,
     /// The others: private addresses and the like.
     pub(crate) others: Vec<IpAddr>,
+    /// A location's subtree is at the domain or above it: while no address is added here, the location
+    /// answers the domain with no address, so another server's site isn't reached by it.
+    pub(crate) located: bool,
 }
 
 impl HomeStatus {
@@ -371,6 +375,8 @@ struct Home<'a> {
     devices: &'a LocalData,
     /// The published names that have an address now, whichever table they come from.
     published: &'a [(String, IpAddr)],
+    /// The device names of this node's snapshot, for those that a location gives.
+    located: Option<&'a crate::device_dns::DeviceNames>,
 }
 
 impl Home<'_> {
@@ -419,7 +425,29 @@ fn origin(host: &str, port: u16) -> String {
     }
 }
 
-/// Whether something of the administrator's has `n`: a record, a location's subtree or a public name.
+/// REQ: DNS-911 - what of the administrator's answers at `n` itself, in the words of the card: a record, a
+/// wildcard above it, a public name, or the name that a location gives a device. A location's subtree of
+/// that name has no record there.
+fn held(cfg: &Config, home: &Home<'_>, n: &str) -> Option<&'static str> {
+    let name = NameBuf::from_presentation(n).ok()?;
+    let same = |a: &str| a.trim_end_matches('.').eq_ignore_ascii_case(n);
+    let exact = home.local.has_exact(&name) || home.zones.iter().any(|z| z.has_exact(&name));
+    if exact {
+        Some("own_record")
+    } else if home.has_own(n) {
+        Some("own_wildcard")
+    } else if cfg.public_name.iter().any(|p| same(p.name.as_str()))
+        || home.published.iter().any(|(p, _)| same(p))
+    {
+        Some("own_public_name")
+    } else {
+        home.located
+            .is_some_and(|d| d.located_at(&name))
+            .then_some("own_location_record")
+    }
+}
+
+/// Whether something of the administrator's has `n`: what [`held`] finds, or a location's subtree.
 fn taken(cfg: &Config, home: &Home<'_>, zone: &str, n: &str) -> bool {
     let location = || {
         cfg.location.iter().any(|l| {
@@ -427,12 +455,7 @@ fn taken(cfg: &Config, home: &Home<'_>, zone: &str, n: &str) -> bool {
             format!("{}.{}", l.slug, parent.trim_end_matches('.')).eq_ignore_ascii_case(n)
         })
     };
-    let same = |a: &str| a.trim_end_matches('.').eq_ignore_ascii_case(n);
-    let published = || {
-        cfg.public_name.iter().any(|p| same(p.name.as_str()))
-            || home.published.iter().any(|(p, _)| same(p))
-    };
-    home.has_own(n) || location() || published()
+    held(cfg, home, n).is_some() || location()
 }
 
 /// The names of the zone that belong to WrenDNS and that something of the administrator's has.
@@ -690,7 +713,7 @@ fn apex(
     let servers = node_names(home, nodes, &domain, interfaces, others, answered);
     let all: Vec<&Node> = nodes.iter().collect();
     let addresses = addresses(cfg, home, &all, interfaces, shared.as_deref(), false);
-    let mut apex = Apex::new(cfg, zone, addresses, servers, taken(cfg, home, zone, zone));
+    let mut apex = Apex::new(cfg, zone, addresses, servers, held(cfg, home, zone));
     let ask = apex.may_be_asked().then(|| zone.to_owned());
     // An address of WrenDNS's own takes nothing away, and a resolver behind the upstreams that asks
     // WrenDNS back would give one.
@@ -721,6 +744,7 @@ fn apex(
         addresses: apex.addresses().to_vec(),
         public,
         others,
+        located: apex.located(),
     };
     (apex, status, ask, own)
 }
@@ -852,6 +876,7 @@ pub(crate) fn shared_name_addresses(src: &Sources, cfg: &Config) -> Vec<IpAddr> 
         zones: state.policy.zones.iter().map(|z| &z.data).collect(),
         devices: &devices.data,
         published: &published,
+        located: Some(&devices),
     };
     home.addresses(&name)
 }
@@ -881,6 +906,7 @@ pub(crate) async fn refresh(src: &Arc<Sources>) {
             zones: state.policy.zones.iter().map(|z| &z.data).collect(),
             devices: &devices.data,
             published: &published,
+            located: Some(&devices),
         };
         let nodes = nodes(src, &cfg, &ifaces);
         let cluster = src.cluster.as_deref();
