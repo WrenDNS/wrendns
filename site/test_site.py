@@ -335,6 +335,16 @@ class Brand(unittest.TestCase):
             self.assertNotIn("flutter", css)
 
 
+class DeviceLinkGuide(unittest.TestCase):
+    """REQ: DOC-006, API-907 (T42.9) — the page says that the person at a computer can end a link that is not managed."""
+
+    def test_a_computer_can_end_its_own_unmanaged_link(self):
+        page = read("guide-links.html")
+        self.assertIn("<b>End</b> its own link, unless the link is managed.", page)
+        self.assertIn("the person can end a link that is not managed.", page)
+        self.assertNotIn("can change nothing", page)
+
+
 class RepoLinks(unittest.TestCase):
     """REQ: DOC-006 — while the repository is private, no page links into it (site.json "repoPublic")."""
 

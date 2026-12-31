@@ -1972,7 +1972,7 @@ Why guarded at all: each is a setting that can lock every admin out (listeners, 
 
 ## ADR-916 — The fork's image gate is 25 MiB compressed per architecture (Accepted 2026-11-16)
 
-*Amended 2026-12-26 by ADR-1233: the gate is 27 MiB.*
+*Amended 2026-12-26 by ADR-1233: the gate is 27 MiB. Amended 2026-12-31 by ADR-1246: it is 30 MiB.*
 **Context:** `00` §5 and OPS-001 cap the image at 15 MiB compressed per architecture, from upstream's footprint priority. On 2026-11-16 the fork's merged work (the Pi-hole parity work, the upstream sync and M23 wave 1, about 17,500 lines) took amd64 from 14.76 to 15.13 MiB. Three cuts that drop nothing brought it back under (ADR-915), but M25 (an SNMP codec, `aes`, an XML parser), M26 (the map UI) and M27 (UI for every setting) will add more. The owner runs Pi 4/5 and Linux hosts, where 25 MiB pulls in seconds. Memory (RSS) is the budget that limits small hosts, and it is unchanged (`00` §5: idle ≤ 20 MiB, ≤ 64 MiB loaded).
 **Decision:** the owner chose to raise the fork's gate to **25 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). Upstream's 15 MiB stays upstream's. Every task still reports its image delta (`deploy/image/size.py --oci`) in its Done note, so growth stays visible, and a milestone that adds more than 2 MiB says why. ADR-915's cuts are kept. The RSS budgets, the `FROM scratch` image, the static musl binary and the multi-arch matrix are unchanged.
 **Alternatives rejected:** keeping 15 MiB (constant trimming work for little gain on small hosts); 20 MiB (less room for M25–M27); no gate at all (growth goes unnoticed).
@@ -5579,6 +5579,8 @@ Checked: the correct group passes 20 of 20 parallel runs; a group that waits for
 
 ## ADR-1031 — The fork's memory gates: idle ≤ 32 MiB, loaded ≤ 128 MiB, resolver pods request 128 MiB and stay limited at 256 MiB (Accepted 2026-11-19, owner decision)
 
+*Amended 2026-12-31 by ADR-1247: the goal for idle is 40 MiB, read when the node has settled.*
+
 **Context:** `spec/00` §5's hard memory gates (idle with no lists ≤ 20 MiB; with 1M blocked names, 100k cache entries and telemetry ≤ 64 MiB) came from upstream. The fork has added the CMDB (now on by default, DSC-901 as amended), content categories (ADR-1017), the GeoIP build (ADR-1008), discovery workers and more; the shipped musl build measured 64.8 MiB at 10 s after the fill in the GeoIP gate set-up (60.0 MiB at 40 s in `bench/gate.py`), at the edge of the gate, and several ADRs (1008 (h), 1017 item 9) were bounded by a 128 MiB pod. The owner (2026-11-19): "The default memory cap was a restriction imposed by the upstream repo. I am ok relaxing it."
 
 **Decision:** the gates become **idle ≤ 32 MiB** and **loaded ≤ 128 MiB** (the same set-up), still **hard** (`bench/gate.py` fails over them). The Helm chart's resolver pods request 128 MiB (the loaded gate) and keep their 256 MiB limit, so a transient such as a monthly GeoIP build (+35 MiB for a real-sized file, +78 MiB at twice the size) fits under the limit. The image gate (25 MiB, ADR-916), the hot-path rules and every other budget are unchanged, and memory stays a feature: a change that adds resident memory still reports its delta.
@@ -7239,7 +7241,7 @@ Real-browser tests of the design's section 5 before node code (T31.19): BT-A1 to
 
 **Open (owner):** whether a later version applies the current privacy level when rows are read, for names, clients and answers together (today it is applied only when a row is written, `crates/wrendns-store/src/qlog/writer.rs:189-205`). **Not yet verified, assigned as checks to tasks:** the MMDB specification's exact offsets and limits, DB-IP's MMDB key names, MaxMind's current terms, download limits and `.sha256` files, and `maxminddb`'s current API, licence and size; each is a check in T26.10 or T26.11; the Pi measurements (download and install time, resident memory, DNS p99 latency during an install and with a located stream, the callgrind counts) are checks in T26.7, T26.9, T26.10 and T26.12; the 4 GB file's nightly run is T26.10; the licence terms of DB-IP and MaxMind are T26.10 and T26.11.
 
-## ADR-1123 — The device link for the Wren desktop app, Part P1: a `device` branch of the Bearer path for link tokens, links that are `pending`, `active` or `removing`, link rows published outside the rollout bake and the configuration-write lock within a 30-second bound, a fixed 401, a claimed device report that is never a matcher, and a name-hidden read in whole hours (Proposed 2026-11-29; the contract text agreed with the client's maintainers on 2026-11-29; owner decisions, 2026-11-29; API-907, API-908, API-909, CLU-901, DSC-922, DSC-919; M42, T42.1 to T42.9; design `docs/design/device-link.md`; follows ADR-045, ADR-048, ADR-054, ADR-056, ADR-140, ADR-1050 point 5, ADR-1090 and ADR-1118 point 2; corrects `spec/07` §1, `spec/06` §4 and §7 and `spec/03` §7 in the same commit)
+## ADR-1123 — The device link for the Wren desktop app, Part P1: a `device` branch of the Bearer path for link tokens, links that are `pending`, `active` or `removing`, link rows published outside the rollout bake and the configuration-write lock within a 30-second bound, a fixed 401, a claimed device report that is never a matcher, and a name-hidden read in whole hours (Accepted 2026-12-26, owner decision, with the hand-over to the CMDB companion still to come; proposed 2026-11-29; the contract text agreed with the client's maintainers on 2026-11-29; owner decisions, 2026-11-29; API-907, API-908, API-909, CLU-901, DSC-922, DSC-919; M42, T42.1 to T42.9; design `docs/design/device-link.md`; follows ADR-045, ADR-048, ADR-054, ADR-056, ADR-140, ADR-1050 point 5, ADR-1090 and ADR-1118 point 2; corrects `spec/07` §1, `spec/06` §4 and §7 and `spec/03` §7 in the same commit)
 
 **Context:** the owner decided on 2026-11-29 that there is one desktop app, Wren: open source in its own public repository, under AGPL-3.0-or-later, a Rust core with a native tray, running unelevated in each signed-in OS profile on Windows, macOS and Linux (owner decision, 2026-11-29; GitHub issue 164). Its WrenDNS part shows the person at the computer the names the node blocked recently for that computer and tells the node what the computer's network side looks like. The client never writes to the CMDB, and an allow or a pause on a child's computer is a request the node decides (owner decision, 2026-11-29; both belong to a later part). The node had no way for a program on a computer to know which device it is, no credential a program may hold for one device only, and no way to tell a program what was blocked for it. The contract between the node and the client was written in three parts; Part P1 (the common rules and contracts 1 to 3: the read, the report and the link) is complete in itself, holds no field, state, code or rule that exists only for the later parts, and was agreed with the client's maintainers on 2026-11-29 as final. Its text is `docs/design/device-link.md` sections 0 to 3; this record takes its decisions. The later parts (an allow request, a timed pause, device enrolment) get their own records when they are agreed, and only add to P1's objects. Checked against the code on `main` at `0c0c0e7f`: the `/api/*` fallback of the outer router (`crates/wrendns-api/src/lib.rs`, `fallback`) sits outside the authentication layer and no route matches `/api/v1/self`, `/api/v1/self/*` or `/api/v1/auth/link`, so every released node answers 404 on these paths whatever token is sent; a forwarded write with no reachable primary answers 503 `unavailable` (`crates/wrendns/src/forward.rs`, `send`); the code `primary_unreachable` is a 409 of the guarded-settings path (`crates/wrendns-api/src/problem.rs`); `block_ttl` defaults to 60 seconds (`docs/config-schema.json`); the query-log privacy level is the node-wide `telemetry.qlog.privacy_level`.
 
@@ -8777,11 +8779,11 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC-926, ADR-1005, ADR-1118.
 
-## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
+## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Accepted 2026-12-26, owner decision; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 
 **Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.
 
-**Decision (Proposed).**
+**Decision.**
 1. **One document in `state.db`, not rows of the `tokens` table.** That table needs an owning user and travels in the identities blob, which waits for a rollout bake (ADR-045); a link token has no owner and may not wait. The token keeps the form `tt_…`, and only its hash is stored. An older member never receives a link token, so it can't mistake one for an agent's. The document is at most 900 KiB, so that it always fits one cluster message; a write that would pass that is refused.
 2. **The version is a stamp and a digest.** `(epoch, seq)` orders the versions. The digest tells two documents with one stamp apart, which a restore from a backup can make. The text travels as the primary wrote it, so an older member keeps, compares and hands on fields it does not know. **A stamp does not name a write** (added with T42.3): a primary restored in the same epoch can give out a stamp a second time before it has heard a member, and a revoke with that stamp would look like a write it had seen. So each run of a primary writes under a line of its own, a random number, and the document keeps the last 256 lines and the version each began from. A write counts as seen only when its line is in that history and it came before the next line began.
 3. **Members read; the primary does not push.** The heartbeat goes out at once when the version changes, and a member reads the rows when they differ from its own (every 500 ms it looks at what it heard).
@@ -8794,11 +8796,11 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Consequences.** Nothing is stored or sent before the first link is made, except the empty version in the heartbeat (some 20 octets). A node with `[api] enabled = false` holds no link rows; as the primary it names no version, so no member is current.
 
-## ADR-1221 — The gate in front of a linked computer's routes: what it refuses, and what every answer looks like (Proposed 2026-12-25; T42.3, API-907; completes ADR-1123 points 1, 2, 6, 7 and 8)
+## ADR-1221 — The gate in front of a linked computer's routes: what it refuses, and what every answer looks like (Accepted 2026-12-26, owner decision; T42.3, API-907; completes ADR-1123 points 1, 2, 6, 7 and 8)
 
 **Context.** ADR-1123 fixes the rules that all device-link operations share. T42.3 builds them once, as a layer that each later route sits behind.
 
-**Decision (Proposed).**
+**Decision.**
 1. **One layer, and the link comes from the token.** `device_link::gate::guard` finds the link and puts it in the request. A handler reads the device from there, never from the caller. Every other route refuses a link token with 403 `forbidden`, `/mcp` included.
 2. **A password is never looked at on these paths.** HTTP Basic gets 403 `forbidden`, right or wrong. Because failures here count in no sign-in lockout, checking one would give a way to guess it.
 3. **A token in clear is spent on whatever route it was sent to.** The node that got it refuses it from that moment, and ends the link on the primary as soon as one can be reached. If the node restarts before a primary could be reached, the token counts again there: this is the one gap, and it needs a cluster without a primary.
@@ -8835,11 +8837,11 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Consequences.** An import of `/etc/unbound/unbound.conf` alone, as Debian ships it, holds one include and little else: the note says to add the files of `unbound.conf.d`.
 
-## ADR-1222 — The routes of a device link: three more than the design names, and what each node decides itself (Proposed 2026-12-25; T42.4, API-909, API-907, CLU-901; completes ADR-1123 points 2, 3, 8, 13 and 14)
+## ADR-1222 — The routes of a device link: three more than the design names, and what each node decides itself (Accepted 2026-12-26, owner decision; T42.4, API-909, API-907, CLU-901; completes ADR-1123 points 2, 3, 8, 13 and 14)
 
 **Context.** ADR-1123 and the device-link design fix the routes to make, use, confirm, remove and revoke a link. Building them showed three acts that the design gives an administrator without a route, and some questions it leaves open.
 
-**Decision (Proposed).**
+**Decision.**
 1. **Three added routes, for an administrator's session only,** each audited: `PATCH /api/v1/clients/{id}/links` changes the answers `sharedUse` and `childUse` (`device.link.answers`); `POST .../links/{linkId}/clear-installs` clears the finding of two installs, after which reports are taken again (`device.link.installs.clear`); `POST .../links/{linkId}/conflict` applies or drops a change that the current primary never saw. It names the `version` of the change that the administrator saw, and answers 409 when the change or the state of the link is another by then. The page offers to end a link whose end was lost first, and asks again before it drops that change. A field that is absent from the first keeps its value. Clearing the finding ends no link and forgets no install. The alternative was to leave the first to a revoke of every link, and the last two without an end.
 2. **A secret stays on the node that made it.** The node that takes a call makes the code or the token, and sends the primary its hash. No secret is in a forwarded write.
 3. **Uses are passed on once a minute,** and at once when another install used the token. A page can so show a last use that is up to a minute old. The answer to a computer never waits for this.
@@ -8898,7 +8900,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Alternatives rejected.** Letting go every event around a reload, by its time: it loses good events, and each reader needs its own copy of the rule. The device's ID in the event: a longer record for every query. Draining the ring before the swap: a query that waits for an upstream is not in it.
 
-**Consequences.** The place in a stored query-log row stays a plain number of an unknown configuration; nothing reads it (the replay after a restart passes it on, and the analytics use the address). **Not covered** (wording corrected with ADR-1206): the group's place. That fault was not a short window at a reload. The per-group analytics counted by the place and were read with the group list of now, so a reload that moved groups gave everything counted so far to another group; ADR-1206 ends that. The stored rows keep the place and are read the same way, so older rows show and filter under another group after such a reload; that is open.
+**Consequences.** The place in a stored query-log row stays a plain number of an unknown configuration; nothing reads it (the replay after a restart passes it on, and the analytics use the address). **Not covered** (wording corrected with ADR-1206): the group's place. That fault was not a short window at a reload. The per-group analytics counted by the place and were read with the group list of now, so a reload that moved groups gave everything counted so far to another group; ADR-1206 ends that. The stored rows keep the place and are read the same way, so older rows show and filter under another group after such a reload; ADR-1207 is to end that.
 
 ## ADR-1206 — The analytics count by a number that a group's name keeps (Accepted 2026-12-26, owner decision; OBS-004, OBS-005, OBS-008, OBS-010, OBS-032, OBS-901; amends ADR-050 and ADR-1205)
 
@@ -8912,9 +8914,41 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Alternatives rejected.** Clearing the counts at a reload that moves groups: it loses good data at every change. The number in the event in place of the place: the stored log keeps the event's value, and a number of a process that has ended says less than the place. A group ID in the configuration: a new field that every file and node would need, for a gain only at a rename.
 
-**Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (a decision of its own), those that another node ships included. The per-upstream counts have the same fault: an upstream's ID is its place in the configuration.
+**Consequences.** The metrics keep a series for a group that is gone until the process restarts or its number is given up; `group="unknown"` in `wrendns_blocked_total` is now `other`. Memory: one table of at most 63 names and four lists of places. **Not covered:** the rows of the query log, which keep the place (ADR-1207), those that another node ships included. The per-upstream counts had the same fault: ADR-1208.
+
+## ADR-1207 — The query log keeps the names of its groups, lists and upstreams (Accepted 2026-12-26, owner decision, not built; OBS-003, OBS-010, CLU-010, NFR-007; follows ADR-1205 and ADR-1206; amends ADR-027, ADR-1122 section 2 and ADR-1225 point 5)
+
+**Context.** A row of the query log keeps three places in a configuration: the primary group, the list of the rule that decided, and the upstream. A reader names them with the configuration of now (`build_query_row`, `rule_labels`, `vqlog`). After a reload that moves one of them, every older row shows and filters under another's name, up to the end of the retention. Three more readers get it wrong the same way: the replay after a restart, a change simulation, which takes the group a row was logged with, and a node that reads segments another node shipped, whose configuration can differ for its node-only entries. Quick rules and schedules are not affected: a row keeps a reference of their own, not a place. A list's place is that in the compiled snapshot, so lists move more often than groups do.
+
+**Decision.**
+1. **Segment version 3 has one more dictionary, of labels.** An entry is a kind (group, list, upstream) and a name. The columns `Group`, `RuleList` (for a rule of a list) and `Upstream` hold the label's number plus one, and 0 for none, in place of the place. The dictionary grows by a delta for each block, as those of names, clients and answers do, so a block is readable without the footer and after a crash. All three go into one version: each version costs a gate, a reader path and a fuzz corpus, and lists and upstreams have the same fault as groups.
+2. **The writer names a row when it takes it from the ring,** by the configuration that answered it: for the group `Groups::name_of` (ADR-1206), and the same kind of table for upstreams (by the number of the configuration) and for lists (by the number of the compiled snapshot, point 9). An event of a snapshot that is no longer known keeps no list name.
+3. **Older segments (versions 1 and 2) are shown without a group, a list name or an upstream name** (owner decision 2026-12-26: rows from before the update show no group, list or upstream name). Which name was meant can't be known, and a wrong one is worse than none. The status, the kind of rule, the name, the device and the times are not affected. A filter or a grouping by one of the three leaves these rows out, and the answer says how many it left out, so a short result does not look complete. They leave with the retention (30 days by default).
+4. **The replay after the upgrade** counts rows of older segments in the totals, and in no group.
+5. **A newer build reads all three versions. An older build reads up to version 2 and skips the new segments:** their rows are missing while it runs, the files stay as they are, and they are back when the newer build runs again. That is what version 2 did (ADR-1122). The release note says so for whoever goes back.
+6. **In a cluster** the change is announced as `qlog_labels` in the version exchange (CLU-010). A node in ship mode writes the version its target reads: 3 with `qlog_labels`, else 2 or 1 as today. A part of version 3 is never sent to a target that does not announce it. No stored setting changes, so no write waits for the members.
+7. **A name goes into the log as it is, at every privacy level that keeps rows,** as the group and the list are shown at these levels today. A name that is no longer configured stays in the log until its rows leave. That is new: today a deleted group's name is in no row.
+8. **Limits for a reader:** a label is at most 255 bytes, a segment holds at most 4,096, and a segment beyond that is refused as a damaged one is. The writer starts a new part before it reaches the limit. The fuzz target gets version 3.
+9. **The number of the snapshot is in the rule's own byte.** The record of a query has one byte for the kind of rule (three bits) and for "allowed" (one bit). The four bits between them hold the snapshot's number, counted round from 0 to 15, for a rule of a list only. So the record keeps its length, a query that no list rule decided writes the same bytes as before, and a cached answer without a rule does nothing more. The last four snapshots are kept by number, as the configurations are (ADR-1205); sixteen new ones would have to be compiled while one query waits for a number to mean another snapshot. Measured with a prototype against `main` (callgrind, `scripts/callgrind-per-query.sh`, thin LTO, median of 7 runs, 2026-12-26): a cache hit takes 4,511 instructions and 4,527 without the change, one on a node with lists 6,453 and 6,484, and a miss 132,433 and 132,368 (+0.05 %, inside what the layout of the code moves). So no cost on a hit can be measured. A hit that an allow rule of a list decided was not counted by itself: it does one shift and one OR more. The build repeats the count and holds the size of the event (64 bytes, pinned).
+10. **The mark of a blocked row (ADR-1225) stays as it is.** It is in the bits of `Qclass` from 16 up and of `RuleList` from 17 up. A label's number plus one is at most 4,096, so it stays inside the lower 17 bits, which are also those of a quick rule's or a schedule's reference; `RuleKind` says which of the two it is. Version 3 changes neither the marks nor who may read them, and `GET /api/v1/self/blocked` reads the marks of all three versions, because it names neither a group, a list nor an upstream from a place. No filter compares `RuleList` today; one that comes with the labels must compare the lower 17 bits only. A part written in version 2 for an older target has the marks as today. One thing gets better: the reason in a mark is found by the list's place, and for a minute after a change of the lists it says `list` and no category (ADR-1225 point 5). With the snapshot's number the writer knows which list it was, so that minute ends.
+
+**Size on disk (worked out, not measured).** For a block: 4 bytes for the count and 12 for the section's entry, once in the block's header and once in the footer, and a small zstd frame, so some 45 bytes. A full block of 8,192 rows has about 130 KiB (16.3 bytes a row, ADR-1122): nothing one would see. On a quiet node the writer flushes a block every 10 seconds, however few rows it has, and its header of about 2.4 KiB is there twice: about 1 % of that. For a segment part: each label once, some 15 bytes, so 24 labels are about 0.4 KiB before compression, and with one part an hour about 10 KiB a day. The three columns hold small numbers as they do now. The build measures it on the bench corpus and on a quiet node's day, and the gate is 2 %.
+
+**Memory.** The dictionary of the open part, at most 4,096 labels and in practice a few KiB. A search holds the labels of one segment at a time.
+
+**Alternatives rejected.**
+- *The names of a configuration in a file beside the log, by time.* A row's time does not say which configuration answered it: a query that waits for an upstream is written seconds later. A shipped or copied segment would lose its names.
+- *One table of places in the head of each segment, and a new part at each reload.* The rows on their way still belong to the configuration before, and a node that reloads often would write many small parts.
+- *The table in the footer of a version 2 segment, where an older reader might pass it over.* An open segment has no footer, and an older reader would go on naming the rows wrongly.
+- *A row that keeps the analytics' number (ADR-1206).* It means nothing after a restart.
+- *Reading older rows with the names of now, marked as uncertain.* Most nodes never moved a group, so most rows would be right. But nobody can tell which, and the list names move with each list that is added.
+- *Rewriting the older segments.* The names are not known.
+
+**Consequences.** After the upgrade the query log shows no group, list or upstream for the rows of before, on a node that never moved one too. The owner accepts that: a missing name is better than a wrong one. Until this is built, the fault stays as it is, and `docs/running.md` says so.
 
 ## ADR-1233 — The image gate is 27 MiB compressed per architecture (Accepted 2026-12-26, owner decision; OPS-001, NFR-001; amends ADR-916 and ADR-1085 point 2)
+
+*Amended 2026-12-31 by ADR-1246: the gate is 30 MiB.*
 
 **Context.** ADR-916 set the gate at 25 MiB. The image of `main` measured 24.92 MiB on amd64 at 43571bee, and 25.23 MiB at 2c22de5e after a day of merged features, so the image build of `main` failed. The certificate client of T36.10d will add about 0.21 MiB. Building 39 more crates off the DNS path for size gave back 0.07 MiB.
 
@@ -8951,6 +8985,23 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
    Six pairs of the smoke benchmark did not show it: they vary by far more. Moving the query path into a crate of its own, so that only the rest is built for size, was not tried.
 4. **Not worth it.** 39 more crates off the DNS path at `"s"`: 0.07 MiB. `ring` beside `aws-lc-rs`: about 0.05 MiB. `-C force-unwind-tables=no`: nothing, and the watchdog's stacks (ADR-163) need the tables.
+
+## ADR-1208 — The analytics count by a number that an upstream's name keeps (Accepted 2026-12-31, owner decision; OBS-001, OBS-005, OBS-008, OBS-019, OBS-027, OBS-030, OBS-032, OBS-901; amends ADR-108 and ADR-1205; follows ADR-1206)
+
+**Context.** ADR-1206 left the per-upstream counts out. They had the same fault: an upstream's ID is its place in the configuration, the counts were kept by the ID, and the names were those of now. After a reload that adds, removes or moves an upstream, what was counted before stood under another one: the exchange times and the EDE, DNSSEC and second-opinion counters in the metrics, the hour's latency, the latency heatmap and its exemplars, the query flow, the attribution of bad answers, the live map. Up to three stored minutes got wrong names for good. There is one difference to the groups: a query that misses the cache is resolved with the configuration of the moment it goes upstream, and may join a query that began before a reload, so the ID on its event could be a place in another configuration than the event's own.
+
+**Decision.**
+1. **An upstream's name has a number while the process runs,** in a second table of the kind of ADR-1206, with the same rules: a renamed upstream is a new one, a name that comes back goes on, at most 63 numbers are kept (0, "no upstream", is one of them), and one that is given up moves its counts to "other"; the hour's latency of an upstream that gives its number up ends.
+2. **An upstream exchange carries the number of its configuration** (two bytes more in its record in the ring; a query's record is unchanged).
+3. **An answer says which configuration its upstream ID is of,** also to the queries that share it. When that is not the query's own, the ID is looked up by name in the query's own configuration, and is 0 (no upstream known) when that one does not have the upstream. A cache hit does none of this.
+4. **The answer quality** (DNSSEC verdicts, EDE codes, second opinions) has a row for each upstream's name, and each configuration holds the rows of its own upstreams. Counting stays an atomic increment. At most 64 rows are kept, or one for each configured upstream, and 64 EDE codes for each.
+5. **The ID stays a place** in the query log, in the API (`upstream` as a filter) and in the configuration's readers. A live view that filters by an ID takes it as a place of the moment it is opened, and goes on with that upstream.
+
+**Alternatives rejected.** The configuration of the query's start for the exchange too: a query that waits would ask an upstream that was just removed. The number on the event in place of the ID: nodes with the same configuration share the ID, and the stored log keeps it.
+
+**Measured** against `main` (callgrind, `scripts/callgrind-per-query.sh`, thin LTO, medians, 2026-12-26): a cache hit takes 4,533 instructions and 4,527 without the change, one on a node with lists 6,495 and 6,484 (the gate is +40), and a miss 132,131 and 132,368. After the merge with the `main` of 2026-12-30: 4,575 and 4,575, 6,515 and 6,514, and 131,650 and 131,714 (a miss: 3 runs). On 2026-12-31, with the number set before a query is parsed, against the `main` of that day (3 runs each): 4,557 and 4,559, 6,487 and 6,489, and 128,375 and 128,341.
+
+**Consequences.** `/metrics` names configured upstreams only: `wrendns_upstream_ede_total` and `wrendns_upstream_check_total` had a series `upstream="unknown"` for those that are gone. With more than 62 upstreams the rest share "other" in the time series. On the live map, what an upstream answered that is no longer configured stands under "removed upstream". **Not covered:** the rows of the query log, which keep the place (ADR-1207, not built yet).
 
 ## ADR-1209 — An upstream group keeps its cache view by its name (Accepted 2026-12-26, owner decision; DNS-006, UPS-007, DNS-009, OPS-009)
 
@@ -9425,3 +9476,38 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 16. An older build that writes a row again drops the pair. The row has a word among its reads that names no read (`confirmed_pair`), which that build keeps: a node that sees the word without a pair takes no call of the companion (422 `pair_lost`) and no key by token, and raises a finding. Approving again is the way on. A paired grant also gets *Ask me first*, which the older build honours.
 17. No call comes from the second address, so the router's and the DHCP server's MAC for it is compared on every records call and every look. Another MAC stops the records (`address_lost`) also while the companion is heard, and the MAC that was kept is not replaced without an administrator. Without any data for the address nothing can be compared.
 18. A new key by companion token is bound to the pair of the grant before; after the grant was given up or ended there is none. A MAC that the router shows at the second address for the first time after the approval is kept and raises `new_machine`, unless it is the calling machine's: stopping the names would end them for every host whose address the router learns of late.
+
+## ADR-1244 — The entitlement answer carries the cloud's signed timestamp (Accepted 2026-12-30, owner decision; the points marked Proposed are the builder's; API-906, CLD-912; issue #599; amends ADR-1121 point 17 and follows ADR-1062 point 2)
+
+**Context.** The node chooses between the billing grace and the offline grace by a signed timestamp statement. A licensed companion did not get it, so it could not make the same choice from signed data.
+
+**Decision.**
+
+1. `GET /api/v1/companions/self/entitlement` has an optional field `timestamp`: the freshest timestamp statement that the node verified, with every signed field, its key ID and its signature. It is left out when the node holds none. Older companions ignore it.
+2. The node already keeps it in that form and across a restart, so nothing new is stored. It is platform state that each node fetches and verifies itself.
+3. Contract section 14 says how a companion verifies and uses it, and what it does after a restart.
+4. The node's own decision between the graces does not change.
+5. (Proposed) For a companion the offline grace is also the outer bound while a timestamp names a newer sequence than it holds.
+6. Signed samples, made with test keys from fixed seeds, are in `docs/companions/vectors/entitlement-vectors.json`; a test checks them against the node's code, and where point 5 makes a companion differ, against a small form of the contract's rule.
+7. (Owner decision, 2026-12-31) The cloud signs one timestamp per tenant for the entitlements and sends it over that tenant's own cloud link. An entitlement stream in it belongs to one tenant and one product, and its name does not tell who the tenant is, because a companion is given the whole statement. So a tenant sees no entry of another one, and another customer's renewal never counts as one's own (design section 8.18, need 10). The other choice, one public timestamp with hidden names, would show how many licences exist and how often they renew.
+8. (Owner decision, 2026-12-31) A companion SHOULD count its running time since its latest signed time, so that a clock held back does not stop time. It still does not store the highest clock reading. The node does not count running time.
+
+## ADR-1246 — The image gate is 30 MiB compressed per architecture (Accepted 2026-12-31, owner decision; OPS-001, NFR-001; amends ADR-1233, ADR-916 and ADR-1085 point 2)
+
+**Context.** ADR-1233 set the gate at 27 MiB and left three measured ways to a smaller image for the time when it gets close. At c6b3e55a the image is 26.86 MiB on amd64, 26.26 on arm/v7 and 25.49 on arm64, and several finished features wait to be merged.
+
+**Decision.** The gate is **30 MiB compressed per architecture** (`deploy/image/size.py` `LIMIT`, `make image-all`, the image workflow). It stays hard, and every task still reports its delta. The companion's 12 MiB does not change.
+
+**Consequences.** There are about 3.1 MiB of room on amd64. Every update is a somewhat larger download as features use the room. Not taken, and still open for a later look with the figures in ADR-1233: the crate `wrendns` built for size (about 3.5 MiB less, 6 to 9 % more instructions for a cached answer), the query path in a crate of its own, and zstd layers (older container engines refuse them).
+
+## ADR-1247 — Idle memory: the goal is 40 MiB, and CI checks a node's own data and its total when it has settled (Accepted 2026-12-31, owner decision; NFR-001, OPS-008; amends ADR-1031)
+
+**Context.** ADR-1031 set the idle gate at 32 MiB. The check with DHCP on read it 20 seconds after the start, 5 seconds after start-up's code pages were released. It rose from 28.7 to 32.3 MiB with the features of two days and failed. Followed for 10 minutes, the published build settles at 31 to 35 MiB: the background jobs run again and again, and the pages of code that they use come back. 8.5 to 10.6 MiB is the node's own data (anonymous memory); the kernel can drop the rest when it needs memory. CI's build (thin LTO, not stripped) is larger, and how many of its pages stay depends on the kernel: about 36 MiB on one machine, 40.7 MiB on CI's.
+
+**Decision.** Read 3 minutes after the start (`bench/gate.py`, `IDLE_SETTLE_SECS`):
+
+1. The goal for the published build, idle with no lists, is **at most 40 MiB**.
+2. CI checks two figures of its test build, with DHCP on, and both are hard: the node's **own data at most 16 MiB** (`IDLE_OWN_MIB`), which shows real growth and leaks, and the **total at most 48 MiB** (`IDLE_RSS_MIB`).
+3. The loaded gate of 128 MiB does not change, nor the rule that a change that adds memory reports it.
+
+**Rejected.** One limit of 48 MiB: a leak of a few MiB would pass. A second release of the code pages after the first run of the background jobs: tried on 2026-12-31, it went from 37.7 to 28.7 MiB and was back at 36.0 within a minute. Building the crate `wrendns` for size (ADR-1233) is open for a later look.

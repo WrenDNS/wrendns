@@ -43,7 +43,7 @@ pub struct Counts {
     pub groups: Vec<u32>,
     /// Blocked queries by the primary group's number (ADR-050), like `groups`.
     pub group_blocked: Vec<u32>,
-    /// Upstream exchanges by upstream index, and how many failed.
+    /// Upstream exchanges by the upstream's number (ADR-1208), and how many failed.
     pub upstreams: Vec<u32>,
     pub upstream_failures: u32,
     /// REQ: OBS-004 (T6.16) — by group name, in buckets read back from the rollups (the
@@ -140,6 +140,25 @@ impl Flow {
         self.merge(&moved);
     }
 
+    /// REQ: OBS-032 (ADR-1208) — moves an upstream's answers to the shared column.
+    fn give_up_upstream(&mut self, number: u16) {
+        let (u, other) = (usize::from(number), MAX_IDS - 1);
+        let to = |k: u32| match flow_unkey(k) {
+            (Joint::StatusUpstream, st, x) if x == u => {
+                Some(flow_key(Joint::StatusUpstream, st, other))
+            }
+            (Joint::UpstreamRcode, x, rc) if x == u => {
+                Some(flow_key(Joint::UpstreamRcode, other, rc))
+            }
+            _ => None,
+        };
+        let mut moved = Self::default();
+        for (k, n) in self.live.extract_if(.., |(k, _)| to(*k).is_some()) {
+            moved.live.extend(to(k).map(|k| (k, n)));
+        }
+        self.merge(&moved);
+    }
+
     /// Adds `b` into `self` (both the packed and the named keys).
     pub fn merge(&mut self, b: &Self) {
         for (k, n) in &b.live {
@@ -172,7 +191,7 @@ pub fn lat_bucket(us: u32) -> usize {
 pub struct Lat {
     /// By answer path ([`Path`] order).
     pub by_path: [[u32; N_LAT]; N_PATH],
-    /// By upstream ID, for answers an upstream gave (live buckets).
+    /// By the upstream's number, for answers an upstream gave (live buckets).
     pub by_upstream: Vec<[u32; N_LAT]>,
     /// By upstream name, in stored buckets (see [`Counts::name_upstreams`]); sorted by name.
     pub named_upstream: Vec<(Box<str>, [u32; N_LAT])>,
@@ -219,7 +238,7 @@ pub struct Bad {
     pub servfail_status: [u32; N_STATUS],
     pub slow_status: [u32; N_STATUS],
     pub slow_rcode: [u32; N_RCODE],
-    /// By upstream ID (index 0: no upstream on the event), in live buckets.
+    /// By the upstream's number (0: no upstream on the event), in live buckets.
     pub servfail_upstream: Vec<u32>,
     pub slow_upstream: Vec<u32>,
     /// By upstream name (`none` for no upstream), in stored buckets (see
@@ -317,8 +336,8 @@ impl Counts {
         }
     }
 
-    /// REQ: OBS-027 — the per-ID upstream columns of the bad answers as names (`names[id]`,
-    /// this process's upstream table; ID 0 and IDs past it are `none` and `other`), for storing.
+    /// REQ: OBS-027 — the upstream columns of the bad answers as names (by number, from this
+    /// process's upstream table; 0 and numbers past it are `none` and `other`), for storing.
     pub fn name_upstreams(&mut self, names: &[&str]) {
         // REQ: OBS-030 — the latency rows of the upstreams by name too (ID 0 never has one).
         if let Some(l) = self.lat.as_deref_mut() {
@@ -472,6 +491,30 @@ impl Counts {
         }
     }
 
+    /// REQ: OBS-005, OBS-027, OBS-030 (ADR-1208) — moves an upstream's counts to the shared column.
+    fn give_up_upstream(&mut self, number: u16) {
+        let (i, other) = (usize::from(number), MAX_IDS - 1);
+        let bad = self.bad.as_deref_mut();
+        let bad = bad.map(|b| [&mut b.servfail_upstream, &mut b.slow_upstream]);
+        for v in std::iter::once(&mut self.upstreams).chain(bad.into_iter().flatten()) {
+            if let Some(n) = v.get_mut(i).map(std::mem::take) {
+                add_at(v, other, n);
+            }
+        }
+        if let Some(l) = self.lat.as_deref_mut()
+            && let Some(row) = l.by_upstream.get_mut(i).map(std::mem::take)
+            && row.iter().any(|n| *n > 0)
+        {
+            if l.by_upstream.len() <= other {
+                l.by_upstream.resize(other + 1, [0; N_LAT]);
+            }
+            add_row(&mut l.by_upstream[other], &row);
+        }
+        if let Some(f) = self.flow.as_deref_mut() {
+            f.give_up_upstream(number);
+        }
+    }
+
     fn add_upstream(&mut self, e: &UpstreamEvent) {
         bump(&mut self.upstreams, usize::from(e.upstream));
         if !e.ok {
@@ -554,7 +597,7 @@ pub enum LatencyKey {
     Client([u8; 16]),
     /// Time waiting for upstreams, per client query.
     StageUpstream,
-    /// Per upstream (its config-order ID), from upstream events.
+    /// Per upstream (its number in [`Aggregates::upstreams`]), from upstream events.
     Upstream(u16),
 }
 
@@ -611,6 +654,7 @@ struct Hour {
     clients_hist: HashMap<[u8; 16], Hist>,
     other_clients: Hist,
     stage_upstream: Hist,
+    /// By the upstream's number (ADR-1208).
     upstreams: Vec<Hist>,
     /// By the primary group's number (ADR-050), allocated when a group first shows up.
     per_group: Vec<Option<Box<GroupTops>>>,
@@ -910,6 +954,8 @@ pub struct Aggregates {
     window: Option<crate::seen::Window>,
     /// REQ: OBS-004 (ADR-1206) — which group an event is of, and the number it is counted by.
     groups: Arc<crate::groups::Groups>,
+    /// REQ: OBS-005 (ADR-1208) — the same for the upstreams, whose places are their IDs.
+    upstreams: Arc<crate::groups::Groups>,
 }
 
 /// The latency objective's default threshold (`[slo] latency_ms = 250`).
@@ -948,6 +994,7 @@ impl Aggregates {
             seen: crate::seen::Seen::default(),
             window: None,
             groups: Arc::default(),
+            upstreams: Arc::default(),
         }
     }
 
@@ -978,10 +1025,37 @@ impl Aggregates {
         given_up
     }
 
-    /// `e` with its group's number in place of the group's place.
+    /// REQ: OBS-005 (ADR-1208) — the upstreams by the numbers the counts here are kept by.
+    pub fn upstreams(&self) -> &Arc<crate::groups::Groups> {
+        &self.upstreams
+    }
+
+    /// REQ: OBS-005 (ADR-1208) — the upstreams of configuration `number`, by ID (at 0 the empty
+    /// name). Called before the first event can carry the number. Returns the numbers given up.
+    pub fn put_upstreams(&mut self, number: u16, upstreams: &[&str]) -> Vec<u16> {
+        let given_up = Arc::make_mut(&mut self.upstreams).put(number, upstreams);
+        for &u in &given_up {
+            for series in [&mut self.seconds, &mut self.minutes] {
+                for (_, c) in &mut series.slots {
+                    c.give_up_upstream(u);
+                }
+            }
+            // As a group's top lists: the hour's percentiles of one that is gone end.
+            for h in std::iter::once(&mut self.current).chain(&mut self.previous) {
+                if let Some(t) = h.upstreams.get_mut(usize::from(u)) {
+                    *t = Hist::default();
+                }
+            }
+            self.exported.give_up_upstream(u);
+        }
+        given_up
+    }
+
+    /// `e` with the numbers of its group and its upstream in place of their places.
     fn by_number(&self, e: &QueryEvent) -> QueryEvent {
         QueryEvent {
             group: self.groups.of(e.numbered, e.group),
+            upstream: self.upstreams.of_upstream(e.numbered, e.upstream),
             ..*e
         }
     }
@@ -1121,6 +1195,10 @@ impl Aggregates {
                 }
             }
             Record::Upstream(e) => {
+                let e = &UpstreamEvent {
+                    upstream: self.upstreams.of_upstream(e.numbered, e.upstream),
+                    ..*e
+                };
                 self.exported.add_upstream(e);
                 for series in [&mut self.seconds, &mut self.minutes] {
                     if let Some(c) = series.at(ts_s) {

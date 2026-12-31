@@ -420,6 +420,49 @@ fn obs_901_the_window_follows_the_groups() {
     assert_eq!(groups(&hub), [(1, 1), (u16::MAX, 3)]);
 }
 
+/// REQ: OBS-901 (ADR-1208) — the same for the upstreams that answered.
+#[test]
+fn obs_901_the_window_follows_the_upstreams() {
+    let hub = crate::Hub::new(1 << 16);
+    hub.set_map(Some(Settings::default()));
+    let mut drainer = hub.drainer();
+    let at = hub.ts_us(std::time::Instant::now());
+    let mut ask = |numbered, upstream| {
+        let e = QueryEvent {
+            numbered,
+            ..ev(at, 1, Status::Forwarded, upstream, 10)
+        };
+        hub.emit_query(&e, b"\x04test\x00");
+        hub.drain_once(&mut drainer);
+    };
+    hub.put_upstreams(0, &["", "one", "two"]);
+    ask(0, 1);
+    ask(0, 2);
+    hub.put_upstreams(1, &["", "two", "one"]);
+    ask(0, 1); // began before the reload
+    ask(1, 2);
+    let upstreams = |hub: &crate::Hub| {
+        let w = hub.map_window(at / 1_000_000).unwrap();
+        let mut u: Vec<(u16, u32)> = w
+            .entries
+            .iter()
+            .map(|e| (e.upstream, e.c.sampled))
+            .collect();
+        u.sort_unstable();
+        u
+    };
+    let recent = |hub: &crate::Hub| -> Vec<u16> {
+        let w = hub.map_window(at / 1_000_000).unwrap();
+        w.recent.iter().map(|r| r.upstream).collect()
+    };
+    assert_eq!(upstreams(&hub), [(1, 1), (2, 3)]);
+    let mut r = recent(&hub);
+    r.sort_unstable();
+    assert_eq!(r, [1, 2, 2, 2]);
+    hub.put_upstreams(2, &["", "new", "two"]);
+    assert_eq!(upstreams(&hub), [(2, 1), (u16::MAX, 3)]);
+}
+
 /// A window part crosses the cluster channel as JSON and comes back the same.
 #[test]
 fn obs_901_window_round_trips_as_json() {

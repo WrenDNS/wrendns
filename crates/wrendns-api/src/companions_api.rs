@@ -603,6 +603,11 @@ pub struct CompanionEntitlementAnswer {
     /// Currently held root-signed platform key manifest for offline verification by the companion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<serde_json::Value>,
+    /// REQ: API-906 (ADR-1244). The freshest cloud-signed timestamp statement that the node
+    /// verified (`statement`, `key_id`, `signature`), when it holds one. Contract section 14 says
+    /// how a companion checks and uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<serde_json::Value>,
 }
 
 /// Request body of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3).

@@ -58,7 +58,7 @@ Every connection on your network starts with a DNS lookup, so the resolver is th
 - **Decide.** Your rules per device, group and network, enforced at no cost to speed, and tried against yesterday's real traffic before you save them.
 - **Never fail.** DNS keeps answering from its last good configuration whatever happens to the API, the storage, the telemetry or the rest of the cluster.
 - **Run anywhere.** One static binary and one signed image, the same on a Pi, in a container and in Kubernetes, as one cluster with one management plane.
-- **Light.** A compressed image under 27 MiB, an idle node under 32 MiB of memory, and a million blocked names in a few bytes each.
+- **Light.** A compressed image under 30 MiB, an idle node under 40 MiB of memory, and a million blocked names in a few bytes each.
 
 WrenDNS is developed spec first: the requirements, the architecture and every decision are in [`spec/`](spec/00-overview.md), and each feature traces to a numbered requirement and its tests. Since it became its own project in November 2026 it has added, in milestones M22 to M35 of the [roadmap](spec/10-roadmap-and-tasks.md): names and networks from UniFi and Home Assistant, secrets and integrations managed in the UI, a full replacement for a Pi-hole pair (with an importer and a VIP failover), a read-only network inventory over SNMP, a live network map, a UI control for every setting, a leaner image, domain icons, a CMDB that reconciles every source into one record per device, and the WrenDNS name and brand. Planned next: a cloud-hosted resolver for devices away from home (M32) and public authoritative DNS (M34).
 
@@ -377,8 +377,8 @@ Performance is a feature, and every claim comes from the reproducible harness in
 | Cache-hit throughput, 4-core x86-64 | at least 150k queries a second | 181k (CI, December 2026) |
 | Cache-hit throughput, Raspberry Pi 4 | at least 25k queries a second | not measured yet |
 | Added latency for a cached or blocked answer (p99, at half load) | at most 250 µs | within 50 µs (October 2026) |
-| Compressed container image (ADR-1233) | at most 27 MiB per architecture | 26.8 MiB amd64, 25.4 arm64, 26.2 arm/v7 (December 2026) |
-| Memory, idle with no lists (ADR-1031) | at most 32 MiB | 23 MiB, 30 s after start; 44 MiB for a moment during start (December 2026) |
+| Compressed container image (ADR-1246) | at most 30 MiB per architecture | 26.8 MiB amd64, 25.4 arm64, 26.2 arm/v7 (December 2026) |
+| Memory, idle with no lists (ADR-1247) | at most 40 MiB | 31 to 35 MiB once settled, with DHCP on; about 9 MiB of it is its own data (December 2026) |
 | Memory with 1M blocked names, 100k cache entries and telemetry (ADR-1031) | at most 128 MiB | 60 MiB (October 2026); 35 MiB with an empty cache (December 2026) |
 | List recompile, 2M names on a Pi 4 | at most 8 s, with p99 latency at most 10% worse during it | new rules answer after 4.7 s (October 2026) |
 | Cold start to serving, 1M names | at most 500 ms | 153 ms (December 2026) |
@@ -388,7 +388,7 @@ Performance is a feature, and every claim comes from the reproducible harness in
 
 In daily use, a Raspberry Pi 4 with 4 million blocking rules uses about 150 MiB.
 
-The image gate is hard: CI fails a change that crosses it. How each figure was measured is in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
+The image gate is hard, and so are the memory gates that CI checks with DHCP on (idle: 16 MiB of own data and 48 MiB in all for its larger test build; 128 MiB with 16,384 leases): CI fails a change that crosses them. How each figure was measured is in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
 
 ## Documentation
 

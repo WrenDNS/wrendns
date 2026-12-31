@@ -29,13 +29,13 @@
     <tbody>
       <tr><td>Time to answer from the cache or the blocklists, at half the maximum load sent from another machine</td><td>p99 ≤ 250 µs</td><td><b>99.999 %</b> of answers sent within 250 µs (p99 within 50 µs), with no queries lost</td><td>October 2026</td></tr>
       <tr><td>Answers from the cache on a 4-core x86-64 machine</td><td>≥ 150,000 a second</td><td><b>181,000</b> a second, with no queries lost</td><td>December 2026</td></tr>
-      <tr><td>Memory at idle, no lists</td><td>≤ 32 MiB (ADR-1031)</td><td><b>23 MiB</b>, 30 seconds after start (44 MiB for a moment during start)</td><td>December 2026</td></tr>
+      <tr><td>Memory at idle, no lists</td><td>≤ 40 MiB (ADR-1247)</td><td><b>31 to 35 MiB</b> once settled, with DHCP on; about 9 MiB of it is its own data</td><td>December 2026</td></tr>
       <tr><td>Memory with a million blocked names, 100,000 cached answers, and telemetry</td><td>≤ 128 MiB (ADR-1031)</td><td><b>60 MiB</b></td><td>October 2026</td></tr>
       <tr><td>The same with an empty cache</td><td></td><td><b>35 MiB</b></td><td>December 2026</td></tr>
       <tr><td>Raspberry Pi 4: new rules answering after a 2-million-name list changes</td><td>≤ 8 s</td><td><b>4.7 s</b> (the rest of the compile finishes in the background)</td><td>October 2026</td></tr>
       <tr><td>Start to serving, with the filter on disk</td><td>≤ 500 ms</td><td><b>153 ms</b> with a million names</td><td>December 2026</td></tr>
       <tr><td>A changed setting reaching every node</td><td>p95 ≤ 5 s</td><td><b>1.7 s</b> (56 changes on a home cluster of 3 nodes)</td><td>December 2026</td></tr>
-      <tr><td>Compressed container image</td><td>≤ 27 MiB (ADR-1233)</td><td><b>26.8 MiB</b> for amd64, <b>25.4</b> for arm64, <b>26.2</b> for arm/v7</td><td>December 2026</td></tr>
+      <tr><td>Compressed container image</td><td>≤ 30 MiB (ADR-1246)</td><td><b>26.8 MiB</b> for amd64, <b>25.4</b> for arm64, <b>26.2</b> for arm/v7</td><td>December 2026</td></tr>
     </tbody>
   </table></div>
   <p class="muted">In daily use, a Raspberry Pi 4 with 4 million blocking rules uses about 150 MiB. Still open since 1.0.0: throughput on a Raspberry Pi 4 that isn't serving a home network.</p>

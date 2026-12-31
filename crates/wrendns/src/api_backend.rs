@@ -506,10 +506,15 @@ impl ApiBackend {
             LatencyBy::Stage => vec![("upstream".to_owned(), LatencyKey::StageUpstream)],
             LatencyBy::Upstream => {
                 let router = Arc::clone(&self.src.pipeline.current().router);
+                let ups = self.src.pipeline.telemetry.upstreams();
                 router
                     .upstreams()
                     .iter()
-                    .map(|u| (u.name.clone(), LatencyKey::Upstream(u.id)))
+                    // REQ: OBS-005 (ADR-1208) — one never counted has no row.
+                    .map(|u| {
+                        let number = ups.number(&u.name).unwrap_or(u16::MAX);
+                        (u.name.clone(), LatencyKey::Upstream(number))
+                    })
                     .collect()
             }
         }
@@ -1844,7 +1849,6 @@ impl Backend for ApiBackend {
         if path.is_some() && want.is_none() {
             return Vec::new();
         }
-        let ups = crate::rollups::upstream_names(&self.src.pipeline);
         self.src
             .traces
             .recent(from_us, to_us, want)
@@ -1861,10 +1865,7 @@ impl Backend for ApiBackend {
                     ts_unix_micros: x.ts_us,
                     latency_us: x.value_us,
                     path: paths.get(x.path).map_or("other", |p| p.label()).to_owned(),
-                    upstream: (x.upstream > 0)
-                        .then(|| ups.get(usize::from(x.upstream)).cloned())
-                        .flatten()
-                        .filter(|n| !n.is_empty()),
+                    upstream: x.upstream.map(|n| n.to_string()),
                     node: None,
                 }
             })
@@ -2278,6 +2279,12 @@ impl Backend for ApiBackend {
         if let Some(c) = &p.client {
             p.client = Some(resolve_tail_client(c, &policy.clients));
         }
+        // REQ: OBS-008 (ADR-1208) — the caller's ID is a place of now; the live rows have numbers.
+        // An ID with no upstream matches no row, not those of "other".
+        p.upstream = p.upstream.map(|u| {
+            let ups = self.src.pipeline.telemetry.upstreams();
+            ups.at_now(u).unwrap_or(u16::MAX)
+        });
         let filter = crate::tail::Filter::parse(&p, &groups, &self.src.pipeline.workloads)?;
         let (events, slot) = tail.subscribe().ok_or_else(|| {
             Problem::unavailable(format!(
@@ -3515,14 +3522,14 @@ impl Backend for ApiBackend {
 
     // REQ: OBS-019 (ADR-108)
     fn upstream_checks(&self) -> Vec<wrendns_api::model::UpstreamChecks> {
-        let names: Vec<(u16, String)> = self
+        let names: Vec<String> = self
             .src
             .pipeline
             .current()
             .router
             .upstreams()
             .iter()
-            .map(|u| (u.id, u.name.clone()))
+            .map(|u| u.name.clone())
             .collect();
         vec![
             self.src
@@ -11821,7 +11828,7 @@ impl GroupDay {
 /// Count buckets as API time buckets (groups by the names their numbers stand for, ADR-1206).
 fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
     let groups = src.pipeline.telemetry.groups().names();
-    let ups = crate::rollups::upstream_names(&src.pipeline);
+    let ups = src.pipeline.telemetry.upstreams().names();
     series
         .into_iter()
         .map(|(start, c)| {
@@ -11891,7 +11898,7 @@ fn time_buckets(src: &Sources, series: Vec<(u64, Counts)>) -> Vec<TimeBucket> {
 }
 
 /// REQ: OBS-030 — a bucket's latency rows: by path label, and `upstream:<name>` (live buckets by
-/// ID through `ups`, stored ones by name).
+/// number through `ups`, stored ones by name).
 fn lat_rows(b: &mut TimeBucket, lat: &wrendns_telemetry::agg::Lat, ups: &[String]) {
     for (p, row) in wrendns_telemetry::Path::ALL.iter().zip(&lat.by_path) {
         if row.iter().any(|n| *n > 0) {
@@ -11970,7 +11977,7 @@ fn flow_map(
 }
 
 /// REQ: OBS-027 — a bucket's bad answers as the API's maps: statuses by label, upstreams by name
-/// (live buckets by ID through this node's upstream table, `ups`; stored ones carry names), and
+/// (live buckets by number through this node's upstream table, `ups`; stored ones carry names), and
 /// slow answers' response codes by name.
 fn bad_maps(b: &mut TimeBucket, bad: &wrendns_telemetry::agg::Bad, ups: &[String]) {
     for (i, s) in Status::ALL.iter().enumerate() {

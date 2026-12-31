@@ -759,7 +759,12 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
 
         if valid_label(c.label.as_str()) {
             let norm = normalize_label(c.label.as_str());
-            if RESERVED_PAGE_LABELS.contains(&norm.as_str()) {
+            // The CMDB companion replaces the built-in CMDB page (owner decision 2026-12-18): it
+            // takes the page's place in the menu, so `cmdb` may use its label. A link owns nothing
+            // (ui/src/lib/cmdb-target.ts), so a link keeps the built-in label out, and so does any
+            // other companion.
+            let replaces_builtin = c.id.as_str() == "cmdb" && norm == "cmdb" && !c.link;
+            if RESERVED_PAGE_LABELS.contains(&norm.as_str()) && !replaces_builtin {
                 errs.push((
                     format!("{p}.label"),
                     format!("`{}` shadows a built-in WrenDNS page label", c.label),
@@ -1040,6 +1045,46 @@ mod tests {
             cert_warn_days: Some(14),
             enabled: true,
         }
+    }
+
+    // REQ: API-906 (DSC-918) — the CMDB companion may use the `CMDB` label; a link with that label
+    // owns nothing, so it is refused like any other entry that shadows a built-in page.
+    #[test]
+    fn api_906_the_cmdb_companion_may_use_the_cmdb_label() {
+        let mut ok = Config::default();
+        let mut c = sample("cmdb", "cmdb.home.example.net");
+        c.label = SafeString::new("CMDB").unwrap();
+        ok.companion.push(c);
+        assert!(
+            !problems(&ok)
+                .iter()
+                .any(|(path, _)| path == "companion[0].label"),
+            "{:?}",
+            problems(&ok)
+        );
+        // Another companion still may not take a built-in page's label.
+        let mut bad = Config::default();
+        let mut c = sample("assets", "assets.home.example.net");
+        c.label = SafeString::new("CMDB").unwrap();
+        bad.companion.push(c);
+        assert!(
+            problems(&bad)
+                .iter()
+                .any(|(path, msg)| path == "companion[0].label" && msg.contains("shadows"))
+        );
+        // A link named `cmdb` with the label `CMDB` owns nothing: the menu would show two entries.
+        let mut link = Config::default();
+        let mut c = sample("cmdb", "cmdb.home.example.net");
+        c.label = SafeString::new("CMDB").unwrap();
+        c.link = true;
+        link.companion.push(c);
+        assert!(
+            problems(&link)
+                .iter()
+                .any(|(path, msg)| path == "companion[0].label" && msg.contains("shadows")),
+            "{:?}",
+            problems(&link)
+        );
     }
 
     #[test]

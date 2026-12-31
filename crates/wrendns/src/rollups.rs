@@ -89,7 +89,7 @@ pub(crate) fn spawn(
                 let names = agg.groups().names();
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 // REQ: OBS-027 — the bad answers' upstreams by name, for the same reason.
-                let ups = upstream_names(&pipeline);
+                let ups = agg.upstreams().names();
                 let ups: Vec<&str> = ups.iter().map(String::as_str).collect();
                 for (_, c) in &mut rows {
                     c.name_groups(&names);
@@ -149,20 +149,6 @@ pub(crate) fn spawn(
             }
         }
     })
-}
-
-/// REQ: OBS-027 — this process's upstream names by ID (index 0 is "no upstream").
-pub(crate) fn upstream_names(pipeline: &Pipeline) -> Vec<String> {
-    let router = std::sync::Arc::clone(&pipeline.current().router);
-    let mut v = vec![String::new()];
-    for u in router.upstreams() {
-        let i = usize::from(u.id);
-        if v.len() <= i {
-            v.resize(i + 1, String::new());
-        }
-        v[i].clone_from(&u.name);
-    }
-    v
 }
 
 type Tops = Vec<(&'static str, Vec<TopRow>)>;
@@ -288,7 +274,9 @@ fn hour_extras(agg: &wrendns_telemetry::Aggregates, pipeline: &Pipeline, privacy
         lat.push(row("stage:upstream".to_owned(), p));
     }
     for u in pipeline.current().router.upstreams() {
-        if let Some(p) = agg.latency(LatencyKey::Upstream(u.id), HourSel::Previous) {
+        // REQ: OBS-005 (ADR-1208)
+        let number = agg.upstreams().number(&u.name).unwrap_or(u16::MAX);
+        if let Some(p) = agg.latency(LatencyKey::Upstream(number), HourSel::Previous) {
             lat.push(row(format!("upstream:{}", u.name), p));
         }
     }
