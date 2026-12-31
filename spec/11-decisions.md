@@ -9430,6 +9430,21 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 17. No call comes from the second address, so the router's and the DHCP server's MAC for it is compared on every records call and every look. Another MAC stops the records (`address_lost`) also while the companion is heard, and the MAC that was kept is not replaced without an administrator. Without any data for the address nothing can be compared.
 18. A new key by companion token is bound to the pair of the grant before; after the grant was given up or ended there is none. A MAC that the router shows at the second address for the first time after the approval is kept and raises `new_machine`, unless it is the calling machine's: stopping the names would end them for every host whose address the router learns of late.
 
+## ADR-1244 — The entitlement answer carries the cloud's signed timestamp (Accepted 2026-12-30, owner decision; the points marked Proposed are the builder's; API-906, CLD-912; issue #599; amends ADR-1121 point 17 and follows ADR-1062 point 2)
+
+**Context.** The node chooses between the billing grace and the offline grace by a signed timestamp statement. A licensed companion did not get it, so it could not make the same choice from signed data.
+
+**Decision.**
+
+1. `GET /api/v1/companions/self/entitlement` has an optional field `timestamp`: the freshest timestamp statement that the node verified, with every signed field, its key ID and its signature. It is left out when the node holds none. Older companions ignore it.
+2. The node already keeps it in that form and across a restart, so nothing new is stored. It is platform state that each node fetches and verifies itself.
+3. Contract section 14 says how a companion verifies and uses it, and what it does after a restart.
+4. The node's own decision between the graces does not change.
+5. (Proposed) For a companion the offline grace is also the outer bound while a timestamp names a newer sequence than it holds.
+6. Signed samples, made with test keys from fixed seeds, are in `docs/companions/vectors/entitlement-vectors.json`; a test checks them against the node's code, and where point 5 makes a companion differ, against a small form of the contract's rule.
+7. (Owner decision, 2026-12-31) The cloud signs one timestamp per tenant for the entitlements and sends it over that tenant's own cloud link. An entitlement stream in it belongs to one tenant and one product, and its name does not tell who the tenant is, because a companion is given the whole statement. So a tenant sees no entry of another one, and another customer's renewal never counts as one's own (design section 8.18, need 10). The other choice, one public timestamp with hidden names, would show how many licences exist and how often they renew.
+8. (Owner decision, 2026-12-31) A companion SHOULD count its running time since its latest signed time, so that a clock held back does not stop time. It still does not store the highest clock reading. The node does not count running time.
+
 ## ADR-1246 — The image gate is 30 MiB compressed per architecture (Accepted 2026-12-31, owner decision; OPS-001, NFR-001; amends ADR-1233, ADR-916 and ADR-1085 point 2)
 
 **Context.** ADR-1233 set the gate at 27 MiB and left three measured ways to a smaller image for the time when it gets close. At c6b3e55a the image is 26.86 MiB on amd64, 26.26 on arm/v7 and 25.49 on arm64, and several finished features wait to be merged.

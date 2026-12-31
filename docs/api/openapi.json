@@ -40005,6 +40005,9 @@
           "status": {
             "type": "string",
             "description": "Evaluated licence state: `\"licensed\"`, `\"fetch_needed\"`, `\"billing_grace\"`,\n`\"offline_grace\"`, or `\"revoked_billing_grace\"`."
+          },
+          "timestamp": {
+            "description": "REQ: API-906 (ADR-1244). The freshest cloud-signed timestamp statement that the node\nverified (`statement`, `key_id`, `signature`), when it holds one. Contract section 14 says\nhow a companion checks and uses it."
           }
         }
       },
