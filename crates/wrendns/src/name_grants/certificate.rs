@@ -459,6 +459,11 @@ impl Memory {
         Running(self)
     }
 
+    /// REQ: API-920 - whether any order for a companion runs.
+    pub(crate) fn running(&self) -> bool {
+        lock(&self.running).is_some()
+    }
+
     pub(crate) fn runs(&self, name: &str) -> bool {
         lock(&self.running).as_deref() == Some(name)
     }

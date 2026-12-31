@@ -10,8 +10,8 @@ This document is the public specification for building companion applications (s
 - **JSON Schemas (Draft 2020-12):** [`docs/companions/schemas/`](schemas/)
   - [`manifest.schema.json`](schemas/manifest.schema.json), [`health.schema.json`](schemas/health.schema.json), [`revoke.schema.json`](schemas/revoke.schema.json)
   - [`messages.schema.json`](schemas/messages.schema.json), [`ticket-claims.schema.json`](schemas/ticket-claims.schema.json), [`assertion-claims.schema.json`](schemas/assertion-claims.schema.json)
-  - [`pairing-bundle.schema.json`](schemas/pairing-bundle.schema.json), [`self.schema.json`](schemas/self.schema.json), [`keys.schema.json`](schemas/keys.schema.json), [`ended-sessions.schema.json`](schemas/ended-sessions.schema.json), [`endpoints.schema.json`](schemas/endpoints.schema.json)
-- **Deterministic Test Vectors:** [`vectors/ticket-vectors.json`](vectors/ticket-vectors.json) (v1 tickets, checks 1–11) and [`vectors/assertion-vectors.json`](vectors/assertion-vectors.json) (Stage 2 assertions), [`vectors/name-grant-vectors.json`](vectors/name-grant-vectors.json) (names of its own, [Section 17](#17-names-of-its-own-optional))
+  - [`pairing-bundle.schema.json`](schemas/pairing-bundle.schema.json), [`self.schema.json`](schemas/self.schema.json), [`keys.schema.json`](schemas/keys.schema.json), [`ended-sessions.schema.json`](schemas/ended-sessions.schema.json), [`endpoints.schema.json`](schemas/endpoints.schema.json), [`node-facts.schema.json`](schemas/node-facts.schema.json)
+- **Deterministic Test Vectors:** [`vectors/ticket-vectors.json`](vectors/ticket-vectors.json) (v1 tickets, checks 1–11) and [`vectors/assertion-vectors.json`](vectors/assertion-vectors.json) (Stage 2 assertions), [`vectors/name-grant-vectors.json`](vectors/name-grant-vectors.json) (names of its own, [Section 17](#17-names-of-its-own-optional)), [`vectors/node-facts-samples.json`](vectors/node-facts-samples.json) (samples of [node facts](#18-node-facts-optional))
 - **Reference Browser Helper:** [`wrendns-companion.js`](wrendns-companion.js) (framework-neutral ES module; not bundled into WrenDNS)
 - **Conformance Stub & Test Runner:** [`tools/companion-conformance/`](../../tools/companion-conformance/) (`node tools/companion-conformance/test.mjs`)
 
@@ -99,6 +99,8 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `GET /api/v1/companions/self/blocks` | Companion token (`block:write`) | none | `CompanionBlocksList` | Same as `self`; 403 `companion_token_refused` without `block:write` |
 | `PUT /api/v1/companions/self/blocks/{entry}` | Companion token (`block:write`) | `CompanionBlockInput` | `CompanionBlockEntry` | Same as `self`; 400 `invalid_parameter`, 403 `companion_token_refused` / `forbidden`, 422 `invalid_config`, 429 `rate_limited` |
 | `DELETE /api/v1/companions/self/blocks/{entry}` | Companion token (`block:write`) | none | `204` | Same as `self`; 400 `invalid_parameter`, 403 `companion_token_refused`, 404 `not_found`, 429 `rate_limited` |
+| `GET /api/v1/companions/self/node-facts` | Companion token | none | `NodeFacts` (`Cache-Control: no-store`), [Section 18](#18-node-facts-optional) | Same as `self`; 403 `companion_node_facts_off`, 429 `rate_limited`; 404 from a node that doesn't know the call |
+| `GET /api/v1/companions/{id}/node-facts` | Admin session or admin token | none | `NodeFacts` | 403 `forbidden`, 404 `companion_not_found` |
 | `GET /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksList` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
 | `DELETE /api/v1/companions/{id}/blocks/{entry}` | Admin session or admin token | none | `204` | 400 `invalid_parameter`, 403 `forbidden`, 404 `not_found` |
 | `DELETE /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksRemoved` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
@@ -106,7 +108,7 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `POST /api/v1/companions/self/name-key` | Companion token (`names:own`) | `{"publicKey": string}` | `{"issuer", "names", "members"}` | Same as `self`; 403 `companion_token_refused`, 409 `name_taken`; see [Section 17](#17-names-of-its-own-optional) |
 | `/api/v1/name-grants/…` | The companion's own signature, no token | | | [Section 17](#17-names-of-its-own-optional) |
 
-**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`, `block:write`). `block:write` is never in a default grant.
+**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above (`/self/node-facts` among them, which answers `403 companion_node_facts_off` without that right) and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`, `block:write`). `block:write` is never in a default grant.
 
 ### 3.1 Node Wire Shapes
 
@@ -214,6 +216,7 @@ Response (`TicketAnswer`, NumericDate integers):
   "scopes": ["companion:self", "dns:queries:read"],
   "product": null,
   "linked": false,
+  "node_facts": true,
   "frame_origins": [
     "https://pi-01.home.example.net",
     "https://pi-02.home.example.net"
@@ -246,6 +249,7 @@ Response (`TicketAnswer`, NumericDate integers):
 - `launch_origins` (max 128): every member's HTTPS shell origins of any kind, including `frame_origins`.
 - `shells`: per-member breakdown so a tab session originated in a pane knows which member's launch origin to use.
 - `product`: `null` for free companions (and until licensed companion entitlements land in T36.18 / T31.21).
+- `node_facts` (optional): whether this companion may read [node facts](#18-node-facts-optional). A node that doesn't know the call leaves it out.
 
 #### `Ended` (`GET /api/v1/companions/self/ended-sessions?since=<cursor>`, [`ended-sessions.schema.json`](schemas/ended-sessions.schema.json))
 
@@ -1334,3 +1338,66 @@ let csr = params.serialize_request(&key)?.der().to_vec();
 5. **`services`** has only approved companions that an administrator lets be found, an entry for each port. `url` is left out when WrenDNS doesn't know how the port is opened; an app MUST NOT guess. `name` is text from the companion: show it as text. An app still checks the certificate of the service.
 6. Clients outside the home's networks, over the remote connection or through a proxy get no answer, and neither does anybody when it is switched off (`404`, as from a node that doesn't know this section). At most 30 calls a minute from one address (`429` with `Retry-After`). Ask at the start and when a call fails, not all the time.
 7. New fields can come within `v` 1: ignore those that you don't know.
+
+---
+
+## 18. Node Facts (Optional)
+
+*(REQ: API-920, ADR-1248. Added to major version 1. A companion that doesn't know this section changes nothing.)*
+
+A companion that watches the network sees a node ask public resolvers and name servers. With this call it learns from each node that this is the node's normal work.
+
+`GET /api/v1/companions/self/node-facts` with the companion token. **Each node answers only for itself:** call each member (`members[].api`, [Section 6](#6-keys-members-majority-merging-token-rotation-and-pairing)) and keep one answer for each node.
+
+| Answer | Meaning |
+|---|---|
+| `200` | the facts ([`node-facts.schema.json`](schemas/node-facts.schema.json), samples in [`vectors/node-facts-samples.json`](vectors/node-facts-samples.json)), with `Cache-Control: no-store` |
+| `403` `companion_node_facts_off` | this companion doesn't have the right. Go on without, and say so to the administrator |
+| `404` | the node doesn't know this call. Go on as before |
+| `429` `rate_limited` | more than 60 calls a minute for one token on one node; wait as `Retry-After` says |
+| `401` | as for [`self`](#3-endpoints-on-the-node) |
+
+**The right.** A setting of the companion's entry. Not set, the companion with the id `xdr` has it and every other one doesn't. An administrator can turn it on for another one (a guarded change) and can turn it off. `Self.node_facts` says which it is. While a node doesn't know that every member of its cluster knows this setting, the default gives nothing on it: `Self.node_facts` is `false` and the call answers `403 companion_node_facts_off`. A right that is turned on counts. So a companion asks again later, and judges each node by its own answer.
+
+### 18.1 The Fields
+
+| Field | Content |
+|---|---|
+| `schema` | `wrendns.companion.node-facts/1` |
+| `issuer`, `node` | as in `Self`: the cluster and the node that answers |
+| `time`, `valid_for_s` | when the node made the answer, and for how many seconds it counts (300) |
+| `addresses` | the node's own addresses (at most 16). No loopback or link-local address |
+| `dns_server`, `listeners` | the node answers DNS: protocol (`udp`, `tcp`, `dot`, `doh`, `doh3`, `doq`), port and addresses of each configured listener (at most 16) |
+| `shared_addresses` | the shared addresses that the node knows (at most 8), each with `held`: whether this node has it now |
+| `resolves_from_root` | the node asks the root servers and the name servers below them itself |
+| `upstreams` | at most 64: `name`, `protocol` (`udp`, `tcp`, `tls`, `https`, `h3`, `quic`, `dnscrypt`, `recursive`), `host` (`null` for `recursive`), `port`, `addresses` (at most 8; those the node knows now, which can be none), `host_shortened`, `through_proxy` |
+| `dns_traffic` | the other DNS traffic that is configured: `kind`, `servers` (`host`, `port`, `addresses`), `zones` |
+| `links` | `cloud_tunnel` with host and port, when the cluster is linked to WrenDNS Cloud |
+| `planned` | `update_rollout` or `certificate_renewal`: `state` (`running`, `scheduled`), `start` and `end` (RFC 3339, or `null` when not known) |
+
+| `dns_traffic.kind` | What the node does |
+|---|---|
+| `name_lookup` | plain DNS (port 53) to these servers, to find the address of a server that it calls (an upstream named by host, a list's site, the update check) |
+| `certificate_check` | asks the name servers of these zones for the proof of a certificate |
+| `record_check` | asks the name servers of these zones for a delegation record |
+| `dns_update` | DNS UPDATE and zone transfer (RFC 2136) to these servers; this is how certificate and dynamic DNS records are written to a server of your own |
+| `network_dns_check` | checks these DNS servers of the network |
+| `listener_probe` | probes these extra listener addresses |
+| `root_zone_copy` | transfers the root zone (TCP port 53) from these root servers |
+
+The checks and updates at a DNS provider come only from the node that makes them (the primary). The name servers of a zone are listed only after the node has looked them up for its own work; it makes no lookup for this answer, so `servers` can be empty while `zones` isn't. Records at a provider with an HTTPS API, dynamic DNS among them, are written over that API and make no DNS query.
+
+**What the answer never holds:** a path, a query or a user part of an upstream's address; a header, a TLS name, a credential or a proxy's address; anything of filter lists, clients, tokens, other nodes or other companions.
+
+**Host names that may hold an account ID.** Some services put the account into the host name (`abc123.dns.example.org`). The node gives a host name in full only when it is one of its public presets (or `one.one.one.one`), or when every label before the registrable domain is one of `dns`, `doh`, `dot`, `doq`, `ns`, `resolver`, `public`, `secure`, `security`, `family`, `unfiltered`, `home`, with at most two digits after it. Otherwise it gives the registrable domain only and sets `host_shortened`. The registrable domain is the last two labels, or three under a two-letter country domain with a common second level (`co.uk`). The addresses are given as usual. A companion MUST NOT read a shortened host as "every host of this domain"; it goes by the addresses. An upstream's `name` is the administrator's own text, and an address literal is given as it is.
+
+### 18.2 How a Companion Uses It (MUST)
+
+1. **It is the node's statement, not a proof.** A changed node could name any address as its upstream.
+2. Use it **only for DNS traffic from that node** (its `addresses`, and a `shared_addresses` entry with `held`) **to what is stated**: the upstreams, and the servers of `dns_traffic`, `links`, each on the stated port and protocol. Everything else that the node does is checked as before. Inbound traffic to `listeners` is expected of a DNS server.
+3. **Show such traffic as expected. Don't hide it.**
+4. **Tell the administrator when the list changes** (upstreams, `resolves_from_root`, the kinds of `dns_traffic`, `links`). New addresses of an unchanged host are not a change of the list.
+5. **It lapses** `valid_for_s` seconds after `time`, and with the pairing: after `401` `companion_removed`, or after `403` `companion_node_facts_off`, drop it at once. Don't keep it for a node that no longer answers beyond that time.
+6. With `resolves_from_root`, "what is stated" is every name server **on port 53**, and nothing else: no other port, and no other protocol than plain DNS over UDP and TCP.
+7. `planned` explains restarts and certificate traffic. It widens nothing.
+8. Ignore fields that you don't know. Treat a list entry with a `protocol` or `kind` that you don't know as not stated. Text from the node (names) is data: show it as text.

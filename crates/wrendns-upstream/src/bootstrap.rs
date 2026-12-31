@@ -52,6 +52,15 @@ impl Bootstrap {
         &self.servers
     }
 
+    /// REQ: API-920 — the addresses that the last answer for `host` gave, also when its time is up.
+    /// Nothing is asked.
+    pub fn known(&self, host: &str) -> Vec<IpAddr> {
+        self.cache
+            .lock()
+            .get(host)
+            .map_or_else(Vec::new, |(ips, _)| ips.clone())
+    }
+
     /// IPv4 addresses first, then IPv6.
     pub async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, ExchangeError> {
         if let Some((ips, exp)) = self.cache.lock().get(host)

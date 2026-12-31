@@ -62,6 +62,7 @@ pub mod match_preview;
 pub mod mcp;
 pub mod model;
 pub mod name_grants;
+pub mod node_facts;
 pub mod node_settings_api;
 pub mod observations_api;
 pub mod oidc_providers_api;
@@ -1817,6 +1818,19 @@ pub trait Backend: Send + Sync + 'static {
             "companion self view isn't available on this node",
         ))))
     }
+    /// REQ: API-920 (ADR-1248) — what this node is and which upstreams it asks. With `as_companion`
+    /// the companion `id` must have the right; without it the caller is an administrator who sees
+    /// what that companion would read.
+    fn companion_node_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<node_facts::CompanionNodeFacts, Problem>> {
+        let _ = (id, as_companion);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "node facts aren't available on this node",
+        ))))
+    }
     /// REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §8.18) — verifies live platform
     /// entitlement for a licensed companion before introspecting an API-client token.
     fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
@@ -3386,6 +3400,8 @@ async fn fallback(
         companions_api::companion_self_keys, companions_api::companion_self_ended_sessions,
         companions_api::companion_self_introspect, companions_api::companion_self_rotated_token,
         companions_api::companion_self_entitlement,
+        companions_api::companion_self_node_facts,
+        companions_api::admin_companion_node_facts,
         companions_api::companion_self_blocks,
         companions_api::put_companion_self_block,
         companions_api::delete_companion_self_block,
@@ -3466,6 +3482,13 @@ async fn fallback(
         companions_api::CompanionPassStepUpAnswer, companions_api::CompanionBlockInput,
         companions_api::CompanionBlockEntry, companions_api::CompanionBlocksList,
         companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry,
+        node_facts::CompanionNodeFacts, node_facts::NodeFactsSetting,
+        node_facts::NodeFactsListenerProtocol, node_facts::NodeFactsListener,
+        node_facts::NodeFactsShared, node_facts::NodeFactsUpstreamProtocol,
+        node_facts::NodeFactsUpstream, node_facts::NodeFactsTrafficKind,
+        node_facts::NodeFactsServer, node_facts::NodeFactsTraffic, node_facts::NodeFactsLinkKind,
+        node_facts::NodeFactsLink, node_facts::NodeFactsPlannedKind,
+        node_facts::NodeFactsPlannedState, node_facts::NodeFactsPlanned,
         name_grants::model::NameGrantAsk, name_grants::model::NameGrantAsked, name_grants::model::NameGrantReveal, name_grants::model::NameGrantRevealed, name_grants::model::NameGrantMember, name_grants::model::NameGrantResult, name_grants::model::NameGrantService, name_grants::model::NameGrantRecords, name_grants::model::NameGrantAnswer, name_grants::model::NameGrantNewKey, name_grants::model::NameGrantPairedKey, name_grants::model::NameGrantPaired, name_grants::model::NameGrantList, name_grants::model::NameGrantWindow, name_grants::model::NameGrantOpen, name_grants::model::NameGrantMatch, name_grants::model::NameGrantApprove, name_grants::model::NameGrantObstacle, name_grants::model::NameGrantPreview, name_grants::model::NameGrantRefuse, name_grants::model::NameGrantPatch, name_grants::model::NameGrantAddress, name_grants::model::NameGrantConfirm, name_grants::model::NameGrantFinding, name_grants::model::NameGrantWaiting, name_grants::model::NameGrantConflict, name_grants::model::NameGrantInfo,
         name_grants::model::NameGrantCertificateAsk, name_grants::model::NameGrantCertificateRequest, name_grants::model::NameGrantCertificate, name_grants::model::NameGrantCertificateState, name_grants::model::NameGrantCertificateAllow, name_grants::model::NameGrantCertificateOffer, name_grants::model::NameGrantCertificateInfo, name_grants::model::NameGrantCertificateKey, name_grants::model::NameGrantCertificateAction,
         model::CompanionCertificates, model::CompanionCertificateName, model::CertificateRevoke, model::CertificateRevocation,

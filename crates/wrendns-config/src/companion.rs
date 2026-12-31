@@ -122,6 +122,10 @@ const RESERVED_PAGE_LABELS: &[&str] = &[
     "help",
 ];
 
+/// REQ: API-920 (issue #612, ADR-1248) — the companion ID that reads the node facts without being
+/// turned on: the security companion (owner decision 2026-12-31).
+pub const NODE_FACTS_DEFAULT_ID: &str = "xdr";
+
 /// Closed list of optional claims a companion may request (ADR-1121 point 8, §8.2).
 pub const ALLOWED_CLAIMS: &[&str] = &["name", "email", "address"];
 
@@ -225,6 +229,34 @@ impl CompanionRole {
             Self::Operator => "operator",
             Self::Admin => "admin",
         }
+    }
+}
+
+/// REQ: API-920 (issue #612, ADR-1248) — whether a companion may read what a node is and which DNS
+/// servers it asks (`GET /api/v1/companions/self/node-facts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionNodeFacts {
+    /// Not set: on for the companion with the id `xdr`, off for every other one.
+    #[default]
+    Automatic,
+    On,
+    Off,
+}
+
+impl CompanionNodeFacts {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+    fn is_automatic(v: &Self) -> bool {
+        *v == Self::Automatic
     }
 }
 
@@ -341,6 +373,10 @@ pub struct CompanionConfig {
     /// Scopes granted to this companion's token from the closed allow-list.
     #[serde(default = "default_scopes")]
     pub scopes: Vec<SafeString>,
+    /// Whether the companion may read what a node is and which DNS servers it asks (`automatic`,
+    /// `on` or `off`; API-920). Left out means `automatic`: on for the id `xdr`, off otherwise.
+    #[serde(default, skip_serializing_if = "CompanionNodeFacts::is_automatic")]
+    pub node_facts: CompanionNodeFacts,
     /// Extra request headers forwarded in stage 2 (`^x-[a-z0-9-]{1,40}$`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_headers: Vec<SafeString>,
@@ -463,6 +499,18 @@ impl CompanionConfig {
             }
         }
         self
+    }
+
+    /// REQ: API-920 (ADR-1248) — the right to read the node facts as it stands: the setting, or for
+    /// `automatic` whether this is the security companion. A link has no token and no right.
+    #[must_use]
+    pub fn node_facts_allowed(&self) -> bool {
+        !self.link
+            && match self.node_facts {
+                CompanionNodeFacts::Automatic => self.id.as_str() == NODE_FACTS_DEFAULT_ID,
+                CompanionNodeFacts::On => true,
+                CompanionNodeFacts::Off => false,
+            }
     }
 
     /// Parses `self.upstream` into `(https, lowercase_host, port)`.
@@ -656,6 +704,7 @@ pub fn refused_address_reason(ip: IpAddr) -> Option<&'static str> {
 fn link_problems(p: &str, c: &CompanionConfig, errs: &mut Vec<(String, String)>) {
     let set = [
         ("scopes", !c.scopes.is_empty()),
+        ("node_facts", c.node_facts != CompanionNodeFacts::Automatic),
         ("claims", !c.claims.is_empty()),
         ("pages", !c.pages.is_empty()),
         ("request_headers", !c.request_headers.is_empty()),
@@ -950,6 +999,7 @@ fn canonical_set(items: &[SafeString]) -> BTreeSet<&str> {
 /// - removing an item from `blocked_paths`;
 /// - turning on `allow_relay` or `enabled`;
 /// - adding an item to `claims`, `scopes`, or `request_headers`;
+/// - giving the right to read the node facts to a companion that didn't have it (API-920);
 /// - lowering `min_role` (`admin` -> `operator` -> `viewer`).
 ///
 /// Non-weakening: removing, disabling, relabelling, changing `section`/`icon`/`pages`/
@@ -1004,6 +1054,10 @@ pub fn companion_widened(old: &Value, new: &Value) -> bool {
         if !canonical_set(&cur.request_headers).is_subset(&canonical_set(&prev.request_headers)) {
             return true;
         }
+        // REQ: API-920 (ADR-1248) — turning the node facts on is as a new scope; off is always simple.
+        if cur.node_facts_allowed() && !prev.node_facts_allowed() {
+            return true;
+        }
         // Lowering min_role (`Admin > Operator > Viewer`) opens the companion to more users.
         if cur.min_role < prev.min_role {
             return true;
@@ -1044,6 +1098,7 @@ mod tests {
             header_timeout_s: DEFAULT_HEADER_TIMEOUT_S,
             cert_warn_days: Some(14),
             enabled: true,
+            node_facts: CompanionNodeFacts::Automatic,
         }
     }
 

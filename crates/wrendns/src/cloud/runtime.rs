@@ -105,7 +105,7 @@ const UI_H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 const UI_H2_MAX_PENDING_RESET_STREAMS: usize = 64;
 const UI_H2_MAX_LOCAL_ERROR_RESET_STREAMS: usize = 256;
 /// Default HTTPS port of the tunnel edge (`spec/14` §2.1).
-const TUNNEL_PORT: u16 = 443;
+pub(crate) const TUNNEL_PORT: u16 = 443;
 /// Primary lease lifetime in seconds (`spec/14` §5).
 const LEASE_LIFETIME_SECS: u64 = 60;
 /// Countersignature lifetime in seconds (`spec/14` §4: 10 minutes).

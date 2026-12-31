@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/node-facts.schema.json",
+  "title": "WrenDNS Companion Node Facts v1",
+  "description": "Response body for GET /api/v1/companions/self/node-facts (wrendns.companion.node-facts/1). Contract v1 section 18 (API-920, ADR-1248). Fields may be added within version 1; a companion ignores those that it does not know, and treats a list entry with a value that it does not know as not stated.",
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "maxLength": 253 },
+    "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "addresses": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]{2,45}$" }
+    },
+    "server_addresses": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]{2,45}$" }
+    },
+    "listener": {
+      "type": "object",
+      "required": ["protocol", "port", "addresses"],
+      "properties": {
+        "protocol": { "type": "string", "enum": ["udp", "tcp", "dot", "doh", "doh3", "doq"] },
+        "port": { "$ref": "#/$defs/port" },
+        "addresses": { "$ref": "#/$defs/addresses" }
+      }
+    },
+    "shared": {
+      "type": "object",
+      "required": ["address", "held"],
+      "properties": {
+        "address": { "type": "string", "pattern": "^[0-9a-fA-F:.]{2,45}$" },
+        "held": { "type": "boolean" }
+      }
+    },
+    "upstream": {
+      "type": "object",
+      "required": ["name", "protocol", "host", "port", "addresses", "host_shortened", "through_proxy"],
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "protocol": {
+          "type": "string",
+          "enum": ["udp", "tcp", "tls", "https", "h3", "quic", "dnscrypt", "recursive"]
+        },
+        "host": { "type": ["string", "null"], "maxLength": 253, "pattern": "^[^/?#@ ]+$" },
+        "port": { "$ref": "#/$defs/port" },
+        "addresses": { "$ref": "#/$defs/server_addresses" },
+        "host_shortened": { "type": "boolean" },
+        "through_proxy": { "type": "boolean" }
+      }
+    },
+    "server": {
+      "type": "object",
+      "required": ["host", "port", "addresses"],
+      "properties": {
+        "host": { "$ref": "#/$defs/text" },
+        "port": { "$ref": "#/$defs/port" },
+        "addresses": { "$ref": "#/$defs/server_addresses" }
+      }
+    },
+    "traffic": {
+      "type": "object",
+      "required": ["kind", "servers", "zones"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "name_lookup",
+            "certificate_check",
+            "record_check",
+            "dns_update",
+            "network_dns_check",
+            "listener_probe",
+            "root_zone_copy"
+          ]
+        },
+        "servers": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/server" } },
+        "zones": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": ["kind", "host", "port"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["cloud_tunnel"] },
+        "host": { "$ref": "#/$defs/text" },
+        "port": { "$ref": "#/$defs/port" }
+      }
+    },
+    "planned": {
+      "type": "object",
+      "required": ["kind", "state", "start", "end"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["update_rollout", "certificate_renewal"] },
+        "state": { "type": "string", "enum": ["running", "scheduled"] },
+        "start": { "type": ["string", "null"], "format": "date-time" },
+        "end": { "type": ["string", "null"], "format": "date-time" }
+      }
+    }
+  },
+  "type": "object",
+  "required": [
+    "schema", "issuer", "node", "time", "valid_for_s", "addresses", "dns_server", "listeners",
+    "shared_addresses", "resolves_from_root", "upstreams", "dns_traffic", "links", "planned"
+  ],
+  "properties": {
+    "schema": { "const": "wrendns.companion.node-facts/1" },
+    "issuer": { "type": "string", "pattern": "^wrendns:reg:[A-Za-z0-9_-]{1,64}$" },
+    "node": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+    "time": { "$ref": "#/$defs/time" },
+    "valid_for_s": { "type": "integer", "minimum": 1, "maximum": 3600 },
+    "addresses": { "$ref": "#/$defs/addresses" },
+    "dns_server": { "type": "boolean" },
+    "listeners": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/listener" } },
+    "shared_addresses": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/shared" } },
+    "resolves_from_root": { "type": "boolean" },
+    "upstreams": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/upstream" } },
+    "dns_traffic": { "type": "array", "maxItems": 7, "items": { "$ref": "#/$defs/traffic" } },
+    "links": { "type": "array", "maxItems": 1, "items": { "$ref": "#/$defs/link" } },
+    "planned": { "type": "array", "maxItems": 4, "items": { "$ref": "#/$defs/planned" } }
+  },
+  "additionalProperties": true
+}

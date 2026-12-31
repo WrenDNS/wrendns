@@ -276,6 +276,9 @@ features! {
     /// the admin's revocation: an older member refuses the entry, and with it the shared
     /// configuration, and does not know the calls.
     CompanionCertificates: "companion_certificates", "certificates for companions";
+    /// REQ: API-920, CLU-010 (ADR-1248) - `node_facts` on `[[companion]]` set to `on` or `off`: an older
+    /// member refuses the unknown key. Not set, the field is left out and nothing waits.
+    CompanionNodeFacts: "companion_node_facts", "the setting that says which companion may read node facts";
     /// REQ: DNS-911, CLU-010 (ADR-1245) - `home_domain_answer` in `[local]`: the section refuses unknown
     /// fields, so an older member refuses a configuration that has it. It is left out while not set
     /// (automatic, the default), so only setting it to on or off waits.
@@ -474,6 +477,7 @@ mod tests {
                 "companion_separate_address".to_owned(),
                 "certificates".to_owned(),
                 "companion_certificates".to_owned(),
+                "companion_node_facts".to_owned(),
                 "home_domain_answer".to_owned(),
             ]
         );

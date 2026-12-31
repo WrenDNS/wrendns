@@ -12,6 +12,7 @@
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
+  import CompanionNodeFacts from './CompanionNodeFacts.svelte';
 
   // REQ: API-917 (ADR-1237 point 5) — a menu entry for a companion that was just approved: the form of a new link,
   // filled in. The entry still takes the preview and the confirmation of every companion.
@@ -351,6 +352,8 @@
       request_headers: c.requestHeaders ?? [],
       ...(c.certWarnDays != null ? { cert_warn_days: c.certWarnDays } : {}),
       ...(c.product ? { product: c.product } : {}),
+      // REQ: API-920 — kept, so that no other change sets it back.
+      ...(c.nodeFacts && c.nodeFacts !== 'automatic' ? { node_facts: c.nodeFacts } : {}),
       enabled: c.enabled ?? true,
     };
   }
@@ -978,6 +981,9 @@
                       Remove all
                     </button>
                   </div>
+                {/if}
+                {#if c.nodeFacts}
+                  <CompanionNodeFacts {c} items={(list?.companions ?? []).map(toConfigItem)} onDone={load} />
                 {/if}
               </td>
               <td class="small">

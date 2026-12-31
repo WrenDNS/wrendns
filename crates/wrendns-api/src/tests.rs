@@ -1603,12 +1603,68 @@ impl Backend for Fake {
                     ],
                 }],
                 time: "2026-12-05T00:00:00Z".into(),
+                node_facts: c.node_facts_allowed.unwrap_or(false),
             }),
             None => Err(Problem::new(
                 problem::Code::CompanionRemoved,
                 "companion removed",
             )),
         }))
+    }
+    fn companion_node_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<crate::node_facts::CompanionNodeFacts, Problem>> {
+        let list = self.companions.lock().unwrap();
+        let allowed = list
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.node_facts_allowed);
+        Box::pin(std::future::ready(match allowed {
+            None => Err(Problem::new(
+                problem::Code::CompanionNotFound,
+                "no companion",
+            )),
+            Some(false) if as_companion => Err(Problem::new(
+                problem::Code::CompanionNodeFactsOff,
+                "not allowed",
+            )),
+            Some(_) => Ok(crate::node_facts::CompanionNodeFacts {
+                schema: crate::node_facts::SCHEMA.into(),
+                issuer: "wrendns:reg:test-registry-00000001".into(),
+                node: "pi-01".into(),
+                time: "2026-12-05T00:00:00Z".into(),
+                valid_for_s: crate::node_facts::VALID_FOR_SECS,
+                addresses: vec!["192.0.2.11".into()],
+                dns_server: true,
+                listeners: Vec::new(),
+                shared_addresses: Vec::new(),
+                resolves_from_root: false,
+                upstreams: Vec::new(),
+                dns_traffic: Vec::new(),
+                links: Vec::new(),
+                planned: Vec::new(),
+            }),
+        }))
+    }
+    fn companion_patch(
+        &self,
+        id: String,
+        patch: companions_api::CompanionPatch,
+        _by: String,
+    ) -> BoxFuture<Result<companions_api::CompanionEntry, Problem>> {
+        let mut list = self.companions.lock().unwrap();
+        let found = list.iter_mut().find(|c| c.id == id).map(|c| {
+            if let Some(setting) = patch.node_facts {
+                c.node_facts = Some(setting);
+                c.node_facts_allowed = Some(setting == crate::node_facts::NodeFactsSetting::On);
+            }
+            c.clone()
+        });
+        Box::pin(std::future::ready(found.ok_or_else(|| {
+            Problem::new(problem::Code::CompanionNotFound, "no companion")
+        })))
     }
     fn companion_keys(&self) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
         Box::pin(std::future::ready(Ok(companions_api::CompanionKeys {
