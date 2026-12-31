@@ -6,8 +6,8 @@
 //! The client runs on its own tasks with bounded queues and shares no lock with the DNS path.
 
 use crate::entitlement::{
-    ENTITLEMENT_V1, EntitlementSet, Lead, MAX_SET_FRAME, check_entitlement_frame, check_frame_len,
-    lead,
+    ENTITLEMENT_V1, EntitlementBudget, EntitlementRequest, EntitlementSet, Lead, MAX_SET_FRAME,
+    check_entitlement_frame, check_frame_len, lead,
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -182,6 +182,47 @@ impl Tunnel {
             self.shared.emit_identity(IdentityEvent::EntitlementUnasked);
         }
         rx
+    }
+
+    /// REQ: CLD-912 (§6.9) — gives this tunnel the node's count of its entitlement requests, before
+    /// the first one is queued.
+    pub fn set_entitlement_budget(&self, budget: EntitlementBudget) {
+        if let Ok(mut q) = self.shared.up_queue.lock() {
+            q.set_entitlement_budget(budget);
+        }
+    }
+
+    /// REQ: CLD-912 (§6.9) — queues the request for the tenant's entitlements, in place of an
+    /// older one. It goes on a tunnel whose two sides list `entitlement-v1`, within the node's
+    /// limit; `after_revocation` lets it take the place that is kept for that.
+    ///
+    /// # Errors
+    /// [`QueueError`] for a full queue or an ID that is all zero.
+    pub fn send_entitlement_request(
+        &self,
+        request_id: [u8; 16],
+        after_revocation: bool,
+    ) -> Result<(), QueueError> {
+        let f = frame(proto::Body::EntitlementRequest(EntitlementRequest {
+            request_id: request_id.to_vec(),
+        }));
+        self.enqueue(|q| {
+            if after_revocation {
+                q.push_after_revocation(f)
+            } else {
+                q.push(f)
+            }
+        })
+        .map(|_| ())
+    }
+
+    /// REQ: CLD-912 (§6.9) — gives the outstanding entitlement request up: it is not sent again.
+    pub fn withdraw_entitlement_request(&self) {
+        if let Ok(mut q) = self.shared.up_queue.lock()
+            && q.give_up_entitlement().is_some()
+        {
+            self.shared.status.set_identity_queue_len(q.len());
+        }
     }
 
     /// REQ: CLD-912 (§6.9) — takes the unasked set that waits, after

@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::entitlement::EntitlementBudget;
 use crate::proto::{self, Body, Disconnect, TunnelFrame, frame};
 
 /// Maximum queued/unanswered `identity-v1` up-requests held in memory (§4.5).
@@ -60,7 +61,8 @@ pub(crate) enum UpKind {
     /// by a full queue.
     SyncOff,
     /// REQ: CLD-912 (§6.9) — the request for the tenant's entitlements: one outstanding, the newest
-    /// replaces an older one. It counts in T36.5's limit.
+    /// replaces an older one. It counts in T36.5's limit, and has a limit of its own
+    /// ([`EntitlementBudget`]).
     Entitlement,
 }
 
@@ -101,6 +103,8 @@ struct Entry {
     /// Sent again on this tunnel already (§4.5: once, then it waits for the next tunnel). Kept for
     /// [`UpKind::Entitlement`] alone.
     resent: bool,
+    /// REQ: CLD-912 — an entitlement request after a revocation: it may take the kept place.
+    after_revocation: bool,
 }
 
 impl Entry {
@@ -124,6 +128,8 @@ pub(crate) struct UpQueue {
     /// REQ: CLD-912 — the node and the broker of the latest full tunnel both list
     /// `entitlement-v1`. Without it no entitlement request goes out.
     entitlement: bool,
+    /// REQ: CLD-912 (§6.9) — the node's count of its entitlement requests.
+    budget: EntitlementBudget,
 }
 
 /// Extracts the 16-byte `request_id` of an `identity-v1` up-request body.
@@ -186,6 +192,24 @@ impl UpQueue {
         self.push_as(f, Some(UpKind::HostedUiCert))
     }
 
+    /// REQ: CLD-912 (§6.9) — as [`Self::push`], for an entitlement request after a revocation,
+    /// which may take the place that is kept for it.
+    pub(crate) fn push_after_revocation(&mut self, f: TunnelFrame) -> Result<[u8; 16], QueueError> {
+        if !matches!(f.body, Some(Body::EntitlementRequest(_))) {
+            return Err(QueueError::InvalidFrame);
+        }
+        let id = self.push_as(f, None)?;
+        for e in &mut self.entries {
+            e.after_revocation |= e.request_id == id;
+        }
+        Ok(id)
+    }
+
+    /// REQ: CLD-912 (§6.9) — the node's count, which outlives this queue.
+    pub(crate) fn set_entitlement_budget(&mut self, budget: EntitlementBudget) {
+        self.budget = budget;
+    }
+
     fn push_as(&mut self, f: TunnelFrame, kind: Option<UpKind>) -> Result<[u8; 16], QueueError> {
         let Some(body) = f.body.as_ref() else {
             return Err(QueueError::InvalidFrame);
@@ -207,6 +231,7 @@ impl UpQueue {
             existing.frame = f;
             existing.last_sent = None;
             existing.resent = false;
+            existing.after_revocation = false;
             return Ok(request_id);
         }
         if self.entries.len() >= MAX_QUEUED && !kind.takes_away() {
@@ -218,6 +243,7 @@ impl UpQueue {
             frame: f,
             last_sent: None,
             resent: false,
+            after_revocation: false,
         });
         Ok(request_id)
     }
@@ -304,6 +330,14 @@ impl UpQueue {
             .flatten()
     }
 
+    /// REQ: CLD-912 (§6.9) — when an entry may go out again, if one of its limits is reached now.
+    fn entry_held_until(&self, e: &Entry, now: Instant) -> Option<Instant> {
+        let own = (e.kind == UpKind::Entitlement)
+            .then(|| self.budget.free_at(now, e.after_revocation))
+            .flatten();
+        self.held_until(e.kind).into_iter().chain(own).max()
+    }
+
     /// Pops up to the current rate-limit allowance of frames that are due now (unsent on this
     /// tunnel, or sent at least `resend_after` ago). `Disconnect` takes priority so the broker
     /// sees it promptly.
@@ -326,7 +360,7 @@ impl UpQueue {
             (0..self.entries.len()).partition(|&i| self.entries[i].kind.takes_away());
         for i in first.into_iter().chain(rest) {
             let kind = self.entries[i].kind;
-            if self.held_until(kind).is_some() {
+            if self.entry_held_until(&self.entries[i], now).is_some() {
                 continue;
             }
             let e = &mut self.entries[i];
@@ -337,6 +371,9 @@ impl UpQueue {
                 e.resent = e.last_sent.is_some();
                 e.last_sent = Some(now);
                 out.push(e.frame.clone());
+                if kind == UpKind::Entitlement {
+                    self.budget.spend(now, e.request_id);
+                }
                 if kind.cloud() {
                     self.cloud_sent_at.push_back(now);
                 } else {
@@ -363,7 +400,7 @@ impl UpQueue {
         }
         for e in self.entries.iter().filter(|e| !e.done_on_this_tunnel()) {
             let due = e.last_sent.map_or(now, |t| t + resend_after);
-            let held = self.held_until(e.kind);
+            let held = self.entry_held_until(e, now);
             consider(held.map_or(due, |r| due.max(r)));
         }
         earliest
