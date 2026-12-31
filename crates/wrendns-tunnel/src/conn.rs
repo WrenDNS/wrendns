@@ -596,15 +596,23 @@ impl Shared {
     /// REQ: CLD-912 (§6.9, CLU-004) — one place for an unasked set: a set is a whole state, so a
     /// later one takes the place of one that still waits, and the owner gets one event for the
     /// place. An owner that is busy therefore holds no more than one set.
+    /// Only an `ok` set is a state: one with another status never takes the place of a waiting
+    /// `ok` set.
     pub(crate) fn hold_unasked_set(&self, set: EntitlementSet) {
         let Ok(mut slot) = self.unasked_set.lock() else {
             return;
         };
-        if slot.replace(set).is_some() {
-            Metrics::bump(&self.status.metrics.entitlement_sets_replaced);
-        } else {
+        let Some(waiting) = slot.as_mut() else {
+            *slot = Some(set);
             self.emit_identity(IdentityEvent::EntitlementUnasked);
+            return;
+        };
+        // A set with another status carries no state, so it never takes the place of a
+        // waiting one that does. One of the two is not handled, and it is counted.
+        if set.status == "ok" || waiting.status != "ok" {
+            *waiting = set;
         }
+        Metrics::bump(&self.status.metrics.entitlement_sets_replaced);
     }
 }
 

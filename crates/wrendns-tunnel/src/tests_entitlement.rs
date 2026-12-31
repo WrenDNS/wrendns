@@ -521,6 +521,39 @@ async fn cld_912_waiting_unasked_sets_are_one() {
     assert!(r.f.tunnel.take_unasked_entitlements().is_none());
 }
 
+// REQ: CLD-912 (§6.9) — an unasked set that is not `ok` never takes the place of a waiting `ok`
+// one. A later `ok` one does.
+#[tokio::test]
+async fn cld_912_a_waiting_ok_set_stays_before_a_set_that_is_not_ok() {
+    let mut r = rig(true, true).await;
+    // The number of statements tells the `ok` sets apart.
+    for (status, mark) in [
+        ("rate_limited", 1),
+        ("ok", 2),
+        ("ok", 3),
+        ("store_unavailable", 4),
+        ("rate_limited", 5),
+    ] {
+        let mut s = set(status);
+        s.statements = vec![crate::entitlement::EntitlementObject::default(); mark];
+        r.ctl.push_entitlements(s).await;
+    }
+    let replaced = || {
+        r.f.tunnel
+            .status
+            .metrics
+            .entitlement_sets_replaced
+            .load(Ordering::Relaxed)
+    };
+    until("4 not handled", || replaced() == 4).await;
+    let waiting = r.unasked().await;
+    assert_eq!(
+        (waiting.status.as_str(), waiting.statements.len()),
+        ("ok", 3)
+    );
+    assert!(r.events.try_recv().is_err(), "one event");
+}
+
 // REQ: CLD-912 (§6.9) — an unasked set that does not decode tells the owner, with no request open.
 #[tokio::test]
 async fn cld_912_an_undecodable_unasked_set_is_reported() {
