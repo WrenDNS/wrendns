@@ -51,15 +51,15 @@ use super::platform::{
 };
 
 const PLATFORM_HOST: &str = "platform.wrendns.test";
-const TENANT_A: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const TENANT_A: &str = "0123456789abcdef0123456789abcdef";
 const TENANT_B: &str = "fedcba9876543210fedcba9876543210";
-const CLUSTER_A: &str = "1122334455667788";
+pub(super) const CLUSTER_A: &str = "1122334455667788";
 const CLUSTER_B: &str = "99aabbccddeeff00";
-const T0: u64 = 1_800_000_000;
+pub(super) const T0: u64 = 1_800_000_000;
 const HOUR: u64 = 3_600;
-const DAY: u64 = 86_400;
+pub(super) const DAY: u64 = 86_400;
 
-struct TestKeys {
+pub(super) struct TestKeys {
     root_a: Ed25519KeyPair,
     root_b: Ed25519KeyPair,
     content_p256: EcdsaKeyPair,
@@ -70,7 +70,7 @@ struct TestKeys {
 }
 
 impl TestKeys {
-    fn generate() -> Self {
+    pub(super) fn generate() -> Self {
         let rng = SystemRandom::new();
         let gen_ed = || {
             let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
@@ -93,7 +93,7 @@ impl TestKeys {
         }
     }
 
-    fn roots(&self) -> RootKeys {
+    pub(super) fn roots(&self) -> RootKeys {
         let mut a = [0u8; 32];
         let mut b = [0u8; 32];
         a.copy_from_slice(self.root_a.public_key().as_ref());
@@ -238,7 +238,7 @@ impl Resolve for LoopbackResolve {
 }
 
 #[derive(Clone)]
-struct MockReply {
+pub(super) struct MockReply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -246,7 +246,7 @@ struct MockReply {
 }
 
 impl MockReply {
-    fn ok_json(body: Vec<u8>) -> Self {
+    pub(super) fn ok_json(body: Vec<u8>) -> Self {
         Self {
             delay: Duration::ZERO,
             status: 200,
@@ -255,7 +255,7 @@ impl MockReply {
         }
     }
 
-    fn status_only(status: u16) -> Self {
+    pub(super) fn status_only(status: u16) -> Self {
         Self {
             delay: Duration::ZERO,
             status,
@@ -275,13 +275,13 @@ impl MockReply {
 }
 
 #[derive(Clone)]
-struct MockRoutes {
-    manifest: MockReply,
-    timestamp: MockReply,
+pub(super) struct MockRoutes {
+    pub(super) manifest: MockReply,
+    pub(super) timestamp: MockReply,
 }
 
-struct MockPlatformServer {
-    base_url: String,
+pub(super) struct MockPlatformServer {
+    pub(super) base_url: String,
     root_der: CertificateDer<'static>,
     routes: Arc<Mutex<MockRoutes>>,
     paths_hit: Arc<Mutex<Vec<String>>>,
@@ -295,7 +295,7 @@ impl Drop for MockPlatformServer {
 }
 
 impl MockPlatformServer {
-    async fn start(initial: MockRoutes) -> Self {
+    pub(super) async fn start(initial: MockRoutes) -> Self {
         let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = rcgen::CertificateParams::new(vec![PLATFORM_HOST.to_owned()]).unwrap();
         params
@@ -371,7 +371,7 @@ impl MockPlatformServer {
         }
     }
 
-    fn http_client(&self) -> FetchClient {
+    pub(super) fn http_client(&self) -> FetchClient {
         FetchClient::new(
             Arc::new(LoopbackResolve),
             std::slice::from_ref(&self.root_der),
@@ -379,11 +379,11 @@ impl MockPlatformServer {
         .unwrap()
     }
 
-    fn set_routes(&self, next: MockRoutes) {
+    pub(super) fn set_routes(&self, next: MockRoutes) {
         *self.routes.lock().unwrap() = next;
     }
 
-    fn hit_count(&self) -> usize {
+    pub(super) fn hit_count(&self) -> usize {
         self.paths_hit.lock().unwrap().len()
     }
 }
@@ -1514,23 +1514,23 @@ fn cld_912_a_changed_stream_of_a_later_product_keeps_no_statement() {
 // ---------------------------------------------------------------------------------------------
 
 /// The time at which the sets of these tests are taken.
-const TAKEN: u64 = T0 + 21 * DAY;
+pub(super) const TAKEN: u64 = T0 + 21 * DAY;
 
-fn stream_of(product: &str) -> String {
+pub(super) fn stream_of(product: &str) -> String {
     format!("entitlement:{product}")
 }
 
 /// A product's statement as the cloud puts it into a set.
-struct Draft<'a> {
-    product: &'a str,
-    sequence: u64,
-    not_after: u64,
-    key_id: &'a str,
-    tenant: &'a str,
-    clusters: Option<Vec<String>>,
+pub(super) struct Draft<'a> {
+    pub(super) product: &'a str,
+    pub(super) sequence: u64,
+    pub(super) not_after: u64,
+    pub(super) key_id: &'a str,
+    pub(super) tenant: &'a str,
+    pub(super) clusters: Option<Vec<String>>,
 }
 
-fn draft(product: &str, sequence: u64, not_after: u64) -> Draft<'_> {
+pub(super) fn draft(product: &str, sequence: u64, not_after: u64) -> Draft<'_> {
     Draft {
         product,
         sequence,
@@ -1549,7 +1549,7 @@ impl TestKeys {
             .to_vec()
     }
 
-    fn object(&self, d: &Draft<'_>) -> EntitlementObject {
+    pub(super) fn object(&self, d: &Draft<'_>) -> EntitlementObject {
         let payload = canonical_json_of(&EntitlementStatement {
             id: format!("ent-{}-{}", d.product, d.sequence),
             scope: PlatformScope::Entitlement,
@@ -1589,7 +1589,7 @@ impl TestKeys {
         }
     }
 
-    fn stamp(&self, issued: u64, streams: &[(&str, u64)]) -> TimestampObject {
+    pub(super) fn stamp(&self, issued: u64, streams: &[(&str, u64)]) -> TimestampObject {
         let statement = canonical_json_of(&TimestampStatement {
             manifest_seq: 1,
             streams: streams.iter().map(|(p, s)| (stream_of(p), *s)).collect(),
@@ -1604,7 +1604,11 @@ impl TestKeys {
         }
     }
 
-    fn set(&self, drafts: &[Draft<'_>], stamp: Option<(u64, &[(&str, u64)])>) -> EntitlementSet {
+    pub(super) fn set(
+        &self,
+        drafts: &[Draft<'_>],
+        stamp: Option<(u64, &[(&str, u64)])>,
+    ) -> EntitlementSet {
         EntitlementSet {
             request_id: Vec::new(),
             status: "ok".into(),
@@ -1615,7 +1619,12 @@ impl TestKeys {
     }
 
     /// The manifest of `default_manifest`, without the keys named in `without`.
-    fn manifest_without(&self, seq: u64, without: &[&str], revoked: &[(&str, u64)]) -> Vec<u8> {
+    pub(super) fn manifest_without(
+        &self,
+        seq: u64,
+        without: &[&str],
+        revoked: &[(&str, u64)],
+    ) -> Vec<u8> {
         let mut manifest = self.default_manifest(seq, T0, T0 + 365 * DAY);
         manifest.keys.retain(|k| !without.contains(&k.id.as_str()));
         manifest.revoked = revoked

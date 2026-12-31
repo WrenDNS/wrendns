@@ -58,6 +58,7 @@ use wrendns_tunnel::conn::{
     Binding, ClusterView, Config as TunnelConfig, HeartbeatState, HostResolver, IdentityEvent,
     Limits, PipeIo, RelayAcceptor, RelayGuard, RelayedStream, Timeouts,
 };
+use wrendns_tunnel::entitlement::ENTITLEMENT_V1;
 use wrendns_tunnel::hosted::{CertChain, HOSTED_CERTS_V1, HOSTED_UI_CERTS_V1};
 use wrendns_tunnel::proto::{
     self, Body, CloudCert, CloudCertRenew, Countersign, CountersignPurpose, CountersignSigned,
@@ -76,6 +77,7 @@ use super::binding::{
 use super::cluster_key;
 use super::cluster_ops::{CertAcquireOutcome, CertRelayPurpose, CertRetryState};
 use super::device_key_sync;
+use super::entitlement_sync;
 use super::hosted_cert::{self, HostedFiles, Kind};
 use super::hosted_loop::{self, HostedLoop};
 use super::identity::{
@@ -136,6 +138,17 @@ const RESERVED_NODE_NAMES: [&str; 11] = [
     "ns2",
     "localhost",
 ];
+
+/// What became of "Check licence" ([`CloudRuntime::check_entitlements_now`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckNow {
+    /// The request goes now.
+    Asked,
+    /// A wait or the limit holds it: not before this time.
+    NotBefore(u64),
+    /// No tunnel is up whose two sides list the group.
+    NotOffered,
+}
 
 /// Fixed label values for `wrendns_cloud_cert_refused_total{reason}` (`spec/14` §13).
 const CERT_REFUSED_REASONS: [&str; 4] = ["malformed", "wrong_key", "dates", "untrusted"];
@@ -865,6 +878,8 @@ impl CloudRuntime {
             pins_path: Some(identity.pins_path()),
             // `cloud-view-v1`: this build knows the signing key's frames of it (§4.6). The others
             // are ignored and counted until T36.16b and T36.16c.
+            // REQ: CLD-912 — `entitlement-v1` only with root keys in the build: without them
+            // nothing of a set can be checked (§6.9 "Who offers it").
             features: [
                 IDENTITY_V1,
                 CLOUD_VIEW_V1,
@@ -872,8 +887,10 @@ impl CloudRuntime {
                 HOSTED_CERTS_V1,
                 HOSTED_UI_CERTS_V1,
             ]
+            .into_iter()
+            .chain(sources.platform.has_root_keys().then_some(ENTITLEMENT_V1))
             .map(str::to_owned)
-            .to_vec(),
+            .collect(),
             has_aes: cpu_has_aes(),
             table,
             timeouts: opts.timeouts.unwrap_or_else(Timeouts::production),
@@ -883,6 +900,8 @@ impl CloudRuntime {
 
         let tunnel = Tunnel::start(tunnel_cfg, pins, view, acceptor, None);
         tunnel.set_own_name(own_name);
+        // REQ: CLD-912 — the limit on requests is the node's, not one tunnel's.
+        tunnel.set_entitlement_budget(sources.platform.budget());
         if started_past_grace {
             tunnel.status.raise(tunnel_health::CERTIFICATE_EXPIRED);
             tunnel.status.set_error(
@@ -917,6 +936,7 @@ impl CloudRuntime {
                 hex_bytes(&cluster_id).as_str(),
             )));
         let link_generation = sources.platform.link_generation();
+        sources.platform.with_asking(|a, _| a.new_tunnels());
 
         let active = Arc::new(ActiveRuntime {
             link_generation,
@@ -978,6 +998,35 @@ impl CloudRuntime {
             .tunnel
             .set_own_name(validate_node_name(&crate::http::node_name(cfg)));
         active.changed.notify_one();
+    }
+
+    /// REQ: CLD-912 (T36.39) — "Check licence" on the node that shows the page: a request goes
+    /// now, within the limits of §6.9, also while a growing wait runs.
+    #[allow(dead_code)] // called by the page's API (T36.40) and by tests
+    pub(crate) fn check_entitlements_now(&self, sources: &Sources) -> CheckNow {
+        let platform = &sources.platform;
+        let Some(active) = self.active().filter(|_| platform.has_root_keys()) else {
+            return CheckNow::NotOffered;
+        };
+        let snap = active.tunnel.status.snapshot();
+        if snap.state != State::Up || !snap.broker_features.iter().any(|f| f == ENTITLEMENT_V1) {
+            return CheckNow::NotOffered;
+        }
+        let now = active.clock.now_unix();
+        let instant = Instant::now();
+        let full = (platform.budget().free_at(instant, false))
+            .map(|at| now + at.saturating_duration_since(instant).as_secs() + 1);
+        let asked = platform.with_asking(|a, _| match full {
+            Some(at) => Err(at),
+            None => a.ask_now(now),
+        });
+        match asked {
+            Ok(()) => {
+                active.changed.notify_one();
+                CheckNow::Asked
+            }
+            Err(until) => CheckNow::NotBefore(until),
+        }
     }
 
     /// REQ: CLD-922 — an admin asked for it: the cloud view goes with the next look, now, without the waits.
@@ -2023,14 +2072,19 @@ async fn run_identity_hooks(
                 let Some(ev) = maybe else { return };
                 handle_identity_event(&active, &sources, ev).await;
             }
+            () = sources.platform.asking_changed() => {
+                drive_entitlements(&active, &sources).await;
+            }
             () = active.changed.notified() => {
                 let snap = active.tunnel.status.snapshot();
                 send_device_keys(&active, &sources, &snap).await;
+                drive_entitlements(&active, &sources).await;
                 #[cfg(test)]
                 active.turns[1].fetch_add(u64::from(events.is_empty()), Ordering::SeqCst);
             }
             _ = tick.tick() => {
                 periodic_hook_tick(&active, &sources).await;
+                drive_entitlements(&active, &sources).await;
                 #[cfg(test)]
                 active.turns[0].fetch_add(u64::from(events.is_empty()), Ordering::SeqCst);
             }
@@ -2052,22 +2106,25 @@ async fn handle_identity_event(
         IdentityEvent::DeviceKeyResult(res) => on_device_key_result(active, sources, res).await,
         IdentityEvent::CertChain(res) => on_cert_chain(active, res).await,
         // REQ: CLD-912 (T36.38) — a set goes to the platform service's task, never taken on the
-        // tunnel's. The node does not list `entitlement-v1` yet (T36.39), so none arrives.
+        // tunnel's.
         IdentityEvent::EntitlementAnswer(set) => {
+            let now = active.clock.now_unix();
+            // Before the set is checked: the check says what to ask next.
+            sources.platform.with_asking(|a, _| {
+                a.answered(now, &set.request_id, &set.status, set.retry_after_s);
+            });
             sources.platform.submit_set(ArrivedSet {
                 set,
                 link_generation: active.link_generation,
             });
+            drive_entitlements(active, sources).await;
         }
-        IdentityEvent::EntitlementUnasked => {
-            if let Some(set) = active.tunnel.take_unasked_entitlements() {
-                sources.platform.submit_set(ArrivedSet {
-                    set,
-                    link_generation: active.link_generation,
-                });
-            }
+        IdentityEvent::EntitlementUnasked => drive_entitlements(active, sources).await,
+        IdentityEvent::EntitlementTunnelClosed { .. } => {
+            let now = active.clock.now_unix();
+            sources.platform.with_asking(|a, _| a.tunnel_closed(now));
+            drive_entitlements(active, sources).await;
         }
-        IdentityEvent::EntitlementTunnelClosed { .. } => {}
         IdentityEvent::CloudViewStatus(res) => {
             on_view_status(active, sources, res).await;
             sync_view(active, sources).await;
@@ -3058,6 +3115,65 @@ async fn on_member_removed_result(
             Ok(Some(next))
         })
         .await;
+    }
+}
+
+/// REQ: CLD-912 (T36.39, `spec/14` §6.9 "Who asks, and when") — takes an unasked set that waits,
+/// and queues or gives up the request for one. Each full member does it for itself, the primary
+/// or not; a witness has no tunnel.
+async fn drive_entitlements(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
+    let platform = &sources.platform;
+    if !platform.has_root_keys() {
+        return;
+    }
+    let now = active.clock.now_unix();
+    let before = platform.with_asking(|a, _| a.clone());
+
+    // At most 30 unasked sets an hour: the tunnel keeps the newest one until then.
+    if platform.may_look(now)
+        && let Some(set) = active.tunnel.take_unasked_entitlements()
+    {
+        platform.looked(now);
+        let give_up = platform.with_asking(|a, _| a.unasked(now, &set.status, set.retry_after_s));
+        if give_up {
+            active.tunnel.withdraw_entitlement_request();
+        }
+        platform.submit_set(ArrivedSet {
+            set,
+            link_generation: active.link_generation,
+        });
+    }
+
+    let snap = active.tunnel.status.snapshot();
+    let up = snap.state == State::Up;
+    let offered = up && snap.broker_features.iter().any(|f| f == ENTITLEMENT_V1);
+    let budget = platform.budget();
+    let action = platform.with_asking(|a, facts| {
+        if up && !offered {
+            a.forget_outstanding();
+        }
+        a.poll(now, offered.then_some(snap.tunnel), facts, |id| {
+            budget.was_sent(id)
+        })
+    });
+    match action {
+        Some(entitlement_sync::Action::Send {
+            request_id,
+            after_revocation,
+        }) => {
+            let queued = active
+                .tunnel
+                .send_entitlement_request(request_id, after_revocation);
+            if let Err(e) = queued {
+                debug!("cloud: the request for entitlements was not queued: {e:?}");
+                platform.with_asking(|a, _| a.not_queued());
+            }
+        }
+        Some(entitlement_sync::Action::GiveUp) => active.tunnel.withdraw_entitlement_request(),
+        None => {}
+    }
+    if platform.sends_unstored() || platform.with_asking(|a, _| *a != before) {
+        platform.persist_asking(now).await;
     }
 }
 

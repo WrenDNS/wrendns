@@ -35,9 +35,10 @@ use wrendns_platform::{
 };
 use wrendns_store::state::{NewAudit, State};
 use wrendns_telemetry::prom::PromWriter;
-use wrendns_tunnel::entitlement::EntitlementSet;
+use wrendns_tunnel::entitlement::{EntitlementBudget, EntitlementSet};
 
 use super::binding::portal_base_ok;
+use super::entitlement_sync::{Asking, Facts, UNASKED_PER_HOUR, UNASKED_WINDOW};
 use crate::http::Sources;
 
 /// Production base URL for the ADR-1062 platform channel (`T36.18`, `ADR-1062` point 2).
@@ -188,6 +189,8 @@ pub(crate) struct PlatformState {
     last_set_unix: Option<u64>,
     /// The licence state of each product as it was last audited.
     noted: BTreeMap<String, NotedLicence>,
+    /// REQ: CLD-912 (T36.39) — when this node asks for a set; deleted with the entitlements.
+    asking: Asking,
 }
 
 impl PlatformState {
@@ -203,7 +206,30 @@ impl PlatformState {
             link_generation: 0,
             last_set_unix: None,
             noted: BTreeMap::new(),
+            asking: Asking::default(),
         }
+    }
+
+    /// What the asking for sets needs to know of the store.
+    fn facts(&self) -> Facts {
+        Facts {
+            fetch_again: (self.entitlements.products())
+                .any(|product| self.entitlements.fetch_again(product)),
+            manifest_seq: (self.manifest.as_ref())
+                .and_then(ManifestStore::current_seq)
+                .unwrap_or(0),
+        }
+    }
+
+    /// The held statements that no revocation reaches yet.
+    fn unreached(&self) -> Vec<(String, u64)> {
+        (self.entitlements.products())
+            .flat_map(|product| {
+                (self.entitlements.history(product).iter())
+                    .filter(|e| e.revoked_at.is_none())
+                    .map(|e| (product.to_owned(), e.statement.sequence))
+            })
+            .collect()
     }
 
     /// Deletes the statements that ended long ago and gives back each product whose licence
@@ -324,6 +350,9 @@ struct PersistedEntitlements {
     last_set_unix: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     noted: BTreeMap<String, NotedLicence>,
+    /// [`Asking`], read by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asking: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -378,6 +407,14 @@ pub(crate) struct PlatformService {
     set_wake: Arc<Notify>,
     /// When a set last caused a manifest fetch, oldest first.
     set_fetches: Mutex<VecDeque<u64>>,
+    /// REQ: CLD-912 (T36.39) — the node's count of its requests, for every tunnel that it starts.
+    budget: EntitlementBudget,
+    /// How many sends the stored asking state knows of.
+    sends_stored: AtomicU64,
+    /// When unasked sets were looked at, oldest first.
+    looks: Mutex<VecDeque<u64>>,
+    /// Wakes the task that asks: a set was checked or a revocation reaches a statement.
+    ask_wake: Arc<Notify>,
     refusals: Mutex<Refusals>,
     captures: AtomicU64,
     /// The order of the newest capture that was written.
@@ -424,6 +461,10 @@ impl PlatformService {
             wake: Arc::new(Notify::new()),
             arrived: Mutex::new(None),
             set_wake: Arc::new(Notify::new()),
+            budget: EntitlementBudget::default(),
+            sends_stored: AtomicU64::new(0),
+            looks: Mutex::new(VecDeque::new()),
+            ask_wake: Arc::new(Notify::new()),
             set_fetches: Mutex::new(VecDeque::new()),
             refusals: Mutex::new(Refusals::default()),
             captures: AtomicU64::new(1),
@@ -501,6 +542,63 @@ impl PlatformService {
             .unwrap_or_else(PoisonError::into_inner)
             .manifest
             .is_some()
+    }
+
+    /// REQ: CLD-912 (T36.39) — runs `f` on the node's asking state with what the store says.
+    pub(crate) fn with_asking<R>(&self, f: impl FnOnce(&mut Asking, Facts) -> R) -> R {
+        let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let facts = st.facts();
+        f(&mut st.asking, facts)
+    }
+
+    /// The node's count of its requests for entitlements.
+    pub(crate) fn budget(&self) -> EntitlementBudget {
+        self.budget.clone()
+    }
+
+    /// Waits until there may be something new to ask for.
+    pub(crate) async fn asking_changed(&self) {
+        self.ask_wake.notified().await;
+    }
+
+    /// REQ: CLD-912 (§6.9 "An unasked set") — whether one more unasked set may be looked at: at
+    /// most 30 in any 60 minutes. A call that says yes is followed by [`Self::looked`] when
+    /// there was a set.
+    pub(crate) fn may_look(&self, now_unix: u64) -> bool {
+        let mut looks = self.looks.lock().unwrap_or_else(PoisonError::into_inner);
+        looks.retain(|&at| at.saturating_add(UNASKED_WINDOW) > now_unix);
+        looks.len() < UNASKED_PER_HOUR
+    }
+
+    pub(crate) fn looked(&self, now_unix: u64) {
+        (self.looks.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(now_unix);
+    }
+
+    /// Whether a request has gone out, a re-send of the tunnel too, since the state was stored.
+    pub(crate) fn sends_unstored(&self) -> bool {
+        self.budget.total() != self.sends_stored.load(Ordering::SeqCst)
+    }
+
+    /// Stores the asking state, with the times of the node's requests.
+    pub(crate) async fn persist_asking(&self, now_unix: u64) {
+        self.sends_stored
+            .store(self.budget.total(), Ordering::SeqCst);
+        let ages = self.budget.ages(std::time::Instant::now());
+        self.with_asking(|a, _| {
+            a.sent = (ages.iter())
+                .map(|age| now_unix.saturating_sub(age.as_secs()))
+                .collect();
+        });
+        self.persist_async().await;
+    }
+
+    /// Tests: gives the production service roots of their own, as a release with keys has them.
+    #[cfg(test)]
+    pub(crate) fn configure_test_roots(&self, roots: RootKeys) {
+        let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        st.manifest = Some(ManifestStore::new(roots));
     }
 
     /// Wakes the background hourly refresh loop immediately (e.g. after linking to WrenDNS Cloud).
@@ -721,6 +819,22 @@ impl PlatformService {
                         }
                         st.last_set_unix = persisted.last_set_unix;
                         st.noted = persisted.noted;
+                        if let Some(asking) = persisted.asking {
+                            match serde_json::from_value::<Asking>(asking) {
+                                Ok(asking) => {
+                                    self.budget.restore(
+                                        std::time::Instant::now(),
+                                        asking.sent.iter().map(|&at| {
+                                            Duration::from_secs(now_unix.saturating_sub(at))
+                                        }),
+                                    );
+                                    st.asking = asking;
+                                }
+                                Err(err) => warn!(
+                                    "platform: ignored the unreadable state of the asking: {err}"
+                                ),
+                            }
+                        }
                     }
                 }
                 Err(err) => {
@@ -763,6 +877,7 @@ impl PlatformService {
                 st.link_generation += 1;
                 st.last_set_unix = None;
                 st.noted.clear();
+                st.asking = Asking::default();
             }
             *self.arrived.lock().unwrap_or_else(PoisonError::into_inner) = None;
             self.persist_sync();
@@ -868,6 +983,10 @@ impl PlatformService {
         }
         st.entitlements = next;
         st.last_set_unix = Some(now_unix);
+        // REQ: CLD-912 (T36.39) — "fetch again" and an unknown key decide when to ask next.
+        let facts = st.facts();
+        st.asking.taken(now_unix, facts, outcome.manifest_needed);
+        self.ask_wake.notify_one();
         SetPass::Done(outcome)
     }
 
@@ -1077,6 +1196,7 @@ impl PlatformService {
         now_unix: u64,
     ) -> Result<ManifestIngestOutcome, PlatformError> {
         let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let unreached = st.unreached();
         let PlatformState {
             manifest,
             timestamps,
@@ -1107,6 +1227,15 @@ impl PlatformService {
                 let revoked_entitlements = st
                     .entitlements
                     .apply_manifest_revocations(&manifest_snapshot, seen);
+
+                // REQ: CLD-912 (§6.9) — a revocation that reaches a held statement: ask at
+                // once. One that was applied before is no news. A newer manifest can also end
+                // or start a wait, so the task that asks looks again in any case.
+                let left = st.unreached();
+                if unreached.iter().any(|held| !left.contains(held)) {
+                    st.asking.revoked(now_unix);
+                }
+                self.ask_wake.notify_one();
 
                 if timestamp_dropped {
                     warn!(
@@ -1861,6 +1990,7 @@ impl PlatformService {
                     .collect(),
                 last_set_unix: st.last_set_unix,
                 noted: st.noted.clone(),
+                asking: serde_json::to_value(&st.asking).ok(),
             })
             .ok()
         } else {
