@@ -1,9 +1,10 @@
 {
+  "_warning": "TEST KEYS ONLY. Their private halves are public (fixed seeds in the repository), so anyone can sign with them. A product must refuse them.",
   "cases": [
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -43,21 +44,22 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         },
         "timestamp": {
           "key_id": "test-timestamp",
-          "signature": "ZbvubHqTwZid+X2wIvL9uKGX7S1McMiE/ksNZUgbNZ7RcmkkbDfMZx/vEcW+8tfHvATy878tphHHJGWmDPEMBQ==",
+          "signature": "jOvo28zfeL3G02lL/cFZ4K4WK3jgf6nLB3+r0wAwb1WEKJDWWi/6FJ1JrrRHCMTEqEmUjVP76jPMmr176NT4Bg==",
           "statement": {
             "expires": 1800086460,
             "issued": 1800000060,
             "manifest_seq": 1,
             "streams": {
-              "entitlement:example-product": 1
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
             }
           }
         }
@@ -76,7 +78,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -116,11 +118,11 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "04RL4enWQFOJd2MDAnEdBzAOlXZhTLqsA5TBbxpib1OouO3Cg6N8WBNozpFpLHtkpaJpKmcwmaTWMlCGswzQAA=="
+          "signature": "iYT9+dKOuxi0tSrJqBBg4CKDYJY+aK83uWya2rtz6OEyEB/pRu1F7a+viWZI5XQIkkBTz3IUdd+OXV3PrBoJAQ=="
         }
       },
       "expect": {
@@ -137,7 +139,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -177,21 +179,22 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         },
         "timestamp": {
           "key_id": "test-timestamp",
-          "signature": "F0UNQpxiilKjQoJOJA7bNjffZ1jUjNzf2kkcpPVDMl+OS4dINPyyk+Proh36Jux7ZCjcsmm5stnSB/Z/qy71Ag==",
+          "signature": "uri3wtEzxc6Wbcy5AsU1+vpRMQ4KeOj1+5gVRYgZ3LJC9gLh+cmn9ml4QKtid8k+rEAXOViQlgwdpBHn7ykxAw==",
           "statement": {
             "expires": 1802678460,
             "issued": 1802592060,
             "manifest_seq": 1,
             "streams": {
-              "entitlement:example-product": 1
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
             }
           }
         }
@@ -210,7 +213,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -250,21 +253,22 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         },
         "timestamp": {
           "key_id": "test-timestamp",
-          "signature": "F0UNQpxiilKjQoJOJA7bNjffZ1jUjNzf2kkcpPVDMl+OS4dINPyyk+Proh36Jux7ZCjcsmm5stnSB/Z/qy71Ag==",
+          "signature": "uri3wtEzxc6Wbcy5AsU1+vpRMQ4KeOj1+5gVRYgZ3LJC9gLh+cmn9ml4QKtid8k+rEAXOViQlgwdpBHn7ykxAw==",
           "statement": {
             "expires": 1802678460,
             "issued": 1802592060,
             "manifest_seq": 1,
             "streams": {
-              "entitlement:example-product": 1
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
             }
           }
         }
@@ -283,7 +287,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -323,11 +327,11 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         }
       },
       "expect": {
@@ -344,7 +348,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -384,21 +388,22 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         },
         "timestamp": {
           "key_id": "test-timestamp",
-          "signature": "ZbvubHqTwZid+X2wIvL9uKGX7S1McMiE/ksNZUgbNZ7RcmkkbDfMZx/vEcW+8tfHvATy878tphHHJGWmDPEMBQ==",
+          "signature": "jOvo28zfeL3G02lL/cFZ4K4WK3jgf6nLB3+r0wAwb1WEKJDWWi/6FJ1JrrRHCMTEqEmUjVP76jPMmr176NT4Bg==",
           "statement": {
             "expires": 1800086460,
             "issued": 1800000060,
             "manifest_seq": 1,
             "streams": {
-              "entitlement:example-product": 1
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
             }
           }
         }
@@ -417,7 +422,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -457,11 +462,11 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         }
       },
       "expect": {
@@ -478,7 +483,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -518,24 +523,31 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         },
         "timestamp": {
           "key_id": "test-timestamp",
-          "signature": "mEmUpDoYv0x7Ld8nHspDVGy72TMQ1hC75B95rDJQlciGXrLNhrqcNt8ErYVrGqckAam9JoNZDxIJUt66LybvBg==",
+          "signature": "QoOs6YlI9Z5rc8II4pBx3lsnkor92Tx+a+51NfCBMeYgS5k+5cb+Ni5sskXECMHcLKKRnZpcewphpy0SLUR6CA==",
           "statement": {
             "expires": 1802678460,
             "issued": 1802592060,
             "manifest_seq": 1,
             "streams": {
-              "entitlement:example-product": 2
+              "entitlement:test-stream-7f3a": 2,
+              "entitlement:test-stream-c210": 9
             }
           }
         }
+      },
+      "companion_expect": {
+        "days_left": 28,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "accepted"
       },
       "expect": {
         "state": "fetch_needed",
@@ -550,7 +562,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -590,11 +602,461 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
+        },
+        "timestamp": {
+          "key_id": "test-timestamp",
+          "signature": "QoOs6YlI9Z5rc8II4pBx3lsnkor92Tx+a+51NfCBMeYgS5k+5cb+Ni5sskXECMHcLKKRnZpcewphpy0SLUR6CA==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 2,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "companion_expect": {
+        "days_left": 0,
+        "state": "ended",
+        "statement": "accepted",
+        "timestamp": "accepted"
+      },
+      "expect": {
+        "state": "fetch_needed",
+        "statement": "accepted",
+        "timestamp": "accepted"
+      },
+      "name": "fetch_needed_offline_grace_ended",
+      "note": "A newer sequence, never fetched: for a companion the offline grace ends all the same.",
+      "now": 1805270400,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ed25519",
+                "id": "test-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ed25519",
+                "id": "test-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "UnT+UwMB9QrvzDRsDlq4pYjYpssUwGZ7fwRQJNAEhgNepEsK5SGe8jqmTBQV6ls2zfDmlJUip0+NhFJntuqwAQ=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "190e7d850d4dc40d82dd3c266842c1766827937f5d0a421ea78c642f15b92bd2",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-entitlement",
+          "signature": "hLrFHzpb30FB8NeQSNUI1/YKU2Ei1dfNishrH5BD2cai149C7qW6J4rVpe8nINKFyP8cUmYkg4kHvqjo7rAaCQ=="
+        },
+        "timestamp": {
+          "key_id": "test-timestamp",
+          "signature": "uri3wtEzxc6Wbcy5AsU1+vpRMQ4KeOj1+5gVRYgZ3LJC9gLh+cmn9ml4QKtid8k+rEAXOViQlgwdpBHn7ykxAw==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 28,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "accepted"
+      },
+      "name": "offline_grace_lower_number",
+      "note": "The timestamp names an older sequence than the one held: it proves nothing.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ed25519",
+                "id": "test-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ed25519",
+                "id": "test-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "UnT+UwMB9QrvzDRsDlq4pYjYpssUwGZ7fwRQJNAEhgNepEsK5SGe8jqmTBQV6ls2zfDmlJUip0+NhFJntuqwAQ=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-entitlement",
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
+        },
+        "timestamp": {
+          "key_id": "test-timestamp",
+          "signature": "jWBQkS96DlzCADXzSHDMXp+xhIclddHwTcEqzFruRGWzq6P6uwOmZSIDF57hLqJXZ6HQKLshfETStqosX56DBg==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 28,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "accepted"
+      },
+      "name": "offline_grace_no_entry",
+      "note": "The timestamp has no entry for this stream: it proves nothing.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ed25519",
+                "id": "test-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ed25519",
+                "id": "test-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "UnT+UwMB9QrvzDRsDlq4pYjYpssUwGZ7fwRQJNAEhgNepEsK5SGe8jqmTBQV6ls2zfDmlJUip0+NhFJntuqwAQ=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-entitlement",
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
+        },
+        "timestamp": {
+          "key_id": "test-timestamp",
+          "signature": "uri3wtEzxc6Wbcy5AsU1+vpRMQ4KeOj1+5gVRYgZ3LJC9gLh+cmn9ml4QKtid8k+rEAXOViQlgwdpBHn7ykxAw==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "state": "billing_grace",
+        "statement": "accepted",
+        "timestamp": "accepted"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800000000,
+          "keys": [
+            {
+              "alg": "ed25519",
+              "id": "test-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ed25519",
+              "id": "test-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1802678400,
+              "id": "test-timestamp"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "wo2ILO7AC8g4G7EdPtAsjUPHM1BTj3MQhAPwG8ddOY+SQ93A4sR1grtZBTGp0IlSz8SuD1JB1H1wN+QH3gNVCg=="
+      },
+      "name": "timestamp_key_revoked_later",
+      "note": "The timestamp was issued before compromised_after: it stays good.",
+      "now": 1802764800,
+      "received": 1800000120,
+      "revocation_seen": 1802678460
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ed25519",
+                "id": "test-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ed25519",
+                "id": "test-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "UnT+UwMB9QrvzDRsDlq4pYjYpssUwGZ7fwRQJNAEhgNepEsK5SGe8jqmTBQV6ls2zfDmlJUip0+NhFJntuqwAQ=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-entitlement",
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
+        },
+        "timestamp": {
+          "key_id": "test-timestamp",
+          "signature": "uri3wtEzxc6Wbcy5AsU1+vpRMQ4KeOj1+5gVRYgZ3LJC9gLh+cmn9ml4QKtid8k+rEAXOViQlgwdpBHn7ykxAw==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 28,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "key_revoked"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800000000,
+          "keys": [
+            {
+              "alg": "ed25519",
+              "id": "test-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ed25519",
+              "id": "test-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1802592000,
+              "id": "test-timestamp"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "mq+hG/LVccwYxQXSBK6q1E1PXmUxLPfl+Xvg9SCg//UU4yZBTtqUuYvaZqqzfg+yDVtD+csP5MbfgzvF9RPODQ=="
+      },
+      "name": "timestamp_key_revoked",
+      "note": "The timestamp was issued at or after compromised_after: drop it.",
+      "now": 1802764800,
+      "received": 1800000120,
+      "revocation_seen": 1802678460
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ed25519",
+                "id": "test-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ed25519",
+                "id": "test-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "UnT+UwMB9QrvzDRsDlq4pYjYpssUwGZ7fwRQJNAEhgNepEsK5SGe8jqmTBQV6ls2zfDmlJUip0+NhFJntuqwAQ=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-entitlement",
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         }
       },
       "expect": {
@@ -604,7 +1066,7 @@
         "timestamp": "absent"
       },
       "later_manifest": {
-        "key_id": "root-a",
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
         "manifest": {
           "expires": 1831536000,
           "issued": 1800000000,
@@ -649,7 +1111,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -689,11 +1151,11 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         }
       },
       "expect": {
@@ -703,7 +1165,7 @@
         "timestamp": "absent"
       },
       "later_manifest": {
-        "key_id": "root-a",
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
         "manifest": {
           "expires": 1831536000,
           "issued": 1800000000,
@@ -748,7 +1210,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -788,11 +1250,11 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "B/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "ArZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         }
       },
       "expect": {
@@ -808,7 +1270,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -848,11 +1310,11 @@
             "seq": 1,
             "sha256": "5139248a7f824041d50fcf5dfd1d93e6048a5d37a875f42bb2ef11669e2ba0ff",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-2"
           },
           "key_id": "test-entitlement",
-          "signature": "NqQnqAm0DFVY+Jt6Bcf9ju3D2rlK7K4qeq2vkRnTfpEnAXz9IFL2aWzalE0Zzu3twXzBqv3vMOGhaxkgEivMCg=="
+          "signature": "TwPcTf5GTQZwboVilpyIWmg6u5gJ09vRG3QMjSzdhS8vKnzF8J4Fh9lJehwff91dd0u2C7fuHPm+et2I+ZBTDA=="
         }
       },
       "expect": {
@@ -868,7 +1330,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -908,11 +1370,11 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         }
       },
       "expect": {
@@ -931,11 +1393,11 @@
             "seq": 2,
             "sha256": "190e7d850d4dc40d82dd3c266842c1766827937f5d0a421ea78c642f15b92bd2",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "4g0sgPj40JKlaBQzacjQYCbeWIqMTA0wWBSuPZi0agKe9D/XHASOGg7G3bNlTHUjV+UspMEZEguVyLX3QHauDQ=="
+          "signature": "hLrFHzpb30FB8NeQSNUI1/YKU2Ei1dfNishrH5BD2cai149C7qW6J4rVpe8nINKFyP8cUmYkg4kHvqjo7rAaCQ=="
         }
       },
       "name": "refused_older_sequence",
@@ -946,7 +1408,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -986,11 +1448,11 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-timestamp",
-          "signature": "EgxaaGJ0h4EYnOM1BfupcIcQPOljm+YL9PWclx3E9QhvqVrOmxtiz1+84nbXInNrKTfbIf4sMWGLBX7b4nvbBg=="
+          "signature": "soH5YNc8peOoHj/r0dosFU0KCqdokbUWwW5R5ehtBYkxOt1ZhXockfl5C+D88jVyH2AfNu1X7Xh/F69dush7Aw=="
         }
       },
       "expect": {
@@ -1006,7 +1468,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -1046,21 +1508,22 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         },
         "timestamp": {
           "key_id": "test-timestamp",
-          "signature": "A0UNQpxiilKjQoJOJA7bNjffZ1jUjNzf2kkcpPVDMl+OS4dINPyyk+Proh36Jux7ZCjcsmm5stnSB/Z/qy71Ag==",
+          "signature": "Ari3wtEzxc6Wbcy5AsU1+vpRMQ4KeOj1+5gVRYgZ3LJC9gLh+cmn9ml4QKtid8k+rEAXOViQlgwdpBHn7ykxAw==",
           "statement": {
             "expires": 1802678460,
             "issued": 1802592060,
             "manifest_seq": 1,
             "streams": {
-              "entitlement:example-product": 1
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
             }
           }
         }
@@ -1079,7 +1542,7 @@
     {
       "answer": {
         "manifest": {
-          "key_id": "root-a",
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
           "manifest": {
             "expires": 1831536000,
             "issued": 1800000000,
@@ -1119,21 +1582,22 @@
             "seq": 1,
             "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
             "size": 221,
-            "stream": "entitlement:example-product",
+            "stream": "entitlement:test-stream-7f3a",
             "tenant": "tenant-test-1"
           },
           "key_id": "test-entitlement",
-          "signature": "A/BsfT23EHMN+2kuPFmK2EHE39Vdew+NTheLxKwCJlou5T4UXUOAsOwVYVgu8R2o07zMAzmzHVpeFPv2Dg1xAw=="
+          "signature": "brZz2aoaURAIHcxmaPA6HEobxTXO2wn0YEfT1QjYrP1gAofT7unM2Gx4H0qZSgRGwv8E9cjiAMkxDVoV0qd5AA=="
         },
         "timestamp": {
           "key_id": "test-entitlement",
-          "signature": "DJXuvCDp3zo1t720X66o4m7wvsSjuCNNMg8DrRjqpmaVB1c416bzf/W/3VMbDVINX+QshxRxQyvRIXXQldUDAg==",
+          "signature": "B7LFhqKkgiW0iMZ0xRSiew90v+qNtQfGf863D9juLRDihUU9/QDsEGIcH3T2W90IDonE/SNA2Wg8KI/8A3BNCA==",
           "statement": {
             "expires": 1802678460,
             "issued": 1802592060,
             "manifest_seq": 1,
             "streams": {
-              "entitlement:example-product": 1
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
             }
           }
         }
@@ -1158,10 +1622,9 @@
   },
   "format": "wrendns.companion.entitlement-vectors/1",
   "product": "example-product",
-  "root_keys": {
-    "root-a": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
-    "root-b": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
-  },
   "tenant": "tenant-test-1",
-  "warning": "TEST KEYS ONLY. These keys were made for this file from fixed seeds and are thrown away: never trust them in a product. The real root keys are published separately."
+  "test_only_root_keys": {
+    "TEST-ONLY-root-a": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+    "TEST-ONLY-root-b": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+  }
 }

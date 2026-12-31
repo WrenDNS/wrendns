@@ -2,7 +2,8 @@
 //! REQ: API-906, CLD-912 (ADR-1244) — signed samples for authors of licensed companions, in
 //! `docs/companions/vectors/entitlement-vectors.json` (contract section 14).
 //!
-//! The keys come from fixed seeds and are for tests only. After a change:
+//! The keys come from fixed seeds and are for tests only. `expect` is the node's judgement;
+//! `companion_expect` is added where the contract's rule for a companion differs. After a change:
 //! `UPDATE_VECTORS=1 cargo test -p wrendns-platform --test entitlement_vectors`.
 
 #![allow(clippy::unwrap_used, clippy::needless_pass_by_value)] // a test
@@ -18,8 +19,9 @@ use wrendns_platform::crypto::sha256_hex;
 use wrendns_platform::{
     CONTENT_DOMAIN, ContentEnvelope, EndedReason, EntitlementStatement, EntitlementStatus,
     EntitlementStore, KeyAlgorithm, KeyManifest, MANIFEST_DOMAIN, ManifestKey, ManifestStore,
-    PlatformScope, RevokedKey, RootKeys, SignedEnvelope, SignedManifest, SignedTimestamp,
-    TIMESTAMP_DOMAIN, TimestampStatement, TimestampStore, canonical_json_of, domain_input,
+    PlatformScope, RELEASE_ROOT_KEYS, RevokedKey, RootKeys, SignedEnvelope, SignedManifest,
+    SignedTimestamp, TIMESTAMP_DOMAIN, TimestampStatement, TimestampStore, canonical_json_of,
+    domain_input,
 };
 
 const DAY: u64 = 86_400;
@@ -30,7 +32,10 @@ const TENANT: &str = "tenant-test-1";
 const OTHER_TENANT: &str = "tenant-test-2";
 const CLUSTER: &str = "cluster-test-1";
 const PRODUCT: &str = "example-product";
-const STREAM: &str = "entitlement:example-product";
+/// Opaque, and this tenant's own for this product.
+const STREAM: &str = "entitlement:test-stream-7f3a";
+/// Someone else's stream in the same timestamp: a companion ignores it.
+const OTHER_STREAM: &str = "entitlement:test-stream-c210";
 
 fn key(seed: u8) -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
@@ -55,6 +60,10 @@ fn timestamp_key() -> Ed25519KeyPair {
 fn sign(key: &Ed25519KeyPair, domain: &str, value: &impl serde::Serialize) -> String {
     let message = domain_input(domain, &canonical_json_of(value).unwrap());
     STANDARD.encode(key.sign(&message).as_ref())
+}
+
+fn public_raw(key: &Ed25519KeyPair) -> [u8; 32] {
+    key.public_key().as_ref().try_into().unwrap()
 }
 
 fn manifest(seq: u64, revoked: Vec<RevokedKey>) -> Value {
@@ -83,7 +92,7 @@ fn manifest(seq: u64, revoked: Vec<RevokedKey>) -> Value {
     let signature = sign(&root_a(), MANIFEST_DOMAIN, &manifest);
     json!(SignedManifest {
         manifest,
-        key_id: "root-a".to_owned(),
+        key_id: RootKeys::fingerprint(&public_raw(&root_a())),
         signature,
     })
 }
@@ -130,10 +139,14 @@ fn statement(
     (json!(signed), json!(STANDARD.encode(&payload)))
 }
 
-fn timestamp(issued: u64, sequence: u64, key_id: &str, key: &Ed25519KeyPair) -> Value {
+fn timestamp(issued: u64, sequence: Option<u64>, key_id: &str, key: &Ed25519KeyPair) -> Value {
+    let mut streams = BTreeMap::from([(OTHER_STREAM.to_owned(), 9)]);
+    if let Some(sequence) = sequence {
+        streams.insert(STREAM.to_owned(), sequence);
+    }
     let statement = TimestampStatement {
         manifest_seq: 1,
-        streams: BTreeMap::from([(STREAM.to_owned(), sequence)]),
+        streams,
         issued,
         expires: issued + DAY,
     };
@@ -156,7 +169,7 @@ fn good_statement(sequence: u64) -> (Value, Value) {
 }
 
 fn good_timestamp(issued: u64, sequence: u64) -> Value {
-    timestamp(issued, sequence, "test-timestamp", &timestamp_key())
+    timestamp(issued, Some(sequence), "test-timestamp", &timestamp_key())
 }
 
 fn answer((signed, payload): (Value, Value), timestamp: Option<Value>) -> Value {
@@ -262,7 +275,80 @@ fn cases() -> Vec<Value> {
             answer(good_statement(1), Some(good_timestamp(PAID_END + 60, 2))),
             expect("accepted", "accepted", "fetch_needed", None),
         ),
+        case(
+            "fetch_needed_offline_grace_ended",
+            "A newer sequence, never fetched: for a companion the offline grace ends all the same.",
+            PAID_END + 31 * DAY,
+            answer(good_statement(1), Some(good_timestamp(PAID_END + 60, 2))),
+            expect("accepted", "accepted", "fetch_needed", None),
+        ),
+        case(
+            "offline_grace_lower_number",
+            "The timestamp names an older sequence than the one held: it proves nothing.",
+            after,
+            answer(good_statement(2), Some(proof())),
+            expect("accepted", "accepted", "offline_grace", Some(28)),
+        ),
+        case(
+            "offline_grace_no_entry",
+            "The timestamp has no entry for this stream: it proves nothing.",
+            after,
+            answer(
+                good_statement(1),
+                Some(timestamp(
+                    PAID_END + 60,
+                    None,
+                    "test-timestamp",
+                    &timestamp_key(),
+                )),
+            ),
+            expect("accepted", "accepted", "offline_grace", Some(28)),
+        ),
     ];
+    for case in &mut cases {
+        let companion = match case["name"].as_str().unwrap() {
+            "fetch_needed" => json!({ "state": "offline_grace", "days_left": 28 }),
+            "fetch_needed_offline_grace_ended" => json!({ "state": "ended", "days_left": 0 }),
+            _ => continue,
+        };
+        let mut expected = case["expect"].clone();
+        expected["state"] = companion["state"].clone();
+        expected["days_left"] = companion["days_left"].clone();
+        case["companion_expect"] = expected;
+    }
+
+    // The timestamp key is revoked in the manifest that follows.
+    for (name, note, compromised_after, expected) in [
+        (
+            "timestamp_key_revoked_later",
+            "The timestamp was issued before compromised_after: it stays good.",
+            PAID_END + DAY,
+            expect("accepted", "accepted", "billing_grace", Some(5)),
+        ),
+        (
+            "timestamp_key_revoked",
+            "The timestamp was issued at or after compromised_after: drop it.",
+            PAID_END,
+            expect("accepted", "key_revoked", "offline_grace", Some(28)),
+        ),
+    ] {
+        let mut revoked = case(
+            name,
+            note,
+            after,
+            answer(good_statement(1), Some(proof())),
+            expected,
+        );
+        revoked["later_manifest"] = manifest(
+            2,
+            vec![RevokedKey {
+                id: "test-timestamp".to_owned(),
+                compromised_after,
+            }],
+        );
+        revoked["revocation_seen"] = json!(PAID_END + DAY + 60);
+        cases.push(revoked);
+    }
 
     // Revoked: the manifest that follows lists the entitlement key.
     for (name, note, now, expected) in [
@@ -356,7 +442,7 @@ fn cases() -> Vec<Value> {
             good_statement(1),
             Some(timestamp(
                 PAID_END + 60,
-                1,
+                Some(1),
                 "test-entitlement",
                 &entitlement_key(),
             )),
@@ -374,13 +460,13 @@ fn cases() -> Vec<Value> {
 fn vectors() -> Value {
     let public = |key: Ed25519KeyPair| STANDARD.encode(key.public_key().as_ref());
     json!({
-        "warning": "TEST KEYS ONLY. These keys were made for this file from fixed seeds and are thrown away: never trust them in a product. The real root keys are published separately.",
+        "_warning": "TEST KEYS ONLY. Their private halves are public (fixed seeds in the repository), so anyone can sign with them. A product must refuse them.",
         "format": "wrendns.companion.entitlement-vectors/1",
         "tenant": TENANT,
         "cluster": CLUSTER,
         "product": PRODUCT,
         "domains": { "manifest": MANIFEST_DOMAIN, "statement": CONTENT_DOMAIN, "timestamp": TIMESTAMP_DOMAIN },
-        "root_keys": { "root-a": public(root_a()), "root-b": public(root_b()) },
+        "test_only_root_keys": { "TEST-ONLY-root-a": public(root_a()), "TEST-ONLY-root-b": public(root_b()) },
         "cases": cases(),
     })
 }
@@ -388,7 +474,7 @@ fn vectors() -> Value {
 /// What this node's own code makes of one sample, in the shape of the file's `expect`.
 fn judge(file: &Value, case: &Value) -> Value {
     let root = |name: &str| -> [u8; 32] {
-        let text = file["root_keys"][name].as_str().unwrap();
+        let text = file["test_only_root_keys"][name].as_str().unwrap();
         STANDARD.decode(text).unwrap().try_into().unwrap()
     };
     let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
@@ -397,7 +483,10 @@ fn judge(file: &Value, case: &Value) -> Value {
     let now = case["now"].as_u64().unwrap();
     let answer = &case["answer"];
 
-    let mut manifests = ManifestStore::new(RootKeys::from_raw(root("root-a"), root("root-b")));
+    let mut manifests = ManifestStore::new(RootKeys::from_raw(
+        root("TEST-ONLY-root-a"),
+        root("TEST-ONLY-root-b"),
+    ));
     manifests
         .apply_json(&bytes(&answer["manifest"]), received)
         .unwrap();
@@ -422,7 +511,7 @@ fn judge(file: &Value, case: &Value) -> Value {
     let statement = apply(&mut held, answer);
 
     let mut timestamps = TimestampStore::new();
-    let timestamp = answer.get("timestamp").map_or_else(
+    let mut timestamp = answer.get("timestamp").map_or_else(
         || "absent".to_owned(),
         |ts| {
             // The node takes a timestamp while it is fresh and keeps it.
@@ -437,6 +526,26 @@ fn judge(file: &Value, case: &Value) -> Value {
         let seen = case["revocation_seen"].as_u64().unwrap();
         manifests.apply_json(&bytes(later), seen).unwrap();
         held.apply_manifest_revocations(&manifests, seen);
+        if timestamps.apply_manifest_revocations(&manifests) {
+            "key_revoked".clone_into(&mut timestamp);
+        }
+        // A restart gives the same: the stored timestamp is checked again.
+        if let Some(stored) = answer.get("timestamp") {
+            let mut restarted = TimestampStore::new();
+            restarted
+                .restore_persisted(
+                    Some(serde_json::from_value(stored.clone()).unwrap()),
+                    None,
+                    &manifests,
+                )
+                .unwrap();
+            assert_eq!(
+                restarted.freshest(),
+                timestamps.freshest(),
+                "{}",
+                case["name"]
+            );
+        }
     }
 
     let status = held.evaluate_with_manifest(PRODUCT, now, &manifests, &timestamps);
@@ -458,6 +567,57 @@ fn judge(file: &Value, case: &Value) -> Value {
     expect(&statement, &timestamp, state, status.days_left())
 }
 
+/// Contract section 14.3 for a companion, for a sample whose statement the node judged. The
+/// signature checks are the node's; only the decision is written again here.
+fn companion(case: &Value, node: &Value) -> Value {
+    if node["state"] == "not_licensed" {
+        return node.clone();
+    }
+    let held = case.get("held").unwrap_or(&case["answer"]);
+    let bytes = STANDARD.decode(held["payload"].as_str().unwrap()).unwrap();
+    let statement: EntitlementStatement = serde_json::from_slice(&bytes).unwrap();
+    let envelope = &held["signed"]["envelope"];
+    let timestamp = case["answer"]
+        .get("timestamp")
+        .filter(|_| node["timestamp"] == "accepted")
+        .map(|t| &t["statement"]);
+    let signed_time = timestamp.and_then(|t| t["issued"].as_u64()).unwrap_or(0);
+    let now = case["now"].as_u64().unwrap().max(signed_time);
+    let grace_end = |from: u64, days: u32, most: u32| from + u64::from(days.min(most)) * DAY;
+    let billing = |from| grace_end(from, statement.billing_grace_days, 7);
+
+    let revoked = case["later_manifest"]["manifest"]["revoked"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|r| r["id"] == held["signed"]["key_id"]));
+    let proven = timestamp.is_some_and(|t| {
+        signed_time > statement.not_after
+            && t["streams"][envelope["stream"].as_str().unwrap()] == envelope["seq"]
+    });
+    let (state, end) = if revoked {
+        let seen = case["revocation_seen"].as_u64().unwrap();
+        (
+            "revoked_billing_grace",
+            billing(seen.min(statement.not_after)),
+        )
+    } else if now <= statement.not_after {
+        ("licensed", statement.not_after)
+    } else if proven {
+        ("billing_grace", billing(statement.not_after))
+    } else {
+        let days = statement.offline_grace_days;
+        ("offline_grace", grace_end(statement.not_after, days, 30))
+    };
+    let (state, days_left) = if now < end || state == "licensed" {
+        (state, end.saturating_sub(now).div_ceil(DAY))
+    } else {
+        ("ended", 0)
+    };
+    let mut out = node.clone();
+    out["state"] = json!(state);
+    out["days_left"] = json!(days_left);
+    out
+}
+
 fn path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/companions/vectors/entitlement-vectors.json")
@@ -477,6 +637,15 @@ fn api_906_entitlement_vectors_match_the_committed_file_and_the_node_judges_them
         "the committed samples are out of date (UPDATE_VECTORS=1)"
     );
     for case in file["cases"].as_array().unwrap() {
-        assert_eq!(judge(&file, case), case["expect"], "{}", case["name"]);
+        let node = judge(&file, case);
+        assert_eq!(node, case["expect"], "{}", case["name"]);
+        let expected = case.get("companion_expect").unwrap_or(&case["expect"]);
+        assert_eq!(&companion(case, &node), expected, "{}", case["name"]);
+    }
+    // No build ever trusts the sample keys.
+    if let Some(release) = RELEASE_ROOT_KEYS {
+        for root in [release.root_a, release.root_b] {
+            assert!(root != public_raw(&root_a()) && root != public_raw(&root_b()));
+        }
     }
 }
