@@ -214,15 +214,18 @@ pub(crate) fn is_public_suffix(domain: &str) -> bool {
     if MULTI_LABEL_PUBLIC_SUFFIXES.contains(&domain) {
         return true;
     }
-    // Every name under .arpa is refused: reverse zones (`in-addr.arpa`, `10.in-addr.arpa`) and
-    // special-use zones (`home.arpa`) would cover whole address ranges.
-    if domain.rsplit('.').next() == Some("arpa") {
+    // A name below a reverse tree stands for a range of addresses (`10.in-addr.arpa` is all of
+    // 10/8). Hosts below a special-use zone, such as `printer.home.arpa`, are not such a range.
+    if domain.ends_with(".in-addr.arpa") || domain.ends_with(".ip6.arpa") {
         return true;
     }
     let labels: Vec<&str> = domain.split('.').collect();
     if labels.len() == 2 {
         let sld = labels[0];
         let tld = labels[1];
+        if tld == "arpa" {
+            return true;
+        }
         if tld.len() == 2
             && tld.bytes().all(|b| b.is_ascii_alphabetic())
             && SECOND_LEVEL_PUBLIC.contains(&sld)

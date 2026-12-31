@@ -846,7 +846,8 @@ async fn api_912_pinned_refusal_keeps_its_code_through_a_replica() {
 }
 
 // REQ: API-912 (T55.2 AC 4) — a companion cannot block a whole shared hosting suffix, a country
-// second level or a reverse zone with one entry; a name one label below each stays allowed.
+// second level or a reverse zone with one entry; a name one label below a suffix, and a host below
+// `home.arpa`, stay allowed.
 #[test]
 fn api_912_shared_hosting_suffixes_and_reverse_zones_are_refused() {
     for suffix in [
@@ -861,6 +862,8 @@ fn api_912_shared_hosting_suffixes_and_reverse_zones_are_refused() {
         "in-addr.arpa",
         "ip6.arpa",
         "home.arpa",
+        "e164.arpa",
+        "8.b.d.0.1.0.0.2.ip6.arpa",
         "10.in-addr.arpa",
         "0.10.in-addr.arpa",
         "1.0.0.10.in-addr.arpa",
@@ -874,6 +877,7 @@ fn api_912_shared_hosting_suffixes_and_reverse_zones_are_refused() {
         "tracker.blogspot.com",
         "tracker.github.io",
         "tracker.example.co.uk",
+        "printer.home.arpa",
     ] {
         assert!(!is_public_suffix(name), "{name}");
         assert!(validate_block_domain(name, &[]).is_ok(), "{name}");
