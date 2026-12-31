@@ -446,6 +446,8 @@ impl EntitlementStore {
         }
     }
 
+    /// Bounds the timestamps' streams: of those that no held statement has, only the latest stay,
+    /// up to [`MAX_SET_STATEMENTS`] streams in all.
     pub(crate) fn trim_timestamps(&mut self) {
         let held: BTreeSet<&str> = self
             .products
