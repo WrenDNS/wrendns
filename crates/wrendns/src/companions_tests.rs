@@ -1516,6 +1516,31 @@ impl EntTestKeys {
         .unwrap()
     }
 
+    fn sign_timestamp(&self, issued: u64) -> Vec<u8> {
+        use base64::Engine as _;
+        use ring::rand::SystemRandom;
+        use wrendns_platform::{
+            SignedTimestamp, TIMESTAMP_DOMAIN, TimestampStatement, canonical_json_of, domain_input,
+        };
+        let statement = TimestampStatement {
+            manifest_seq: 1,
+            streams: [("entitlement:wrenhub".to_owned(), 1)].into(),
+            issued,
+            expires: issued + 3_600,
+        };
+        let input = domain_input(TIMESTAMP_DOMAIN, &canonical_json_of(&statement).unwrap());
+        let sig = self
+            .timestamp_p256
+            .sign(&SystemRandom::new(), &input)
+            .unwrap();
+        serde_json::to_vec(&SignedTimestamp {
+            statement,
+            key_id: "ts-1".into(),
+            signature: base64::engine::general_purpose::STANDARD.encode(sig.as_ref()),
+        })
+        .unwrap()
+    }
+
     fn sign_entitlement(
         &self,
         stmt: &wrendns_platform::EntitlementStatement,
@@ -2271,6 +2296,16 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
     assert_eq!(
         sha256_hex(&payload_bytes),
         ent_json["signed"]["envelope"]["sha256"].as_str().unwrap()
+    );
+    // REQ: API-906 (ADR-1244): left out without a timestamp; then exactly as it was signed.
+    assert!(ent_json.get("timestamp").is_none());
+    let signed_ts = keys.sign_timestamp(now);
+    platform.ingest_timestamp_json(&signed_ts, now).unwrap();
+    let with_ts =
+        crate::companion_keys::build_self_entitlement_at(&src, "wrenhub", now + 1).unwrap();
+    assert_eq!(
+        with_ts.timestamp,
+        Some(serde_json::from_slice(&signed_ts).unwrap())
     );
 
     // === Phase D: Expired past offline grace -> refused (`companion_not_licensed`) ===

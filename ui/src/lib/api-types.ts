@@ -13075,6 +13075,12 @@ export interface components {
              *     `"offline_grace"`, or `"revoked_billing_grace"`.
              */
             status: string;
+            /**
+             * @description REQ: API-906 (ADR-1244). The freshest cloud-signed timestamp statement that the node
+             *     verified (`statement`, `key_id`, `signature`), when it holds one. Contract section 14 says
+             *     how a companion checks and uses it.
+             */
+            timestamp?: unknown;
         };
         /**
          * @description Verified entitlement statement payload carried inside a cloud-signed platform envelope

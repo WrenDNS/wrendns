@@ -996,6 +996,10 @@ fn api_906_entitlement_ingest_evaluate_grace_and_companion_bundle_round_trip() {
         },
         "ts-1",
     );
+    // REQ: API-906 (ADR-1244): no timestamp held, so the companion's bundle has no such field.
+    let (_, without) = svc.evaluate_entitlement(true, "wrenhub", paid_end + 1);
+    let without: serde_json::Value = serde_json::from_slice(&without.unwrap()).unwrap();
+    assert!(without.get("timestamp").is_none());
     svc.ingest_timestamp_json(&serde_json::to_vec(&ts_after).unwrap(), paid_end + 120)
         .unwrap();
     let (billing_grace, _) = svc.evaluate_entitlement(true, "wrenhub", paid_end + DAY);
@@ -1030,6 +1034,13 @@ fn api_906_entitlement_ingest_evaluate_grace_and_companion_bundle_round_trip() {
     );
     assert!(restarted.stored_entitlement("wrenhub").is_some());
     assert!(restarted.signed_manifest().is_some());
+    // REQ: API-906 (ADR-1244): the signed timestamp is in the bundle as signed, after a restart.
+    let (_, bundle) = restarted.evaluate_entitlement(true, "wrenhub", paid_end + DAY);
+    let bundle: serde_json::Value = serde_json::from_slice(&bundle.unwrap()).unwrap();
+    assert_eq!(
+        bundle["timestamp"],
+        serde_json::to_value(&ts_after).unwrap()
+    );
 
     // Unlinking clears stored entitlements.
     restarted.sync_cluster_link(None);
