@@ -2304,7 +2304,9 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
     // REQ: API-906 (ADR-1244): left out without a timestamp; then exactly as it was signed.
     assert!(ent_json.get("timestamp").is_none());
     let signed_ts = keys.sign_timestamp(now);
-    platform.ingest_timestamp_json(&signed_ts, now).unwrap();
+    platform
+        .ingest_tenant_timestamp_json(&signed_ts, now)
+        .unwrap();
     let with_ts =
         crate::companion_keys::build_self_entitlement_at(&src, "wrenhub", now + 1).unwrap();
     assert_eq!(
@@ -2346,7 +2348,8 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
         now + 365 * ENT_DAY,
         vec![RevokedKey {
             id: "ent-1".into(),
-            compromised_after: now - 30,
+            // After the statement was signed, so it keeps the billing grace.
+            compromised_after: now + 1,
         }],
     );
     platform.ingest_manifest_json(&manifest2, now).unwrap();

@@ -550,6 +550,7 @@
         "timestamp": "accepted"
       },
       "expect": {
+        "days_left": 28,
         "state": "fetch_needed",
         "statement": "accepted",
         "timestamp": "accepted"
@@ -622,19 +623,14 @@
           }
         }
       },
-      "companion_expect": {
+      "expect": {
         "days_left": 0,
         "state": "ended",
         "statement": "accepted",
         "timestamp": "accepted"
       },
-      "expect": {
-        "state": "fetch_needed",
-        "statement": "accepted",
-        "timestamp": "accepted"
-      },
       "name": "fetch_needed_offline_grace_ended",
-      "note": "A newer sequence, never fetched: for a companion the offline grace ends all the same.",
+      "note": "A newer sequence, never fetched: the offline grace ends all the same.",
       "now": 1805270400,
       "received": 1800000120
     },

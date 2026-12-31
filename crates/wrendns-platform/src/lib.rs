@@ -14,8 +14,9 @@ pub mod manifest;
 pub mod timestamp;
 
 pub use entitlement::{
-    EndedReason, EntitlementStatement, EntitlementStatus, EntitlementStore, MAX_BILLING_GRACE_DAYS,
-    MAX_OFFLINE_GRACE_DAYS, StoredEntitlement,
+    DroppedStatements, EndedReason, EntitlementStatement, EntitlementStatus, EntitlementStore,
+    MAX_BILLING_GRACE_DAYS, MAX_EARLIER_STATEMENTS, MAX_OFFLINE_GRACE_DAYS, RevocationLimits,
+    StoredEntitlement,
 };
 pub use envelope::{
     ClassMapMatchKind, ClassMapRule, ContentEnvelope, ContentHealth, ContentStore,
@@ -36,9 +37,9 @@ pub use jcs::{
 pub use manifest::{
     KeyAlgorithm, KeyManifest, ManifestHealth, ManifestKey, ManifestStore, PlatformScope,
     RELEASE_ROOT_KEYS, ROOT_A_KEY_ID, ROOT_B_KEY_ID, RevokedKey, RootKeys, RootSlot,
-    SignedManifest,
+    SignedManifest, SignedTime,
 };
 pub use timestamp::{
-    FreshnessStatus, MAX_TIMESTAMP_LIFETIME_SECS, SignedTimestamp, StaleReason, TimestampStatement,
-    TimestampStore,
+    FreshnessStatus, MAX_TIMESTAMP_LIFETIME_SECS, SignedTimestamp, StaleReason,
+    TENANT_STREAM_PREFIX, TenantTimestamps, TimestampStatement, TimestampStore,
 };

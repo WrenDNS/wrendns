@@ -122,6 +122,8 @@ pub enum PlatformError {
     TimestampLifetimeExceeded { lifetime_secs: u64, max_secs: u64 },
     #[error("timestamp statement is already expired on arrival (expires={expires}, now={now})")]
     TimestampExpiredOnArrival { expires: u64, now: u64 },
+    #[error("timestamp names the stream `{stream}`, which its kind does not name")]
+    TimestampStreamKind { stream: String },
     #[error(
         "timestamp rollback: incoming issued={incoming_issued} (manifest_seq={incoming_manifest_seq}) regresses held issued={current_issued} (manifest_seq={current_manifest_seq})"
     )]
@@ -135,8 +137,6 @@ pub enum PlatformError {
     // --- Licensed Companion Entitlements (API-906, ADR-1121 point 17) ---
     #[error("licensed companion entitlements require a linked WrenDNS Cloud cluster")]
     ClusterNotLinked,
-    #[error("cluster '{cluster_id}' is not included in entitlement clusters list")]
-    ClusterNotEntitled { cluster_id: String },
     #[error("entitlement statement does not match its content envelope: {0}")]
     EntitlementStatementMismatch(String),
     #[error(
@@ -201,7 +201,7 @@ impl PlatformError {
             Self::TimestampExpiredOnArrival { .. } => "timestamp_expired_on_arrival",
             Self::TimestampRollback { .. } => "timestamp_rollback",
             Self::ClusterNotLinked => "companion_needs_cloud_link",
-            Self::ClusterNotEntitled { .. } => "cluster_not_entitled",
+            Self::TimestampStreamKind { .. } => "timestamp_stream_kind",
             Self::EntitlementStatementMismatch(_) => "entitlement_statement_mismatch",
             Self::EntitlementRollback { .. } => "entitlement_rollback",
             Self::InvalidEntitlementField(_) => "invalid_entitlement_field",

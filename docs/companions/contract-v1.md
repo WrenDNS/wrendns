@@ -925,7 +925,7 @@ The time `now` is the later of your clock and the latest `issued` of the signed 
 
 ### 14.5 Samples
 
-[`vectors/entitlement-vectors.json`](vectors/entitlement-vectors.json) has signed samples: root keys, manifest, statement and timestamp for paid, billing grace, offline grace, ended and revoked, and ones to refuse (a changed signature, another tenant, an older sequence, a wrong scope, a revoked timestamp key). Each names the time `now`. `expect` is what the node's own code gives. Where a companion decides otherwise ("fetch again", which the node leaves open), `companion_expect` gives the result of 14.3: use it.
+[`vectors/entitlement-vectors.json`](vectors/entitlement-vectors.json) has signed samples: root keys, manifest, statement and timestamp for paid, billing grace, offline grace, ended and revoked, and ones to refuse (a changed signature, another tenant, an older sequence, a wrong scope, a revoked timestamp key). Each names the time `now`. `expect` is what the node's own code gives. Where a companion's result is otherwise ("fetch again", which the node names as a state of its own), `companion_expect` gives the result of 14.3: use it.
 
 **Samples to come** (ADR-1249; they are added to the same file with the node's build, task T31.42; until then the text above is what counts, and the node follows it with the same build). The format of the signed objects does not change, and nor does what a companion makes of the samples of today.
 - *The manifest's time:* a new manifest that revokes the key of the held timestamp is judged by the clock without that timestamp, and taken; one that has expired by that time too is refused, and the timestamp stays.

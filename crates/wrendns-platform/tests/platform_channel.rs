@@ -20,11 +20,11 @@ use wrendns_platform::{
     MAX_OFFLINE_GRACE_DAYS, MAX_TIMESTAMP_LIFETIME_SECS, ManifestHealth, ManifestKey,
     ManifestStore, PATTERN_HOLD_DURATION_SECS, PROTECTED_PARENT_DENYLIST, PatternHoldDecision,
     PatternHoldState, PlatformError, PlatformScope, RELEASE_ROOT_KEYS, ROOT_A_KEY_ID,
-    ROOT_B_KEY_ID, RevocationOutcome, RevokedKey, RootKeys, RootSlot, SignedEnvelope,
-    SignedManifest, SignedTimestamp, StaleReason, TIMESTAMP_DOMAIN, TenantExpectation,
-    TimestampStatement, TimestampStore, canonical_json_of, domain_input, evaluate_pattern_hold,
-    reject_change_assertion_value, reject_content_envelope_as_change, validate_class_map_rules,
-    validate_platform_list_usage, verify_envelope, verify_envelope_json,
+    ROOT_B_KEY_ID, RevocationLimits, RevocationOutcome, RevokedKey, RootKeys, RootSlot,
+    SignedEnvelope, SignedManifest, SignedTimestamp, StaleReason, TIMESTAMP_DOMAIN,
+    TenantExpectation, TimestampStatement, TimestampStore, canonical_json_of, domain_input,
+    evaluate_pattern_hold, reject_change_assertion_value, reject_content_envelope_as_change,
+    validate_class_map_rules, validate_platform_list_usage, verify_envelope, verify_envelope_json,
 };
 
 const T0: u64 = 1_780_000_000;
@@ -183,6 +183,19 @@ impl TestKeySet {
             key_id: key_id.to_owned(),
             signature: encode_base64(sig.as_ref()),
         }
+    }
+
+    /// The tenant's timestamp, signed, as `store` takes it.
+    fn take_tenant_timestamp(
+        &self,
+        store: &mut EntitlementStore,
+        statement: TimestampStatement,
+        manifests: &ManifestStore,
+        now: u64,
+    ) -> Result<(), PlatformError> {
+        let signed = self.sign_timestamp(statement, "ts-1", &self.timestamp_p256);
+        let bytes = serde_json::to_vec(&signed).expect("timestamp json");
+        store.apply_timestamp_json(&bytes, manifests, now)
     }
 
     fn make_entitlement(
@@ -1562,11 +1575,13 @@ fn api_906_entitlement_verifies_valid_and_rejects_wrong_scope_tenant_cluster_pro
         "ent-1",
         &keys.entitlement_p256,
     );
+    let mut elsewhere = store.clone();
+    elsewhere
+        .apply(cl_env, cl_payload, &manifests, T0 + 40)
+        .expect("kept");
     assert_eq!(
-        store.apply(cl_env, cl_payload, &manifests, T0 + 40),
-        Err(PlatformError::ClusterNotEntitled {
-            cluster_id: "cluster-home-1".to_owned(),
-        })
+        elsewhere.evaluate("wrenhub", T0 + 40, &TimestampStore::new()),
+        EntitlementStatus::OtherClusters
     );
 
     // 7. Wrong expected product -> EntitlementStatementMismatch.
@@ -1652,7 +1667,7 @@ fn api_906_entitlement_grace_caps_billing_7d_and_offline_30d_with_timestamp_proo
         .expect("apply");
 
     // --- OFFLINE PATH: no timestamp issued after `not_after` ---
-    let mut offline_ts = TimestampStore::new();
+    let public = TimestampStore::new();
     let mut before_streams = BTreeMap::new();
     before_streams.insert(stream.to_owned(), 1);
     let ts_before = TimestampStatement {
@@ -1661,39 +1676,34 @@ fn api_906_entitlement_grace_caps_billing_7d_and_offline_30d_with_timestamp_proo
         issued: not_after - 3_600,
         expires: not_after - 3_600 + MAX_TIMESTAMP_LIFETIME_SECS,
     };
-    offline_ts
-        .apply(
-            keys.sign_timestamp(ts_before, "ts-1", &keys.timestamp_p256),
-            &manifests,
-            not_after - 1_800,
-        )
+    keys.take_tenant_timestamp(&mut store, ts_before, &manifests, not_after - 1_800)
         .expect("ts before not_after");
 
     // At `not_after` exactly: still Licensed (0 days left).
     assert!(matches!(
-        store.evaluate("wrenhub", not_after, &offline_ts),
+        store.evaluate("wrenhub", not_after, &public),
         EntitlementStatus::Licensed { days_left: 0, .. }
     ));
 
     // Past `not_after` without a newer timestamp -> OfflineGrace capped at 30 days.
     assert_eq!(
-        store.evaluate("wrenhub", not_after + 1, &offline_ts),
+        store.evaluate("wrenhub", not_after + 1, &public),
         EntitlementStatus::OfflineGrace { days_left: 30 }
     );
     assert_eq!(
-        store.evaluate("wrenhub", not_after + 29 * DAY + 1, &offline_ts),
+        store.evaluate("wrenhub", not_after + 29 * DAY + 1, &public),
         EntitlementStatus::OfflineGrace { days_left: 1 }
     );
     // At 30 days past `not_after`: Ended (even though statement asked for 365 days!).
     assert_eq!(
-        store.evaluate("wrenhub", not_after + 30 * DAY, &offline_ts),
+        store.evaluate("wrenhub", not_after + 30 * DAY, &public),
         EntitlementStatus::Ended {
             reason: EndedReason::OfflineGraceExpired,
         }
     );
 
     // --- ONLINE PATH: signed timestamp issued AFTER `not_after` with matching seq 1 ---
-    let mut online_ts = TimestampStore::new();
+    let mut online = store.clone();
     let mut after_streams = BTreeMap::new();
     after_streams.insert(stream.to_owned(), 1);
     let ts_after = TimestampStatement {
@@ -1702,25 +1712,20 @@ fn api_906_entitlement_grace_caps_billing_7d_and_offline_30d_with_timestamp_proo
         issued: not_after + 60,
         expires: not_after + 60 + MAX_TIMESTAMP_LIFETIME_SECS,
     };
-    online_ts
-        .apply(
-            keys.sign_timestamp(ts_after, "ts-1", &keys.timestamp_p256),
-            &manifests,
-            not_after + 120,
-        )
+    keys.take_tenant_timestamp(&mut online, ts_after, &manifests, not_after + 120)
         .expect("ts after not_after");
 
     // Proven non-renewal -> BillingGrace capped at 7 days (NOT 60 days!).
     assert_eq!(
-        store.evaluate("wrenhub", not_after + 120, &online_ts),
+        online.evaluate("wrenhub", not_after + 120, &public),
         EntitlementStatus::BillingGrace { days_left: 7 }
     );
     assert_eq!(
-        store.evaluate("wrenhub", not_after + 6 * DAY + 1, &online_ts),
+        online.evaluate("wrenhub", not_after + 6 * DAY + 1, &public),
         EntitlementStatus::BillingGrace { days_left: 1 }
     );
     assert_eq!(
-        store.evaluate("wrenhub", not_after + 7 * DAY, &online_ts),
+        online.evaluate("wrenhub", not_after + 7 * DAY, &public),
         EntitlementStatus::Ended {
             reason: EndedReason::BillingGraceExpired,
         }
@@ -1747,7 +1752,7 @@ fn api_906_entitlement_grace_caps_billing_7d_and_offline_30d_with_timestamp_proo
         .apply(short_env, short_payload, &manifests, T0 + 110)
         .expect("short grace entitlement");
     assert_eq!(
-        store.evaluate("wrenhub", not_after + 5 * DAY, &offline_ts),
+        store.evaluate("wrenhub", not_after + 5 * DAY, &public),
         EntitlementStatus::Ended {
             reason: EndedReason::OfflineGraceExpired,
         }
@@ -1796,7 +1801,7 @@ fn api_906_entitlement_newer_timestamp_seq_requests_fetch_without_starting_grace
         .expect("apply seq 1");
 
     // Timestamp issued after `not_after` names stream seq 2 (a renewal exists in the cloud!).
-    let mut ts_store = TimestampStore::new();
+    let ts_store = TimestampStore::new();
     let mut streams = BTreeMap::new();
     streams.insert(stream.to_owned(), 2);
     let ts = TimestampStatement {
@@ -1805,12 +1810,7 @@ fn api_906_entitlement_newer_timestamp_seq_requests_fetch_without_starting_grace
         issued: not_after + 60,
         expires: not_after + 60 + MAX_TIMESTAMP_LIFETIME_SECS,
     };
-    ts_store
-        .apply(
-            keys.sign_timestamp(ts, "ts-1", &keys.timestamp_p256),
-            &manifests,
-            not_after + 120,
-        )
+    keys.take_tenant_timestamp(&mut store, ts, &manifests, not_after + 120)
         .expect("ts seq 2");
 
     // Must return FetchNeeded (not BillingGrace and not OfflineGrace!) and keep companion open.
@@ -1820,6 +1820,7 @@ fn api_906_entitlement_newer_timestamp_seq_requests_fetch_without_starting_grace
         EntitlementStatus::FetchNeeded {
             held_seq: 1,
             available_seq: 2,
+            days_left: 30,
         }
     );
     assert!(status.permits_access());
@@ -1870,7 +1871,7 @@ fn api_906_entitlement_key_revocation_ends_after_billing_grace() {
     let mut m2 = keys.default_manifest(2, revoke_now, revoke_now + YEAR);
     m2.revoked.push(RevokedKey {
         id: "ent-1".to_owned(),
-        compromised_after: T0,
+        compromised_after: T0 + DAY,
     });
     manifests
         .apply(keys.sign_manifest(m2, false), revoke_now + 10)
@@ -1992,5 +1993,457 @@ fn api_906_entitlement_unlinked_cluster_needs_cloud_link_and_offline_manifest_fr
             expires: manifest_exp,
             now: manifest_exp + 110,
         })
+    );
+}
+
+// --- REQ: CLD-912, API-906 (T36.36, ADR-1249): the rules for licences ---------------------------
+
+const STREAM: &str = "entitlement:test-stream-a";
+const OTHER_STREAM: &str = "entitlement:test-stream-b";
+
+/// A linked node with a manifest that names two entitlement keys, `ent-1` and `ent-2`.
+struct Licences {
+    keys: TestKeySet,
+    manifests: ManifestStore,
+    store: EntitlementStore,
+}
+
+impl Licences {
+    fn new() -> Self {
+        let keys = TestKeySet::generate();
+        let mut manifests = ManifestStore::new(keys.roots());
+        let first = Self::manifest(&keys, 1, T0, T0 + YEAR, &[]);
+        manifests.apply(first, T0).expect("manifest");
+        Self {
+            keys,
+            manifests,
+            store: EntitlementStore::new("tenant-acme", "cluster-a"),
+        }
+    }
+
+    /// `revoked` is a list of key IDs with their `compromised_after`.
+    fn manifest(
+        keys: &TestKeySet,
+        seq: u64,
+        issued: u64,
+        expires: u64,
+        revoked: &[(&str, u64)],
+    ) -> SignedManifest {
+        let mut manifest = keys.default_manifest(seq, issued, expires);
+        let mut second = manifest
+            .keys
+            .iter()
+            .find(|k| k.id == "ent-1")
+            .expect("ent-1")
+            .clone();
+        "ent-2".clone_into(&mut second.id);
+        manifest.keys.push(second);
+        manifest.revoked = revoked
+            .iter()
+            .map(|&(id, compromised_after)| RevokedKey {
+                id: id.to_owned(),
+                compromised_after,
+            })
+            .collect();
+        keys.sign_manifest(manifest, false)
+    }
+
+    fn revoke(&mut self, revoked: &[(&str, u64)], seen: u64) {
+        let next = Self::manifest(&self.keys, 2, seen, seen + YEAR, revoked);
+        self.manifests.apply(next, seen).expect("manifest");
+        self.store.apply_manifest_revocations(&self.manifests, seen);
+    }
+
+    fn statement(sequence: u64, not_after: u64) -> EntitlementStatement {
+        EntitlementStatement {
+            id: format!("ent-{sequence}"),
+            scope: PlatformScope::Entitlement,
+            tenant: "tenant-acme".to_owned(),
+            clusters: None,
+            product: "wrenhub".to_owned(),
+            edition: "pro".to_owned(),
+            features: vec![],
+            limits: BTreeMap::new(),
+            not_after,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence,
+        }
+    }
+
+    fn signed(
+        &self,
+        statement: &EntitlementStatement,
+        stream: &str,
+        key: &str,
+        issued: u64,
+    ) -> (SignedEnvelope, Vec<u8>) {
+        let kp = &self.keys.entitlement_p256;
+        self.keys
+            .make_entitlement(statement, stream, issued, issued + 200 * DAY, key, kp)
+    }
+
+    fn take(
+        &mut self,
+        sequence: u64,
+        not_after: u64,
+        key: &str,
+        issued: u64,
+    ) -> Result<(), PlatformError> {
+        let (signed, payload) =
+            self.signed(&Self::statement(sequence, not_after), STREAM, key, issued);
+        self.store
+            .apply(signed, payload, &self.manifests, self.clock(issued))
+            .map(|_| ())
+    }
+
+    /// A statement arrives after the manifest that is held, however long ago it was signed.
+    fn clock(&self, issued: u64) -> u64 {
+        issued.max(self.manifests.current().map_or(0, |m| m.issued))
+    }
+
+    fn timestamp(issued: u64, streams: &[(&str, u64)]) -> TimestampStatement {
+        TimestampStatement {
+            manifest_seq: 1,
+            streams: streams.iter().map(|&(s, n)| (s.to_owned(), n)).collect(),
+            issued,
+            expires: issued + MAX_TIMESTAMP_LIFETIME_SECS,
+        }
+    }
+
+    fn take_ts(&mut self, issued: u64, streams: &[(&str, u64)]) -> Result<(), PlatformError> {
+        let statement = Self::timestamp(issued, streams);
+        self.keys
+            .take_tenant_timestamp(&mut self.store, statement, &self.manifests, issued)
+    }
+
+    fn status(&self, now: u64) -> EntitlementStatus {
+        self.store
+            .evaluate_with_manifest("wrenhub", now, &self.manifests, &TimestampStore::new())
+    }
+
+    fn sequences(&self) -> Vec<u64> {
+        self.store
+            .history("wrenhub")
+            .iter()
+            .map(|e| e.statement.sequence)
+            .collect()
+    }
+}
+
+#[test]
+fn cld_912_a_new_manifest_is_judged_without_what_it_revokes() {
+    let mut l = Licences::new();
+    // The node's clock is behind what it holds, which is signed at T0 + 40 days.
+    let clock = T0 + 10 * DAY;
+    let ahead = T0 + 40 * DAY;
+    let mut public = TimestampStore::new();
+    let ts = Licences::timestamp(ahead, &[("class_map:default", 1)]);
+    let signed_ts = l.keys.sign_timestamp(ts, "ts-1", &l.keys.timestamp_p256);
+    public.apply(signed_ts, &l.manifests, ahead).expect("ts");
+    let end = ahead + 100 * DAY;
+    l.take(1, end, "ent-2", ahead).expect("statement");
+
+    let next = |revoked: &[(&str, u64)], expires| {
+        let manifest = Licences::manifest(&l.keys, 2, T0 + DAY, expires, revoked);
+        serde_json::to_vec(&manifest).expect("manifest json")
+    };
+    let apply = |raw: &[u8]| {
+        let held: Vec<_> = public
+            .signed_time()
+            .into_iter()
+            .chain(l.store.signed_times())
+            .collect();
+        l.manifests.clone().apply_json_judged(raw, clock, &held)
+    };
+    // It ends before the signed time of what is held, and after the clock.
+    let expires = T0 + 30 * DAY;
+    let too_late = |raw: &[u8]| {
+        matches!(
+            apply(raw),
+            Err(PlatformError::ManifestExpiredOnArrival { .. })
+        )
+    };
+    assert!(too_late(&next(&[], expires)));
+    // Revoking only one of the two leaves the other in the judgement.
+    assert!(too_late(&next(&[("ts-1", T0 + DAY)], expires)));
+    assert!(too_late(&next(&[("ent-2", T0 + DAY)], expires)));
+    let both = [("ts-1", T0 + DAY), ("ent-2", T0 + DAY)];
+    assert!(apply(&next(&both, expires)).is_ok());
+    // A revocation from after the signed time drops nothing.
+    let later = [("ts-1", ahead + 1), ("ent-2", ahead + 1)];
+    assert!(too_late(&next(&later, expires)));
+    // One that has expired by the clock too is refused.
+    assert!(too_late(&next(&both, clock)));
+}
+
+#[test]
+fn cld_912_the_clock_bound_follows_only_good_held_objects() {
+    let mut l = Licences::new();
+    let mut public = TimestampStore::new();
+    let now = T0 + DAY;
+    assert_eq!(public.clock_lower_bound(), None);
+    l.take(1, T0 + 100 * DAY, "ent-1", T0 + 2 * DAY)
+        .expect("seq 1");
+    l.take(2, T0 + 100 * DAY, "ent-2", T0 + 20 * DAY)
+        .expect("seq 2");
+    l.take_ts(T0 + 30 * DAY, &[(STREAM, 2)]).expect("tenant ts");
+    let ts = Licences::timestamp(T0 + 25 * DAY, &[("class_map:default", 1)]);
+    let signed = l.keys.sign_timestamp(ts, "ts-1", &l.keys.timestamp_p256);
+    public
+        .apply(signed, &l.manifests, T0 + 25 * DAY)
+        .expect("public ts");
+    let bound = |l: &Licences, public: &TimestampStore| {
+        l.store.licence_now(now, Some(&l.manifests), public)
+    };
+    assert_eq!(bound(&l, &public), T0 + 30 * DAY);
+
+    l.revoke(&[("ts-1", T0 + 24 * DAY), ("ent-2", T0 + 10 * DAY)], now);
+    public.apply_manifest_revocations(&l.manifests);
+    assert_eq!(public.clock_lower_bound(), None);
+    // What is left: the first statement, and the manifest that revokes, signed at `now`.
+    assert_eq!(bound(&l, &public), T0 + 2 * DAY);
+}
+
+#[test]
+fn api_906_a_revoked_statement_is_dropped_and_an_earlier_one_counts_again() {
+    let mut l = Licences::new();
+    for seq in 1..=5 {
+        l.take(seq, T0 + 100 * DAY, "ent-1", T0 + seq)
+            .expect("take");
+    }
+    // The newest one ends the licence early.
+    l.take(6, T0 + 10 * DAY, "ent-2", T0 + 20 * DAY)
+        .expect("seq 6");
+    assert_eq!(l.sequences(), [2, 3, 4, 5, 6], "4 earlier ones are kept");
+
+    let seen = T0 + 30 * DAY;
+    l.revoke(&[("ent-2", T0 + 20 * DAY)], seen);
+    assert_eq!(l.sequences(), [2, 3, 4, 5]);
+    // Seq 5 runs to day 100, but gives its billing grace after the revocation and no longer.
+    assert!(matches!(
+        l.status(seen),
+        EntitlementStatus::Licensed { days_left: 7, .. }
+    ));
+    assert_eq!(
+        l.status(seen + 7 * DAY),
+        EntitlementStatus::Ended {
+            reason: EndedReason::KeyRevoked
+        }
+    );
+    // The same holds after a restart.
+    let mut restarted = EntitlementStore::new("tenant-acme", "cluster-a");
+    for e in l.store.history("wrenhub") {
+        restarted
+            .restore_stored(
+                e.signed.clone(),
+                e.raw_payload.clone(),
+                e.revoked_at,
+                &l.manifests,
+                seen + DAY,
+            )
+            .expect("restore");
+    }
+    let limits = l.store.limits("wrenhub").expect("limits").clone();
+    restarted.restore_limits("wrenhub", limits);
+    l.store = restarted;
+    assert_eq!(
+        l.status(seen + 7 * DAY),
+        EntitlementStatus::Ended {
+            reason: EndedReason::KeyRevoked
+        }
+    );
+}
+
+#[test]
+fn api_906_only_a_later_timestamp_proves_no_renewal_of_what_counts_again() {
+    let mut l = Licences::new();
+    let seen = T0 + 30 * DAY;
+    l.take(1, T0 + 28 * DAY, "ent-1", T0 + DAY).expect("seq 1");
+    l.take(2, T0 + 60 * DAY, "ent-2", T0 + 20 * DAY)
+        .expect("seq 2");
+    l.take_ts(T0 + 29 * DAY, &[(STREAM, 1)]).expect("older ts");
+    l.revoke(&[("ent-2", T0 + 15 * DAY)], seen);
+    assert!(matches!(
+        l.status(seen),
+        EntitlementStatus::FetchNeeded {
+            held_seq: 1,
+            available_seq: 1,
+            ..
+        }
+    ));
+    l.take_ts(seen + 60, &[(STREAM, 1)]).expect("later ts");
+    assert_eq!(
+        l.status(seen + 60),
+        EntitlementStatus::BillingGrace { days_left: 5 }
+    );
+}
+
+#[test]
+fn api_906_a_revoked_keys_statement_never_holds_up_one_of_a_good_key() {
+    let compromised = T0 + 15 * DAY;
+    let seen = T0 + 30 * DAY;
+    let end = T0 + 200 * DAY;
+    // Nothing is left after the drop.
+    let mut l = Licences::new();
+    l.take(5, end, "ent-2", T0 + 20 * DAY).expect("seq 5");
+    l.revoke(&[("ent-2", compromised)], seen);
+    assert_eq!(l.status(seen), EntitlementStatus::NotLicensed);
+    let older = l.take(4, end, "ent-1", compromised - 1);
+    assert!(matches!(
+        older,
+        Err(PlatformError::EntitlementRollback { .. })
+    ));
+    let mut higher = Licences::new();
+    higher.take(5, end, "ent-2", T0 + 20 * DAY).expect("seq 5");
+    higher.revoke(&[("ent-2", compromised)], seen);
+    higher
+        .take(6, end, "ent-1", compromised - 1)
+        .expect("a higher sequence");
+    l.take(4, end, "ent-1", compromised)
+        .expect("signed at compromised_after");
+    assert_eq!(l.sequences(), [4]);
+    assert_eq!(
+        l.store.limits("wrenhub"),
+        Some(&RevocationLimits::default())
+    );
+
+    // A statement signed earlier keeps the billing grace, whatever a timestamp names.
+    let mut l = Licences::new();
+    l.take(5, end, "ent-2", T0 + DAY).expect("seq 5");
+    l.revoke(&[("ent-2", compromised)], seen);
+    l.take_ts(seen + 60, &[(STREAM, 9)]).expect("ts");
+    assert_eq!(
+        l.status(seen + 60),
+        EntitlementStatus::RevokedBillingGrace { days_left: 7 }
+    );
+    assert!(l.take(3, end, "ent-1", compromised - 1).is_err());
+    l.take(3, end, "ent-1", seen).expect("newer by its date");
+    assert!(matches!(
+        l.status(seen + 60),
+        EntitlementStatus::Licensed { .. }
+    ));
+    // Among good keys the stream and the sequence still hold.
+    let (signed, payload) = l.signed(&Licences::statement(8, end), OTHER_STREAM, "ent-1", seen);
+    assert!(matches!(
+        l.store.apply(signed, payload, &l.manifests, seen),
+        Err(PlatformError::EntitlementStatementMismatch(_))
+    ));
+}
+
+#[test]
+fn cld_912_the_tenants_timestamps_are_kept_for_each_stream() {
+    let mut l = Licences::new();
+    let t = T0 + DAY;
+    let used = |l: &Licences, stream: &str| {
+        l.store
+            .timestamps()
+            .for_stream(stream)
+            .map(|ts| ts.statement.issued)
+    };
+    // `issued` a few seconds ahead of the clock is taken.
+    let ahead = Licences::timestamp(t + 5, &[(STREAM, 3), (OTHER_STREAM, 3)]);
+    l.keys
+        .take_tenant_timestamp(&mut l.store, ahead.clone(), &l.manifests, t)
+        .expect("ahead of the clock");
+    l.keys
+        .take_tenant_timestamp(&mut l.store, ahead, &l.manifests, t + 9)
+        .expect("the very same statement again is no fault");
+    assert!(matches!(
+        l.take_ts(t + 5, &[(STREAM, 4)]),
+        Err(PlatformError::TimestampRollback { .. })
+    ));
+    // No entry for a stream, or a smaller number, does not replace for that stream.
+    l.take_ts(t + 100, &[(OTHER_STREAM, 4)])
+        .expect("one stream");
+    assert_eq!(used(&l, STREAM), Some(t + 5));
+    assert_eq!(used(&l, OTHER_STREAM), Some(t + 100));
+    l.take_ts(t + 200, &[(STREAM, 2), (OTHER_STREAM, 4)])
+        .expect("a smaller number");
+    assert_eq!(used(&l, STREAM), Some(t + 5));
+    assert_eq!(used(&l, OTHER_STREAM), Some(t + 200));
+    l.take_ts(t + 300, &[(STREAM, 3)]).expect("the same number");
+    assert_eq!(used(&l, STREAM), Some(t + 300));
+}
+
+#[test]
+fn cld_912_each_timestamp_check_refuses_the_other_kind() {
+    let mut l = Licences::new();
+    let t = T0 + DAY;
+    let mut public = TimestampStore::new();
+    for streams in [
+        &[(STREAM, 1)][..],
+        &[("class_map:default", 1), (STREAM, 1)][..],
+    ] {
+        let ts = Licences::timestamp(t, streams);
+        let signed = l.keys.sign_timestamp(ts, "ts-1", &l.keys.timestamp_p256);
+        for refused in [
+            public.apply(signed.clone(), &l.manifests, t),
+            public.restore_persisted(Some(signed), &l.manifests),
+        ] {
+            assert!(matches!(
+                refused,
+                Err(PlatformError::TimestampStreamKind { .. })
+            ));
+        }
+    }
+    assert_eq!(public.freshest(), None);
+    assert_eq!(public.clock_lower_bound(), None);
+    for streams in [
+        &[][..],
+        &[("class_map:default", 1)][..],
+        &[(STREAM, 1), ("lists:default", 1)][..],
+    ] {
+        assert!(matches!(
+            l.take_ts(t, streams),
+            Err(PlatformError::TimestampStreamKind { .. })
+        ));
+    }
+    assert_eq!(l.store.timestamps().held().len(), 0);
+}
+
+#[test]
+fn api_906_a_statement_for_other_clusters_is_kept_and_gives_no_licence() {
+    let mut l = Licences::new();
+    let end = T0 + 100 * DAY;
+    l.take(1, end, "ent-1", T0 + 1).expect("seq 1");
+    let mut elsewhere = Licences::statement(2, end);
+    elsewhere.clusters = Some(vec!["cluster-b".to_owned()]);
+    let (signed, payload) = l.signed(&elsewhere, STREAM, "ent-1", T0 + 2);
+    l.store
+        .apply(signed, payload, &l.manifests, T0 + 2)
+        .expect("kept");
+    let status = l.status(T0 + DAY);
+    assert_eq!(status, EntitlementStatus::OtherClusters);
+    assert!(!status.permits_access());
+    assert_eq!(status.error_code(), Some("companion_not_licensed"));
+    // The older one does not come back; a newer one that lists this cluster does.
+    assert!(l.take(1, end, "ent-1", T0 + 1).is_err());
+    l.take(3, end, "ent-1", T0 + 3).expect("seq 3");
+    assert!(matches!(
+        l.status(T0 + DAY),
+        EntitlementStatus::Licensed { .. }
+    ));
+}
+
+#[test]
+fn api_906_fetch_again_ends_with_the_offline_grace() {
+    let mut l = Licences::new();
+    let not_after = T0 + 10 * DAY;
+    l.take(1, not_after, "ent-1", T0 + 1).expect("seq 1");
+    l.take_ts(not_after + 60, &[(STREAM, 2)]).expect("ts");
+    assert_eq!(
+        l.status(not_after + 29 * DAY + 1),
+        EntitlementStatus::FetchNeeded {
+            held_seq: 1,
+            available_seq: 2,
+            days_left: 1,
+        }
+    );
+    assert_eq!(
+        l.status(not_after + 30 * DAY),
+        EntitlementStatus::Ended {
+            reason: EndedReason::OfflineGraceExpired
+        }
     );
 }

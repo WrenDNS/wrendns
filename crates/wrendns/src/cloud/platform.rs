@@ -25,9 +25,9 @@ use wrendns_filter::fetch::Client as FetchClient;
 use wrendns_platform::{
     ContentStore, EndedReason, EntitlementStatement, EntitlementStatus, EntitlementStore,
     FreshnessStatus, MAX_JSON_BYTES, ManifestHealth, ManifestStore, PersistedContentStream,
-    PlatformError, PlatformScope, RELEASE_ROOT_KEYS, RevocationOutcome, RootKeys, RootSlot,
-    SignedEnvelope, SignedManifest, SignedTimestamp, StaleReason, StoredEntitlement,
-    TenantExpectation, TimestampStore, canonical_json, parse_strict_ijson,
+    PlatformError, PlatformScope, RELEASE_ROOT_KEYS, RevocationLimits, RevocationOutcome, RootKeys,
+    RootSlot, SignedEnvelope, SignedManifest, SignedTime, SignedTimestamp, StaleReason,
+    StoredEntitlement, TenantExpectation, TimestampStore, canonical_json, parse_strict_ijson,
     reject_change_assertion_value,
 };
 use wrendns_store::state::State;
@@ -123,12 +123,29 @@ impl PlatformState {
             .is_some()
             || self.timestamps.freshest().is_some()
     }
+
+    /// REQ: CLD-912 (ADR-1249 point 13) — the time for everything but licences: the later of `now`
+    /// and the latest signed time among the good objects that are held. The tenant's timestamps
+    /// count for licences only.
+    fn signed_now(&self, now: u64) -> u64 {
+        self.timestamps
+            .signed_time()
+            .into_iter()
+            .chain(self.entitlements.signed_times())
+            .map(|t| t.issued)
+            .chain(
+                self.manifest
+                    .as_ref()
+                    .and_then(ManifestStore::current)
+                    .map(|m| m.issued),
+            )
+            .fold(now, u64::max)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedTimestamp {
     freshest: Option<SignedTimestamp>,
-    clock_floor: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,7 +159,13 @@ struct PersistedEntitlementEntry {
 struct PersistedEntitlements {
     tenant_id: Option<String>,
     cluster_id: Option<String>,
+    /// Every kept statement, those of one product oldest first.
     entries: Vec<PersistedEntitlementEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    limits: Vec<(String, RevocationLimits)>,
+    /// The tenant's timestamps that are in use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    timestamps: Vec<SignedTimestamp>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -368,11 +391,10 @@ impl PlatformService {
         if let Some(ts_str) = raw_timestamp {
             match serde_json::from_str::<PersistedTimestamp>(&ts_str) {
                 Ok(persisted) => {
-                    if let Err(err) = st.timestamps.restore_persisted(
-                        persisted.freshest,
-                        persisted.clock_floor,
-                        &manifest_snapshot,
-                    ) {
+                    if let Err(err) = st
+                        .timestamps
+                        .restore_persisted(persisted.freshest, &manifest_snapshot)
+                    {
                         warn!(
                             reason = err.reason_code(),
                             "platform: refused persisted timestamp on startup: {err}"
@@ -403,7 +425,7 @@ impl PlatformService {
         }
 
         // 4. Restore verified companion entitlements bound to their tenant & cluster.
-        let eval_now = st.timestamps.effective_now(now_unix);
+        let eval_now = st.signed_now(now_unix);
         if let Some(ent_str) = raw_entitlements {
             match serde_json::from_str::<PersistedEntitlements>(&ent_str) {
                 Ok(persisted) => {
@@ -434,6 +456,20 @@ impl PlatformService {
                                         "platform: ignored persisted entitlement with invalid base64: {err}"
                                     );
                                 }
+                            }
+                        }
+                        for (product, limits) in persisted.limits {
+                            st.entitlements.restore_limits(&product, limits);
+                        }
+                        for timestamp in &persisted.timestamps {
+                            if let Err(err) = st
+                                .entitlements
+                                .restore_timestamp(timestamp, &manifest_snapshot)
+                            {
+                                warn!(
+                                    reason = err.reason_code(),
+                                    "platform: refused persisted tenant timestamp on startup: {err}"
+                                );
                             }
                         }
                     }
@@ -498,22 +534,36 @@ impl PlatformService {
         now_unix: u64,
     ) -> Result<ManifestIngestOutcome, PlatformError> {
         let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        let eval_now = st.timestamps.effective_now(now_unix);
-        let manifest_store = st
-            .manifest
+        let PlatformState {
+            manifest,
+            timestamps,
+            entitlements,
+            ..
+        } = &mut *st;
+        let manifest_store = manifest
             .as_mut()
             .ok_or(PlatformError::UnconfiguredRootKeys)?;
+        // REQ: CLD-912 (ADR-1249 point 9) — judged without what the new manifest revokes.
+        let held: Vec<SignedTime<'_>> = timestamps
+            .signed_time()
+            .into_iter()
+            .chain(entitlements.signed_times())
+            .collect();
 
-        match manifest_store.apply_json(raw_json, eval_now) {
+        match manifest_store.apply_json_judged(raw_json, now_unix, &held) {
             Ok(slot) => {
                 let seq = manifest_store.current_seq().unwrap_or(0);
                 let manifest_snapshot = manifest_store.clone();
+                drop(held);
                 let timestamp_dropped =
                     st.timestamps.apply_manifest_revocations(&manifest_snapshot);
                 let content_revocations = st.content.apply_manifest_revocations(&manifest_snapshot);
+                let seen =
+                    st.entitlements
+                        .licence_now(now_unix, Some(&manifest_snapshot), &st.timestamps);
                 let revoked_entitlements = st
                     .entitlements
-                    .apply_manifest_revocations(&manifest_snapshot, eval_now);
+                    .apply_manifest_revocations(&manifest_snapshot, seen);
 
                 if timestamp_dropped {
                     warn!(
@@ -573,7 +623,7 @@ impl PlatformService {
         now_unix: u64,
     ) -> Result<TimestampIngestOutcome, PlatformError> {
         let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        let eval_now = st.timestamps.effective_now(now_unix);
+        let eval_now = st.signed_now(now_unix);
         let manifest_snapshot = st
             .manifest
             .as_ref()
@@ -611,6 +661,31 @@ impl PlatformService {
         }
     }
 
+    /// REQ: CLD-912 (ADR-1249 point 7) — verifies and persists the tenant's timestamp. It is
+    /// apart from the public one and never raises `platform_stale`.
+    #[allow(dead_code)] // entry point for the tenant's set (T36.38) and unit tests
+    pub(crate) fn ingest_tenant_timestamp_json(
+        &self,
+        raw_json: &[u8],
+        now_unix: u64,
+    ) -> Result<(), PlatformError> {
+        {
+            let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            let eval_now =
+                st.entitlements
+                    .licence_now(now_unix, st.manifest.as_ref(), &st.timestamps);
+            let manifest_snapshot = st
+                .manifest
+                .as_ref()
+                .ok_or(PlatformError::UnconfiguredRootKeys)?
+                .clone();
+            st.entitlements
+                .apply_timestamp_json(raw_json, &manifest_snapshot, eval_now)?;
+        }
+        self.persist_sync();
+        Ok(())
+    }
+
     /// Verifies and stores a signed content envelope (`class_map` or `lists`) in `ContentStore`
     /// and persists to `state.db` (`ADR-1062` point 3).
     #[allow(dead_code)] // ready for tunnel content delivery & tested in platform_tests.rs
@@ -624,7 +699,7 @@ impl PlatformService {
     ) -> Result<(), PlatformError> {
         {
             let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            let eval_now = st.timestamps.effective_now(now_unix);
+            let eval_now = st.signed_now(now_unix);
             let manifest_snapshot = st
                 .manifest
                 .as_ref()
@@ -692,7 +767,7 @@ impl PlatformService {
     ) -> Result<StoredEntitlement, PlatformError> {
         let stored = {
             let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            let eval_now = st.timestamps.effective_now(now_unix);
+            let eval_now = st.signed_now(now_unix);
             let manifest_snapshot = st
                 .manifest
                 .as_ref()
@@ -739,7 +814,10 @@ impl PlatformService {
                 payload: payload_b64,
                 statement: &entry.statement,
                 manifest: st.manifest.as_ref().and_then(ManifestStore::current_signed),
-                timestamp: st.timestamps.freshest(),
+                timestamp: st
+                    .entitlements
+                    .timestamps()
+                    .for_stream(&entry.signed.envelope.stream),
             };
             serde_json::to_vec(&doc).ok()
         });
@@ -771,16 +849,17 @@ impl PlatformService {
             .cloned()
     }
 
-    /// Returns the authenticated clock floor from verified timestamp statements (`ADR-1061` p5,
-    /// `ADR-1062` p2).
+    /// Returns the lower bound for the clock from the signed objects that are held (`ADR-1061`
+    /// p5, `ADR-1249` p13).
     #[allow(dead_code)] // helper for change/entitlement clock floor checks
     #[must_use]
     pub(crate) fn clock_lower_bound(&self) -> Option<u64> {
-        self.state
+        let bound = self
+            .state
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .timestamps
-            .clock_lower_bound()
+            .signed_now(0);
+        (bound > 0).then_some(bound)
     }
 
     /// REQ: CLD-912 (T36.18, ADR-1062 point 2) — returns degraded health reasons
@@ -801,7 +880,7 @@ impl PlatformService {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let eval_now = st.timestamps.effective_now(now_unix);
+        let eval_now = st.signed_now(now_unix);
 
         if let ManifestHealth::Expired { seq, .. } = ms.health(eval_now) {
             out.push((
@@ -857,7 +936,7 @@ impl PlatformService {
     pub(crate) fn status_summary(&self, linked: bool, now_unix: u64) -> CloudPlatformStatus {
         let st = self.state.read().unwrap_or_else(PoisonError::into_inner);
         let root_keys_configured = st.manifest.is_some();
-        let eval_now = st.timestamps.effective_now(now_unix);
+        let eval_now = st.signed_now(now_unix);
 
         let (manifest_seq, expires_unix, is_expired, active_keys, revoked_keys) = match st
             .manifest
@@ -1128,16 +1207,12 @@ impl PlatformService {
             .and_then(ManifestStore::current_signed)
             .and_then(|m| serde_json::to_string(m).ok());
 
-        let timestamp =
-            if st.timestamps.freshest().is_some() || st.timestamps.clock_lower_bound().is_some() {
-                let doc = PersistedTimestamp {
-                    freshest: st.timestamps.freshest().cloned(),
-                    clock_floor: st.timestamps.clock_lower_bound(),
-                };
-                serde_json::to_string(&doc).ok()
-            } else {
-                None
+        let timestamp = st.timestamps.freshest().and_then(|freshest| {
+            let doc = PersistedTimestamp {
+                freshest: Some(freshest.clone()),
             };
+            serde_json::to_string(&doc).ok()
+        });
 
         let entitlements = if st.entitlements.is_linked() || !st.entitlements.is_empty() {
             let (tenant_id, cluster_id) =
@@ -1146,8 +1221,9 @@ impl PlatformService {
                 });
             let entries: Vec<PersistedEntitlementEntry> = st
                 .entitlements
-                .iter()
-                .map(|(_, e)| PersistedEntitlementEntry {
+                .products()
+                .flat_map(|product| st.entitlements.history(product))
+                .map(|e| PersistedEntitlementEntry {
                     signed: e.signed.clone(),
                     raw_payload_b64: base64::engine::general_purpose::STANDARD
                         .encode(&e.raw_payload),
@@ -1158,6 +1234,22 @@ impl PlatformService {
                 tenant_id,
                 cluster_id,
                 entries,
+                limits: st
+                    .entitlements
+                    .products()
+                    .filter_map(|product| {
+                        let limits = st.entitlements.limits(product)?;
+                        (*limits != RevocationLimits::default())
+                            .then(|| (product.to_owned(), limits.clone()))
+                    })
+                    .collect(),
+                timestamps: st
+                    .entitlements
+                    .timestamps()
+                    .held()
+                    .into_iter()
+                    .cloned()
+                    .collect(),
             })
             .ok()
         } else {
@@ -1336,6 +1428,7 @@ const fn entitlement_state_str(status: &EntitlementStatus) -> &'static str {
     match status {
         EntitlementStatus::NeedsCloudLink => "needs_cloud_link",
         EntitlementStatus::NotLicensed => "not_licensed",
+        EntitlementStatus::OtherClusters => "other_clusters",
         EntitlementStatus::Licensed { .. } => "licensed",
         EntitlementStatus::FetchNeeded { .. } => "fetch_needed",
         EntitlementStatus::BillingGrace { .. } => "billing_grace",

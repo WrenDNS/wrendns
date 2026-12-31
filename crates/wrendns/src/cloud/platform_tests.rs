@@ -594,7 +594,8 @@ async fn cld_912_revocation_manifest_over_https_rolls_back_content_drops_timesta
         },
         RevokedKey {
             id: "ent-1".into(),
-            compromised_after: T0 + 100,
+            // After the statement was signed, so it keeps the billing grace.
+            compromised_after: T0 + 101,
         },
     ];
     let signed_m2 = keys.sign_manifest(m2, true); // signed by backup root-b!
@@ -911,10 +912,13 @@ fn api_906_entitlement_ingest_evaluate_grace_and_companion_bundle_round_trip() {
     // Re-bind back to TENANT_A/CLUSTER_A (note tenant switch cleared previous entitlements).
     svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 30)
         .unwrap();
-    assert!(matches!(
-        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_B, &bundled, T0 + 30),
-        Err(PlatformError::ClusterNotEntitled { .. })
-    ));
+    // REQ: CLD-912 (ADR-1249 point 17): kept, with a state of its own and no licence.
+    svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_B, &bundled, T0 + 30)
+        .unwrap();
+    assert_eq!(
+        svc.evaluate_entitlement(true, "wrenhub", T0 + 30).0,
+        EntitlementStatus::OtherClusters
+    );
     // Re-ingest for CLUSTER_A, then test rollback (same seq=1) & change assertion refusal.
     svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 30)
         .unwrap();
@@ -1000,8 +1004,10 @@ fn api_906_entitlement_ingest_evaluate_grace_and_companion_bundle_round_trip() {
     let (_, without) = svc.evaluate_entitlement(true, "wrenhub", paid_end + 1);
     let without: serde_json::Value = serde_json::from_slice(&without.unwrap()).unwrap();
     assert!(without.get("timestamp").is_none());
-    svc.ingest_timestamp_json(&serde_json::to_vec(&ts_after).unwrap(), paid_end + 120)
+    svc.ingest_tenant_timestamp_json(&serde_json::to_vec(&ts_after).unwrap(), paid_end + 120)
         .unwrap();
+    // REQ: CLD-912 (ADR-1249 point 13): the tenant's timestamp counts for licences only.
+    assert!(svc.clock_lower_bound() < Some(paid_end));
     let (billing_grace, _) = svc.evaluate_entitlement(true, "wrenhub", paid_end + DAY);
     assert_eq!(
         billing_grace,
@@ -1169,4 +1175,87 @@ async fn cld_912_clu_004_background_hourly_loop_fetches_and_shuts_down_cleanly()
         .await
         .expect("background loop should exit on stop")
         .expect("background loop should not panic");
+}
+
+#[test]
+fn cld_912_api_906_what_counts_again_is_still_bounded_after_a_restart() {
+    let keys = TestKeys::generate();
+    let manifest = |seq: u64, issued: u64, revoked: Vec<RevokedKey>| {
+        let mut m = keys.default_manifest(seq, issued, T0 + 365 * DAY);
+        m.revoked = revoked;
+        serde_json::to_vec(&keys.sign_manifest(m, false)).unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("state.db");
+    let service = || {
+        let svc = PlatformService::with_roots(
+            Some(keys.roots()),
+            "https://platform.wrendns.test/platform/v1/",
+        )
+        .unwrap();
+        svc.attach_store(Arc::new(State::open(&db_path).unwrap()), T0 + 40 * DAY)
+            .unwrap();
+        svc
+    };
+    let svc = service();
+    svc.ingest_manifest_json(&manifest(1, T0, Vec::new()), T0 + 10)
+        .unwrap();
+    for (sequence, key, pair, issued) in [
+        (1, "ent-1", &keys.entitlement_p256, T0 + 20),
+        (2, "ent-2", &keys.entitlement_p256_next, T0 + 20 * DAY),
+    ] {
+        let statement = EntitlementStatement {
+            id: format!("ent-wrenhub-{sequence}"),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: "wrenhub".into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after: T0 + 200 * DAY,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence,
+        };
+        let (bundle, _) = make_entitlement_bundle(
+            key,
+            pair,
+            &statement,
+            issued,
+            T0 + 300 * DAY,
+            "entitlement:wrenhub",
+        );
+        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundle, issued + 10)
+            .unwrap();
+    }
+    let seen = T0 + 30 * DAY;
+    let revoked = vec![RevokedKey {
+        id: "ent-2".into(),
+        compromised_after: T0 + 10 * DAY,
+    }];
+    svc.ingest_manifest_json(&manifest(2, seen, revoked), seen)
+        .unwrap();
+
+    let ended = EntitlementStatus::Ended {
+        reason: EndedReason::KeyRevoked,
+    };
+    assert_eq!(
+        svc.evaluate_entitlement(true, "wrenhub", seen + 7 * DAY).0,
+        ended
+    );
+    drop(svc);
+    let restarted = service();
+    assert_eq!(
+        restarted
+            .stored_entitlement("wrenhub")
+            .map(|e| e.statement.sequence),
+        Some(1)
+    );
+    assert_eq!(
+        restarted
+            .evaluate_entitlement(true, "wrenhub", seen + 7 * DAY)
+            .0,
+        ended
+    );
 }

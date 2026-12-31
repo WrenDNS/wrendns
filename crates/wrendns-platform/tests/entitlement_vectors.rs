@@ -20,8 +20,8 @@ use wrendns_platform::{
     CONTENT_DOMAIN, ContentEnvelope, EndedReason, EntitlementStatement, EntitlementStatus,
     EntitlementStore, KeyAlgorithm, KeyManifest, MANIFEST_DOMAIN, ManifestKey, ManifestStore,
     PlatformScope, RELEASE_ROOT_KEYS, RevokedKey, RootKeys, SignedEnvelope, SignedManifest,
-    SignedTimestamp, TIMESTAMP_DOMAIN, TimestampStatement, TimestampStore, canonical_json_of,
-    domain_input,
+    SignedTimestamp, TIMESTAMP_DOMAIN, TenantTimestamps, TimestampStatement, TimestampStore,
+    canonical_json_of, domain_input,
 };
 
 const DAY: u64 = 86_400;
@@ -273,14 +273,14 @@ fn cases() -> Vec<Value> {
             "The timestamp names a newer sequence: fetch again. No grace starts.",
             after,
             answer(good_statement(1), Some(good_timestamp(PAID_END + 60, 2))),
-            expect("accepted", "accepted", "fetch_needed", None),
+            expect("accepted", "accepted", "fetch_needed", Some(28)),
         ),
         case(
             "fetch_needed_offline_grace_ended",
-            "A newer sequence, never fetched: for a companion the offline grace ends all the same.",
+            "A newer sequence, never fetched: the offline grace ends all the same.",
             PAID_END + 31 * DAY,
             answer(good_statement(1), Some(good_timestamp(PAID_END + 60, 2))),
-            expect("accepted", "accepted", "fetch_needed", None),
+            expect("accepted", "accepted", "ended", Some(0)),
         ),
         case(
             "offline_grace_lower_number",
@@ -305,16 +305,13 @@ fn cases() -> Vec<Value> {
             expect("accepted", "accepted", "offline_grace", Some(28)),
         ),
     ];
+    // A companion has no state of its own for "fetch again".
     for case in &mut cases {
-        let companion = match case["name"].as_str().unwrap() {
-            "fetch_needed" => json!({ "state": "offline_grace", "days_left": 28 }),
-            "fetch_needed_offline_grace_ended" => json!({ "state": "ended", "days_left": 0 }),
-            _ => continue,
-        };
-        let mut expected = case["expect"].clone();
-        expected["state"] = companion["state"].clone();
-        expected["days_left"] = companion["days_left"].clone();
-        case["companion_expect"] = expected;
+        if case["name"] == "fetch_needed" {
+            let mut expected = case["expect"].clone();
+            expected["state"] = json!("offline_grace");
+            case["companion_expect"] = expected;
+        }
     }
 
     // The timestamp key is revoked in the manifest that follows.
@@ -510,14 +507,12 @@ fn judge(file: &Value, case: &Value) -> Value {
     }
     let statement = apply(&mut held, answer);
 
-    let mut timestamps = TimestampStore::new();
     let mut timestamp = answer.get("timestamp").map_or_else(
         || "absent".to_owned(),
         |ts| {
             // The node takes a timestamp while it is fresh and keeps it.
             let arrived = ts["statement"]["issued"].as_u64().unwrap() + 60;
-            timestamps
-                .apply_json(&bytes(ts), &manifests, arrived)
+            held.apply_timestamp_json(&bytes(ts), &manifests, arrived)
                 .map_or_else(|e| e.reason_code().to_owned(), |()| "accepted".to_owned())
         },
     );
@@ -525,30 +520,27 @@ fn judge(file: &Value, case: &Value) -> Value {
     if let Some(later) = case.get("later_manifest") {
         let seen = case["revocation_seen"].as_u64().unwrap();
         manifests.apply_json(&bytes(later), seen).unwrap();
+        let before = held.timestamps().held().len();
         held.apply_manifest_revocations(&manifests, seen);
-        if timestamps.apply_manifest_revocations(&manifests) {
+        if held.timestamps().held().len() < before {
             "key_revoked".clone_into(&mut timestamp);
         }
         // A restart gives the same: the stored timestamp is checked again.
         if let Some(stored) = answer.get("timestamp") {
-            let mut restarted = TimestampStore::new();
+            let mut restarted = TenantTimestamps::default();
             restarted
-                .restore_persisted(
-                    Some(serde_json::from_value(stored.clone()).unwrap()),
-                    None,
-                    &manifests,
-                )
+                .restore(&serde_json::from_value(stored.clone()).unwrap(), &manifests)
                 .unwrap();
             assert_eq!(
-                restarted.freshest(),
-                timestamps.freshest(),
+                restarted.held(),
+                held.timestamps().held(),
                 "{}",
                 case["name"]
             );
         }
     }
 
-    let status = held.evaluate_with_manifest(PRODUCT, now, &manifests, &timestamps);
+    let status = held.evaluate_with_manifest(PRODUCT, now, &manifests, &TimestampStore::new());
     let state = match &status {
         EntitlementStatus::Licensed { .. } => "licensed",
         EntitlementStatus::FetchNeeded { .. } => "fetch_needed",
@@ -556,6 +548,7 @@ fn judge(file: &Value, case: &Value) -> Value {
         EntitlementStatus::OfflineGrace { .. } => "offline_grace",
         EntitlementStatus::RevokedBillingGrace { .. } => "revoked_billing_grace",
         EntitlementStatus::NotLicensed => "not_licensed",
+        EntitlementStatus::OtherClusters => "other_clusters",
         EntitlementStatus::NeedsCloudLink => "needs_cloud_link",
         EntitlementStatus::Ended {
             reason:
