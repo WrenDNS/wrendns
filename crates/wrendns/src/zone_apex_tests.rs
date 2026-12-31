@@ -94,3 +94,19 @@ fn dns_911_other_types_of_a_private_domain_are_no_data() {
     }
     assert_eq!(ask(&c, "lan", rtype::DS), None);
 }
+
+/// REQ: DNS-911 - a `[[zone]]` for some groups leaves the other clients to the owner's route, so the route
+/// wins; a zone for all clients has the name itself.
+#[test]
+fn dns_911_a_route_wins_over_a_zone_for_some_groups() {
+    let owners = |groups: &str| {
+        let text = format!(
+            "[[zone]]\nname = \"home.arpa\"\n{groups}[[route]]\nupstream_group = \"g\"\nmatch_suffix = [\"home.arpa\"]\n"
+        );
+        let c: Config = toml::from_str(&text).unwrap();
+        let domain = "home.arpa";
+        Apex::new(&c, domain, vec![[10, 20, 0, 53].into()], Vec::new(), false).owners()
+    };
+    assert_eq!(owners("groups = [\"kids\"]\n"), Some("own_route"));
+    assert_eq!(owners(""), None);
+}

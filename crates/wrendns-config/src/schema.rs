@@ -1004,8 +1004,9 @@ pub struct LocalConfig {
     /// REQ: DNS-911 (ADR-1245) - whether `<device_domain>` itself answers, for clients in the home's networks,
     /// with the shared address or the nodes' addresses; and whether the SOA and name servers of the zones
     /// that WrenDNS answers name the nodes, not `localhost`. Not set (automatic, the default): it answers,
-    /// unless the domain has a public address. `true`: always. `false`: never. A record, a route or a
-    /// rewrite of your own for the domain wins. Needs `device_domain`.
+    /// unless the upstream servers give the domain an address that is not WrenDNS's own, public or
+    /// private. `true`: always. `false`: never. A record, a route or a rewrite of your own for the domain
+    /// wins. Needs `device_domain`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_domain_answer: Option<bool>,
 }

@@ -61,14 +61,17 @@ fn txt() -> [String; 2] {
 }
 
 /// REQ: DNS-911 - what the home's domain does on this node now, for the card: its `state`, the addresses
-/// it `answers` with, and its public ones.
+/// it `answers` with, and those of other servers that the upstreams give for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct HomeStatus {
-    /// Empty until it was worked out. `answers`, `looking`, `public_address`, `no_address`,
-    /// `own_record`, `own_route`, `own_rewrite`, `no_domain` or `off`.
+    /// Empty until it was worked out. `answers`, `looking`, `public_address`, `other_server`,
+    /// `no_address`, `own_record`, `own_route`, `own_rewrite`, `no_domain` or `off`.
     pub(crate) state: &'static str,
     pub(crate) addresses: Vec<IpAddr>,
+    /// The public ones of them.
     pub(crate) public: Vec<IpAddr>,
+    /// The others: private addresses and the like.
+    pub(crate) others: Vec<IpAddr>,
 }
 
 impl HomeStatus {
@@ -94,8 +97,10 @@ pub(crate) struct Found {
     apex: Apex,
     /// REQ: DNS-911 - the same in words for the card.
     home: HomeStatus,
-    /// REQ: DNS-911 - the home's domain, when its public addresses have to be looked up.
+    /// REQ: DNS-911 - the home's domain, when the upstreams have to be asked for its addresses.
     ask: Option<String>,
+    /// REQ: DNS-911 - WrenDNS's own addresses: an upstream that gives one of these names no other server.
+    own: Vec<IpAddr>,
 }
 
 /// `data` follows from the rest.
@@ -109,6 +114,7 @@ impl PartialEq for Found {
             && self.apex == o.apex
             && self.home == o.home
             && self.ask == o.ask
+            && self.own == o.own
     }
 }
 
@@ -156,9 +162,14 @@ impl Found {
         *name == *self.apex.domain()
     }
 
-    /// REQ: DNS-911 - the home's domain whose public addresses the upstreams are asked for.
+    /// REQ: DNS-911 - the home's domain whose addresses the upstreams are asked for.
     pub(crate) fn asks(&self) -> Option<&str> {
         self.ask.as_deref()
+    }
+
+    /// REQ: DNS-911 - WrenDNS's own addresses.
+    pub(crate) fn own(&self) -> &[IpAddr] {
+        &self.own
     }
 
     /// Whether this was worked out from a configuration, not the empty one of a node that starts.
@@ -306,6 +317,15 @@ fn nodes(src: &Sources, cfg: &Config, interfaces: &[wrendns_net::IfAddr]) -> Vec
         out.extend(peers(members, now, me_primary, near));
     }
     out
+}
+
+/// REQ: DNS-911 - every address at home of a member's API, also of one that is down now.
+fn member_addresses(members: &[Member], near: impl Fn(IpAddr) -> bool) -> Vec<IpAddr> {
+    members
+        .iter()
+        .filter_map(|m| Node::of(&m.api_url, &m.advertise, &near))
+        .flat_map(|n| n.addresses)
+        .collect()
 }
 
 /// The other members that are up, by node ID. `me_primary`: then none of them is the primary.
@@ -616,8 +636,39 @@ fn node_names(
     out
 }
 
+/// REQ: DNS-911 - what this node is told of from outside its configuration, for the home's domain.
+pub(super) struct Seen<'a> {
+    /// What the last lookup said.
+    pub(super) known: &'a Known,
+    /// The addresses of the cluster's members, also of those that are down.
+    pub(super) members: &'a [IpAddr],
+}
+
+/// REQ: DNS-911 - WrenDNS's own addresses: those of the nodes and of their names, the shared one, and
+/// what is answered here for the home's domain.
+fn own_of(
+    cfg: &Config,
+    home: &Home<'_>,
+    nodes: &[Node],
+    members: &[IpAddr],
+    shared: Option<&str>,
+    answered: &[IpAddr],
+) -> Vec<IpAddr> {
+    let set = cfg.cloud.home_addresses.iter();
+    let named = nodes.iter().filter_map(|n| n.name.as_deref());
+    let mut out: Vec<IpAddr> = (nodes.iter().flat_map(|n| n.addresses.iter().copied()))
+        .chain(named.chain(shared).flat_map(|n| home.addresses(n)))
+        .chain(set.filter_map(|a| a.trim().parse().ok()))
+        .chain(members.iter().copied())
+        .chain(answered.iter().copied())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// REQ: DNS-911 - what the home's domain itself answers, with the names of the nodes in it; the same for
-/// the card; and the domain whose public addresses have to be known. `known`: what the last lookup said.
+/// the card; the domain whose addresses the upstreams are asked for; and WrenDNS's own addresses.
 fn apex(
     cfg: &Config,
     home: &Home<'_>,
@@ -625,10 +676,11 @@ fn apex(
     zone: &str,
     interfaces: &[OnInterface],
     answered: &LocalData,
-    known: &Known,
-) -> (Apex, HomeStatus, Option<String>) {
+    seen: &Seen<'_>,
+) -> (Apex, HomeStatus, Option<String>, Vec<IpAddr>) {
     let Ok(domain) = NameBuf::from_presentation(zone) else {
-        return (Apex::default(), HomeStatus::of("no_domain"), None);
+        let status = HomeStatus::of("no_domain");
+        return (Apex::default(), status, None, Vec::new());
     };
     let shared = shared_name(cfg, home, zone).1;
     let companion = companion_name(zone);
@@ -638,18 +690,23 @@ fn apex(
     let addresses = addresses(cfg, home, &all, interfaces, shared.as_deref(), false);
     let mut apex = Apex::new(cfg, zone, addresses, servers, taken(cfg, home, zone, zone));
     let ask = apex.may_be_public(zone).then(|| zone.to_owned());
-    // An address that is answered here anyway takes nothing away, and a resolver behind the upstreams
-    // that asks WrenDNS back would give it.
-    let public: Option<Vec<IpAddr>> = ask.as_deref().and_then(|d| known.of(d)).map(|list| {
-        let theirs = list.iter().filter(|ip| !apex.addresses().contains(ip));
+    // An address of WrenDNS's own takes nothing away, and a resolver behind the upstreams that asks
+    // WrenDNS back would give one.
+    let answered = apex.addresses();
+    let own = own_of(cfg, home, nodes, seen.members, shared.as_deref(), answered);
+    let theirs: Option<Vec<IpAddr>> = ask.as_deref().and_then(|d| seen.known.of(d)).map(|list| {
+        let theirs = list.iter().filter(|ip| !own.contains(ip));
         theirs.copied().collect()
     });
-    // Not set: an address only after a lookup that found no public one.
+    // Not set: an address only after a lookup that found no other server.
     let automatic = cfg.local.home_domain_answer.is_none() && ask.is_some();
-    let state = match (apex.owners(), &public) {
+    let (public, others): (Vec<IpAddr>, Vec<IpAddr>) =
+        (theirs.iter().flatten().copied()).partition(|ip| wrendns_config::is_public_address(*ip));
+    let state = match (apex.owners(), &theirs) {
         (Some(owners), _) => owners,
         (None, None) if automatic => "looking",
-        (None, Some(list)) if automatic && !list.is_empty() => "public_address",
+        (None, Some(_)) if automatic && !public.is_empty() => "public_address",
+        (None, Some(_)) if automatic && !others.is_empty() => "other_server",
         _ if apex.addresses().is_empty() => "no_address",
         _ => "answers",
     };
@@ -659,20 +716,21 @@ fn apex(
     let status = HomeStatus {
         state,
         addresses: apex.addresses().to_vec(),
-        public: public.unwrap_or_default(),
+        public,
+        others,
     };
-    (apex, status, ask)
+    (apex, status, ask, own)
 }
 
 /// REQ: API-919, DNS-911 - everything, from what is told. `nodes`: this one first. `approval`: every member
-/// knows the names of companions. `public`: what was looked up of the home's domain.
+/// knows the names of companions. `seen`: what is told from outside the configuration.
 fn work_out(
     cfg: &Config,
     home: &Home<'_>,
     nodes: &[Node],
     interfaces: Vec<OnInterface>,
     approval: bool,
-    public: &Known,
+    seen: &Seen<'_>,
 ) -> Found {
     let never = cfg.local.home_domain_answer == Some(false);
     let Some(zone) = name_grant::zone(cfg) else {
@@ -686,8 +744,8 @@ fn work_out(
         found.home = HomeStatus::of("off");
     } else {
         let data = &found.data;
-        (found.apex, found.home, found.ask) =
-            apex(cfg, home, nodes, &zone, &interfaces, data, public);
+        (found.apex, found.home, found.ask, found.own) =
+            apex(cfg, home, nodes, &zone, &interfaces, data, seen);
     }
     found.zone = NameBuf::from_presentation(&zone).unwrap_or_default();
     found.interfaces = interfaces;
@@ -803,13 +861,19 @@ pub(crate) async fn refresh(src: &Arc<Sources>) {
             published: &published,
         };
         let nodes = nodes(src, &cfg, &ifaces);
+        let members = (src.cluster.as_deref()).map(wrendns_cluster::net::Cluster::members);
+        let members = member_addresses(&members.unwrap_or_default(), |ip| near(ip, &ifaces));
         let interfaces = ifaces
             .iter()
             .filter(|a| a.up)
             .map(|a| (a.ip, a.prefix))
             .collect();
-        let public = src.pipeline.home_domain_public.load();
-        work_out(&cfg, &home, &nodes, interfaces, approval, &public)
+        let known = src.pipeline.home_domain_public.load();
+        let seen = Seen {
+            known: &known,
+            members: &members,
+        };
+        work_out(&cfg, &home, &nodes, interfaces, approval, &seen)
     };
     store(src, now);
 }

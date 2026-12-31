@@ -257,7 +257,7 @@ impl Asked {
     async fn reloaded(&self) {
         refreshed(&self.h).await;
         let p = &self.h.src.pipeline;
-        for _ in 0..100 {
+        for _ in 0..1_200 {
             let found = p.companion_discovery.load_full();
             if Arc::ptr_eq(&p.device_names.load().companions, &found) {
                 return;
@@ -525,18 +525,22 @@ async fn dns_911_the_home_domain_on_the_query_path() {
     }
 }
 
-/// What the test upstream says to every question: no such name, a public `A`, addresses of a home, a
-/// failure, or nothing at all.
+/// What the test upstream says to every question: no such name, a public `A`, the `A` of a server at
+/// home, a failure, nothing at all, the shared address of WrenDNS, or the addresses that block a name.
 const NO_NAME: u8 = 0;
 const PUBLIC: u8 = 1;
 const PRIVATE: u8 = 2;
 const FAILING: u8 = 3;
 const SILENT: u8 = 4;
+const OWN: u8 = 5;
+const BLOCKING: u8 = 6;
 
 #[derive(Default)]
 struct Upstream {
     says: AtomicU8,
     asked: AtomicUsize,
+    /// The types asked for: bit 0 `A`, bit 1 `AAAA`.
+    types: AtomicU8,
 }
 
 impl Upstream {
@@ -551,6 +555,11 @@ impl Upstream {
             while let Ok((n, from)) = s.recv_from(&mut b).await {
                 let q = wrendns_proto::parse_query(&b[..n]).unwrap();
                 mine.asked.fetch_add(1, Ordering::Relaxed);
+                match q.qtype {
+                    wrendns_proto::rtype::A => mine.types.fetch_or(1, Ordering::Relaxed),
+                    wrendns_proto::rtype::AAAA => mine.types.fetch_or(2, Ordering::Relaxed),
+                    _ => 0,
+                };
                 let says = mine.says.load(Ordering::Relaxed);
                 let code = match says {
                     NO_NAME => wrendns_proto::rcode::NXDOMAIN,
@@ -567,8 +576,14 @@ impl Upstream {
                     (PRIVATE, wrendns_proto::rtype::A) => {
                         r.answer_a(60, Ipv4Addr::new(10, 9, 9, 9)).unwrap();
                     }
-                    (PRIVATE, wrendns_proto::rtype::AAAA) => {
-                        r.answer_aaaa(60, "fd00::9".parse().unwrap()).unwrap();
+                    (OWN, wrendns_proto::rtype::A) => {
+                        r.answer_a(60, Ipv4Addr::new(10, 20, 0, 53)).unwrap();
+                    }
+                    (BLOCKING, wrendns_proto::rtype::A) => {
+                        r.answer_a(60, Ipv4Addr::UNSPECIFIED).unwrap();
+                    }
+                    (BLOCKING, wrendns_proto::rtype::AAAA) => {
+                        r.answer_aaaa(60, std::net::Ipv6Addr::LOCALHOST).unwrap();
                     }
                     _ => {}
                 }
@@ -585,6 +600,17 @@ impl Upstream {
 
     fn asked(&self) -> usize {
         self.asked.load(Ordering::Relaxed)
+    }
+
+    /// Waits until a question has arrived: a lookup can give up before a loaded machine has read it.
+    async fn was_asked(&self) {
+        for _ in 0..3_000 {
+            if self.asked() > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("never asked");
     }
 }
 
@@ -618,52 +644,75 @@ impl Asked {
         answered
     }
 
+    /// Lookups until one has an answer, for upstreams that answer each question. A lookup waits 2
+    /// seconds for an answer, which a loaded machine can miss; one that had none changes nothing.
+    /// How many it took.
+    async fn answered(&self) -> usize {
+        for tries in 1..=30 {
+            if self.looked().await {
+                return tries;
+            }
+        }
+        panic!("no lookup had an answer");
+    }
+
     /// Whether the home's domain gets the shared address at home; else it is as if there were nothing.
     fn answers(&self) -> bool {
         let a = self.ask(APEX, wrendns_proto::rtype::A, HERE);
         a.is_some_and(|(_, d)| d == [vec![10, 20, 0, 53]])
     }
 
-    /// The card's state, and the public addresses it names.
+    /// The card's state, and the addresses of other servers that it names, the public ones first.
     fn card(&self) -> (&'static str, Vec<String>) {
         let s = beacon::home_status(&self.h.src);
-        (s.state, s.public.iter().map(ToString::to_string).collect())
+        let theirs = s.public.iter().chain(&s.others);
+        (s.state, theirs.map(ToString::to_string).collect())
     }
 }
 
-/// REQ: DNS-911 - not set: nothing until a lookup has said that there is no public address; addresses of a
-/// home don't count; a public one that appears later ends the answer, and the card says so.
+/// REQ: DNS-911 - not set: nothing until a lookup has said that there is no other server; an address of
+/// WrenDNS's own and one that blocks are none; another that appears later, at home or in public, ends the
+/// answer, and the card says so.
 #[tokio::test]
-async fn dns_911_automatic_answers_only_without_a_public_address() {
+async fn dns_911_automatic_answers_only_without_another_servers_address() {
     let (a, up) = with_upstream(NO_NAME, "").await;
     let none: Vec<String> = Vec::new();
     assert!(!a.answers(), "nothing is known yet");
     assert_eq!(a.card(), ("looking", none.clone()));
     assert_eq!(up.asked(), 0, "working the names out asks nobody");
 
-    assert!(a.looked().await);
+    let lookups = a.answered().await;
     assert!(a.answers());
     assert_eq!(a.card(), ("answers", none.clone()));
-    assert_eq!(up.asked(), 2, "A and AAAA");
+    assert_eq!(up.types.load(Ordering::Relaxed), 3, "A and AAAA");
+    assert!(up.asked() <= 2 * lookups, "and no more");
+
+    for ours in [OWN, BLOCKING] {
+        up.say(ours);
+        a.answered().await;
+        assert!(a.answers(), "{ours}");
+        assert_eq!(a.card(), ("answers", none.clone()), "{ours}");
+    }
 
     up.say(PRIVATE);
-    assert!(a.looked().await);
-    assert!(a.answers());
+    a.answered().await;
+    assert!(!a.answers());
+    assert_eq!(a.card(), ("other_server", vec!["10.9.9.9".to_owned()]));
 
     up.say(PUBLIC);
-    assert!(a.looked().await);
+    a.answered().await;
     assert!(!a.answers());
     assert_eq!(a.card(), ("public_address", vec!["192.0.2.7".to_owned()]));
 
     up.say(NO_NAME);
-    assert!(a.looked().await);
+    a.answered().await;
     assert!(a.answers());
 
     // A domain that no public zone can have asks nobody and waits for nothing.
     let asked = up.asked();
     a.change(|c| c.local.device_domain = Some("home.arpa".into()))
         .await;
-    assert!(a.looked().await);
+    a.answered().await;
     assert_eq!((a.card().0, up.asked()), ("answers", asked));
 }
 
@@ -673,7 +722,7 @@ async fn dns_911_automatic_answers_only_without_a_public_address() {
 async fn dns_911_a_public_address_until_the_setting_is_always() {
     let (a, _up) = with_upstream(PUBLIC, "").await;
     let public = vec!["192.0.2.7".to_owned()];
-    assert!(a.looked().await);
+    a.answered().await;
     assert!(!a.answers());
     let passed = a.ask(APEX, wrendns_proto::rtype::HTTPS, HERE);
     assert!(passed.is_none_or(|(_, d)| d.is_empty()));
@@ -685,7 +734,7 @@ async fn dns_911_a_public_address_until_the_setting_is_always() {
     assert_eq!(entry["home_domain_answer"], Value::Null, "{v}");
     assert_eq!(
         entry["home_domain_status"],
-        json!({ "state": "public_address", "addresses": [], "public": ["192.0.2.7"] }),
+        json!({ "state": "public_address", "addresses": [], "public": ["192.0.2.7"], "others": [] }),
         "{v}"
     );
     a.change(|c| c.local.home_domain_answer = Some(true)).await;
@@ -694,12 +743,12 @@ async fn dns_911_a_public_address_until_the_setting_is_always() {
 
     // "Never" forgets what was looked up: back to automatic, nothing is answered before a new lookup.
     a.change(|c| c.local.home_domain_answer = Some(false)).await;
-    assert!(a.looked().await);
+    a.answered().await;
     assert_eq!(a.card().0, "off");
     a.change(|c| c.local.home_domain_answer = None).await;
     assert!(!a.answers());
     assert_eq!(a.card().0, "looking");
-    assert!(a.looked().await);
+    a.answered().await;
     assert_eq!(a.card(), ("public_address", public));
 
     // The entry sent back as read. Last: the save reloads the harness from its files.
@@ -714,15 +763,30 @@ async fn dns_911_a_public_address_until_the_setting_is_always() {
     assert!(stored.get("home_domain_answer").is_none(), "{stored}");
 }
 
-/// REQ: DNS-911 - the limit of "private addresses don't count": an upstream that answers the domain with
-/// an address inside the home (split DNS) does not hold the automatic answer back. The two ways out
-/// that the documents name: "never", and a record of one's own.
+/// REQ: DNS-911 - an upstream that answers the domain with the address of another server at home (split
+/// DNS) is left alone too: the card says that another server answers for it and shows the address.
+/// "Always" answers in its place, "never" doesn't, and a record of one's own wins.
 #[tokio::test]
-async fn dns_911_a_private_address_from_the_upstream_does_not_hold_back() {
+async fn dns_911_another_server_at_home_is_left_alone_until_the_setting_is_always() {
     let (a, _up) = with_upstream(PRIVATE, "").await;
-    assert!(a.looked().await);
+    let theirs = vec!["10.9.9.9".to_owned()];
+    a.answered().await;
+    assert!(!a.answers());
+    assert_eq!(a.card(), ("other_server", theirs.clone()));
+    let passed = a.ask(APEX, wrendns_proto::rtype::HTTPS, HERE);
+    assert!(passed.is_none_or(|(_, d)| d.is_empty()));
+    let root = sign_in(&a.h, "root");
+    let uri = "/api/v1/config/entries?kind=local";
+    let v = ok(&a.h, &root, "GET", uri, Value::Null).await;
+    assert_eq!(
+        v["items"][0]["definition"]["home_domain_status"],
+        json!({ "state": "other_server", "addresses": [], "public": [], "others": ["10.9.9.9"] }),
+        "{v}"
+    );
+
+    a.change(|c| c.local.home_domain_answer = Some(true)).await;
     assert!(a.answers());
-    assert_eq!(a.card(), ("answers", Vec::new()));
+    assert_eq!(a.card(), ("answers", theirs));
 
     a.change(|c| c.local.home_domain_answer = Some(false)).await;
     assert!(!a.answers());
@@ -742,8 +806,8 @@ async fn dns_911_a_private_address_from_the_upstream_does_not_hold_back() {
 }
 
 /// REQ: DNS-911 - a group of clients with its own upstreams (a route for the group, or the group's
-/// `upstreams`) is asked too: a public address there holds the answer back for all, and no answer there
-/// says nothing.
+/// `upstreams`) is asked too: an address of another server there holds the answer back for all, and no
+/// answer there says nothing.
 #[tokio::test]
 async fn dns_911_the_upstreams_of_client_groups_are_asked_too() {
     let group = "[[group]]\nname = \"guests\"\nnetworks = [\"10.9.0.0/16\"]\n";
@@ -766,22 +830,27 @@ async fn dns_911_the_upstreams_of_client_groups_are_asked_too() {
         .await;
 
         assert!(!a.looked().await, "the guests' upstream says nothing");
-        assert!(guests.asked() > 0);
+        guests.was_asked().await;
         assert_eq!(a.card().0, "looking");
 
-        guests.say(PUBLIC);
-        assert!(a.looked().await);
-        assert!(!a.answers());
-        assert_eq!(a.card(), ("public_address", vec!["192.0.2.7".to_owned()]));
+        for (says, state, address) in [
+            (PUBLIC, "public_address", "192.0.2.7"),
+            (PRIVATE, "other_server", "10.9.9.9"),
+        ] {
+            guests.say(says);
+            a.answered().await;
+            assert!(!a.answers(), "{state}");
+            assert_eq!(a.card(), (state, vec![address.to_owned()]));
+        }
 
         guests.say(NO_NAME);
-        assert!(a.looked().await);
+        a.answered().await;
         assert!(a.answers());
     }
 }
 
 /// REQ: DNS-911 - a lookup without an answer changes nothing: not before the first, and neither an answer
-/// that is served nor the public addresses that were found.
+/// that is served nor the addresses that were found.
 #[tokio::test]
 async fn dns_911_a_failed_lookup_changes_nothing() {
     let (a, up) = with_upstream(FAILING, "").await;
@@ -790,7 +859,7 @@ async fn dns_911_a_failed_lookup_changes_nothing() {
     assert!(!a.answers());
 
     up.say(NO_NAME);
-    assert!(a.looked().await);
+    a.answered().await;
     for failure in [FAILING, SILENT] {
         up.say(failure);
         assert!(!a.looked().await);
@@ -798,7 +867,7 @@ async fn dns_911_a_failed_lookup_changes_nothing() {
     }
 
     up.say(PUBLIC);
-    assert!(a.looked().await);
+    a.answered().await;
     up.say(FAILING);
     assert!(!a.looked().await);
     assert!(!a.answers());
@@ -809,9 +878,9 @@ async fn dns_911_a_failed_lookup_changes_nothing() {
 /// it, offline too, and not for another domain.
 #[tokio::test]
 async fn dns_911_after_a_restart() {
-    for (says, answered) in [(NO_NAME, true), (PUBLIC, false)] {
+    for (says, answered) in [(NO_NAME, true), (PUBLIC, false), (PRIVATE, false)] {
         let (a, _up) = with_upstream(says, "").await;
-        assert!(a.looked().await);
+        a.answered().await;
         let data_dir = a.h.src.config.load().node.data_dir.clone();
 
         let (b, up) = with_upstream(FAILING, "").await;
@@ -822,7 +891,7 @@ async fn dns_911_after_a_restart() {
         assert_eq!(b.answers(), answered);
         assert!(!b.looked().await, "offline");
         assert_eq!(b.answers(), answered);
-        assert!(up.asked() > 0);
+        up.was_asked().await;
         b.change(|c| c.local.device_domain = Some("other.example.net".into()))
             .await;
         assert_eq!(b.card().0, "looking");
@@ -862,13 +931,17 @@ async fn dns_911_the_lookup_runs_beside_the_names() {
     up.say(NO_NAME);
     a.reloaded().await;
     let (stop, task) = start();
-    for _ in 0..500 {
-        if a.answers() {
+    // A lookup that a loaded machine answers too late is repeated after 30 seconds: wait for that, and
+    // seldom enough to stay under the rate limit of one client.
+    let mut answered = false;
+    for _ in 0..400 {
+        answered = a.answers();
+        if answered {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(a.answers(), "without anybody else working the names out");
+    assert!(answered, "without anybody else working the names out");
     stop.send(true).unwrap();
     task.await.unwrap();
 }

@@ -2002,7 +2002,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                 "defaultTtl": {"type": "integer", "minimum": 0, "description": "Seconds for local names without their own TTL."},
                 "companionDiscovery": {"type": "boolean", "description": "Answer companion.<domain> and the service record by which companions find WrenDNS, for clients at home. On by default."},
                 "sharedName": {"type": "string", "description": "The full name of the address that the nodes share, such as dns.home.example.net; it needs a record of its own. Empty: none."},
-                "homeDomainAnswer": {"type": "string", "enum": ["automatic", "always", "never"], "description": "Whether the domain itself answers with the shared address, or the nodes' addresses, for clients at home, and SOA and NS name the nodes. automatic (the default): unless the domain has a public address. always: also then, which takes a public web site at that name away from devices at home. A record of your own wins."},
+                "homeDomainAnswer": {"type": "string", "enum": ["automatic", "always", "never"], "description": "Whether the domain itself answers with the shared address, or the nodes' addresses, for clients at home, and SOA and NS name the nodes. automatic (the default): unless the upstream servers give the domain another address than WrenDNS's own. always: also then, which takes a web site or a server at that name away from devices at home. A record of your own wins."},
                 "reason": reason_schema()
             }, "required": ["reason"], "additionalProperties": false})
             },

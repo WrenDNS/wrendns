@@ -63,7 +63,7 @@ fn two() -> Vec<Node> {
     ]
 }
 
-/// What a lookup said that found no public address for the home's domain of `cfg`.
+/// What a lookup said that found no address for the home's domain of `cfg`.
 fn no_public(cfg: &Config) -> Known {
     Known::new(&name_grant::zone(cfg).unwrap_or_default(), Vec::new())
 }
@@ -73,7 +73,18 @@ fn found(cfg: &Config, nodes: &[Node]) -> (LocalData, Found) {
     found_knowing(cfg, nodes, &no_public(cfg))
 }
 
-fn found_knowing(cfg: &Config, nodes: &[Node], public: &Known) -> (LocalData, Found) {
+fn found_knowing(cfg: &Config, nodes: &[Node], known: &Known) -> (LocalData, Found) {
+    found_seeing(
+        cfg,
+        nodes,
+        &Seen {
+            known,
+            members: &[],
+        },
+    )
+}
+
+fn found_seeing(cfg: &Config, nodes: &[Node], seen: &Seen<'_>) -> (LocalData, Found) {
     let (data, report) = LocalData::from_config(cfg);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let none = LocalData::default();
@@ -84,7 +95,7 @@ fn found_knowing(cfg: &Config, nodes: &[Node], public: &Known) -> (LocalData, Fo
         published: &[],
     };
     let v6 = vec![("2001:db8:7::1".parse().unwrap(), 64)];
-    let f = work_out(cfg, &home, nodes, v6, true, public);
+    let f = work_out(cfg, &home, nodes, v6, true, seen);
     (data, f)
 }
 
@@ -403,7 +414,11 @@ fn api_919_a_published_name_wins() {
         devices: &none,
         published: &published,
     };
-    let f = work_out(&c, &home, &two(), Vec::new(), true, &Known::default());
+    let seen = Seen {
+        known: &Known::default(),
+        members: &[],
+    };
+    let f = work_out(&c, &home, &two(), Vec::new(), true, &seen);
     let name = "companion.home.example.net";
     assert_eq!(f.shown.own_records, [name]);
     assert_eq!(ask(&f, name, rtype::A, Some(HOME)), None);
@@ -765,17 +780,22 @@ fn dns_911_soa_and_name_servers_of_a_private_domain() {
     );
 }
 
-/// REQ: DNS-911 - not set, an address is answered only after a lookup that found no public one; "always"
-/// answers whatever is known and "never" adds nothing. The card is told which of these it is.
+/// REQ: DNS-911 - not set, an address is answered only after a lookup that found no other server: public
+/// or private. "Always" answers whatever is known and "never" adds nothing. The card is told which of
+/// these it is.
 #[test]
-fn dns_911_a_public_address_is_left_alone_until_someone_says_always() {
+fn dns_911_another_address_is_left_alone_until_someone_says_always() {
     let at = |a: &str| a.parse::<IpAddr>().unwrap();
+    let of = |list: &[&str]| Known::new(APEX, list.iter().map(|a| at(a)).collect());
     let unknown = Known::default();
     let other = Known::new("example.org", Vec::new());
-    let none = Known::new(APEX, Vec::new());
-    let public = Known::new(APEX, vec![at("192.0.2.7")]);
-    // One of the addresses that is answered here: it takes nothing away.
-    let ours = Known::new(APEX, vec![at("10.20.0.53")]);
+    let none = of(&[]);
+    let public = of(&["192.0.2.7"]);
+    let private = of(&["192.168.1.80"]);
+    let both = of(&["192.168.1.80", "192.0.2.7"]);
+    // WrenDNS's own: the shared address, which is answered here, and those of the two nodes.
+    let ours = of(&["10.20.0.53", "10.20.0.11", "10.20.0.12"]);
+    let ours_and_one = of(&["10.20.0.53", "192.168.1.80"]);
     let set = |line: &str| {
         with(
             &format!("shared_name = \"dns.home.example.net\"\n{line}"),
@@ -785,20 +805,25 @@ fn dns_911_a_public_address_is_left_alone_until_someone_says_always() {
     let automatic = set("");
     let always = set("home_domain_answer = true");
     let never = set("home_domain_answer = false");
-    for (c, known, state, answers, listed) in [
-        (&automatic, &unknown, "looking", false, 0),
-        (&automatic, &other, "looking", false, 0),
-        (&automatic, &none, "answers", true, 0),
-        (&automatic, &public, "public_address", false, 1),
-        (&automatic, &ours, "answers", true, 0),
-        (&always, &unknown, "answers", true, 0),
-        (&always, &public, "answers", true, 1),
-        (&never, &none, "off", false, 0),
+    for (c, known, state, answers, public_ones, others) in [
+        (&automatic, &unknown, "looking", false, 0, 0),
+        (&automatic, &other, "looking", false, 0, 0),
+        (&automatic, &none, "answers", true, 0, 0),
+        (&automatic, &public, "public_address", false, 1, 0),
+        (&automatic, &private, "other_server", false, 0, 1),
+        (&automatic, &both, "public_address", false, 1, 1),
+        (&automatic, &ours, "answers", true, 0, 0),
+        (&automatic, &ours_and_one, "other_server", false, 0, 1),
+        (&always, &unknown, "answers", true, 0, 0),
+        (&always, &public, "answers", true, 1, 0),
+        (&always, &private, "answers", true, 0, 1),
+        (&never, &none, "off", false, 0, 0),
     ] {
         let (_, f) = found_knowing(c, &two(), known);
         let why = format!("{:?} {known:?}", c.local.home_domain_answer);
         assert_eq!(f.home.state, state, "{why}");
-        assert_eq!(f.home.public.len(), listed, "{why}");
+        assert_eq!(f.home.public.len(), public_ones, "{why}");
+        assert_eq!(f.home.others.len(), others, "{why}");
         assert_eq!(
             f.home.addresses,
             if answers {
@@ -819,6 +844,30 @@ fn dns_911_a_public_address_is_left_alone_until_someone_says_always() {
         assert_eq!(f.names(Some(at(HOME))).is_some(), state != "off", "{why}");
         // The upstreams are asked unless the setting is "never".
         assert_eq!(f.asks(), (state != "off").then_some(APEX), "{why}");
+    }
+}
+
+/// REQ: DNS-911 - the address of a member that is down is still WrenDNS's own: an upstream that gives it
+/// names no other server.
+#[test]
+fn dns_911_a_member_that_is_down_is_no_other_server() {
+    let at = |a: &str| a.parse::<IpAddr>().unwrap();
+    let member = |a: &str| Member {
+        api_url: format!("https://{a}"),
+        ..Member::default()
+    };
+    let all = [member("10.20.0.11"), member("10.20.0.12")];
+    let all = member_addresses(&all, |ip| near(ip, &[]));
+    assert_eq!(all, [at("10.20.0.11"), at("10.20.0.12")]);
+    let known = Known::new(APEX, vec![at("10.20.0.12")]);
+    // `b` is down: it is not among the nodes.
+    for (members_known, state) in [(all.as_slice(), "answers"), (&[], "other_server")] {
+        let seen = Seen {
+            known: &known,
+            members: members_known,
+        };
+        let (_, f) = found_seeing(&cfg(""), &members("b"), &seen);
+        assert_eq!(f.home.state, state, "{members_known:?}");
     }
 }
 

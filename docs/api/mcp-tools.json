@@ -2525,7 +2525,7 @@
           "type": "integer"
         },
         "homeDomainAnswer": {
-          "description": "Whether the domain itself answers with the shared address, or the nodes' addresses, for clients at home, and SOA and NS name the nodes. automatic (the default): unless the domain has a public address. always: also then, which takes a public web site at that name away from devices at home. A record of your own wins.",
+          "description": "Whether the domain itself answers with the shared address, or the nodes' addresses, for clients at home, and SOA and NS name the nodes. automatic (the default): unless the upstream servers give the domain another address than WrenDNS's own. always: also then, which takes a web site or a server at that name away from devices at home. A record of your own wins.",
           "enum": [
             "automatic",
             "always",

@@ -278,7 +278,7 @@ shared_name = "dns.home.example.net"   # needs a record of its own
 companion_discovery = true             # false: nothing of this is answered
 ```
 
-Companions are then sent to that name. Without one they are told of each node that this node knows and that is up, and `companion.<your domain>` has all their addresses. The domain itself can answer the same addresses, and does so by default unless it has a public address: see [the domain itself](running.md#the-domain-itself).
+Companions are then sent to that name. Without one they are told of each node that this node knows and that is up, and `companion.<your domain>` has all their addresses. The domain itself can answer the same addresses, and does so by default unless your upstream servers give it another address: see [the domain itself](running.md#the-domain-itself).
 
 **Your own record wins.** A local record, a hosts-file line or a zone's record with one of these names is answered instead, and the page says so. A name that you publish with one of these names wins too. A wildcard record such as `*.home.example.net` doesn't: devices at home get WrenDNS's answer, and everybody else, or everybody while WrenDNS has none, still gets the wildcard's. The page says so. A wildcard in a zone of WrenDNS wins. No device and no companion gets the name `companion`: a device that was called so before the update is no longer answered by that name.
 

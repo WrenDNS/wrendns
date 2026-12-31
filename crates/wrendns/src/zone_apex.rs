@@ -55,9 +55,9 @@ fn covers(suffix: &str, name: &NameBuf) -> bool {
 }
 
 /// Whether the owner sends the domain elsewhere: a `[[route]]` to another resolver (unless a `[[zone]]`
-/// has it) or a group's rewrite; which of the two, in the words of the card.
-fn elsewhere(cfg: &Config, domain: &NameBuf, has_zone: bool) -> Option<&'static str> {
-    let routed = !has_zone
+/// for all clients has it: `zoned`) or a group's rewrite; which of the two, in the words of the card.
+fn elsewhere(cfg: &Config, domain: &NameBuf, zoned: bool) -> Option<&'static str> {
+    let routed = !zoned
         && cfg
             .route
             .iter()
@@ -93,10 +93,12 @@ impl Apex {
         };
         let zones = || cfg.zone.iter().filter(|z| covers(&z.name, &name));
         let has_zone = zones().next().is_some();
+        // A zone for some groups leaves the other clients to a route.
+        let for_all = zones().any(|z| z.groups.is_empty());
         let owners = if taken {
             Some("own_record")
         } else {
-            elsewhere(cfg, &name, has_zone)
+            elsewhere(cfg, &name, for_all)
         };
         let left = owners.is_some();
         let soa = (!left && !has_zone && never_public(domain))
@@ -105,7 +107,7 @@ impl Apex {
         Self {
             domain: name,
             addresses: if left { Vec::new() } else { addresses },
-            zoned: zones().any(|z| z.groups.is_empty()),
+            zoned: for_all,
             owners,
             servers,
             soa,
@@ -120,8 +122,9 @@ impl Apex {
         self.owners
     }
 
-    /// REQ: DNS-911 - whether a client at home may be getting public addresses for `domain` now, which
-    /// ones from here would take away. A domain with a zone of the owner's was never asked in public.
+    /// REQ: DNS-911 - whether a client at home may be getting addresses for `domain` from the upstreams
+    /// now, which ones from here would take away: a name that the public DNS can have. A domain with a
+    /// zone of the owner's for all clients is never asked upstream.
     pub(crate) fn may_be_public(&self, domain: &str) -> bool {
         self.owners.is_none() && !self.zoned && !never_public(domain)
     }

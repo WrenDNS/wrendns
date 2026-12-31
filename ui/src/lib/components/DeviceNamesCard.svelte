@@ -45,16 +45,20 @@
   // REQ: DNS-911 — the setting (`null`: automatic), and the node's own answer about it.
   const choice = $derived<Choice>(defs.home_domain_answer === true ? 'always' : defs.home_domain_answer === false ? 'never' : 'automatic');
   const choiceWords: Record<Choice, string> = { automatic: 'Automatic', always: 'Always', never: 'Never' };
-  const home = $derived((defs.home_domain_status ?? {}) as { state?: string; addresses?: string[]; public?: string[] });
+  const home = $derived((defs.home_domain_status ?? {}) as { state?: string; addresses?: string[]; public?: string[]; others?: string[] });
+  // What the upstream servers give for the domain that is not WrenDNS's own: public, and not.
   const publicAddresses = $derived((home.public ?? []).join(', '));
+  const otherAddresses = $derived((home.others ?? []).join(', '));
   const now = $derived.by(() => {
     switch (home.state) {
       case 'answers':
         return `answers with ${(home.addresses ?? []).join(', ')}`;
       case 'public_address':
         return 'a public address exists, so it is left alone';
+      case 'other_server':
+        return 'another server answers for it, so it is left alone';
       case 'looking':
-        return 'waiting to hear whether it has a public address';
+        return 'waiting to hear whether another server answers for it';
       case 'own_record':
         return 'your own record is used';
       case 'own_route':
@@ -84,6 +88,7 @@
     } catch (e) {
       error = e;
     }
+    ended += 1;
   }
   $effect(() => {
     void load();
@@ -91,12 +96,15 @@
   // The node works names out every 10 seconds: what it does is read again after a change.
   let later: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(later));
-  // REQ: DNS-911 — the lookup of public addresses can take longer than that: while the node waits for
-  // it, the card reads again every few seconds, for about 2 minutes.
+  // REQ: DNS-911 — the lookup of the upstream servers can take longer than that: while the node waits
+  // for it, the card reads again every few seconds, for about 2 minutes. Each read that ends, also
+  // one that failed, starts the next.
   const AGAIN_MS = 3_000;
   const AGAIN_MAX = 40;
   let reads = 0;
+  let ended = $state(0);
   $effect(() => {
+    void ended;
     if (!local) return;
     if (home.state && home.state !== 'looking') {
       reads = 0;
@@ -258,13 +266,24 @@
     {#if home.state === 'public_address'}
       <p class="notice warn small" data-testid="home-domain-public">
         <strong>{domainText} has a public address</strong> ({publicAddresses}), so WrenDNS adds no address: a public
-        web site there keeps working at home. To lead devices at home to your nodes instead, set
-        “The domain itself answers” to Always.
+        web site there keeps working at home. There is nothing to do to keep it. To lead devices at home to your
+        nodes instead, set “The domain itself answers” to Always.
+      </p>
+    {:else if home.state === 'other_server'}
+      <p class="notice warn small" data-testid="home-domain-other">
+        <strong>Another server answers for {domainText}</strong> ({otherAddresses}), so WrenDNS adds no address:
+        what you reach by that name keeps working. There is nothing to do to keep it. To lead devices at home to
+        your nodes instead, set “The domain itself answers” to Always.
       </p>
     {:else if home.state === 'answers' && publicAddresses}
       <p class="notice warn small" data-testid="home-domain-public">
         <strong>{domainText} also has a public address</strong> ({publicAddresses}). Devices at home get WrenDNS
         instead. To keep that address at home, choose Automatic or Never, or add your own record for the domain.
+      </p>
+    {:else if home.state === 'answers' && otherAddresses}
+      <p class="notice warn small" data-testid="home-domain-other">
+        <strong>Another server answers for {domainText}</strong> ({otherAddresses}). Devices at home get WrenDNS
+        instead. To keep that server, choose Automatic or Never, or add your own record for the domain.
       </p>
     {/if}
     {#if writable && !form}
@@ -301,10 +320,10 @@
       </label>
       <p class="muted small">
         At home, the domain (such as home.example.net) can answer with the address your nodes share, or with each
-        node's address. Automatic: it does, unless the domain has a public address, such as a public web site's.
-        Always: also then. Never: not at all. A record of your own for it wins. An address inside a network is not
-        a public one: if your upstream server answers the domain with such an address, choose Never or add your own
-        record.<HelpButton id="home-domain-answer" />
+        node's address. Automatic: it does, unless your upstream servers give the domain another address: a public
+        one, such as a public web site's, or one of another server at home. Always: also then. Never: not at all.
+        A record of your own for it wins. A domain that no public zone can have, such as home.arpa, is not looked
+        up.<HelpButton id="home-domain-answer" />
       </p>
       <label>
         TTL of device names (seconds)
