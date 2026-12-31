@@ -492,17 +492,19 @@ fn cld_922_a_tick_ends_with_another_source() {
     );
 }
 
+/// A list of the admin's own at `url`, with a tick: does it stay home for its licence?
+fn barred(url: &str) -> bool {
+    // A literal string, as a spelling can hold a backslash.
+    let mut c = Case::new(&format!("[[list]]\nname = \"mine\"\nurl = '{url}'\n"));
+    c.tick("mine");
+    assert!(ticked(&c.cfg, &c.cfg.list[0]));
+    wrendns_config::categories::stays_home(&c.cfg.list[0]).is_some()
+}
+
 // CLD-924, ADR-1192 point 9 (owner decision): a list that may not be passed on stays home, by its name in the
 // catalog, by its address, by the address of what it is made from, and also with a tick.
 #[test]
 fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
-    let barred = |url: &str| {
-        // A literal string, as a spelling can hold a backslash.
-        let mut c = Case::new(&format!("[[list]]\nname = \"mine\"\nurl = '{url}'\n"));
-        c.tick("mine");
-        assert!(ticked(&c.cfg, &c.cfg.list[0]));
-        wrendns_config::categories::stays_home(&c.cfg.list[0]).is_some()
-    };
     let of = |id: &str| {
         let c = wrendns_config::categories::catalog();
         c.sources.iter().find(|s| s.id == id).unwrap()
@@ -575,6 +577,23 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
     ] {
         assert!(!barred(&other), "{other}");
     }
+    // A prefix of the catalog names a whole folder, or the form above would not cover it.
+    let sources = &wrendns_config::categories::catalog().sources;
+    assert!((sources.iter().filter_map(|s| s.url_prefix.as_ref())).all(|p| p.ends_with('/')));
+
+    let mut c = Case::new(&format!(
+        "[[list]]\nname = \"mine\"\nurl = \"{}\"\n[[list]]\nname = \"ads\"\nurl = \"https://lists.example.org/ads.txt\"\n",
+        porn.url
+    ));
+    c.tick("mine");
+    let v = c.view();
+    assert_eq!(lists(&v), ["ads"]);
+    assert_eq!(omitted(&v), [("list", "list_licence", 1, vec!["default"])]);
+}
+
+// CLD-924, ADR-1192 point 9: the repository that a barred source is made from, under each name of its host.
+#[test]
+fn cld_924_a_barred_repository_is_known_under_the_other_names_of_its_files() {
     // The repository of a source, also where the site with the code hands its files on; a path that
     // leaves the repository is not in it.
     for of_repo in [
@@ -614,16 +633,4 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
     ] {
         assert!(!barred(outside), "{outside}");
     }
-    // A prefix of the catalog names a whole folder, or the form above would not cover it.
-    let sources = &wrendns_config::categories::catalog().sources;
-    assert!((sources.iter().filter_map(|s| s.url_prefix.as_ref())).all(|p| p.ends_with('/')));
-
-    let mut c = Case::new(&format!(
-        "[[list]]\nname = \"mine\"\nurl = \"{}\"\n[[list]]\nname = \"ads\"\nurl = \"https://lists.example.org/ads.txt\"\n",
-        porn.url
-    ));
-    c.tick("mine");
-    let v = c.view();
-    assert_eq!(lists(&v), ["ads"]);
-    assert_eq!(omitted(&v), [("list", "list_licence", 1, vec!["default"])]);
 }
