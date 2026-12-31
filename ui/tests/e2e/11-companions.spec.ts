@@ -1373,6 +1373,10 @@ test('api_920 node facts: on by default for xdr, what it sees, off and on again'
   const id = 'xdr';
   try {
     await page.goto('/#/settings?tab=companions');
+    // The tests above leave the page on this address, so `goto` alone loads nothing and the card can
+    // still list an entry they removed through the API. A registration sends the whole list the card
+    // holds, which would register that entry again.
+    await page.reload();
     const card = page.getByTestId('companions-card');
     await expect(card).toBeVisible({ timeout: 15_000 });
     const confirm = async (start: string) => {
@@ -1452,6 +1456,11 @@ test('api_920 node facts: on by default for xdr, what it sees, off and on again'
       await apiCtx.dispose();
     }
   } finally {
-    await page.request.delete(`/api/v1/companions/${id}`, { headers: h() }).catch(() => {});
+    // Soft, so that a failure above is still the one that's reported.
+    const gone = await page.request.delete(`/api/v1/companions/${id}`, { headers: h() });
+    expect.soft(gone.status(), await gone.text()).toBeLessThan(300);
+    // Later spec files share this node and start from an empty list.
+    const left = (await (await page.request.get('/api/v1/companions')).json()) as { companions: { id: string }[] };
+    expect.soft(left.companions.map((c) => c.id)).toEqual([]);
   }
 });
