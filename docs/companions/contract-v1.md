@@ -929,17 +929,30 @@ The time `now` is the later of your clock and the latest `issued` of the signed 
 
 ### 14.5 Samples
 
-[`vectors/entitlement-vectors.json`](vectors/entitlement-vectors.json) has signed samples: root keys, manifest, statement and timestamp for paid, billing grace, offline grace, ended and revoked, and ones to refuse (a changed signature, another tenant, an older sequence, a wrong scope, a revoked timestamp key). Each names the time `now`. `expect` is what the node's own code gives. Where a companion decides otherwise ("fetch again", which the node leaves open), `companion_expect` gives the result of 14.3: use it.
+[`vectors/entitlement-vectors.json`](vectors/entitlement-vectors.json) has signed samples: root keys, manifest, statement and timestamp for paid, billing grace, offline grace, ended and revoked, and ones to refuse (a changed signature, another tenant, an older sequence, a wrong scope, a revoked timestamp key). Each names the time `now`. `expect` is what the node's own code gives. Where a companion's result is otherwise ("fetch again", which the node names as a state of its own), `companion_expect` gives the result of 14.3: use it.
 
-**Samples to come** (ADR-1249; they are added to the same file with the node's build, task T31.42; until then the text above is what counts, and the node follows it with the same build). The format of the signed objects does not change, and nor does what a companion makes of the samples of today.
-- *The manifest's time:* a new manifest that revokes the key of the held timestamp is judged by the clock without that timestamp, and taken; one that has expired by that time too is refused, and the timestamp stays.
-- *Running time,* as numbers only: a later signed time with something left over; one with nothing left; and a dropped signed time.
-- *Which timestamp to keep:* a later one without an entry for the stream, and a later one with a smaller number, do not replace the held one; a later one with the same number does.
-- *A revoked entitlement key:* a statement signed at `compromised_after`, and one signed after it, are dropped and the one before counts again; the same with none before; a new statement with the next sequence after the drop is taken; one signed earlier keeps the billing grace, also when a timestamp names a newer sequence.
-- *What counts again:* a drop whose earlier statement has a later `not_after` than the dropped one: a licence for the billing grace after the revocation was first seen, and no longer; and a drop with a held timestamp from before the revocation that names the earlier statement: "fetch again", and not "no renewal".
-- *A new statement after a revocation:* one of a good key with a lower sequence than the revoked key's statement, issued after `compromised_after`, is taken; one that is older by both is refused.
-- *Other clusters:* a newer statement whose `clusters` does not list the cluster replaces the held one and gives no licence; a newer one that lists it again gives the licence back.
-- *`ecdsa_p256`:* paid, billing grace, "fetch again", a changed statement signature and a changed timestamp signature, all with P-256 test keys; and a signature in DER, which is refused.
+**The rules of ADR-1249** have samples in two further lists of the same file, so that a reader of `cases` alone passes over them. The format of the signed objects does not change, and nor does what a companion makes of the samples in `cases`.
+
+`rule_cases` are signed with `ecdsa_p256` test keys, which is what the cloud signs with. The signatures are stored in the file, because a P-256 signature differs each time. Each sample has the fields of a sample in `cases`, and some of these:
+
+- `earlier`: statements (`signed`, `payload`) that you verified before the one in `answer`, the oldest first;
+- `held_timestamp`: a timestamp that you took before the one in `answer`;
+- `later_manifest` and `revocation_seen`, as in `cases`: a manifest that arrives next, and your clock when it arrives;
+- `next`: a statement that arrives after that manifest.
+
+Take them in this order: `earlier`, the statement in `answer`, `held_timestamp`, the timestamp in `answer`, `later_manifest`, `next`. Then judge at `now`. `expect` has these too: `sequence` (of the statement that counts, left out when there is none), `timestamp_issued` (of the timestamp that you hold for your stream), and `later_manifest` and `next` (`accepted`, or the node's word for the refusal). As in `cases`, `timestamp` is `key_revoked` when the later manifest drops the one that you hold.
+
+The samples cover:
+
+- *the manifest's time:* a new manifest that revokes the key of the held timestamp is judged by the clock without that timestamp, and taken; one that has expired by that time too is refused, and the timestamp stays;
+- *which timestamp to keep:* a later one without an entry for the stream, and a later one with a smaller number, do not replace the held one; a later one with the same number does;
+- *a revoked entitlement key:* a statement signed at `compromised_after`, and one signed after it, are dropped and the one before counts again; the same with none before; a new statement with the next sequence after the drop is taken; one signed earlier keeps the billing grace, also when a timestamp names a newer sequence;
+- *what counts again:* a drop whose earlier statement has a later `not_after` than the dropped one gives a licence for the billing grace after the revocation was first seen, and no longer; a drop with a held timestamp from before the revocation that names the earlier statement gives "fetch again", and not "no renewal";
+- *a new statement after a revocation:* one of a good key with a lower sequence than the revoked key's statement, issued after `compromised_after`, is taken; one that is older by both is refused;
+- *other clusters:* a newer statement whose `clusters` does not list the cluster replaces the held one and gives no licence; a newer one that lists it again gives the licence back;
+- *`ecdsa_p256`:* paid, billing grace, "fetch again", a changed statement signature and a changed timestamp signature; and a statement and a timestamp with a signature in DER, which are refused.
+
+`running_time` is for the count of 14.4 point 4, as numbers only: `clock`, the `signed_time` and the `count` that you hold, and in `then` the next `signed_time`. With `dropped`, the object that gave the old one is dropped and the new one is the latest that is left. `expect` gives the time before (`now_before`), then the new `count` and `now`. The node counts no running time, so these are for companions.
 
 **The sample keys are for tests only, and their private halves are public:** they come from fixed seeds in this repository, so anyone can sign with them. A product MUST refuse them. The real root keys do not exist yet; they will be published for companion authors (`docs/design/companion-plugins.md` section 8.18, need 9).
 

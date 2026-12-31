@@ -72,6 +72,9 @@ pub struct Metrics {
     pub refused_blob: AtomicU64,
     pub heartbeats_dropped: AtomicU64,
     pub frames_ignored: AtomicU64,
+    /// REQ: CLD-912 (§6.9) — unasked entitlement sets that a later one replaced before the node
+    /// took them.
+    pub entitlement_sets_replaced: AtomicU64,
     pub refused_after_close: AtomicU64,
     pub unread_resets: AtomicU64,
     pub blob_done_ignored: AtomicU64,

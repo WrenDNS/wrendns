@@ -7,6 +7,7 @@
 
 pub mod crypto;
 pub mod entitlement;
+pub mod entitlement_set;
 pub mod envelope;
 pub mod error;
 pub mod jcs;
@@ -14,8 +15,14 @@ pub mod manifest;
 pub mod timestamp;
 
 pub use entitlement::{
-    EndedReason, EntitlementStatement, EntitlementStatus, EntitlementStore, MAX_BILLING_GRACE_DAYS,
-    MAX_OFFLINE_GRACE_DAYS, StoredEntitlement,
+    DroppedStatements, EndedReason, EntitlementStatement, EntitlementStatus, EntitlementStore,
+    MAX_BILLING_GRACE_DAYS, MAX_EARLIER_STATEMENTS, MAX_OFFLINE_GRACE_DAYS, RevocationLimits,
+    StoredEntitlement,
+};
+pub use entitlement_set::{
+    MAX_ENVELOPE_BYTES, MAX_KEY_ID_BYTES, MAX_PAYLOAD_BYTES, MAX_SET_STATEMENTS,
+    MAX_SIGNATURE_BYTES, MAX_TIMESTAMP_BYTES, SetOutcome, SetStatement, SetTimestamp,
+    StatementOutcome, TimestampOutcome, take_set,
 };
 pub use envelope::{
     ClassMapMatchKind, ClassMapRule, ContentEnvelope, ContentHealth, ContentStore,
@@ -31,14 +38,14 @@ pub use error::PlatformError;
 pub use jcs::{
     CHANGE_DOMAIN, CONTENT_DOMAIN, IJSON_MAX_SAFE_INT, MANIFEST_DOMAIN, MAX_JSON_BYTES,
     MAX_JSON_DEPTH, TIMESTAMP_DOMAIN, canonical_json, canonical_json_of, domain_input,
-    parse_strict_ijson,
+    parse_canonical_ijson, parse_strict_ijson,
 };
 pub use manifest::{
     KeyAlgorithm, KeyManifest, ManifestHealth, ManifestKey, ManifestStore, PlatformScope,
     RELEASE_ROOT_KEYS, ROOT_A_KEY_ID, ROOT_B_KEY_ID, RevokedKey, RootKeys, RootSlot,
-    SignedManifest,
+    SignedManifest, SignedTime,
 };
 pub use timestamp::{
-    FreshnessStatus, MAX_TIMESTAMP_LIFETIME_SECS, SignedTimestamp, StaleReason, TimestampStatement,
-    TimestampStore,
+    FreshnessStatus, MAX_TIMESTAMP_LIFETIME_SECS, SignedTimestamp, StaleReason,
+    TENANT_STREAM_PREFIX, TenantTimestamps, TimestampStatement, TimestampStore,
 };
