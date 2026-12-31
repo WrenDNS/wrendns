@@ -11,6 +11,7 @@ fn ip(last: u8) -> IpAddr {
 
 fn asking(nonce: [u8; 32]) -> NameGrantAsk {
     NameGrantAsk {
+        separate_address: false,
         public_key: proof::text(&[5; 32]),
         id: "films-app".into(),
         label: "films".into(),

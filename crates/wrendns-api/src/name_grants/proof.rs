@@ -127,7 +127,8 @@ pub fn typed_code(typed: &str) -> Option<String> {
 pub struct SignedHeader {
     /// The companion's ID.
     pub id: String,
-    /// The address that the companion calls from, as it states it.
+    /// The address that the companion is reached at, as it states it: the one it calls from, unless an
+    /// administrator confirmed two (ADR-1243).
     pub address: IpAddr,
     /// The MAC of its interface: a claim.
     pub mac: Option<String>,

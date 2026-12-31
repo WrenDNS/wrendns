@@ -18,6 +18,7 @@ use wrendns_config::name_grant::{self, DEFAULT_TTL, RecordSet, Service};
 use super::desk::{Outcome, Request, Taken, rfc3339};
 use super::reads;
 use super::rules::{self, Around, Asker, OnInterface};
+use super::separate::{self, Pair};
 use super::store::{self, Heard, NextKey, Row, Set, Stopped, Waiting};
 use super::{Change, auth_of, commit, companion_actor, decides_here, on_state, shown_records};
 use crate::companions::{HostsIndex, ZoneIndex};
@@ -105,16 +106,8 @@ pub(crate) async fn run(
     tokio::task::spawn_blocking(move || auth.audit_ready())
         .await
         .map_err(|e| Problem::internal(format!("request worker failed: {e}")))??;
+    // What a signed call states is judged against its request or grant, which only this node knows.
     let source = call.source.to_canonical();
-    if let Some(c) = call.op.signed()
-        && c.header.address.to_canonical() != source
-    {
-        return Err(Problem::new(
-            Code::AddressRefused,
-            "the companion's address isn't the one of the call",
-        )
-        .reason("not_the_source"));
-    }
     match call.op {
         CompanionOp::Ask { ask } => take_request(src, by, ask, source).await,
         CompanionOp::Reveal { request, reveal } => {
@@ -126,7 +119,7 @@ pub(crate) async fn run(
                 expires: rfc3339(ends),
             }))
         }
-        CompanionOp::Result { request, call } => result(src, &request, &call),
+        CompanionOp::Result { request, call } => result(src, &request, &call, source),
         CompanionOp::Records { id, call } => records(src, &by, &id, &call, source).await,
         CompanionOp::SignOff { id, call } => sign_off(src, &id, &call, source).await,
         CompanionOp::GiveUp { id, call } => give_up(src, &id, &call, source).await,
@@ -188,14 +181,22 @@ async fn take_request(
     let now = wrendns_verdict::unix_now();
     src.name_grants.takes(source, now)?;
     check_ask(&ask)?;
+    separate::settle_ask(&mut ask, source)?;
     ask.reads = known_reads(&ask.reads);
     let cfg = src.config.load_full();
     let hosts = HostsIndex::read_blocking(&cfg).await;
     let zones = ZoneIndex::read_blocking(&cfg).await;
     let around = Around::of(src, &by.interfaces, &hosts, &zones);
     rules::check_address(source, ask.mac.as_deref(), &around)?;
+    let mut detail = json!({ "displayName": ask.display_name, "label": ask.label, "mac": ask.mac, "node": by.node, "reads": ask.reads });
+    if ask.separate_address {
+        separate::every_member_knows(src)?;
+        let held = on_state(&auth_of(src)?, super::stored).await?;
+        let to = ask.address.parse().unwrap_or(source);
+        separate::check_second(to, &around, &held, &ask.id)?;
+        detail["reachedAt"] = json!(ask.address);
+    }
     let issuer = issuer(src)?;
-    let detail = json!({ "displayName": ask.display_name, "label": ask.label, "mac": ask.mac, "node": by.node, "reads": ask.reads });
     let id = ask.id.clone();
     let taken = Taken {
         node: by.node,
@@ -217,7 +218,12 @@ async fn take_request(
     }))
 }
 
-fn result(src: &Arc<Sources>, id: &str, call: &SignedCall) -> Result<CompanionReply, Problem> {
+fn result(
+    src: &Arc<Sources>,
+    id: &str,
+    call: &SignedCall,
+    source: IpAddr,
+) -> Result<CompanionReply, Problem> {
     let now = wrendns_verdict::unix_now();
     let gone = || Problem::not_found("this request has ended: ask again");
     let r: Request = src.name_grants.request(id, now).ok_or_else(gone)?;
@@ -229,6 +235,17 @@ fn result(src: &Arc<Sources>, id: &str, call: &SignedCall) -> Result<CompanionRe
         || !proof::verified(&r.ask.public_key, &message, &h.signature)
     {
         return Err(bad_signature());
+    }
+    // REQ: API-917 (ADR-1243) - it states where it is reached, and with a second address calls from the first.
+    let other = r.ask.separate_address;
+    let stated = if other { separate::reached(&r) } else { source };
+    if h.address.to_canonical() != stated || (other && source != r.source) {
+        return Err(Problem::new(
+            Code::AddressRefused,
+            "the companion's address isn't the one of its request",
+        )
+        .reason("not_the_source")
+        .hint(separate::HINT));
     }
     check_counter(h.counter, r.counter)?;
     src.name_grants.request_counter(id, h.counter, now);
@@ -306,6 +323,8 @@ pub(super) struct Admitted {
     pub(super) row: Row,
     /// The row has to be stored whatever the call asks for: a new key came into use, or two copies run.
     pub(super) dirty: bool,
+    /// REQ: API-917 (ADR-1243) - another pair of addresses than the grant's.
+    pub(super) changed: Option<Pair>,
 }
 
 /// Everything that is checked before what a call wants. The caller holds [`super::desk::Desk::turn`].
@@ -331,6 +350,7 @@ pub(super) async fn admit(
         return Err(bad_signature());
     }
     let by = signer(&row, call, now)?;
+    let changed = separate::stated(&row, h.address, source)?;
     // Without a note this node became the primary only now.
     let first = || kept.unwrap_or_else(|| row.heard_before(now));
     let last = src
@@ -343,7 +363,8 @@ pub(super) async fn admit(
     let heard = src.name_grants.live(id, first, |l| {
         l.heard.counter = h.counter;
         let heard = l.copies.hear(&h.instance, source, now);
-        if heard.is_ok() {
+        // REQ: API-917 (ADR-1243) - silence goes by the confirmed address that calls come from.
+        if heard.is_ok() && changed.is_none() {
             l.heard.at = now;
             // While the records are stopped, the address may be another device's.
             if mac.is_some() && row.stopped.is_none() {
@@ -410,7 +431,11 @@ pub(super) async fn admit(
         );
         dirty = true;
     }
-    Ok(Admitted { row, dirty })
+    Ok(Admitted {
+        row,
+        dirty,
+        changed,
+    })
 }
 
 pub(super) fn on_hold() -> Problem {
@@ -499,9 +524,10 @@ async fn records(
 ) -> Result<CompanionReply, Problem> {
     let _turn = src.name_grants.turn.lock().await;
     let path = format!("/api/v1/name-grants/{id}/records");
-    let Admitted { row, dirty } = admit(src, id, call, ("PUT", &path), source).await?;
+    let admitted = admit(src, id, call, ("PUT", &path), source).await?;
     // A key change or a finding is kept even when the set is refused.
-    let done = set_records(src, by, id, call, source, &row, dirty).await;
+    let done = set_records(src, by, id, call, source, &admitted).await;
+    let Admitted { row, dirty, .. } = admitted;
     if done.is_err() && dirty {
         save(src, id, row, Vec::new()).await?;
     }
@@ -515,16 +541,24 @@ async fn set_records(
     id: &str,
     call: &SignedCall,
     source: IpAddr,
-    row: &Row,
-    dirty: bool,
+    admitted: &Admitted,
 ) -> Result<CompanionReply, Problem> {
     let now = wrendns_verdict::unix_now();
     let h = &call.header;
+    let Admitted {
+        row,
+        dirty,
+        changed,
+    } = admitted;
+    let (dirty, changed) = (*dirty, changed.as_ref());
     let asked = parse_set(id, &call.body)?;
-    if !asked.addresses.contains(&source) {
+    // What the companion states, which `admit` judged: the call's own address unless the grant has a pair.
+    let to = h.address.to_canonical();
+    let other = to != source;
+    if !asked.addresses.contains(&to) {
         return Err(Problem::new(
             Code::AddressRefused,
-            format!("the address of this call, {source}, isn't in the set"),
+            format!("the address that the companion is reached at, {to}, isn't in the set"),
         )
         .reason("not_the_source"));
     }
@@ -539,8 +573,15 @@ async fn set_records(
     let hosts = HostsIndex::read_blocking(&cfg).await;
     let zones = ZoneIndex::read_blocking(&cfg).await;
     let around = Around::of(src, &by.interfaces, &hosts, &zones);
-    let mac = h.mac.as_deref();
+    // REQ: API-917 (ADR-1243) - with a second address the companion's MAC says nothing about either.
+    let paired = row.pair.is_some();
+    let stated_mac = h.mac.clone().filter(|_| !paired);
+    let mac = stated_mac.as_deref();
     rules::check_address(source, mac, &around)?;
+    if other {
+        let held = on_state(&auth_of(src)?, super::stored).await?;
+        separate::check_second(to, &around, &held, id)?;
+    }
 
     // REQ: API-917 (decision 3) - only an address that a call came from: this one, and those that are
     // registered already and still may be.
@@ -549,15 +590,19 @@ async fn set_records(
         has(row.set.as_ref()) || has(row.waiting.as_ref().map(|w| &w.set))
     };
     let (addresses, left): (Vec<IpAddr>, Vec<IpAddr>) = asked.addresses.iter().partition(|ip| {
-        **ip == source || (known(ip) && rules::check_address(**ip, mac, &around).is_ok())
+        // A pair has one address; no other counts.
+        **ip == to || (!paired && known(ip) && rules::check_address(**ip, mac, &around).is_ok())
     });
     let unconfirmed: Vec<String> = left.iter().map(ToString::to_string).collect();
     let set = RecordSet { addresses, ..asked };
     let want = Set::of(&set);
 
     let same = |have: Option<&Set>, have_mac: Option<&str>| have == Some(&want) && have_mac == mac;
-    if same(row.set.as_ref(), row.mac.as_deref())
-        && (row.on_hold || (row.stopped.is_none() && row.waiting.is_none()))
+    // REQ: API-917 (ADR-1243) - a call proves only the first address of a pair.
+    let taken = separate::taken_over(row, &around.tables);
+    if changed.is_none()
+        && same(row.set.as_ref(), row.mac.as_deref())
+        && (row.on_hold || (row.stopped.is_none() && row.waiting.is_none() && taken.is_none()))
     {
         src.name_grants
             .live(id, Heard::default, |l| l.may_repeat(source.is_ipv4(), now))?;
@@ -572,6 +617,7 @@ async fn set_records(
     if let Some(w) = &row.waiting
         && w.set == want
         && w.mac.as_deref() == mac
+        && changed.is_none_or(|c| w.pair.as_ref().is_some_and(|p| p.same_addresses(c)))
     {
         src.name_grants
             .live(id, Heard::default, |l| l.may_repeat(source.is_ipv4(), now))?;
@@ -583,7 +629,10 @@ async fn set_records(
     src.name_grants
         .live(id, Heard::default, |l| l.may_change(now))?;
 
-    let mut mine = vec![source];
+    let mut mine = vec![to];
+    if other {
+        mine.push(source);
+    }
     mine.extend(row.set.iter().flat_map(|s| s.addresses.iter().copied()));
     let protected = crate::companion_blocks::all_protected_names(src, &cfg);
     let mut found = rules::find(
@@ -622,27 +671,40 @@ async fn set_records(
     let auth = auth_of(src)?;
     // REQ: API-917 (ADR-1237 point 21) - records that stopped because of silence don't come back by a call from an
     // address that another MAC has now, when the companion states none to compare.
-    let strangers = matches!(row.stopped, Some(Stopped::AddressLost | Stopped::Silent))
-        && mac.is_none()
-        && around.tables.mac_of(source).is_some()
-        && row
-            .mac
-            .as_deref()
-            .or(row.lease_mac.as_deref())
-            .is_some_and(|was| around.tables.bound(Some(&source), Some(was)).is_none());
-    if (moved && next.ask_first) || strangers {
+    let strangers = taken.is_some()
+        || separate::strangers(row, &around.tables)
+        || !paired
+            && matches!(row.stopped, Some(Stopped::AddressLost | Stopped::Silent))
+            && mac.is_none()
+            && around.tables.mac_of(source).is_some()
+            && row
+                .mac
+                .as_deref()
+                .or(row.lease_mac.as_deref())
+                .is_some_and(|was| around.tables.bound(Some(&source), Some(was)).is_none());
+    // REQ: API-917 (ADR-1243) - another pair always waits, whatever *Ask me first* says.
+    if changed.is_some() || (moved && next.ask_first) || strangers {
+        let pair = changed
+            .or(row.pair.as_ref())
+            .map(|p| Pair::new(p.from, p.to, &around.tables));
+        let from = changed.map(|p| p.from);
         next.waiting = Some(Waiting {
             set: want.clone(),
-            mac: h.mac.clone(),
+            mac: stated_mac.clone(),
             at: now,
+            pair,
         });
+        // The answered address is another device's: it is not answered while this waits.
+        if let Some(by) = taken.as_ref().filter(|_| next.stopped.is_none()) {
+            separate::stop_taken(&mut next, by, now);
+        }
         let text = answer(src, id, &next, "waiting_for_admin", unconfirmed);
         save(src, id, next, Vec::new()).await?;
         auth.record(
             &actor,
             "name_grant.address_waits",
             id,
-            &json!({ "addresses": want.addresses, "mac": h.mac }),
+            &json!({ "addresses": want.addresses, "mac": stated_mac, "callsFrom": from }),
         );
         return Ok(text);
     }
@@ -672,11 +734,13 @@ async fn set_records(
             ),
         );
     }
-    next.mac.clone_from(&h.mac);
+    next.mac.clone_from(&stated_mac);
     next.lease_mac = around
         .tables
         .mac_of(source)
         .or_else(|| next.lease_mac.take().filter(|_| !moved));
+    // Never another MAC than before: that would have waited above.
+    separate::learn(&mut next, &around.tables, now);
     next.set = Some(want.clone());
     next.stopped = None;
     next.waiting = None;
@@ -709,12 +773,18 @@ async fn sign_off(
 ) -> Result<CompanionReply, Problem> {
     let _turn = src.name_grants.turn.lock().await;
     let path = format!("/api/v1/name-grants/{id}/records");
-    let Admitted { mut row, dirty } = admit(src, id, call, ("DELETE", &path), source).await?;
-    if row.on_hold {
+    let Admitted {
+        mut row,
+        dirty,
+        changed,
+    } = admit(src, id, call, ("DELETE", &path), source).await?;
+    let may = separate::only_the_pair(changed.as_ref())
+        .and_then(|()| if row.on_hold { Err(on_hold()) } else { Ok(()) });
+    if let Err(p) = may {
         if dirty {
             save(src, id, row, Vec::new()).await?;
         }
-        return Err(on_hold());
+        return Err(p);
     }
     if row.set.is_none() && row.stopped == Some(Stopped::SignedOff) && !dirty {
         return Ok(answer(src, id, &row, "signed_off", Vec::new()));
@@ -746,12 +816,18 @@ async fn give_up(
 ) -> Result<CompanionReply, Problem> {
     let _turn = src.name_grants.turn.lock().await;
     let path = format!("/api/v1/name-grants/{id}");
-    let Admitted { mut row, dirty } = admit(src, id, call, ("DELETE", &path), source).await?;
-    if row.on_hold {
+    let Admitted {
+        mut row,
+        dirty,
+        changed,
+    } = admit(src, id, call, ("DELETE", &path), source).await?;
+    let may = separate::only_the_pair(changed.as_ref())
+        .and_then(|()| if row.on_hold { Err(on_hold()) } else { Ok(()) });
+    if let Err(p) = may {
         if dirty {
             save(src, id, row, Vec::new()).await?;
         }
-        return Err(on_hold());
+        return Err(p);
     }
     end(src, id, &format!("companion:{id}")).await?;
     auth_of(src)?.record(
@@ -792,15 +868,18 @@ async fn new_key(
     let h = &call.header;
     // The start that set the records, before this call counts as one of its own.
     let running = src.name_grants.current_copy(id);
-    let Admitted { mut row, dirty } = admit(src, id, call, ("POST", &path), source).await?;
+    let Admitted {
+        mut row,
+        dirty,
+        changed,
+    } = admit(src, id, call, ("POST", &path), source).await?;
     let checked = (|| {
+        separate::only_the_pair(changed.as_ref())?;
         if row.on_hold {
             return Err(on_hold());
         }
-        let registered = row
-            .set
-            .as_ref()
-            .is_some_and(|s| s.addresses.contains(&source));
+        let at = row.pair.as_ref().map_or(source, |p| p.to);
+        let registered = row.set.as_ref().is_some_and(|s| s.addresses.contains(&at));
         let same_start =
             running.as_deref() == Some(h.instance.as_str()) || row.instance == h.instance;
         if !(registered || same_start) {

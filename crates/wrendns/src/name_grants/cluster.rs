@@ -13,7 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use wrendns_api::name_grants::model::{
-    CompanionCall, CompanionReply, NameGrantList, NameGrantMember,
+    CompanionCall, CompanionOp, CompanionReply, NameGrantList, NameGrantMember,
 };
 use wrendns_api::name_grants::proof;
 use wrendns_api::problem::{Code, Problem};
@@ -218,7 +218,7 @@ pub(crate) async fn call(
         .load()
         .name_grant
         .iter()
-        .any(|g| g.addresses().any(|a| a == source));
+        .any(|g| g.calls_from == Some(source) || g.addresses().any(|a| a == source));
     src.name_door.let_in(source, registered, now)?;
     let me = admin::this_node(src)?;
     let Some(c) = src.cluster.as_deref().filter(|c| !c.is_primary()) else {
@@ -235,6 +235,19 @@ pub(crate) async fn call(
         .any(|m| m.node_id == primary && gate::knows(&m.features, Feature::CompanionNames));
     if !knows {
         return Err(super::desk::closed());
+    }
+    // REQ: CLU-010, API-917 (ADR-1243) - an older primary would take such a request for the calling address,
+    // and the code that the companion shows would match nothing.
+    let separate = matches!(&call.op, CompanionOp::Ask { ask } if ask.separate_address);
+    if separate
+        && !c.members().iter().any(|m| {
+            m.node_id == primary && gate::knows(&m.features, Feature::CompanionSeparateAddress)
+        })
+    {
+        return Err(Problem::new(
+            Code::UpgradeRequired,
+            "the primary doesn't know a companion that is reached at another address yet",
+        ));
     }
     let body = serde_json::to_vec(&Passed {
         call,

@@ -19427,6 +19427,8 @@ export interface components {
             accept: boolean;
             /** @description The addresses that the administrator saw waiting. When others wait by now, nothing is changed. */
             addresses: string[];
+            /** @description `waiting.callsFrom` as the administrator saw it. */
+            callsFrom?: string | null;
         };
         /** @description The answer to every call of a grant's holder. */
         NameGrantAnswer: {
@@ -19461,11 +19463,14 @@ export interface components {
             replace?: boolean;
             /** @description The registered companion with this ID is the same app (`companion` in the preview). */
             sameApp?: boolean;
+            /** @description *Yes, this app is reached at another address.* Required when the preview has `callsFrom`. */
+            separateAddress?: boolean;
         };
         /** @description `POST /api/v1/name-grants/requests`: a companion asks for its names. */
         NameGrantAsk: {
             /**
-             * @description Its own address, which must be the one that the call comes from.
+             * @description Its own address, which must be the one that the call comes from; with `separateAddress`, the address
+             *     where it is reached.
              * @example 192.0.2.80
              */
             address: string;
@@ -19500,6 +19505,11 @@ export interface components {
              *     ]
              */
             reads?: string[];
+            /**
+             * @description It is reached at `address` and calls from another one (a container behind a bridge, or NAT). The
+             *     administrator sees both and confirms them. The code covers `address`.
+             */
+            separateAddress?: boolean;
         };
         /** @description The node's half of the code. */
         NameGrantAsked: {
@@ -19602,6 +19612,8 @@ export interface components {
             approved: string;
             approvedBy: string;
             askFirst: boolean;
+            /** @description Where its calls come from, when the administrator confirmed that it is reached somewhere else. */
+            callsFrom?: string | null;
             /** @description When the records changed last (RFC 3339). */
             changed?: string | null;
             /** @description A `[[companion]]` entry has the same ID. */
@@ -19745,8 +19757,18 @@ export interface components {
         };
         /** @description The request that a typed code belongs to, and what approving it would do. Nothing is changed. */
         NameGrantPreview: {
-            /** @description The address that the request came from: compare it with the one beside the code. */
+            /**
+             * @description Where the companion is reached: compare it with the one beside the code. The address that the request
+             *     came from, unless `callsFrom` says another.
+             */
             address: string;
+            /**
+             * @description The address that the request came from, when the companion asks to be reached at another one. It isn't
+             *     part of the code.
+             */
+            callsFrom?: string | null;
+            /** @description What the node's own data calls the device with that address. */
+            callsFromDeviceName?: string | null;
             /** @description A registered companion has this ID: confirm that it is the same app. */
             companion: boolean;
             /** @description What the node's own data calls the device with that address. */
@@ -19853,8 +19875,17 @@ export interface components {
         };
         /** @description An address that waits for an administrator. */
         NameGrantWaiting: {
+            addressBefore?: string | null;
             addresses: string[];
             at: string;
+            /** @description The address that the call came from, for a companion that was confirmed with two: the new pair. */
+            callsFrom?: string | null;
+            /** @description The two that the grant has now, on a companion that was confirmed with two. */
+            callsFromBefore?: string | null;
+            /** @description What the node's data calls the device at `callsFrom`. */
+            callsFromDeviceName?: string | null;
+            /** @description What the node's data calls the device at the first of `addresses`, for such a companion. */
+            deviceName?: string | null;
             mac?: string | null;
         };
         /** @description The time in which companions may ask. */

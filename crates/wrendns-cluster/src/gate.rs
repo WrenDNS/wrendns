@@ -260,6 +260,11 @@ features! {
     /// answer the names and would give them to devices, so approvals wait until every member announces
     /// this. Taking a grant away never waits on the primary.
     CompanionNames: "companion_names", "names that a companion sets itself";
+    /// REQ: API-917, CLU-010 (ADR-1243) - a companion that is reached at another address than it calls from: the
+    /// pair of a grant, and `separateAddress` in a request and an approval. An older member refuses such a
+    /// companion's calls, and an older primary drops the pair, so approvals of one wait until every member
+    /// announces this.
+    CompanionSeparateAddress: "companion_separate_address", "a companion that is reached at another address than it calls from";
     /// REQ: CLD-903, CLU-010 (T36.10d, ADR-1232) - the `[[certificate]]` table and its forwarded actions: an
     /// older member refuses the unknown table and does not know the actions.
     Certificates: "certificates", "certificates";
@@ -453,6 +458,7 @@ mod tests {
                 "provider_changes".to_owned(),
                 "companion_links".to_owned(),
                 "companion_names".to_owned(),
+                "companion_separate_address".to_owned(),
                 "certificates".to_owned(),
             ]
         );
@@ -894,5 +900,15 @@ mod tests {
         assert_eq!(r.blockers.len(), 1);
         assert_eq!(r.blockers[0].node, "pi-b");
         assert!(check([("pi-a", "1.2.0", all.as_slice())], Feature::CompanionNames).is_ok());
+    }
+
+    // REQ: CLU-010, API-917 (ADR-1243) - a member that knows names but no second address holds back such an
+    // approval only.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_a_separate_address() {
+        let old = feats(&[Feature::CompanionNames]);
+        let ms = [("pi-b", "1.1.0", old.as_slice())];
+        assert!(check(ms, Feature::CompanionSeparateAddress).is_err());
+        assert!(check(ms, Feature::CompanionNames).is_ok());
     }
 }

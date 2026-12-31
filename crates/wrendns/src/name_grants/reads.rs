@@ -20,6 +20,7 @@ use wrendns_config::{Config, RouterKind};
 use super::calls::{Admitted, TakenBy, admit, on_hold, save};
 use super::desk::Live;
 use super::rules::{self, OnInterface, Tables};
+use super::separate;
 use super::store::{Heard, Row};
 use crate::discovery::inventory::{Inventory, Key};
 use crate::http::Sources;
@@ -38,10 +39,12 @@ fn allowed(r: &Row, what: &str, source: IpAddr) -> Result<(), Problem> {
         .reason(what)
         .hint("Go on without it. An administrator can allow it in Settings, Companions."));
     }
+    // REQ: API-917 (ADR-1243) - with a pair the records have the second address; the call came from the first.
+    let registered = r.pair.as_ref().map_or(source, |p| p.to);
     if !r
         .set
         .as_ref()
-        .is_some_and(|s| s.addresses.contains(&source))
+        .is_some_and(|s| s.addresses.contains(&registered))
     {
         return Err(Problem::new(
             Code::AddressRefused,
@@ -62,8 +65,12 @@ async fn admitted(
     source: IpAddr,
     what: &str,
 ) -> Result<(), Problem> {
-    let Admitted { row, dirty } = admit(src, id, call, at, source).await?;
-    let may = allowed(&row, what, source);
+    let Admitted {
+        row,
+        dirty,
+        changed,
+    } = admit(src, id, call, at, source).await?;
+    let may = separate::only_the_pair(changed.as_ref()).and_then(|()| allowed(&row, what, source));
     if dirty {
         save(src, id, row, Vec::new()).await?;
     }
@@ -181,7 +188,7 @@ fn look_up(src: &Sources, asked: &[IpAddr], interfaces: &[OnInterface]) -> Vec<N
 }
 
 /// The inventory's entry for the device that has `ip` now.
-fn entry_of(
+pub(super) fn entry_of(
     inv: &Inventory,
     ip: IpAddr,
     mac: Option<[u8; 6]>,
