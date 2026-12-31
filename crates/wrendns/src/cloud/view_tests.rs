@@ -491,3 +491,203 @@ fn cld_922_a_tick_ends_with_another_source() {
         "the same source is the same list"
     );
 }
+
+/// A list of the admin's own at `url`, with a tick: does it stay home for its licence?
+fn barred(url: &str) -> bool {
+    // A literal string, as a spelling can hold a backslash.
+    let mut c = Case::new(&format!("[[list]]\nname = \"mine\"\nurl = '{url}'\n"));
+    c.tick("mine");
+    assert!(ticked(&c.cfg, &c.cfg.list[0]));
+    wrendns_config::categories::stays_home(&c.cfg.list[0]).is_some()
+}
+
+// CLD-924, ADR-1192 point 9 (owner decision): a list that may not be passed on stays home, by its name in the
+// catalog, by its address, by the address of what it is made from, and also with a tick.
+#[test]
+fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
+    let of = |id: &str| {
+        let c = wrendns_config::categories::catalog();
+        c.sources.iter().find(|s| s.id == id).unwrap()
+    };
+    let porn = of("bonappetit-porn");
+    assert!(barred(&porn.url));
+    assert!(barred(&format!(
+        "{}main/other.txt",
+        porn.url_prefix.as_ref().unwrap()
+    )));
+    assert!(barred(
+        &of("packettale-push-notifications")
+            .url
+            .to_uppercase()
+            .replacen("HTTPS", "https", 1)
+    ));
+    let repo = of("packettale-stalkerware").upstream_repo.as_ref().unwrap();
+    assert!(barred(&format!(
+        "https://raw.githubusercontent.com/{repo}/master/x"
+    )));
+    assert!(!barred("https://lists.example.org/a.txt"));
+    // The same address in another spelling.
+    let (host, path) = porn.url["https://".len()..].split_once('/').unwrap();
+    for spelled in [
+        format!("https://{host}:443/{path}"),
+        format!("https://{host}./{path}"),
+        format!("https://{host}.:443/{path}"),
+        format!("https://someone@{host}/{path}"),
+        format!("HTTPS://{}/{path}", host.to_uppercase()),
+        format!("http://{host}:80/{path}"),
+        format!("{}?v=2", porn.url),
+        format!("{}#top", porn.url),
+    ] {
+        assert!(barred(&spelled), "{spelled}");
+    }
+    assert!(
+        !barred(&format!("https://{host}:8443/{path}")),
+        "another server"
+    );
+    // A source that is one file, with no prefix that would cover its spellings.
+    let one = of("packettale-stalkerware");
+    assert_eq!(one.url, "https://blocklist.packettale.com/stalkerware.txt");
+    let host = "blocklist.packettale.com";
+    for spelled in [
+        format!("https://{host}/%73talkerware.txt"),
+        format!("https://{host}/%53talkerware%2Etxt"),
+        format!("https://{host}/stalkerware%2etx%74"),
+        format!("https://{host}/./stalkerware.txt"),
+        format!("https://{host}/a/../stalkerware.txt"),
+        format!("https://{host}/a/b/%2e%2E/.%2e/stalkerware.txt"),
+        format!("https://{host}/../../stalkerware.txt"),
+        format!("https://{host}//stalkerware.txt"),
+        format!("https://{host}/stalkerware.txt/"),
+        format!("https://{host}/a%2F..%2Fstalkerware.txt"),
+        format!("https://{host}/a\\..\\stalkerware.txt"),
+        format!("https://{host}/stalkerware.txt/.."),
+        format!("https://{host}:/stalkerware.txt"),
+        format!("https://{host}:0443/stalkerware.txt"),
+        format!("https://{host}:+443/stalkerware.txt"),
+        format!("https://{host}:https/stalkerware.txt"),
+        format!("https://{host}../stalkerware.txt"),
+    ] {
+        assert!(barred(&spelled), "{spelled}");
+    }
+    for other in [
+        format!("https://{host}/stalkerware.txt.old"),
+        format!("https://{host}/a/stalkerware.txt"),
+        format!("https://{host}/%2573talkerware.txt"),
+        format!("https://{host}"),
+    ] {
+        assert!(!barred(&other), "{other}");
+    }
+    // A prefix of the catalog names a whole folder, or the form above would not cover it.
+    let sources = &wrendns_config::categories::catalog().sources;
+    assert!((sources.iter().filter_map(|s| s.url_prefix.as_ref())).all(|p| p.ends_with('/')));
+
+    let mut c = Case::new(&format!(
+        "[[list]]\nname = \"mine\"\nurl = \"{}\"\n[[list]]\nname = \"ads\"\nurl = \"https://lists.example.org/ads.txt\"\n",
+        porn.url
+    ));
+    c.tick("mine");
+    let v = c.view();
+    assert_eq!(lists(&v), ["ads"]);
+    assert_eq!(omitted(&v), [("list", "list_licence", 1, vec!["default"])]);
+}
+
+// CLD-924, ADR-1192 point 9: the repository that a barred source is made from, under each name of its host.
+#[test]
+fn cld_924_a_barred_repository_is_known_under_the_other_names_of_its_files() {
+    // The repository of a source, also where the site with the code hands its files on.
+    for of_repo in [
+        "https://github.com/AssoEchap/stalkerware-indicators/raw/master/x",
+        "https://GitHub.com/Bon-Appetit/porn-domains/blob/main/meta.json?raw=true",
+        "https://raw.githubusercontent.com/x/../Bon-Appetit/porn-domains/main/a.txt",
+    ] {
+        assert!(barred(of_repo), "{of_repo}");
+    }
+    for outside in [
+        "https://raw.githubusercontent.com/Bon-Appetit/porn-domains-other/main/a.txt",
+        "https://github.com/AssoEchap/other/raw/master/x",
+    ] {
+        assert!(!barred(outside), "{outside}");
+    }
+    // The other hosts of that site, and the CDN that is made for its repositories.
+    for via in [
+        "https://raw.github.com/Bon-Appetit/porn-domains/main/block.txt",
+        "https://www.github.com/Bon-Appetit/porn-domains/raw/main/block.txt",
+        "https://github.com/Bon-Appetit/porn-domains.git/raw/main/block.txt",
+        "https://codeload.github.com/Bon-Appetit/porn-domains/tar.gz/main",
+        "https://media.githubusercontent.com/media/Bon-Appetit/porn-domains/main/block.txt",
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains@main/block.txt",
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains/block.txt",
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains%40main/block.txt",
+        "https://fastly.jsdelivr.net/gh/Bon-Appetit/porn-domains@main/block.txt",
+        "https://gcore.jsdelivr.net/gh/Bon-Appetit/porn-domains@1.0/block.txt",
+        "https://testingcf.jsdelivr.net/gh/AssoEchap/stalkerware-indicators@master/x",
+    ] {
+        assert!(barred(via), "{via}");
+    }
+    for outside in [
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains-other@main/a.txt",
+        "https://cdn.jsdelivr.net/gh/AssoEchap/other@master/x",
+        "https://raw.github.com/Bon-Appetit/porn-domains.github/main/a.txt",
+    ] {
+        assert!(!barred(outside), "{outside}");
+    }
+}
+
+// CLD-924, ADR-1192 point 9: a `..`, however it is written, takes no address out of a barred source.
+#[test]
+fn cld_924_a_dot_dot_takes_no_address_out_of_a_barred_source() {
+    let repo = "Bon-Appetit/porn-domains";
+    for start in [
+        format!("https://raw.githubusercontent.com/{repo}"),
+        format!("https://raw.github.com/{repo}"),
+        format!("https://cdn.jsdelivr.net/gh/{repo}@main"),
+        format!("https://fastly.jsdelivr.net/gh/{repo}"),
+    ] {
+        for rest in [
+            "../../main/block.txt",
+            "%2e%2e/%2e%2e/main/block.txt",
+            "%2E%2E/.%2e/%2e./main/block.txt",
+            "%2e%2e%2f%2e%2e%2fmain/block.txt",
+            "..%2F..%2F..%2Fmain/block.txt",
+            "..%5C..%5Cmain/block.txt",
+            "main/..%2F%2e%2e/..%2fblock.txt",
+        ] {
+            let url = format!("{start}/{rest}");
+            assert!(barred(&url), "{url}");
+        }
+    }
+    // Some of them resolved before the request is made, others only after it.
+    for url in [
+        "https://raw.githubusercontent.com/x/../Bon-Appetit/porn-domains/..%2F..%2Fmain/block.txt",
+        "https://raw.github.com/x/%2e%2e/Bon-Appetit/porn-domains/%2e%2e%2f%2e%2e%2fmain/block.txt",
+        "https://cdn.jsdelivr.net/gh/x/.%2E/Bon-Appetit/porn-domains@main/..%2F..%2Fblock.txt",
+        "https://cdn.jsdelivr.net/x/%2e%2e/gh/AssoEchap/stalkerware-indicators/..%2F..%2F..%2Fa",
+    ] {
+        assert!(barred(url), "{url}");
+    }
+    // Both kinds in one address, in every order.
+    let pd = "Bon-Appetit/porn-domains";
+    for url in [
+        format!("https://raw.githubusercontent.com/x/../{pd}/main/%2e%2e/%2e%2e/block.txt"),
+        format!("https://raw.githubusercontent.com/x/../{pd}/main/%2e%2e/%2e%2e/%2e%2e/block.txt"),
+        format!("https://raw.githubusercontent.com/x/../{pd}/main/.%2e/.%2e/block.txt"),
+        "https://raw.githubusercontent.com/Bon-Appetit/x/../porn-domains/main/%2e%2e/%2e%2e/block.txt".into(),
+        format!("https://raw.githubusercontent.com/x%2fy/../{pd}/main/%2e%2e/%2e%2e/block.txt"),
+        format!("https://raw.github.com/x/../{pd}/main/%2e%2e/%2e%2e/block.txt"),
+        "https://raw.githubusercontent.com/x/../AssoEchap/stalkerware-indicators/master/%2e%2e/%2e%2e/generated/hosts".into(),
+        format!("https://cdn.jsdelivr.net/x/../gh/{pd}@main/%2e%2e/%2e%2e/%2e%2e/block.txt"),
+    ] {
+        assert!(barred(&url), "{url}");
+    }
+    // A public list of another repository goes, also with a `..` in its address.
+    for url in [
+        "https://raw.githubusercontent.com/x/../hagezi/dns-blocklists/main/%2e%2e/adblock/pro.txt",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+        "https://raw.github.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+        "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/ultimate.txt",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/x/%2e%2e/adblock/pro.txt",
+        "https://lists.example.org/a/..%2F..%2Fads.txt",
+    ] {
+        assert!(!barred(url), "{url}");
+    }
+}

@@ -1992,7 +1992,7 @@ pub fn write_tools() -> Vec<WriteTool> {
         // REQ: DNS-023 (T24.13, ADR-901, AGT-007) — the device-name settings, as a plan.
         WriteTool {
             name: "plan_set_device_names",
-            description: "Plans a change (nothing changes until apply_plan). Changes the device-name settings: the domain devices get names under (deviceDomain, e.g. home.arpa; local is refused), the TTL of those answers (deviceTtl), whether names devices announce over mDNS count (deviceMdns; needs the mDNS switch on, which an admin sets), automatic reverse names (autoPtr), the TTL of other local names (defaultTtl), whether companions find WrenDNS by themselves (companionDiscovery), and the name of the address that the nodes share (sharedName). Fields left out keep their current values; a field the config files set can't be changed here. Names change within about 10 seconds, with no restart. Needs config:write:local (and config:read to read the current settings).",
+            description: "Plans a change (nothing changes until apply_plan). Changes the device-name settings: the domain devices get names under (deviceDomain, e.g. home.arpa; local is refused), the TTL of those answers (deviceTtl), whether names devices announce over mDNS count (deviceMdns; needs the mDNS switch on, which an admin sets), automatic reverse names (autoPtr), the TTL of other local names (defaultTtl), whether companions find WrenDNS by themselves (companionDiscovery), the name of the address that the nodes share (sharedName), and whether the domain itself answers with that address for clients at home (homeDomainAnswer). Fields left out keep their current values; a field the config files set can't be changed here. Names change within about 10 seconds, with no restart. Needs config:write:local (and config:read to read the current settings).",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "deviceDomain": {"type": "string", "description": "The domain, such as home.arpa (not local). Empty turns device names off."},
@@ -2002,13 +2002,14 @@ pub fn write_tools() -> Vec<WriteTool> {
                 "defaultTtl": {"type": "integer", "minimum": 0, "description": "Seconds for local names without their own TTL."},
                 "companionDiscovery": {"type": "boolean", "description": "Answer companion.<domain> and the service record by which companions find WrenDNS, for clients at home. On by default."},
                 "sharedName": {"type": "string", "description": "The full name of the address that the nodes share, such as dns.home.example.net; it needs a record of its own. Empty: none."},
+                "homeDomainAnswer": {"type": "string", "enum": ["automatic", "always", "never"], "description": "Whether the domain itself answers with the shared address, or the nodes' addresses, for clients at home, and SOA and NS name the nodes. automatic (the default): unless the upstream servers give the domain another address than WrenDNS's own. always: also then, which takes a web site or a server at that name away from devices at home. A record of your own wins."},
                 "reason": reason_schema()
             }, "required": ["reason"], "additionalProperties": false})
             },
             effect: Effect::Plan,
             destructive: false,
             write: |a| {
-                let body = pick(
+                let mut body = pick(
                     a,
                     &[
                         ("deviceDomain", "device_domain"),
@@ -2020,6 +2021,16 @@ pub fn write_tools() -> Vec<WriteTool> {
                         ("sharedName", "shared_name"),
                     ],
                 );
+                // REQ: DNS-911 - the field is `null` for automatic.
+                if let Some(v) = s(a, "homeDomainAnswer") {
+                    let v = match v.as_str() {
+                        "automatic" => Value::Null,
+                        "always" => Value::Bool(true),
+                        "never" => Value::Bool(false),
+                        _ => return Err("homeDomainAnswer is automatic, always or never".into()),
+                    };
+                    body.insert("home_domain_answer".to_owned(), v);
+                }
                 if body.is_empty() {
                     return Err("give at least one setting to change".into());
                 }
@@ -4370,6 +4381,19 @@ mod tests {
         assert_eq!(g.body.unwrap()["block_mode"], "nxdomain");
         assert_eq!(g.merge, Some(("group", "kids".to_owned())));
         assert!((find("pause_blocking").write)(&json!({})).is_err());
+        // REQ: DNS-911 - the three words of `homeDomainAnswer`: automatic is the field's `null`.
+        let names = |v: &str| {
+            let args = json!({"homeDomainAnswer": v, "reason": "r"});
+            (find("plan_set_device_names").write)(&args).map(|w| w.body.unwrap())
+        };
+        for (word, field) in [
+            ("automatic", Value::Null),
+            ("always", json!(true)),
+            ("never", json!(false)),
+        ] {
+            assert_eq!(names(word).unwrap(), json!({"home_domain_answer": field}));
+        }
+        assert!(names("on").is_err());
         // REQ: FLT-004 — refresh_lists: every list by default, some by name, or a dry run.
         let r = (find("refresh_lists").write)(&json!({"reason": "r"})).unwrap();
         assert_eq!(

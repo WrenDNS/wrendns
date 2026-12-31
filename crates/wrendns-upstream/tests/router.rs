@@ -221,6 +221,21 @@ networks = ["10.9.0.0/16"]
         .unwrap()
         .view;
     assert_eq!(r.group_by_view(v).unwrap().name, "corp");
+
+    // REQ: DNS-911 — every group a name can go to, whoever asks: each once.
+    let all = |name: &str| {
+        let chosen = r.selections(&q(name, rtype::A));
+        chosen
+            .iter()
+            .map(|s| s.group.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(all("other.org"), ["default", "kids"]);
+    assert_eq!(
+        all("www.example.com"),
+        ["corp"],
+        "the suffix route wins for all"
+    );
 }
 
 /// REQ: DNS-006, UPS-007 (ADR-1209) — a group keeps its cache view by its name; a view is never given

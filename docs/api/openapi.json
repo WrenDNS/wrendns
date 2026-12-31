@@ -18471,7 +18471,7 @@
           "config"
         ],
         "summary": "Set the device-name settings (DNS-023, ADR-901).",
-        "description": "The body has the fields of `[local]` that name devices: `device_domain` (a domain such as\n`home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce\nover mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:\n`companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share). A\nfield that is left out goes back to the file's value or the default, but these two stay as they are. `hosts_files` is set in\nthe file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).\nNames change within about 10 seconds on every node, with no restart.",
+        "description": "The body has the fields of `[local]` that name devices: `device_domain` (a domain such as\n`home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce\nover mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:\n`companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share); and\n`home_domain_answer`: whether the domain itself answers with that address, or the nodes'. `null`\n(automatic, the default): it answers unless the upstream servers give the domain another address; `true`: always;\n`false`: never. A field that is left out goes back to the file's value or the default, but these three\nstay as they are. `hosts_files` is set in the file only. The entry's `home_domain_status` says what\nthis node does now, and is read-only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).\nNames change within about 10 seconds on every node, with no restart.",
         "operationId": "put_local",
         "parameters": [
           {
@@ -36802,7 +36802,7 @@
           },
           "state": {
             "type": "string",
-            "description": "`public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),\n`private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of\nit)."
+            "description": "`public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),\n`private` (it stays home until an admin ticks it), `licence` (it may not be passed on, so it stays\nhome whoever ticks it) or `unavailable` (this node holds no text of it)."
           }
         }
       },
@@ -36848,7 +36848,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or\n`client_name_rule` (that list goes, and the cloud ignores its rules for a device's name)."
+            "description": "`address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_licence`,\n`list_unavailable` or `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name)."
           },
           "count": {
             "type": "integer",
@@ -37103,7 +37103,7 @@
           },
           "state": {
             "type": "string",
-            "description": "`not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),\n`checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a\nrestore), `unsupported` (the cloud does not know something in it) or `refused`."
+            "description": "`not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),\n`checking`, `waiting_members`, `in_use`, `lists_not_taken` (it uses a list, and the cloud takes none\nfor this account: it is not sent), `stale` (the cloud holds a later copy, as after a\nrestore), `unsupported` (the cloud does not know something in it) or `refused`."
           },
           "waitingFor": {
             "type": "array",
@@ -37198,6 +37198,13 @@
           "listsByFile": {
             "type": "boolean",
             "description": "A configuration file sets the ticked lists, and wins."
+          },
+          "listsTaken": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "REQ: CLD-924 — `false`: the cloud that this node is connected to does not take filter lists for this\naccount, so no copy that uses one is sent. Absent while the node is not connected."
           },
           "offered": {
             "type": [

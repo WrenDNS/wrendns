@@ -743,6 +743,9 @@ fn device_words(hit: crate::device_dns::Hit<'_>) -> String {
         Hit::Companions => {
             "answered by WrenDNS itself, to clients at home only: companions find it by this name ([local] companion_discovery)".to_owned()
         }
+        Hit::HomeDomain => {
+            "answered by WrenDNS itself, to clients at home only: the home's domain leads to the nodes ([local] home_domain_answer)".to_owned()
+        }
         Hit::NoSuchName(l) => format!(
             "no such name: location {l} owns this subtree and no device, node or record of it has the name ([[location]] {l})"
         ),

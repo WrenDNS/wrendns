@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-901 (spec/14 §2.5, §14.5 "Blobs") — blob offers and streams, with every error rule.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -49,6 +50,14 @@ async fn done_within(ctl: &mut Control, d: Duration) -> Option<BlobDone> {
 
 async fn done(ctl: &mut Control) -> BlobDone {
     done_within(ctl, WAIT).await.expect("a BlobDone")
+}
+
+/// Offers a file on the live tunnel; it may go as often as it is asked for.
+fn offer_file(f: &Fixture, file: std::fs::File, hash: [u8; 32], size: u64) {
+    let tunnel = f.tunnel.status.snapshot().tunnel;
+    f.tunnel
+        .offer_file(tunnel, "test", file, hash, size, || true)
+        .unwrap();
 }
 
 // REQ: CLD-901 (§2.5) — an offer, a PUT of exactly `size` bytes with the right hash is stored, `200`,
@@ -401,4 +410,277 @@ async fn cld_901_blob_done_with_a_header_only_reason_is_counted_as_unknown() {
     assert_eq!(by.get("blob_stalled"), Some(&1), "{by:?}");
     assert!(!by.contains_key("blob_unknown"), "{by:?}");
     assert_eq!(state(&f), crate::status::State::Up);
+}
+
+// REQ: CLD-924 (§6.5) — an open file is sent as it was when it was opened, also when it is replaced and
+// while two streams read it; one that turns out shorter breaks off and never looks whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_an_open_file_is_sent_as_it_was_offered() {
+    let mut f = Fixture::new().await;
+    let (mut conn, mut ctl, _) = up(&mut f).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&path, &data).unwrap();
+    let h = sha(&data);
+    let open = std::fs::File::open(&path).unwrap();
+    let size = data.len() as u64;
+    offer_file(&f, open, h, size);
+    assert!(f.tunnel.offering(&h));
+    // As a refresh does: another file under the same name.
+    std::fs::write(dir.path().join("new"), b"new").unwrap();
+    std::fs::rename(dir.path().join("new"), &path).unwrap();
+    for _ in 0..2 {
+        let (st, _, body) = conn.blob_get(&hexs(&h)).await;
+        assert_eq!((st.as_u16(), body == data), (200, true));
+    }
+    ctl.send(&frame(Body::BlobDone(BlobDone {
+        sha256: h.to_vec(),
+        ok: true,
+        reason: String::new(),
+    })))
+    .await;
+    let end = tokio::time::Instant::now() + WAIT;
+    while f.tunnel.offering(&h) {
+        assert!(tokio::time::Instant::now() < end, "answered: over");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+// REQ: CLD-924 — a file that is shorter than it was offered as breaks off: it never looks whole.
+#[tokio::test]
+async fn cld_924_a_file_that_got_shorter_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    std::fs::write(&path, [7u8; 40]).unwrap();
+    let file = Arc::new(std::fs::File::open(&path).unwrap());
+    let body = crate::conn::OutBody::File(file, 50);
+    assert_eq!(body.read(0, 30).await.unwrap(), [7; 30]);
+    assert!(body.read(30, 30).await.is_err(), "ten bytes are missing");
+    assert!(body.read(50, 30).await.unwrap().is_empty(), "the end");
+}
+
+// REQ: CLD-924 (§6.4 "Switching off") — a file that is taken back: the stream that runs is reset and never
+// looks whole, a new one finds nothing, and an object that is no file stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_a_file_that_is_taken_back_stops_on_its_way() {
+    use http_body_util::BodyExt as _;
+
+    let mut f = Fixture::new().await;
+    let (mut conn, _ctl, _) = up(&mut f).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    // More than the windows of the connection hold, so most of it is still here when it is taken back.
+    let data = vec![7u8; 16 << 20];
+    std::fs::write(&path, &data).unwrap();
+    let h = sha(&data);
+    let open = std::fs::File::open(&path).unwrap();
+    let size = data.len() as u64;
+    offer_file(&f, open, h, size);
+    let view = f.tunnel.offer_blob("view", b"view".to_vec()).await.unwrap();
+
+    let mut body = conn.blob_get_open(&hexs(&h)).await.expect("200");
+    let first = body.frame().await.unwrap().unwrap();
+    let mut got = first.into_data().unwrap().len();
+    f.tunnel.withdraw_files();
+    let reset = tokio::time::timeout(WAIT, async {
+        loop {
+            match body.frame().await {
+                Some(Ok(frame)) => got += frame.into_data().map_or(0, |d| d.len()),
+                Some(Err(_)) => return true,
+                None => return false,
+            }
+        }
+    })
+    .await
+    .expect("the stream ends");
+    assert!(reset && got < data.len(), "reset {reset} after {got} bytes");
+
+    assert!(!f.tunnel.offering(&h));
+    let (st, reason, _) = conn.blob_get(&hexs(&h)).await;
+    assert_eq!(
+        (st.as_u16(), reason.as_deref()),
+        (404, Some("blob_unknown"))
+    );
+    let (st, _, bytes) = conn.blob_get(&hexs(&view)).await;
+    assert_eq!((st.as_u16(), bytes.as_slice()), (200, &b"view"[..]));
+}
+
+/// Reads `body` to its end. Whether it was reset, and how many bytes came.
+async fn read_to_end(body: &mut hyper::body::Incoming) -> (bool, usize) {
+    use http_body_util::BodyExt as _;
+
+    let mut got = 0;
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match body.frame().await {
+                Some(Ok(frame)) => got += frame.into_data().map_or(0, |d| d.len()),
+                Some(Err(_)) => return (true, got),
+                None => return (false, got),
+            }
+        }
+    })
+    .await
+    .expect("the stream ends")
+}
+
+// REQ: CLD-924 (§6.4 "Switching off", §6.5) — a stream of a file does not outlive its offer: an answer and
+// the offer's time end it, so nothing runs on that could not be taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_a_stream_of_a_file_ends_with_its_offer() {
+    for answered in [true, false] {
+        let mut o = Opts::default();
+        if !answered {
+            o.timeouts.blob_free = Duration::from_secs(2);
+        }
+        let mut f = Fixture::with(o).await;
+        let (mut conn, mut ctl, _) = up(&mut f).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list");
+        let mut data = vec![7u8; 16 << 20];
+        // A short time lets no new stream start after its first moments: a few goes.
+        let mut open = None;
+        for i in 0..20u8 {
+            data[0] = i;
+            std::fs::write(&path, &data).unwrap();
+            let h = sha(&data);
+            offer_file(
+                &f,
+                std::fs::File::open(&path).unwrap(),
+                h,
+                data.len() as u64,
+            );
+            if let Some(body) = conn.blob_get_open(&hexs(&h)).await {
+                open = Some((h, body));
+                break;
+            }
+        }
+        let (h, mut body) = open.expect("a stream");
+        if answered {
+            ctl.send(&frame(Body::BlobDone(BlobDone {
+                sha256: h.to_vec(),
+                ok: true,
+                reason: String::new(),
+            })))
+            .await;
+        }
+        let end = tokio::time::Instant::now() + WAIT;
+        while f.tunnel.offering(&h) {
+            assert!(tokio::time::Instant::now() < end, "over");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Nothing is taken back here: the answer alone, or the time alone, resets the stream.
+        let (reset, got) = read_to_end(&mut body).await;
+        assert!(
+            reset && got < data.len(),
+            "answered {answered}: {got} bytes"
+        );
+    }
+}
+
+// REQ: CLD-924 (§6.5) — after the time for a new stream has ended, an offer is still on its way while a
+// stream of it runs, so no other list is offered beside it; taking it back stops it then too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_an_offer_is_on_its_way_while_its_stream_runs() {
+    for taken_back in [true, false] {
+        let mut o = Opts::default();
+        // New streams end 30 s before the slot: after 2 s here.
+        o.timeouts.blob_free = Duration::from_secs(32);
+        let mut f = Fixture::with(o).await;
+        let (mut conn, _ctl, _) = up(&mut f).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list");
+        let data = vec![7u8; 16 << 20];
+        std::fs::write(&path, &data).unwrap();
+        let h = sha(&data);
+        offer_file(
+            &f,
+            std::fs::File::open(&path).unwrap(),
+            h,
+            data.len() as u64,
+        );
+        let mut body = conn.blob_get_open(&hexs(&h)).await.expect("200");
+        let end = tokio::time::Instant::now() + WAIT;
+        while conn.blob_get(&hexs(&h)).await.0.as_u16() != 404 {
+            assert!(tokio::time::Instant::now() < end, "no new stream any more");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(f.tunnel.offering(&h), "its stream still runs");
+        if taken_back {
+            f.tunnel.withdraw_files();
+            assert!(!f.tunnel.offering(&h));
+            let (reset, got) = read_to_end(&mut body).await;
+            assert!(reset && got < data.len(), "{got} bytes");
+        } else {
+            assert_eq!(read_to_end(&mut body).await, (false, data.len()));
+            assert!(!f.tunnel.offering(&h), "it ran to its end");
+        }
+    }
+}
+
+// REQ: CLD-924 (§6.5 "Bounds") — a file goes on one stream at a time, and each further time is asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_924_a_file_goes_once_at_a_time_and_a_further_time_is_asked_for() {
+    let mut f = Fixture::new().await;
+    let (mut conn, _ctl, _) = up(&mut f).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    let data = vec![7u8; 16 << 20];
+    std::fs::write(&path, &data).unwrap();
+    let h = sha(&data);
+    let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = Arc::clone(&asked);
+    let tunnel = f.tunnel.status.snapshot().tunnel;
+    let open = std::fs::File::open(&path).unwrap();
+    // One further time, and no more.
+    f.tunnel
+        .offer_file(tunnel, "test", open, h, data.len() as u64, move || {
+            count.fetch_add(1, Ordering::SeqCst) == 0
+        })
+        .unwrap();
+
+    let mut body = conn.blob_get_open(&hexs(&h)).await.expect("200");
+    let (st, reason, _) = conn.blob_get(&hexs(&h)).await;
+    assert_eq!((st.as_u16(), reason.as_deref()), (503, Some("budget_blob")));
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "a refused stream is no time"
+    );
+    assert_eq!(read_to_end(&mut body).await, (false, data.len()));
+
+    // The third stream of the offer is the second time.
+    let (st, _, again) = conn.blob_get(&hexs(&h)).await;
+    assert_eq!((st.as_u16(), again.len()), (200, data.len()));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+// REQ: CLD-924 (ADR-1192 point 8) — a file or an answer for one tunnel goes on no other.
+#[tokio::test]
+async fn cld_924_a_file_is_offered_on_the_tunnel_that_asked_only() {
+    let mut f = Fixture::new().await;
+    let (_conn, _ctl, _) = up(&mut f).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list");
+    std::fs::write(&path, b"list").unwrap();
+    let tunnel = f.tunnel.status.snapshot().tunnel;
+    let offer = |tunnel| {
+        let file = std::fs::File::open(&path).unwrap();
+        f.tunnel
+            .offer_file(tunnel, "test", file, sha(b"list"), 4, || true)
+    };
+    let answer = |tunnel| {
+        f.tunnel.answer_list(
+            tunnel,
+            crate::cloud::ListBlobResult {
+                request_id: vec![1; 16],
+                source_sha256: sha(b"list").to_vec(),
+                result: "list_offered".into(),
+                retry_after_s: 0,
+            },
+        )
+    };
+    assert!(offer(tunnel + 1).is_err() && !answer(tunnel + 1));
+    assert!(!f.tunnel.offering(&sha(b"list")));
+    assert!(offer(tunnel).is_ok() && answer(tunnel));
 }

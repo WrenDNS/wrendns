@@ -607,3 +607,54 @@ fn flt_003_the_live_matcher_decides_like_the_finished_snapshot() {
             .is_none()
     );
 }
+
+// REQ: CLD-924 (`spec/14` §6.5) — the snapshot names each list's text by SHA-256 and size, for a member
+// that never holds the text; a snapshot without them still opens.
+#[test]
+fn cld_924_the_snapshot_names_each_source_for_a_member_without_the_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = crate::fetch::Store::open(tmp.path()).unwrap();
+    let text = "||ads.example^\n";
+    store.save_source("a", text.as_bytes()).unwrap();
+    let mut meta = crate::fetch::ListMeta {
+        source: "https://x/".into(),
+        content_source: Some("https://x/".into()),
+        content_hash: Some(crate::fetch::content_hash(text.as_bytes())),
+        ..crate::fetch::ListMeta::default()
+    };
+    store.save_meta("a", &meta).unwrap();
+    let mut l = input("a", ListKind::Block, text);
+    l.data = ListData::Stored(store.clone());
+    l.size = text.len() as u64;
+    let out = tmp.path().join("1");
+    let m = compile(vec![l], &out, &CompileOptions::default())
+        .unwrap()
+        .manifest;
+    let source = m.lists[0].source.clone().unwrap();
+    assert_eq!(source.info, crate::fetch::SourceInfo::of(text.as_bytes()));
+    assert_eq!(source.bytes, text.len() as u64);
+    assert_eq!(source.from, crate::fetch::content_hash(b"https://x/"));
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(!json.contains("https://x/"), "the address can hold a token");
+    let mut old = serde_json::to_value(&m).unwrap();
+    let l = old["lists"][0].as_object_mut().unwrap();
+    assert!(l.remove("source").is_some());
+    let old: Manifest = serde_json::from_value(old).unwrap();
+    assert_eq!(old.lists[0].source, None);
+
+    // After a download that failed from a new address, the text is still of where it came from; and
+    // metadata that does not say where it came from names it to nobody.
+    let of = |meta: &crate::fetch::ListMeta, out: &str| {
+        store.save_meta("a", meta).unwrap();
+        let mut l = input("a", ListKind::Block, text);
+        l.data = ListData::Stored(store.clone());
+        let out = tmp.path().join(out);
+        let m = compile(vec![l], &out, &CompileOptions::default()).unwrap();
+        m.manifest.lists[0].source.clone().map(|s| s.from)
+    };
+    meta.source = "https://new/".into();
+    let from = Some(crate::fetch::content_hash(b"https://x/"));
+    assert_eq!(of(&meta, "2"), from);
+    meta.content_source = None;
+    assert_eq!(of(&meta, "3"), None);
+}

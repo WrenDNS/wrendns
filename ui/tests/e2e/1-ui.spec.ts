@@ -5469,6 +5469,159 @@ test('dns_023 turn on device names from the local DNS page', async () => {
   await expect(card.getByTestId('device-domain')).toContainText('off');
 });
 
+// REQ: DNS-911 — the choice beside the domain: Automatic by default, Never and Always stored, and
+// back. Without a domain it answers nothing. A private domain is looked up too: the node's own upstream
+// never answers, so Automatic waits and Always answers with the node's addresses.
+test('dns_911 the domain itself answers: a choice of three', async () => {
+  // Four waits for the node's next round.
+  test.setTimeout(120_000);
+  await page.goto('/#/local-dns');
+  const card = page.getByTestId('device-names-card');
+  const shown = card.getByTestId('home-domain-answer');
+  const now = card.getByTestId('home-domain-now');
+  await expect(shown).toHaveText('Automatic');
+  // The node works names out every 10 seconds: the test before has just taken the domain away.
+  await expect(async () => {
+    await page.reload();
+    await expect(now).toHaveText('nothing: it needs a domain', { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  for (const [choice, doing] of [
+    ['Never', 'nothing from WrenDNS'],
+    ['Always', /answers with |no node has an address/],
+    ['Automatic', 'waiting to hear whether another server answers for it'],
+  ] as const) {
+    await card.getByTestId('device-names-edit').click();
+    const form = page.getByTestId('device-names-form');
+    await form.getByLabel('Domain', { exact: true }).fill('home.arpa');
+    await form.getByLabel('The domain itself answers').selectOption({ label: choice });
+    await form.getByRole('button', { name: 'Check' }).click();
+    await form.getByRole('button', { name: 'Apply' }).click();
+    await expect(form).toHaveCount(0);
+    await expect(shown).toHaveText(choice);
+    // The node works it out within about 10 seconds; the card reads it again then.
+    await expect(now).toHaveText(doing, { timeout: 20_000 });
+  }
+  await card.getByRole('button', { name: 'Revert to the file' }).click();
+  await expect(card.getByTestId('device-domain')).toContainText('off');
+});
+
+// REQ: DNS-911 — what the node says of the domain: left alone for its public address or for another
+// server, and why; answered although there is one; the owner's record. The test makes the node's
+// answer: it has no public DNS.
+test('dns_911 the card says what the domain itself does, and why', async () => {
+  const url = '**/api/v1/config/entries?kind=local';
+  let setting: boolean | null = null;
+  let status = { state: 'public_address', addresses: [] as string[], public: ['192.0.2.7', '2001:db8::7'], others: [] as string[] };
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.items[0].definition, {
+      device_domain: 'example.net',
+      home_domain_answer: setting,
+      home_domain_status: status,
+    });
+    await route.fulfill({ response, json });
+  });
+  const card = page.getByTestId('device-names-card');
+  const notice = card.getByTestId('home-domain-public');
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-answer')).toHaveText('Automatic');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('a public address exists, so it is left alone');
+  await expect(notice).toContainText('example.net has a public address (192.0.2.7, 2001:db8::7), so WrenDNS adds no address');
+  await expect(notice).toContainText('set “The domain itself answers” to Always');
+
+  // A private address of another server: said as what it is, with the address and both ways on.
+  const other = card.getByTestId('home-domain-other');
+  status = { state: 'other_server', addresses: [], public: [], others: ['192.168.1.80'] };
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('another server answers for it, so it is left alone');
+  await expect(other).toContainText('Another server answers for example.net (192.168.1.80), so WrenDNS adds no address');
+  await expect(other).toContainText('nothing to do to keep it');
+  await expect(other).toContainText('set “The domain itself answers” to Always');
+  await expect(notice).toHaveCount(0);
+
+  setting = true;
+  status = { state: 'answers', addresses: ['192.168.1.53'], public: [], others: ['192.168.1.80'] };
+  await reopen(page, '/#/local-dns');
+  await expect(other).toContainText('Another server answers for example.net (192.168.1.80). Devices at home get WrenDNS');
+  await expect(other).toContainText('choose Automatic or Never');
+
+  status = { state: 'answers', addresses: ['192.168.1.53'], public: ['192.0.2.7'], others: [] };
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-answer')).toHaveText('Always');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('answers with 192.168.1.53');
+  await expect(notice).toContainText('example.net also has a public address (192.0.2.7)');
+
+  status = { state: 'own_record', addresses: [], public: [], others: [] };
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('your own record is used');
+  await expect(notice).toHaveCount(0);
+  await expect(other).toHaveCount(0);
+
+  // The words beside the choice.
+  await card.getByTestId('device-names-edit').click();
+  await expect(page.getByTestId('device-names-form')).toContainText('or one of another server at home');
+  await expect(page.getByTestId('device-names-form')).not.toContainText('An address inside a network is not a public one');
+  await page.getByTestId('device-names-form').getByRole('button', { name: 'Cancel' }).click();
+  await page.unroute(url);
+});
+
+// REQ: DNS-911 — a lookup takes longer than one round of the node: while the node waits, the card
+// reads again by itself, and stops once it knows.
+test('dns_911 the card reads again while the node waits for the lookup', async () => {
+  const url = '**/api/v1/config/entries?kind=local';
+  let reads = 0;
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    reads += 1;
+    Object.assign(json.items[0].definition, {
+      device_domain: 'example.net',
+      home_domain_answer: null,
+      home_domain_status:
+        reads < 3 ? { state: 'looking', addresses: [], public: [] } : { state: 'answers', addresses: ['192.168.1.53'], public: [] },
+    });
+    await route.fulfill({ response, json });
+  });
+  await reopen(page, '/#/local-dns');
+  const now = page.getByTestId('device-names-card').getByTestId('home-domain-now');
+  await expect(now).toHaveText('waiting to hear whether another server answers for it');
+  await expect(now).toHaveText('answers with 192.168.1.53', { timeout: 15_000 });
+  const read = reads;
+  await page.waitForTimeout(4_000);
+  expect(reads).toBe(read);
+  await page.unroute(url);
+});
+
+// REQ: DNS-911 — one read that fails while the node waits does not end the reading.
+test('dns_911 the card reads again after a read that failed', async () => {
+  const url = '**/api/v1/config/entries?kind=local';
+  let reads = 0;
+  await page.route(url, async (route) => {
+    reads += 1;
+    if (reads === 2) {
+      return route.fulfill({ status: 503, json: { type: 'about:blank', title: 'Unavailable', status: 503, code: 'unavailable', detail: 'not now' } });
+    }
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.items[0].definition, {
+      device_domain: 'example.net',
+      home_domain_answer: null,
+      home_domain_status:
+        reads < 3 ? { state: 'looking', addresses: [], public: [], others: [] } : { state: 'answers', addresses: ['192.168.1.53'], public: [], others: [] },
+    });
+    await route.fulfill({ response, json });
+  });
+  await reopen(page, '/#/local-dns');
+  const now = page.getByTestId('device-names-card').getByTestId('home-domain-now');
+  await expect(now).toHaveText('waiting to hear whether another server answers for it');
+  await expect(now).toHaveText('answers with 192.168.1.53', { timeout: 20_000 });
+  expect(reads).toBe(3);
+  await page.unroute(url);
+  // The refusal above is expected: not a page problem.
+  for (let i = problems.length - 1; i >= 0; i--) if (problems[i].includes('status of 503')) problems.splice(i, 1);
+});
+
 // The e2e server sets `[clients] mdns = true` in its file (T8.6 needs it), so the real server
 // shows that field as "set by file". The tests of the switch's own states answer the
 // `clients` entry from page.route (ADR: the e2e server has no such source), and the rest check

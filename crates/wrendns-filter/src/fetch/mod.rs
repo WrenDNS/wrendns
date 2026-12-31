@@ -23,7 +23,7 @@ pub use self::http::{
     BasicAuth, BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response,
     Streamed, SystemResolver, is_link_local_or_metadata,
 };
-pub use self::store::{ListMeta, Store, content_hash, count_lines};
+pub use self::store::{ListMeta, SourceInfo, Store, content_hash, count_lines};
 
 /// Where a list's rules come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,8 +538,14 @@ impl Fetcher {
                 // never on a runtime worker, which also carries upstream answers (T2.7).
                 let (store, name, mut m) = (self.store.clone(), spec.name.clone(), meta.clone());
                 let checks = self.checks(spec);
+                let from = key.to_owned();
                 let processed = tokio::task::spawn_blocking(move || {
                     let r = accept_body(&store, &name, &mut m, same_source, &data, now, checks);
+                    // REQ: CLD-924 — this source gave the content that is stored now.
+                    if matches!(r, Ok(Outcome::Updated | Outcome::Unchanged)) {
+                        m.content_source = Some(from);
+                        m.info.get_or_insert_with(|| SourceInfo::of(&data));
+                    }
                     (r, m)
                 })
                 .await;
@@ -597,7 +603,11 @@ impl Fetcher {
             }
             Ok(Streamed::NotModified) => {
                 spool.discard();
-                return if same_source {
+                // REQ: CLD-924 — a 304 says something of the content only when it was asked about.
+                let asked = cond.etag.is_some() || cond.last_modified.is_some();
+                let from = Some(spec.source.key());
+                return if same_source && (asked || meta.content_source == from) {
+                    meta.content_source = from;
                     Ok((Outcome::Unchanged, None, None))
                 } else {
                     Err("server answered 304 but no copy is stored".to_owned())
@@ -669,6 +679,8 @@ impl Fetcher {
                     .commit(&self.store.src_path(&spec.name))
                     .map_err(|e| format!("cannot store source: {e}"))?;
                 meta.content_hash = Some(spooled.hash);
+                meta.content_source = Some(spec.source.key());
+                meta.info = Some(spooled.info);
                 meta.bytes = spooled.bytes;
                 meta.lines = spooled.lines;
                 meta.last_changed = Some(now);
@@ -676,6 +688,11 @@ impl Fetcher {
             }
             Ok(other) => {
                 spool.discard();
+                // REQ: CLD-924 — the same content as is stored: this source gives it too.
+                if other == Outcome::Unchanged {
+                    meta.content_source = Some(spec.source.key());
+                    meta.info = Some(spooled.info);
+                }
                 Ok((other, etag, last_modified))
             }
             Err(e) => {
@@ -969,6 +986,7 @@ fn accept_body(
         .save_source(name, data)
         .map_err(|e| format!("cannot store source: {e}"))?;
     meta.content_hash = Some(hash);
+    meta.info = Some(SourceInfo::of(data));
     meta.bytes = data.len() as u64;
     meta.lines = lines;
     meta.last_changed = Some(now);
@@ -984,8 +1002,11 @@ fn next_attempt(spec: &ListSpec, meta: &ListMeta) -> u64 {
         return 0;
     }
     if let ListSource::Inline(_) = spec.source {
-        // Inline rules only change with the config, which changes the key.
-        return if meta.has_content() { u64::MAX } else { 0 };
+        // Inline rules only change with the config, which changes the key. What an older build stored
+        // does not say where it came from (CLD-924): they are taken once more.
+        let known = meta.content_source.as_ref() == Some(&meta.source);
+        let kept = meta.has_content() && (known || meta.consecutive_failures > 0);
+        return if kept { u64::MAX } else { 0 };
     }
     let refresh = spec.refresh.as_secs();
     if meta.consecutive_failures > 0 {
@@ -1150,6 +1171,7 @@ mod tests {
         let inline = spec(ListSource::Inline(vec!["||a.com^".into()]));
         let mut m = ListMeta {
             source: inline.source.key(),
+            content_source: Some(inline.source.key()),
             content_hash: Some("h".into()),
             last_attempt: Some(5),
             ..ListMeta::default()
@@ -1159,6 +1181,12 @@ mod tests {
             u64::MAX,
             "inline: only on config change"
         );
+        // REQ: CLD-924 — stored by an older build: taken once more; not again and again when that fails.
+        m.content_source = None;
+        assert_eq!(next_attempt(&inline, &m), 0);
+        m.consecutive_failures = 1;
+        assert_eq!(next_attempt(&inline, &m), u64::MAX);
+        m.consecutive_failures = 0;
         m.source = spec(ListSource::Inline(vec!["||b.com^".into()]))
             .source
             .key();
