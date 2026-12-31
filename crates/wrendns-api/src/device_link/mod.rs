@@ -16,3 +16,4 @@ pub mod ops;
 pub mod report;
 pub mod rows;
 pub mod store;
+pub mod tool;

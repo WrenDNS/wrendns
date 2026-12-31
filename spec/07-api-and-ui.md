@@ -16,6 +16,7 @@
 | Query log | `GET /queries` (filters: client, group, qname (substring/glob/regex), status[], qtype[], rcode[], upstream, node, minLatencyMs, cursor), `GET /queries/stream` (SSE), `GET /queries/export` |
 | Explain | `GET /explain?name=&client=&qtype=` |
 | Clients | `/clients` (CRUD; merge identities), `/clients/{id}/profile` (analytics), `/clients/{id}/rhythm` (inter-arrival histogram per tracked domain: OBS-031), `/clients/{id}/timeline` (the device's day as lanes and events: OBS-034), `/clients/discovered` |
+| Device links | For an administrator's session: `GET/POST/PATCH /clients/{id}/links`, `PATCH/DELETE /clients/{id}/links/{linkId}`, and `POST` on its `/confirm`, `/remove`, `/clear-installs` and `/conflict`; the list is readable by viewers and with `config:read`. `GET /clients/{id}/links/{linkId}/report` for operators (API-909, DSC-922). For the linked computer: `POST /auth/link` with a code, and with the link token `GET/DELETE /self`, `GET /self/blocked`, `PUT /self/report` (API-907, API-908). The API certificate's key: `GET /api-key`, `POST/DELETE /api-key/next`, `PUT /api-key/announced`, `DELETE /api-key/unannounced` |
 | Groups | `/groups` CRUD, `/groups/{id}/pause` (POST `{minutes}`), `/groups/{id}/schedules` |
 | Lists | `/lists` CRUD, `POST /lists/refresh`, `/lists/{id}/stats`, `/lists/overlap` |
 | Rules | `/rules` (manual allow/deny, regex), bulk import/export |

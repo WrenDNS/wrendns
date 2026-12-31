@@ -69,6 +69,7 @@ class Classify(unittest.TestCase):
             "brand/tokens.json",
             "docs/config-schema.json",
             "docs/recovery.md",
+            "docs/device-link.md",
             "docs/examples/wrendns.toml",
             "ui/src/lib/alert-conditions.ts",
             "docs/api/openapi.json",
