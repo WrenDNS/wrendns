@@ -32,6 +32,11 @@
     unavailable: ['stays home: no text of it here yet', ''],
     licence: ['stays home: it may not be passed on', 'ok'],
   };
+  /** A list that would go, while the cloud takes no lists from this account. */
+  const listState = (s: string) => {
+    const [text, tone] = LIST[s] ?? [s, ''];
+    return [status?.listsTaken === false ? text.replace(/^goes:/, 'would go:') : text, tone];
+  };
   const LEFT: Record<string, string> = {
     address_match: 'names a device by an address or a network',
     private_address: 'has a private address',
@@ -63,7 +68,7 @@
     not_offered: ['The sync is on, but nothing is sent.', 'warn'],
     lists_not_taken: ['The newest copy was not sent.', 'warn'],
   };
-  const NOT_TAKEN = 'WrenDNS Cloud does not take filter lists for your account yet. Until it does, nothing is sent while your policy uses a list.';
+  const NOT_TAKEN = 'WrenDNS Cloud does not take filter lists for your account yet. Until it does, no list is sent, and a copy that holds a list is not sent at all.';
   const WHY: Record<string, string> = {
     view_limit: 'It is larger than the cloud takes',
     generation_ahead: 'The clock of this node is more than a day ahead',
@@ -165,7 +170,7 @@
       <ul>
         <li>Your groups, schedules and lists <b>with the names that you gave them</b> (also when that is a person's name), and rewrites to public addresses.</li>
         <li>Your quick rules, with the domain names in them. Notes and authors stay.</li>
-        <li><b>The whole text</b> of each filter list that your policy uses, but not where it comes from.</li>
+        <li><b>The whole text</b> of each filter list that your policy uses, but not where it comes from. This needs a cloud that takes filter lists for your account.</li>
         <li>For each device with a key: an ID, its groups, its DoT labels, and a fingerprint of each DoH key.</li>
         <li>The version, time zone and privacy level of this node.</li>
       </ul>
@@ -218,9 +223,10 @@
           <tbody>
             {#each status.lists as l (l.name)}
               {@const allowed = status.ticked.includes(l.name)}
+              {@const [said, tone] = listState(l.state)}
               <tr>
                 <td>{l.name}</td>
-                <td><span class="badge {LIST[l.state]?.[1] ?? ''}">{LIST[l.state]?.[0] ?? l.state}</span></td>
+                <td><span class="badge {tone}">{said}</span></td>
                 <td class="small">{l.bytes == null ? '' : bytes(l.bytes)}</td>
                 <td>
                   {#if admin && !status.listsByFile && (allowed || l.state === 'private')}

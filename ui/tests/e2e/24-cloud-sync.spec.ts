@@ -160,11 +160,12 @@ test('cld_922 the page says where the copy is, and a restored cluster starts aga
   Object.assign(base, { offered: true });
 
   // An account that the cloud takes no lists from: said, and nothing to try again.
-  Object.assign(base, { listsTaken: false, lists: [{ name: 'adult', state: 'licence' }], omitted: [{ kind: 'list', code: 'list_licence', count: 1, groups: ['default'] }] });
+  Object.assign(base, { listsTaken: false, lists: [{ name: 'adult', state: 'licence' }, { name: 'ads', state: 'public' }], omitted: [{ kind: 'list', code: 'list_licence', count: 1, groups: ['default'] }] });
   await show({ state: 'lists_not_taken' });
   await expect(id('cloud-sync-no-lists')).toContainText('does not take filter lists for your account yet');
   await expect(id('cloud-sync-state')).toHaveText('The newest copy was not sent.');
   await expect(id('cloud-sync-lists')).toContainText('it may not be passed on');
+  await expect(id('cloud-sync-lists')).toContainText('would go: from a public address');
   await expect(id('cloud-sync-lists').getByRole('button')).toHaveCount(0);
   await expect(id('cloud-sync-omitted')).toContainText('its terms do not allow passing it on');
   Object.assign(base, { listsTaken: true, lists: [], omitted: [] });
