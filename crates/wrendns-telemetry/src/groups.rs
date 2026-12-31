@@ -3,6 +3,10 @@
 //! keeps while the process runs. An event names its group by the place the group had in the
 //! configuration that answered the query ([`crate::QueryEvent::numbered`]), and a reload can give that
 //! place to another group.
+//!
+//! REQ: OBS-005, OBS-019 (ADR-1208) — the upstreams have a table of the same kind. An upstream's place
+//! is its ID, and at place 0 stands the empty name of "no upstream", which is always there and so
+//! always has the number 0.
 
 use std::sync::Arc;
 
@@ -144,6 +148,17 @@ impl Groups {
         Some(&n.name)
     }
 
+    /// The place in the configuration `to` of what the configuration `from` has at `place`; `None`
+    /// when `to` does not have it.
+    pub fn place_in(&self, from: u16, place: u16, to: u16) -> Option<u16> {
+        let number = self.of(from, place);
+        if number == OTHER {
+            return None;
+        }
+        let i = self.places.of(to)?.iter().position(|n| *n == number)?;
+        u16::try_from(i).ok()
+    }
+
     /// The names by number, for reading counts; `other` where a number has none.
     pub fn names(&self) -> Vec<String> {
         self.names
@@ -193,6 +208,99 @@ mod tests {
         assert_eq!(g.names(), ["kids", "lab", "default", "teens"]);
         g.put(3, &["kids"]);
         assert_eq!(g.of(3, 0), 0);
+    }
+
+    /// REQ: OBS-005 (ADR-1208) — the place in one configuration of what another one has at a place.
+    #[test]
+    fn obs_005_a_place_in_another_configuration() {
+        let mut u = Groups::default();
+        u.put(0, &["", "one", "two"]);
+        u.put(1, &["", "two", "one", "new"]);
+        assert_eq!((u.of(0, 0), u.of(1, 0)), (0, 0), "no upstream");
+        assert_eq!(
+            (u.place_in(1, 1, 0), u.place_in(0, 1, 1)),
+            (Some(2), Some(2))
+        );
+        assert_eq!(u.place_in(1, 3, 0), None, "not there");
+        assert_eq!((u.place_in(1, 9, 0), u.place_in(9, 1, 0)), (None, None));
+        assert_eq!(u.place_in(0, 1, 9), None);
+    }
+
+    /// REQ: OBS-005, OBS-027, OBS-030, OBS-032 (ADR-1208) — an upstream's number that is given up starts
+    /// at zero for its next one, in every count, and what was under it is "other".
+    #[test]
+    fn obs_005_an_upstreams_number_given_up_starts_at_zero() {
+        use crate::agg::{Joint, LatencyKey, flow_unkey};
+        let mut agg = Aggregates::new();
+        let names: Vec<String> = (1..63).map(|n| format!("u{n}")).collect();
+        let mut full = vec![""];
+        full.extend(names.iter().map(String::as_str));
+        agg.put_upstreams(0, &full);
+        let ask = |agg: &mut Aggregates, numbered, upstream| {
+            let Record::Query(e, name, a) = blocked(numbered, 0) else {
+                unreachable!()
+            };
+            let e = QueryEvent {
+                status: Status::Forwarded,
+                rcode: Some(2),
+                upstream,
+                t_total_us: 400_000,
+                ..e
+            };
+            agg.record(&Record::Query(e, name, a));
+            agg.record(&Record::Upstream(crate::UpstreamEvent {
+                ts_us: e.ts_us,
+                numbered,
+                upstream,
+                latency_us: 9,
+                ok: false,
+                attempts: 1,
+            }));
+        };
+        for _ in 0..3 {
+            ask(&mut agg, 0, 1);
+        }
+        ask(&mut agg, 0, 2);
+        let columns = |agg: &Aggregates, u: usize| {
+            let (_, c) = agg.series(Resolution::Minute, 0, u64::MAX).remove(0);
+            let at = |v: &[u32]| u64::from(v.get(u).copied().unwrap_or(0));
+            let (bad, lat) = (c.bad.unwrap(), c.lat.unwrap());
+            let row = lat.by_upstream.get(u);
+            let live = c.flow.unwrap().live;
+            let joint = |f: &dyn Fn(Joint, usize, usize) -> bool| {
+                let of = live.iter().filter(|(k, _)| {
+                    let (j, a, b) = flow_unkey(*k);
+                    f(j, a, b)
+                });
+                of.map(|(_, n)| u64::from(*n)).sum::<u64>()
+            };
+            let x = agg.exported.upstreams.get(u);
+            [
+                at(&c.upstreams),
+                at(&bad.servfail_upstream),
+                at(&bad.slow_upstream),
+                row.map_or(0, |r| r.iter().map(|n| u64::from(*n)).sum()),
+                joint(&|j, _, b| j == Joint::StatusUpstream && b == u),
+                joint(&|j, a, _| j == Joint::UpstreamRcode && a == u),
+                x.map_or(0, |x| x.failed),
+                x.map_or(0, |x| x.latency.count()),
+            ]
+        };
+        assert_eq!((columns(&agg, 1), columns(&agg, 63)), ([3; 8], [0; 8]));
+        let mut next = full.clone();
+        next[1] = "new";
+        assert_eq!(agg.put_upstreams(1, &next), [1]);
+        assert_eq!((columns(&agg, 1), columns(&agg, 63)), ([0; 8], [3; 8]));
+        assert_eq!(columns(&agg, 2), [1; 8], "the others keep theirs");
+        let hour = |agg: &Aggregates, u| {
+            agg.latency(LatencyKey::Upstream(u), HourSel::Current)
+                .map_or(0, |p| p.count)
+        };
+        assert_eq!((hour(&agg, 1), hour(&agg, 2)), (0, 1));
+        // One of before is still on its way; then one of the new upstream.
+        ask(&mut agg, 0, 1);
+        ask(&mut agg, 1, 1);
+        assert_eq!((columns(&agg, 1), columns(&agg, 63)), ([1; 8], [4; 8]));
     }
 
     /// REQ: OBS-004 (ADR-1206) — names of groups that are gone do not pile up: the longest gone gives

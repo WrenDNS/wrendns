@@ -11,7 +11,7 @@ use crate::event::{QueryEvent, Rule, RuleKind, UpstreamEvent};
 use crate::{BUCKETS_US, Status};
 
 const N_BUCKET: usize = BUCKETS_US.len() + 1;
-/// Highest upstream ID with its own series (higher IDs share the last).
+/// Highest upstream number with its own series (higher ones share the last).
 const MAX_UPSTREAMS: usize = 256;
 /// (group, list) pairs tracked for `wrendns_blocked_total`; beyond this, the rest share one.
 const MAX_BLOCK_PAIRS: usize = 4096;
@@ -92,7 +92,7 @@ pub struct UpstreamTotals {
 pub struct Exported {
     /// Time spent waiting for upstreams, per client query that waited.
     pub stage_upstream: Buckets,
-    /// By upstream ID.
+    /// By the upstream's number (ADR-1208).
     pub upstreams: Vec<UpstreamTotals>,
     /// Blocked queries by (the primary group's number, list ID).
     pub blocked: HashMap<(u16, u16), u64>,
@@ -125,6 +125,24 @@ impl Exported {
         for ((_, list), n) in moved {
             *self.blocked.entry((other, list)).or_default() += n;
         }
+    }
+
+    /// REQ: OBS-005 (ADR-1208) — moves an upstream's counters to the shared column.
+    pub(crate) fn give_up_upstream(&mut self, number: u16) {
+        let other = usize::from(crate::groups::OTHER);
+        let Some(gone) = (self.upstreams.get_mut(usize::from(number))).map(std::mem::take) else {
+            return;
+        };
+        if self.upstreams.len() <= other {
+            self.upstreams.resize(other + 1, UpstreamTotals::default());
+        }
+        let u = &mut self.upstreams[other];
+        u.ok += gone.ok;
+        u.failed += gone.failed;
+        for (x, n) in u.latency.counts.iter_mut().zip(gone.latency.counts) {
+            *x += n;
+        }
+        u.latency.sum_us = u.latency.sum_us.saturating_add(gone.latency.sum_us);
     }
 
     pub(crate) fn add_query(&mut self, e: &QueryEvent) {
@@ -225,6 +243,7 @@ mod tests {
         assert_eq!(x.clients_other, 1, "the third client is over the cap");
         for ok in [true, true, false] {
             x.add_upstream(&UpstreamEvent {
+                numbered: 0,
                 upstream: 2,
                 latency_us: 1_500,
                 ok,

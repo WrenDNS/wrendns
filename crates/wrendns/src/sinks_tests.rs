@@ -1161,3 +1161,57 @@ fn obs_905_privacy_levels_1_and_2_end_to_end() {
         );
     }
 }
+
+/// REQ: OBS-010 (ADR-1206) — webhooks and event sinks name the group of the configuration that answered
+/// the query: a reload that moves the groups changes nothing for an event still on its way, and a
+/// group that is gone keeps its name.
+#[test]
+fn obs_010_sinks_name_the_group_of_the_query() {
+    const KIDS: &str = "[[group]]\nname = \"kids\"\nnetworks = [\"10.0.1.0/24\"]\n";
+    const LAB: &str = "[[group]]\nname = \"lab\"\nnetworks = [\"10.0.2.0/24\"]\n";
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let (hook, file) = (Collector::new(), d.path().join("events.jsonl"));
+    let to_file = format!(
+        "name = \"f\"\ntype = \"file\"\npath = \"{}\"\n",
+        file.display()
+    );
+    let sinks = [webhook("w", &hook.url(), ""), sink(&to_file)];
+    let with = |toml: &str| -> Config { toml::from_str(toml).unwrap() };
+    let pipeline = crate::pipeline::tests_support::pipeline_from(&with(&format!("{KIDS}{LAB}")));
+    let (mut es, m) = start(&config_with(d.path(), &sinks), &pipeline, rt.handle(), None);
+    let mut send = |numbered, group| {
+        es.record(&Record::Query(
+            QueryEvent {
+                numbered,
+                group,
+                ..test_query_event([10, 0, 1, 9], Status::Forwarded)
+            },
+            wrendns_telemetry::event::Name::from_wire(b"\x04test\x00"),
+            wrendns_telemetry::event::Answer::default(),
+        ));
+    };
+    send(0, 0);
+    let swapped = with(&format!("{LAB}{KIDS}"));
+    crate::pipeline::tests_support::serve_config(&pipeline, &swapped);
+    send(0, 0);
+    send(1, 0);
+    crate::pipeline::tests_support::serve_config(&pipeline, &with(LAB));
+    send(1, 1);
+    let lines = || std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(wait_for(
+        || hook.lines().len() == 4 && lines().lines().count() == 4,
+        10
+    ));
+    m.apply(&config_with(d.path(), &[]), None, rt.handle(), None);
+    let groups = |lines: Vec<String>| -> Vec<String> {
+        let group = |l: &String| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            v["group"].as_str().unwrap().to_owned()
+        };
+        lines.iter().map(group).collect()
+    };
+    let want = ["kids", "kids", "lab", "kids"];
+    assert_eq!(groups(hook.lines()), want);
+    assert_eq!(groups(lines().lines().map(str::to_owned).collect()), want);
+}

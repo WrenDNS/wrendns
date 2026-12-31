@@ -107,6 +107,8 @@ impl Sink for TailSink {
         let mut ev = *e;
         let group = self.telemetry.groups();
         let group = group.name_of(e.numbered, e.group).cloned();
+        // REQ: OBS-008 (ADR-1208) — by its number, so that a filter outlives a reload.
+        ev.upstream = (self.telemetry.upstreams()).of(e.numbered, e.upstream);
         if self.privacy >= 2 {
             ev.client_ip = [0; 16];
             ev.client_ref = 0;

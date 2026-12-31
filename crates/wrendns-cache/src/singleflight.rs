@@ -11,9 +11,19 @@ use tokio::sync::watch;
 
 use crate::CacheKey;
 
+/// The upstream that gave an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnsweredBy {
+    /// Its ID (0: none).
+    pub upstream: u16,
+    /// REQ: OBS-005 (ADR-1208) — the number of the configuration the ID is of. A query may wait over a
+    /// reload, or join one that began before.
+    pub numbered: u16,
+}
+
 /// The shared answer and the upstream that gave it (REQ: OBS-001: coalesced clients are
 /// attributed to the leader's upstream).
-type Answer = Option<(Arc<[u8]>, u16)>;
+type Answer = Option<(Arc<[u8]>, AnsweredBy)>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FlightKey {
@@ -99,8 +109,8 @@ pub struct FlightGuard {
 
 impl FlightGuard {
     /// Publishes the answer, and the upstream that gave it, to all followers.
-    pub fn complete(self, answer: Arc<[u8]>, upstream: u16) {
-        let _ = self.tx.send(Some((answer, upstream)));
+    pub fn complete(self, answer: Arc<[u8]>, by: AnsweredBy) {
+        let _ = self.tx.send(Some((answer, by)));
     }
 }
 

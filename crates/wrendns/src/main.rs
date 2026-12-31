@@ -249,6 +249,8 @@ mod updatehelper;
 mod updates;
 mod upgrade_gate;
 mod upstream_checks;
+#[cfg(test)]
+mod upstream_numbers_tests;
 mod upstream_presets;
 mod vqlog;
 mod warm;
