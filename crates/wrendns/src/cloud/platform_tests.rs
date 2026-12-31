@@ -1406,3 +1406,94 @@ fn cld_912_an_unreadable_later_statement_never_lets_the_one_before_count() {
         );
     }
 }
+
+/// The stream of a refused entry may itself be the damaged part: here it names a product whose
+/// entries are restored after it.
+#[test]
+fn cld_912_a_changed_stream_of_a_later_product_keeps_no_statement() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("state.db");
+    let open = || Arc::new(State::open(&db_path).unwrap());
+    let service = |store: Arc<State>| {
+        let svc = PlatformService::with_roots(
+            Some(keys.roots()),
+            "https://platform.wrendns.test/platform/v1/",
+        )
+        .unwrap();
+        svc.attach_store(store, T0 + 40 * DAY).unwrap();
+        svc
+    };
+    let svc = service(open());
+    let manifest = keys.sign_manifest(keys.default_manifest(1, T0, T0 + 365 * DAY), false);
+    svc.ingest_manifest_json(&serde_json::to_vec(&manifest).unwrap(), T0 + 10)
+        .unwrap();
+    for (product, sequence, not_after) in [
+        ("wrencinema", 1, T0 + 200 * DAY),
+        ("wrencinema", 2, T0 + 10 * DAY),
+        ("wrenhub", 1, T0 + 200 * DAY),
+    ] {
+        let statement = EntitlementStatement {
+            id: format!("ent-{product}-{sequence}"),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: product.into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence,
+        };
+        let bundle = make_entitlement_bundle(
+            "ent-1",
+            &keys.entitlement_p256,
+            &statement,
+            T0 + sequence,
+            T0 + 300 * DAY,
+            &format!("entitlement:{product}"),
+        )
+        .0;
+        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundle, T0 + 20)
+            .unwrap();
+    }
+    drop(svc);
+    let stored = open().meta_get("platform.entitlements").unwrap().unwrap();
+    // Restarts with the second entry, `wrencinema`'s later statement, changed.
+    let damaged = |stream: Option<&str>, payload: Option<&str>| {
+        let mut doc: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        let entry = &mut doc["entries"][1];
+        assert_eq!(
+            entry["signed"]["envelope"]["stream"],
+            "entitlement:wrencinema"
+        );
+        if let Some(stream) = stream {
+            entry["signed"]["envelope"]["stream"] = json!(stream);
+        }
+        if let Some(payload) = payload {
+            entry["raw_payload_b64"] = json!(payload);
+        }
+        let store = open();
+        store
+            .meta_set("platform.entitlements", Some(&doc.to_string()))
+            .unwrap();
+        service(store)
+    };
+    let held = |svc: &PlatformService, product: &str| {
+        svc.stored_entitlement(product)
+            .map(|e| e.statement.sequence)
+    };
+    for payload in [None, Some("not base64!"), Some("e30=")] {
+        let svc = damaged(Some("entitlement:wrenhub"), payload);
+        assert_eq!(held(&svc, "wrencinema"), None, "{payload:?}");
+        assert_eq!(held(&svc, "wrenhub"), None, "{payload:?}");
+    }
+    // With its own stream and a good signature the entry is placed: the other product stays.
+    for payload in ["not base64!", "e30="] {
+        let svc = damaged(None, Some(payload));
+        assert_eq!(held(&svc, "wrencinema"), None, "{payload}");
+        assert_eq!(held(&svc, "wrenhub"), Some(1), "{payload}");
+    }
+}

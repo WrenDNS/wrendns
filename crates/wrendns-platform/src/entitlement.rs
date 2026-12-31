@@ -421,7 +421,8 @@ impl EntitlementStore {
 
     /// REQ: CLD-912 (ADR-1249 point 12) — for local state with entries that could not be read or
     /// were refused, each named by the stream of its envelope and, when its payload says so, its
-    /// product. None of the statements of a named product are kept until a set brings one: the
+    /// product; the stream is empty when neither says where it belonged. None of the
+    /// statements of a named product are kept until a set brings one: the
     /// one before must not count in its place, because the later one may have ended the licence
     /// early. An entry that matches no restored product cannot be placed, so then no restored
     /// statement is kept. What a revocation left stays.
@@ -576,6 +577,22 @@ impl EntitlementStore {
             .map(|t| t.issued)
             .chain(manifest.map(|m| m.issued))
             .fold(now, u64::max)
+    }
+
+    /// Whether the envelope of a stored statement bears a good signature of a listed key, so
+    /// that its stream can be believed also when its payload can't be read.
+    pub fn envelope_is_signed(signed: &SignedEnvelope, manifest_store: &ManifestStore) -> bool {
+        crate::jcs::canonical_json_of(&signed.envelope).is_ok_and(|canonical| {
+            manifest_store
+                .verify_persisted_with_scope(
+                    &signed.key_id,
+                    &PlatformScope::Entitlement,
+                    crate::jcs::CONTENT_DOMAIN,
+                    &canonical,
+                    &signed.signature,
+                )
+                .is_ok()
+        })
     }
 
     /// Re-verifies and restores a previously persisted entitlement from local state.
@@ -1016,7 +1033,6 @@ impl EntitlementStore {
     }
 }
 
-/// Keeps the statement that counts and [`MAX_EARLIER_STATEMENTS`] before it.
 /// REQ: CLD-912 (§6.9 check 3) — a statement's stream is of the tenant's kind.
 pub(crate) fn check_stream_kind(stream: &str) -> Result<(), PlatformError> {
     if stream.starts_with(TENANT_STREAM_PREFIX) {
@@ -1028,6 +1044,7 @@ pub(crate) fn check_stream_kind(stream: &str) -> Result<(), PlatformError> {
     }
 }
 
+/// Keeps the statement that counts and [`MAX_EARLIER_STATEMENTS`] before it.
 fn trim(history: &mut Vec<StoredEntitlement>) {
     let over = history.len().saturating_sub(MAX_EARLIER_STATEMENTS + 1);
     history.drain(..over);

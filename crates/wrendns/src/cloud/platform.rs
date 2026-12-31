@@ -433,16 +433,31 @@ impl PlatformService {
                         (persisted.tenant_id, persisted.cluster_id)
                     {
                         st.entitlements.set_link(tenant_id, cluster_id);
-                        // The entries after which nothing of their stream could be restored:
+                        // The entries after which nothing of their product could be restored:
                         // the stream, and the product when the payload can still be read.
                         let mut unread: Vec<(String, Option<String>)> = Vec::new();
                         for entry in persisted.entries {
                             let stream = entry.signed.envelope.stream.clone();
+                            let signed = EntitlementStore::envelope_is_signed(
+                                &entry.signed,
+                                &manifest_snapshot,
+                            );
+                            // REQ: CLD-912 — without a product and without a good signature the
+                            // stream may be the damaged part: such an entry is placed nowhere.
+                            let placed = |product: Option<String>| {
+                                if product.is_some() || signed {
+                                    (stream.clone(), product)
+                                } else {
+                                    (String::new(), None)
+                                }
+                            };
                             match base64::engine::general_purpose::STANDARD
                                 .decode(&entry.raw_payload_b64)
                             {
                                 Ok(raw_payload) => {
                                     let product = named_product(&raw_payload);
+                                    // A stream is of one product for good, but another
+                                    // product's entry may name this one only by damage.
                                     match st.entitlements.restore_stored(
                                         entry.signed,
                                         raw_payload,
@@ -451,14 +466,16 @@ impl PlatformService {
                                         eval_now,
                                     ) {
                                         Ok(()) => {
-                                            unread.retain(|(named, _)| *named != stream);
+                                            unread.retain(|(named, of)| {
+                                                *named != stream || of.is_some() && *of != product
+                                            });
                                         }
                                         Err(err) => {
                                             warn!(
                                                 reason = err.reason_code(),
                                                 "platform: refused persisted entitlement on startup: {err}"
                                             );
-                                            unread.push((stream, product));
+                                            unread.push(placed(product));
                                         }
                                     }
                                 }
@@ -466,7 +483,7 @@ impl PlatformService {
                                     warn!(
                                         "platform: ignored persisted entitlement with invalid base64: {err}"
                                     );
-                                    unread.push((stream, None));
+                                    unread.push(placed(None));
                                 }
                             }
                         }
