@@ -11767,8 +11767,8 @@ export interface components {
             name: string;
             /**
              * @description `public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),
-             *     `private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of
-             *     it).
+             *     `private` (it stays home until an admin ticks it), `licence` (it may not be passed on, so it stays
+             *     home whoever ticks it) or `unavailable` (this node holds no text of it).
              */
             state: string;
         };
@@ -11789,8 +11789,8 @@ export interface components {
         /** @description What the cloud is not told, counted. It never says the name or address itself. */
         CloudSyncOmitted: {
             /**
-             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or
-             *     `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
+             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_licence`,
+             *     `list_unavailable` or `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
              */
             code: string;
             /** Format: int32 */
@@ -11882,7 +11882,8 @@ export interface components {
             served?: components["schemas"]["CloudSyncVersion"] | null;
             /**
              * @description `not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
-             *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+             *     `checking`, `waiting_members`, `in_use`, `lists_not_taken` (it uses a list, and the cloud takes none
+             *     for this account: it is not sent), `stale` (the cloud holds a later copy, as after a
              *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
              */
             state: string;
@@ -11926,6 +11927,11 @@ export interface components {
             lists: components["schemas"]["CloudSyncList"][];
             /** @description A configuration file sets the ticked lists, and wins. */
             listsByFile: boolean;
+            /**
+             * @description REQ: CLD-924 — `false`: the cloud that this node is connected to does not take filter lists for this
+             *     account, so no copy that uses one is sent. Absent while the node is not connected.
+             */
+            listsTaken?: boolean | null;
             /**
              * @description `false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent
              *     and it cannot be turned on. Absent while the node is not connected.

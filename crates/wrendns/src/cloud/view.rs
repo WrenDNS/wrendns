@@ -32,6 +32,8 @@ pub(crate) mod code {
     pub(crate) const INTERNAL_NAME: &str = "internal_name";
     pub(crate) const LIST_NOT_SHARED: &str = "list_not_shared";
     pub(crate) const LIST_UNAVAILABLE: &str = "list_unavailable";
+    /// REQ: CLD-924 (ADR-1192 point 9) — it may not be passed on, whoever ticks it.
+    pub(crate) const LIST_LICENCE: &str = "list_licence";
     pub(crate) const CLIENT_NAME_RULE: &str = "client_name_rule";
 }
 
@@ -241,6 +243,32 @@ pub(crate) struct Built {
     pub(crate) kept: BTreeMap<String, &'static str>,
 }
 
+/// REQ: CLD-924 — whether the view of `cfg` names `list`, when the node holds the text `sha256` of it.
+/// It reads no file.
+pub(crate) fn names(cfg: &Config, list: &str, sha256: [u8; 32]) -> bool {
+    let source = Source {
+        sha256,
+        size: 0,
+        client_rules: false,
+    };
+    let owner = Owner {
+        tenant_id: Vec::new(),
+        cluster_id: Vec::new(),
+    };
+    let inputs = Inputs {
+        owner: &owner,
+        order: (0, 0, 0),
+        now: 0,
+        node_version: "",
+        timezone: "",
+        privacy_level: 0,
+        sources: &HashMap::from([(list.to_owned(), source)]),
+        from_api: &HashSet::new(),
+    };
+    let view = build(cfg, &inputs).view;
+    view.lists.iter().any(|l| l.name == list)
+}
+
 /// The view of `cfg`, ready to be signed, with everything that it leaves out counted.
 pub(crate) fn build(cfg: &Config, inp: &Inputs<'_>) -> Built {
     let known = categories::expand_lists(cfg)
@@ -300,7 +328,9 @@ impl Builder<'_> {
         let Some(l) = self.known.get(list) else {
             return false;
         };
-        let why = if !shared_by_itself(l, &self.internal) && !ticked(self.cfg, l) {
+        let why = if categories::stays_home(l).is_some() {
+            code::LIST_LICENCE
+        } else if !shared_by_itself(l, &self.internal) && !ticked(self.cfg, l) {
             code::LIST_NOT_SHARED
         } else if let Some(s) = self.inp.sources.get(list) {
             if s.client_rules {

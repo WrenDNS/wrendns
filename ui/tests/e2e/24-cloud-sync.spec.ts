@@ -148,8 +148,10 @@ test('cld_922 the page says where the copy is, and a restored cluster starts aga
   const id = (t: string) => card().getByTestId(t);
 
   // A cloud without the sync: nobody can turn it on, and a sync that a file turned on says that it does nothing.
-  Object.assign(base, { offered: false, enabled: false });
+  // REQ: CLD-924 — nothing is sent then, so a list that is public "would" go.
+  Object.assign(base, { offered: false, enabled: false, lists: [{ name: 'ads', state: 'public' }] });
   await show({ state: 'off', newest: undefined, served: undefined });
+  await expect(id('cloud-sync-lists')).toContainText('would go: from a public address');
   await expect(id('cloud-sync-not-offered')).toContainText('does not offer the policy sync yet');
   await expect(id('cloud-sync-on')).toBeDisabled();
   await expect(id('cloud-sync-progress')).toHaveCount(0);
@@ -157,10 +159,28 @@ test('cld_922 the page says where the copy is, and a restored cluster starts aga
   await show({ state: 'not_offered' });
   await expect(id('cloud-sync-state')).toHaveText('The sync is on, but nothing is sent.');
   await expect(id('cloud-sync-off')).toBeEnabled();
+  // The same while the node has no tunnel to the cloud: it cannot say what the cloud takes.
   Object.assign(base, { offered: true });
+  await show({ state: 'waiting' });
+  await expect(id('cloud-sync-lists')).toContainText('would go: from a public address');
+
+  // An account that the cloud takes no lists from: said, and nothing to try again.
+  Object.assign(base, { listsTaken: false, lists: [{ name: 'adult', state: 'licence' }, { name: 'ads', state: 'public' }], omitted: [{ kind: 'list', code: 'list_licence', count: 1, groups: ['default'] }] });
+  await show({ state: 'lists_not_taken' });
+  await expect(id('cloud-sync-no-lists')).toContainText('does not take filter lists for your account yet');
+  await expect(id('cloud-sync-state')).toHaveText('The newest copy was not sent.');
+  await expect(id('cloud-sync-lists')).toContainText('it may not be passed on');
+  await expect(id('cloud-sync-lists')).toContainText('would go: from a public address');
+  await expect(id('cloud-sync-lists').getByRole('button')).toHaveCount(0);
+  await expect(id('cloud-sync-omitted')).toContainText('its terms do not allow passing it on');
+  // A cloud that takes lists from this account: the row says that the list goes.
+  Object.assign(base, { listsTaken: true, lists: [{ name: 'ads', state: 'public' }], omitted: [] });
 
   await show({ state: 'waiting_members', waitingFor: ['pi-b'] });
+  await expect(id('cloud-sync-lists')).toContainText('goes: from a public address');
+  await expect(id('cloud-sync-lists')).not.toContainText('would go');
   await expect(id('cloud-sync-not-offered')).toHaveCount(0);
+  await expect(id('cloud-sync-no-lists')).toHaveCount(0);
   await expect(id('cloud-sync-members')).toHaveText('Waiting for: pi-b.');
   await expect(id('cloud-sync-newest')).toContainText('version 3.9, made 2m');
   await expect(id('cloud-sync-served')).toContainText('version 3.8');
@@ -187,4 +207,16 @@ test('cld_922 the page says where the copy is, and a restored cluster starts aga
   await expect(id('cloud-sync-notice')).toHaveText('The cloud starts again from this policy.');
   expect(sent[1]).toEqual({ startAgain: true, preview: expect.stringMatching(/^[0-9a-f]{64}$/) });
   await page.unrouteAll();
+});
+
+// REQ: CLD-924 (ADR-1192 point 8) — the "?" beside the card says what is true today, as the card does.
+test('cld_924 the help of the policy sync does not say that the text of a list is sent today', async () => {
+  await page.goto('/#/settings?tab=cloud');
+  await card().getByRole('button', { name: 'Help: Send your filtering policy to WrenDNS Cloud' }).click();
+  const panel = page.getByTestId('help-panel');
+  await expect(panel).toContainText('today it takes them from no account');
+  await expect(panel).toContainText('a copy that holds a list is not sent');
+  await expect(panel).not.toContainText('because its whole text is sent');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
 });

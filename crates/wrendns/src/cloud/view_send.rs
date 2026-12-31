@@ -92,7 +92,7 @@ pub(crate) fn missing(cluster: &Cluster, version: (u64, u64)) -> Vec<String> {
         .collect()
 }
 
-fn load(src: &Sources, cluster: &Cluster) -> Result<Option<CloudState>, String> {
+pub(super) fn load(src: &Sources, cluster: &Cluster) -> Result<Option<CloudState>, String> {
     let id = sync::identity_of(src, cluster)?;
     let file = id.load_binding().map_err(|e| e.to_string())?;
     Ok(file.map(|f| f.state).filter(|s| s.unlink.is_none()))
@@ -159,17 +159,34 @@ pub(crate) fn prepare(
             all_have: false,
         }));
     }
+    // REQ: CLD-924 — a view of the build before did not count its lists: counted from the view itself,
+    // while it can be made again. Until then it goes only to a cloud that takes lists. After an
+    // upgrade it can often not be made again, and stays so until the next view takes its place; the
+    // page does not take it for a view with a list by that alone.
+    if v.newest.as_ref().is_some_and(|m| m.lists.is_none())
+        && let Some(made) = newest(src, cluster, &v)?
+    {
+        let count = made.lists.len();
+        let m = meta("cloud.sync_view", serde_json::json!({ "lists": count }));
+        let stored = store(src, cluster, &m, |cur| {
+            let mut next = cur?.clone();
+            next.newest.as_mut()?.lists = Some(count);
+            Some(next)
+        })?;
+        v = stored.ok_or("the cloud view was not stored")?;
+    }
     let Some(version) = published(cluster, &cfg) else {
         // The newest view stays what it is until this configuration has a version.
         let all_have = has_newest(cluster, &v);
         return Ok(Some(Now { view: v, all_have }));
     };
     let owner = owner_of(&state, cluster)?;
-    let of = view_source::view_of(&cfg, &file, &owner, (0, 0, 0), now)?;
+    let running = view_source::running(src);
+    let of = view_source::view_of(&cfg, &file, &owner, (0, 0, 0), now, &running)?;
     let digest = digest(of);
     if view_sync::version(&v, version.0, version.1, &digest) == Version::New {
         let order = (v.generation, version.0, version.1);
-        let made = view_source::view_of(&cfg, &file, &owner, order, now)?.view;
+        let made = view_source::view_of(&cfg, &file, &owner, order, now, &running)?.view;
         let mark = ViewMark {
             generation: order.0,
             epoch: order.1,
@@ -177,6 +194,7 @@ pub(crate) fn prepare(
             created: now,
             digest,
             sha256: Fingerprint::of_spki(&view_bytes(&made)).to_hex(),
+            lists: Some(made.lists.len()),
         };
         let m = meta(
             "cloud.sync_view",
@@ -197,6 +215,32 @@ pub(crate) fn prepare(
     Ok(Some(Now { view: v, all_have }))
 }
 
+/// Tests: the newest view's mark as [`forget_list_count`] leaves it, and with the hash of bytes that this
+/// build does not make: after an upgrade.
+#[cfg(test)]
+pub(crate) fn of_the_build_before(src: &Sources, cluster: &Arc<Cluster>) {
+    let m = meta("cloud.sync_view", serde_json::json!({}));
+    store(src, cluster, &m, |cur| {
+        let mut next = cur?.clone();
+        let newest = next.newest.as_mut()?;
+        (newest.lists, newest.sha256) = (None, "1".repeat(64));
+        Some(next)
+    })
+    .unwrap();
+}
+
+/// Tests: the newest view's mark as the build before stored it, without a count of its lists.
+#[cfg(test)]
+pub(crate) fn forget_list_count(src: &Sources, cluster: &Arc<Cluster>) {
+    let m = meta("cloud.sync_view", serde_json::json!({}));
+    store(src, cluster, &m, |cur| {
+        let mut next = cur?.clone();
+        next.newest.as_mut()?.lists = None;
+        Some(next)
+    })
+    .unwrap();
+}
+
 fn has_newest(cluster: &Cluster, v: &ViewState) -> bool {
     let m = v.newest.as_ref();
     m.is_some_and(|m| all_have(cluster, (m.epoch, m.seq)))
@@ -208,25 +252,36 @@ fn signed(cluster: &Cluster, domain: &str, bytes: &[u8]) -> Result<(Vec<u8>, Vec
     cluster_key::sign(&pem, &signing_input(domain, bytes))
 }
 
-/// The bytes of the blob `cloud_view` for the newest view of `v`, or `None` when the policy has moved on
-/// since: the next version's view is then the one that goes.
-pub(crate) fn blob(
+/// The newest view of `v` as it was stored, or `None` when the policy has moved on since: the next
+/// version's view is then the one that counts.
+pub(crate) fn newest(
     src: &Sources,
     cluster: &Cluster,
     v: &ViewState,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<CloudViewSigned>, String> {
     let (Some(m), Some(state)) = (&v.newest, load(src, cluster)?) else {
         return Ok(None);
     };
     let owner = owner_of(&state, cluster)?;
     let (cfg, file) = (src.config.load_full(), src.file_config.load_full());
     let order = (m.generation, m.epoch, m.seq);
+    let running = view_source::running(src);
     // With its own time, so the bytes are the ones that were stored.
-    let made: CloudViewSigned = view_source::view_of(&cfg, &file, &owner, order, m.created)?.view;
-    let bytes = view_bytes(&made);
-    if Fingerprint::of_spki(&bytes).to_hex() != m.sha256 {
+    let made = view_source::view_of(&cfg, &file, &owner, order, m.created, &running)?.view;
+    let sha = Fingerprint::of_spki(&view_bytes(&made)).to_hex();
+    Ok((sha == m.sha256).then_some(made))
+}
+
+/// The bytes of the blob `cloud_view` for the newest view of `v` ([`newest`]).
+pub(crate) fn blob(
+    src: &Sources,
+    cluster: &Cluster,
+    v: &ViewState,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(made) = newest(src, cluster, v)? else {
         return Ok(None);
-    }
+    };
+    let bytes = view_bytes(&made);
     let (sig, spki) = signed(cluster, VIEW_DOMAIN, &bytes)?;
     Ok(Some(object_bytes(&CloudView {
         signed: bytes,
@@ -250,7 +305,9 @@ pub(crate) fn accepted(
         generation: m.generation,
         epoch: m.epoch,
         seq: m.seq,
-        view_sha256: unhex(&m.sha256).ok_or("malformed view hash")?,
+        view_sha256: view_source::unhex(&m.sha256)
+            .map(|h| h.to_vec())
+            .ok_or("malformed view hash")?,
         issued: now,
     });
     let (sig, _) = signed(cluster, ACCEPTED_DOMAIN, &bytes)?;
@@ -281,13 +338,6 @@ pub(crate) fn off(
         signed: bytes,
         sig,
     }))
-}
-
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    (s.len() == 64 && s.is_ascii()).then_some(())?;
-    (0..32)
-        .map(|i| u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok())
-        .collect()
 }
 
 /// A status as [`view_sync::heard`] reads it.

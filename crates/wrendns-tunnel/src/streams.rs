@@ -310,7 +310,7 @@ async fn relay_stream(conn: &Arc<Conn>, req: Request<Incoming>) -> Response<Resp
 /// `GET`: the broker fetches an object the node offered.
 fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
     let sh = &conn.sh;
-    let bytes = {
+    let (source, file) = {
         let Ok(mut b) = conn.blob.lock() else {
             return refuse(StatusCode::NOT_FOUND, "blob_unknown", None);
         };
@@ -322,33 +322,93 @@ fn blob_get(conn: &Arc<Conn>, hash: [u8; 32]) -> Response<RespBody> {
             Metrics::bump(&conn.metrics().refused_blob);
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "blob_offer_streams", None);
         }
-        let bytes = Arc::clone(&o.bytes);
-        if b.gets_active >= sh.cfg.limits.blob_each_way {
+        let source = (o.body.clone(), o.withdrawn.subscribe());
+        // REQ: CLD-924 — a file goes on one stream at a time.
+        let twice = (o.file.as_ref()).is_some_and(|f| f.running.load(Ordering::Acquire));
+        if twice || b.gets_active >= sh.cfg.limits.blob_each_way {
             Metrics::bump(&conn.metrics().refused_blob);
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "budget_blob", None);
         }
+        let file = b.outbound.get_mut(&hash).and_then(|o| o.file.as_mut());
+        let file = file.map(|f| {
+            f.running.store(true, Ordering::Release);
+            let again = std::mem::replace(&mut f.served, true).then(|| Arc::clone(&f.again));
+            (Arc::clone(&f.running), again)
+        });
         b.gets_active += 1;
-        bytes
+        (source, file)
     };
+    // Asked outside the lock of the offers: the offerer takes its own lock first, then this one.
+    let again = file.as_ref().and_then(|(_, again)| again.clone());
+    let mut running = file.map(|(running, _)| running);
+    if again.is_some_and(|may| !may()) {
+        if let Some(r) = running {
+            r.store(false, Ordering::Release);
+        }
+        if let Ok(mut b) = conn.blob.lock() {
+            b.gets_active = b.gets_active.saturating_sub(1);
+        }
+        Metrics::bump(&conn.metrics().refused_blob);
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "budget_blob", None);
+    }
     let guard = StreamGuard::take(&sh.status, GaugeKind::Blob, u64::MAX);
     let (mut tx, body) = Channel::<Bytes, h2::Error>::new(4);
     let c = Arc::clone(conn);
     c.active.fetch_add(1, Ordering::AcqRel);
     tokio::spawn(async move {
         let _guard = guard;
+        let (source, mut withdrawn) = source;
         // The send buffer of a blob stream is 64 KiB: four frames of 16 KiB queue at most.
-        for chunk in bytes.chunks(16 * 1024) {
-            if tx.send_data(Bytes::copy_from_slice(chunk)).await.is_err() {
-                break;
+        // What is read ahead is one frame more, whatever the object's size.
+        let mut at = 0u64;
+        loop {
+            match source.read(at, 16 * 1024).await {
+                Ok(chunk) if chunk.is_empty() => {
+                    // Before the end can be read: the next stream is not refused for this one.
+                    if let Some(r) = running.take() {
+                        r.store(false, Ordering::Release);
+                    }
+                    drop(tx);
+                    break;
+                }
+                Ok(chunk) => {
+                    at += chunk.len() as u64;
+                    tokio::select! {
+                        // REQ: CLD-924 — a file whose offer is over goes no further, also while the
+                        // send waits for room.
+                        biased;
+                        () = taken_back(&mut withdrawn) => {
+                            tx.abort(h2::Reason::CANCEL.into());
+                            break;
+                        }
+                        sent = tx.send_data(Bytes::from(chunk)) => if sent.is_err() {
+                            break;
+                        }
+                    }
+                }
+                // A short object must not look like a whole one.
+                Err(_) => {
+                    tx.abort(h2::Reason::INTERNAL_ERROR.into());
+                    break;
+                }
             }
         }
-        drop(tx);
+        if let Some(r) = running {
+            r.store(false, Ordering::Release);
+        }
         if let Ok(mut b) = c.blob.lock() {
             b.gets_active = b.gets_active.saturating_sub(1);
         }
         c.active.fetch_sub(1, Ordering::AcqRel);
     });
     Response::new(body.boxed())
+}
+
+/// Waits until the offer of a file is over. An offer of bytes never says so, and its streams go on.
+async fn taken_back(withdrawn: &mut tokio::sync::watch::Receiver<bool>) {
+    if withdrawn.wait_for(|w| *w).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// What a `PUT` found for its hash.
@@ -555,12 +615,12 @@ pub(crate) fn on_done(conn: &Conn, d: &crate::proto::BlobDone) {
     let Ok(hash) = <[u8; 32]>::try_from(d.sha256.as_slice()) else {
         return;
     };
-    let known = conn
+    let answered = conn
         .blob
         .lock()
         .ok()
-        .and_then(|mut b| b.outbound.remove(&hash))
-        .is_some();
+        .and_then(|mut b| b.outbound.remove(&hash));
+    let known = answered.map(|mut o| o.over()).is_some();
     if known {
         if !d.ok {
             conn.metrics().blob_failed(&d.reason);
@@ -585,6 +645,41 @@ pub(crate) async fn offer_out(
     let mut hash = [0u8; 32];
     hash.copy_from_slice(d.as_ref());
     let size = bytes.len() as u64;
+    let body = crate::conn::OutBody::Bytes(Arc::new(bytes));
+    offer_body(conn, kind, hash, size, body, None)?;
+    Ok(hash)
+}
+
+/// REQ: CLD-924 (`spec/14` §6.5) — offers an open file whose SHA-256 and size the caller took from the same
+/// open file. It is read as the broker fetches it, never whole.
+pub(crate) fn offer_file(
+    conn: &Arc<Conn>,
+    kind: &str,
+    file: std::fs::File,
+    hash: [u8; 32],
+    size: u64,
+    again: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Result<(), ()> {
+    if size == 0 || kind.len() > 64 {
+        return Err(());
+    }
+    let body = crate::conn::OutBody::File(Arc::new(file), size);
+    let used = crate::conn::FileUse {
+        running: Arc::default(),
+        served: false,
+        again,
+    };
+    offer_body(conn, kind, hash, size, body, Some(used))
+}
+
+fn offer_body(
+    conn: &Arc<Conn>,
+    kind: &str,
+    hash: [u8; 32],
+    size: u64,
+    body: crate::conn::OutBody,
+    file: Option<crate::conn::FileUse>,
+) -> Result<(), ()> {
     {
         let mut b = conn.blob.lock().map_err(|_| ())?;
         if b.outbound.contains_key(&hash) || b.outbound.len() >= 16 {
@@ -593,10 +688,12 @@ pub(crate) async fn offer_out(
         b.outbound.insert(
             hash,
             crate::conn::OutOffer {
-                bytes: Arc::new(bytes),
+                body,
                 sent: Instant::now(),
                 streams: 0,
                 ended: false,
+                withdrawn: tokio::sync::watch::Sender::new(false),
+                file,
             },
         );
     }
@@ -613,5 +710,5 @@ pub(crate) async fn offer_out(
         }
         return Err(());
     }
-    Ok(hash)
+    Ok(())
 }

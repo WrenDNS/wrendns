@@ -30,18 +30,26 @@
     ticked: ['goes: you allowed it', 'warn'],
     private: ['stays home', 'ok'],
     unavailable: ['stays home: no text of it here yet', ''],
+    licence: ['stays home: it may not be passed on', 'ok'],
+  };
+  /** A list that would go, unless this node's tunnel says that the cloud takes lists from this account. */
+  const listState = (s: string) => {
+    const [text, tone] = LIST[s] ?? [s, ''];
+    return [status?.listsTaken !== true ? text.replace(/^goes:/, 'would go:') : text, tone];
   };
   const LEFT: Record<string, string> = {
     address_match: 'names a device by an address or a network',
     private_address: 'has a private address',
     internal_name: 'has a name of your own network',
     list_not_shared: 'needs a list that stays home',
+    list_licence: 'needs a list that may not be passed on',
     list_unavailable: 'needs a list that this node has no text of',
     client_name_rule: 'has rules for a device by name, which the cloud cannot apply',
   };
   /** The same codes for a list itself. */
   const OF_LIST: Record<string, string> = {
     list_not_shared: 'stays home because it is not public',
+    list_licence: 'stays home because its terms do not allow passing it on, or we promised its author not to',
     list_unavailable: 'has no text on this node yet',
   };
   const KIND: Record<string, string> = { group: 'group setting', rule: 'quick rule', rewrite: 'rewrite', schedule: 'schedule', list: 'list' };
@@ -58,7 +66,9 @@
     unsupported: ['The cloud does not know something in the newest copy yet.', 'warn'],
     refused: ['The cloud refused the newest copy.', 'warn'],
     not_offered: ['The sync is on, but nothing is sent.', 'warn'],
+    lists_not_taken: ['The newest copy was not sent.', 'warn'],
   };
+  const NOT_TAKEN = 'WrenDNS Cloud does not take filter lists for your account yet. Until it does, no list is sent, and a copy that holds a list is not sent at all.';
   const WHY: Record<string, string> = {
     view_limit: 'It is larger than the cloud takes',
     generation_ahead: 'The clock of this node is more than a day ahead',
@@ -160,7 +170,7 @@
       <ul>
         <li>Your groups, schedules and lists <b>with the names that you gave them</b> (also when that is a person's name), and rewrites to public addresses.</li>
         <li>Your quick rules, with the domain names in them. Notes and authors stay.</li>
-        <li><b>The whole text</b> of each filter list that your policy uses, but not where it comes from.</li>
+        <li><b>The whole text</b> of each filter list that your policy uses, but not where it comes from. This needs a cloud that takes filter lists for your account.</li>
         <li>For each device with a key: an ID, its groups, its DoT labels, and a fingerprint of each DoH key.</li>
         <li>The version, time zone and privacy level of this node.</li>
       </ul>
@@ -202,18 +212,21 @@
       </div>
     {/if}
     {#if status.offered === false}<p class="notice warn" data-testid="cloud-sync-not-offered">WrenDNS Cloud does not offer the policy sync yet. No copy of your policy is sent.</p>{/if}
+    {#if status.listsTaken === false}<p class="notice warn" data-testid="cloud-sync-no-lists">{NOT_TAKEN}</p>{/if}
     {#if status.problem}<p class="notice warn" data-testid="cloud-sync-problem">No copy can be made: {status.problem}.</p>{/if}
     {#if status.lists.length}
       <h3>Lists that your policy uses</h3>
+      <p class="small muted" data-testid="cloud-sync-licence">WrenDNS knows the terms of the lists in its own catalog only. Let another list go only if you may pass its text on.</p>
       <div class="table-wrap my2">
         <table class="compact" data-testid="cloud-sync-lists">
           <thead><tr><th>List</th><th>With the sync on</th><th>Size</th><th></th></tr></thead>
           <tbody>
             {#each status.lists as l (l.name)}
               {@const allowed = status.ticked.includes(l.name)}
+              {@const [said, tone] = listState(l.state)}
               <tr>
                 <td>{l.name}</td>
-                <td><span class="badge {LIST[l.state]?.[1] ?? ''}">{LIST[l.state]?.[0] ?? l.state}</span></td>
+                <td><span class="badge {tone}">{said}</span></td>
                 <td class="small">{l.bytes == null ? '' : bytes(l.bytes)}</td>
                 <td>
                   {#if admin && !status.listsByFile && (allowed || l.state === 'private')}
