@@ -277,8 +277,8 @@ features! {
     /// configuration, and does not know the calls.
     CompanionCertificates: "companion_certificates", "certificates for companions";
     /// REQ: DNS-911, CLU-010 (ADR-1245) - `home_domain_answer` in `[local]`: the section refuses unknown
-    /// fields, so an older member refuses a configuration that has it. It is left out while on (the
-    /// default), so only switching it off waits.
+    /// fields, so an older member refuses a configuration that has it. It is left out while not set
+    /// (automatic, the default), so only setting it to on or off waits.
     HomeDomainAnswer: "home_domain_answer", "the setting by which the home's domain answers";
 }
 

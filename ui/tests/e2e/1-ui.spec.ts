@@ -5469,44 +5469,77 @@ test('dns_023 turn on device names from the local DNS page', async () => {
   await expect(card.getByTestId('device-domain')).toContainText('off');
 });
 
-// REQ: DNS-911 — the switch beside the domain: on by default, stored off, and back. Without a domain it
-// answers nothing, and the card says so.
-test('dns_911 the domain itself answers: the switch', async () => {
+// REQ: DNS-911 — the choice beside the domain: Automatic by default, Never and Always stored, and
+// back. Without a domain it answers nothing; a private domain answers with the node's addresses.
+test('dns_911 the domain itself answers: a choice of three', async () => {
+  // Four waits for the node's next round.
+  test.setTimeout(120_000);
   await page.goto('/#/local-dns');
   const card = page.getByTestId('device-names-card');
   const shown = card.getByTestId('home-domain-answer');
-  await expect(shown).toHaveText('off (needs a domain)');
-  for (const on of [false, true]) {
+  const now = card.getByTestId('home-domain-now');
+  await expect(shown).toHaveText('Automatic');
+  // The node works names out every 10 seconds: the test before has just taken the domain away.
+  await expect(async () => {
+    await page.reload();
+    await expect(now).toHaveText('nothing: it needs a domain', { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  for (const [choice, doing] of [
+    ['Never', 'nothing from WrenDNS'],
+    ['Always', /answers with |no node has an address/],
+    ['Automatic', /answers with |no node has an address/],
+  ] as const) {
     await card.getByTestId('device-names-edit').click();
     const form = page.getByTestId('device-names-form');
     await form.getByLabel('Domain', { exact: true }).fill('home.arpa');
-    await form.getByRole('switch', { name: 'The domain itself answers' }).setChecked(on);
+    await form.getByLabel('The domain itself answers').selectOption({ label: choice });
     await form.getByRole('button', { name: 'Check' }).click();
     await form.getByRole('button', { name: 'Apply' }).click();
     await expect(form).toHaveCount(0);
-    await expect(shown).toHaveText(on ? 'on' : 'off');
+    await expect(shown).toHaveText(choice);
+    // The node works it out within about 10 seconds; the card reads it again then.
+    await expect(now).toHaveText(doing, { timeout: 20_000 });
   }
   await card.getByRole('button', { name: 'Revert to the file' }).click();
   await expect(card.getByTestId('device-domain')).toContainText('off');
 });
 
-// REQ: DNS-911 — a domain with a public address: the card says that devices at home no longer get it.
-// The test makes the node's answer: it has no public DNS.
-test('dns_911 the card says when the domain has a public address', async () => {
+// REQ: DNS-911 — what the node says of the domain: left alone for its public address, and why;
+// answered although it has one; the owner's record. The test makes the node's answer: it has no
+// public DNS.
+test('dns_911 the card says what the domain itself does, and why', async () => {
   const url = '**/api/v1/config/entries?kind=local';
+  let setting: boolean | null = null;
+  let status = { state: 'public_address', addresses: [] as string[], public: ['192.0.2.7', '2001:db8::7'] };
   await page.route(url, async (route) => {
     const response = await route.fetch();
     const json = await response.json();
     Object.assign(json.items[0].definition, {
       device_domain: 'example.net',
-      home_domain_public: ['192.0.2.7', '2001:db8::7'],
+      home_domain_answer: setting,
+      home_domain_status: status,
     });
     await route.fulfill({ response, json });
   });
-  await page.goto('/#/settings');
-  await page.goto('/#/local-dns');
-  const notice = page.getByTestId('device-names-card').getByTestId('home-domain-public');
-  await expect(notice).toContainText('example.net also has a public address (192.0.2.7, 2001:db8::7)');
+  const card = page.getByTestId('device-names-card');
+  const notice = card.getByTestId('home-domain-public');
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-answer')).toHaveText('Automatic');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('a public address exists, so it is left alone');
+  await expect(notice).toContainText('example.net has a public address (192.0.2.7, 2001:db8::7), so WrenDNS adds no address');
+  await expect(notice).toContainText('set “The domain itself answers” to Always');
+
+  setting = true;
+  status = { state: 'answers', addresses: ['192.168.1.53'], public: ['192.0.2.7'] };
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-answer')).toHaveText('Always');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('answers with 192.168.1.53');
+  await expect(notice).toContainText('example.net also has a public address (192.0.2.7)');
+
+  status = { state: 'own_record', addresses: [], public: [] };
+  await reopen(page, '/#/local-dns');
+  await expect(card.getByTestId('home-domain-now')).toHaveText('your own record is used');
+  await expect(notice).toHaveCount(0);
   await page.unroute(url);
 });
 

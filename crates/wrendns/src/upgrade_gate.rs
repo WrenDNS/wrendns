@@ -699,8 +699,9 @@ pub(crate) fn enforce_companion_discovery(
     if off || named {
         enforce(cluster, Feature::CompanionDiscovery)?;
     }
-    // REQ: DNS-911, CLU-010 (ADR-1245) - the same for switching the home's domain off.
-    if !a.home_domain_answer && b.home_domain_answer {
+    // REQ: DNS-911, CLU-010 (ADR-1245) - the same for "always" and "never" of the home's domain; going
+    // back to automatic never waits.
+    if a.home_domain_answer.is_some() && a.home_domain_answer != b.home_domain_answer {
         enforce(cluster, Feature::HomeDomainAnswer)?;
     }
     Ok(())

@@ -1325,7 +1325,7 @@ device_ttl = 60               # seconds; names follow DHCP, so keep it short
 device_mdns = false           # also the names devices announce over mDNS ([clients] mdns)
 companion_discovery = true    # companions find WrenDNS by themselves (companion.<device_domain>)
 # shared_name = "dns.home.example.net"   # the name of the address that your nodes share
-home_domain_answer = true     # the domain itself answers, for clients at home
+# home_domain_answer = true   # the domain itself answers: not set = automatic, true = always, false = never
 ```
 - `companion_discovery` and `shared_name` are explained in [Companion pages, section 7E](companions.md#7e-how-a-companion-finds-wrendns). `home_domain_answer` is explained below, in [the domain itself](#the-domain-itself).
 - Every device WrenDNS knows by name gets an A record and a PTR: devices you named (by one address, or by MAC at whatever address the router gives it), your routers' DHCP clients and reservations, and Home Assistant's devices. In a cluster, every node answers the names any node's routers know.
@@ -1338,17 +1338,30 @@ home_domain_answer = true     # the domain itself answers, for clients at home
 - The file's fields win over the UI's, field by field: a field `[local]` or `[clients]` sets in the file shows "set by file" and can't be changed in the UI, and a change that would set it there is refused (409 `set_by_file`).
 
 ### The domain itself
-With `home_domain_answer` (on by default) the domain itself, such as `home.example.net`, answers too, so the name leads to your nodes. The UI listens on port 8053 by default, so the address is `http://home.example.net:8053`; without a port only if the UI listens on 80 or 443.
+The domain itself, such as `home.example.net`, can answer too, so the name leads to your nodes. The UI listens on port 8053 by default, so the address is `http://home.example.net:8053`; without a port only if the UI listens on 80 or 443.
+
+`home_domain_answer` has three choices:
+
+| In the UI | In the file | What happens |
+|---|---|---|
+| **Automatic** (default) | not set | The domain answers, unless it has a public address. A public address is left alone. |
+| **Always** | `true` | The domain answers, also when it has a public address. |
+| **Never** | `false` | WrenDNS adds nothing at the domain, and SOA and name servers stay as they were. |
+
+- **A public web site is left alone.** On Automatic, WrenDNS asks your upstream servers for the `A` and `AAAA` of the domain. It skips its own names and its cache. Private, shared (`100.64.0.0/10`), link-local, loopback, unique-local and unspecified addresses do not count as public, and neither does an address that WrenDNS itself would answer there.
+- **Until it knows, it adds nothing.** After a first start, or a change of the domain, WrenDNS answers only after a lookup said "no such name" or "no data" (or gave only addresses that do not count). A domain that no public zone can have (see below), and a domain that is a [zone](#local-zones) of yours for all clients, answer at once.
+- **A lookup without an answer changes nothing.** A home whose internet connection is down keeps what it has. The last answer is kept in the data directory (`home_domain.json`), so a restart goes on with it.
+- **It looks again** every 10 minutes, within seconds of a change of the domain or your upstreams, and every 30 seconds while there is no answer. When a public address appears, Automatic stops answering. Devices can hold the old answer for 60 seconds. Each node of a cluster looks for itself.
 
 - **Which addresses.** The address that your nodes share: the record of `shared_name`, else `[cloud] home_addresses`. Without one of these, the address of each node that is up. A node that is down leaves that list; a shared address stays. These are the same addresses that `companion.<device_domain>` answers.
 - **Who is answered.** Only a client at home: a private address, or an IPv6 address in a network of the node's own. A client outside, and a program on the node itself, get the same answer as before.
-- **Your own setting wins.** Any record of yours at the domain (of one type only, too), a wildcard above it, a public name, a `[[route]]` that sends the domain to another server, or a rewrite of it: then WrenDNS adds no address.
+- **Your own setting wins.** Any record of yours at the domain (of one type only, too), a wildcard above it, a public name, a `[[route]]` that sends the domain to another server, or a rewrite of it: then WrenDNS adds no address, whatever the choice.
 - **Other names and types.** Names below and above the domain resolve as before. At the domain, `AAAA` or `A` without an address, `HTTPS` and `SVCB` get no data. `MX`, `TXT` and the other types: when no public zone can have the name (see below), they get no data too, so that nothing says the name does not exist; elsewhere they resolve as before.
-- **If the domain is also your public web site,** clients at home get WrenDNS instead: add a record of your own for it, or switch this off. When the domain has a public address, **Local DNS → Device names in DNS** says so.
+- **What happens now** is shown under **Local DNS → Device names in DNS**: the addresses it answers with, or why it adds none (your own record, route or rewrite is used; a public address exists; no lookup yet). If the domain is your public web site and you choose Always, clients at home get WrenDNS in place of the site.
 - **One limit.** For a domain that may be public but that the public DNS does not have, a question for another type (such as `MX`) still gets "no such name" from your upstream. Some clients then keep that for the whole name until it expires. A record of your own at the domain, or a domain such as `home.arpa`, avoids this.
 - **SOA and name servers.** WrenDNS made these up with `localhost`. They now name your nodes, for a client at home: a name in the domain that a node announces or that its reverse record gives, else the shared name, else `companion.<device_domain>`. Without such a name nothing changes. This is so for a [zone](#local-zones) without its own SOA or NS (a reverse zone too) and for the subtree of a [location](#locations); these two get no address. A zone file's own SOA and NS stay. A location's subtree answers its `SOA` and `NS` only when no public zone can have its name (the rule below); otherwise the question gets no data, as before, and the SOA that comes with it names your node.
 - **SOA and name servers of the domain itself** are answered only when no public zone can have that name: one label (`lan`), or a name under `home.arpa`, `internal`, `lan`, `home` or `corp`. Elsewhere the public answer stays, so tools that look for the public zone (such as ACME clients) still find it.
-- In the UI: **Local DNS → Device names in DNS → The domain itself answers**. In a cluster, switching it off waits until every member runs a version that knows the setting.
+- In the UI: **Local DNS → Device names in DNS → The domain itself answers**. Through the API, `home_domain_answer` is `null` (automatic), `true` or `false`. In a cluster, choosing Always or Never waits until every member runs a version that knows the setting; going back to Automatic never waits.
 
 ### Locations
 *(T36.10a; ADR-1081, ADR-1096; DSC-908 to DSC-913 and DSC-916.)* One `device_domain` is enough for a house. A location gives a part of the network, such as a second site, a lab or a VLAN of its own, a device-name subtree of its own, so `nas.home.example.net` and `nas.lab.example.net` are two devices:

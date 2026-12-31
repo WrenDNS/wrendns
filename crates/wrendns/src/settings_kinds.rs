@@ -299,11 +299,8 @@ pub(crate) fn section_json(kind: ManagedKind, cfg: &Config) -> Value {
             "snmp_agent" | "snmp_credential" | "targets" | "resolvers"
         ) {
             Value::Array(Vec::new())
-        } else if matches!(
-            *k,
-            "own_fetches_bypass_lists" | "companion_discovery" | "home_domain_answer"
-        ) {
-            // REQ: UPS-009 (T26.8), API-919, DNS-911 - left out of a serialization while on (the default).
+        } else if matches!(*k, "own_fetches_bypass_lists" | "companion_discovery") {
+            // REQ: UPS-009 (T26.8), API-919 - left out of a serialization while on (the default).
             Value::Bool(true)
         } else if *k == "network_dns" {
             // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) - omitted when at defaults; show defaults.
@@ -596,10 +593,10 @@ pub(crate) fn prepare(
     {
         obj.remove("hosts_files");
     }
-    // REQ: DNS-911 - `home_domain_public` comes back in the `local` entry (what this node found), and is
+    // REQ: DNS-911 - `home_domain_status` comes back in the `local` entry (what this node does now), and is
     // never stored.
     if kind == ManagedKind::Local {
-        obj.remove("home_domain_public");
+        obj.remove("home_domain_status");
     }
     // `restart_needed` comes back in the dnstap entry (this node's own answer): sending it back as
     // read is fine, and it is never stored.
@@ -736,7 +733,8 @@ pub(crate) fn prepare(
         for (k, default) in [
             ("companion_discovery", Value::Bool(true)),
             ("shared_name", Value::Null),
-            ("home_domain_answer", Value::Bool(true)),
+            // REQ: DNS-911 - not set is automatic; "always" and "never" are both stored.
+            ("home_domain_answer", Value::Null),
         ] {
             if o.get(k) == Some(&default) && !file_set(kind, own, k) {
                 o.remove(k);

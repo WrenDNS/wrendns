@@ -5786,12 +5786,11 @@ impl Backend for ApiBackend {
                         "hosts_files".into(),
                         serde_json::to_value(&cfg.local.hosts_files).unwrap_or_default(),
                     );
-                    // REQ: DNS-911 - read-only too: what the domain also has in public, when devices at
-                    // home get WrenDNS instead.
-                    let hidden = self.src.pipeline.home_domain_public.load();
-                    if !hidden.is_empty() {
-                        let hidden = serde_json::to_value(&**hidden).unwrap_or_default();
-                        d.insert("home_domain_public".into(), hidden);
+                    // REQ: DNS-911 - read-only too: what the domain itself does on this node now.
+                    let home = crate::name_grants::beacon::home_status(&self.src);
+                    if !home.state.is_empty() {
+                        let home = serde_json::to_value(home).unwrap_or_default();
+                        d.insert("home_domain_status".into(), home);
                     }
                 }
                 // REQ: OBS-007, API-905 (T40.13) - `restart_needed` is read-only, as `hosts_files`

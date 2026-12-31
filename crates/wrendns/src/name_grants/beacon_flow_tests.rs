@@ -2,10 +2,13 @@
 //! REQ: API-919, CLU-010 (ADR-1242) - how a companion finds WrenDNS, through the API and through a DNS query, and
 //! what an administrator changes of it.
 
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
 use axum::http::request::Builder;
 use wrendns_net::{QueryHandler as _, RequestMeta, Response, Transport};
 
-use super::super::beacon;
+use super::super::{beacon, home_public};
 use super::*;
 
 const API: &str = "[api]\npublic_url = \"https://pi-a.example.org\"\n";
@@ -429,7 +432,7 @@ async fn dns_911_the_home_domain_on_the_query_path() {
     let shared = own("dns.home.example.net", "10.20.0.53");
     let tables = "[[zone]]\nname = \"20.10.in-addr.arpa\"\n[[zone.record]]\nname = \"1.1.20.10.in-addr.arpa\"\ntype = \"PTR\"\nvalue = \"x.example.org\"\n[[location]]\nslug = \"lab\"\nnetworks = [\"10.21.0.0/16\"]\n[[location]]\nslug = \"shed\"\ndomain = \"cabin.lan\"\nnetworks = [\"10.22.0.0/16\"]\n";
     let a = Asked::of(&format!(
-        "shared_name = \"dns.home.example.net\"\n{shared}{tables}"
+        "shared_name = \"dns.home.example.net\"\nhome_domain_answer = true\n{shared}{tables}"
     ))
     .await;
     let theirs = |r: Option<(u16, Vec<Vec<u8>>)>| r.is_none_or(|(_, d)| d.is_empty());
@@ -478,14 +481,14 @@ async fn dns_911_the_home_domain_on_the_query_path() {
     assert!(a.soa(missing, rtype::A, AWAY).starts_with(&localhost));
     assert_eq!(a.ask(shed, rtype::NS, AWAY), Some((rcode::NOERROR, vec![])));
 
-    a.change(|c| c.local.home_domain_answer = false).await;
+    a.change(|c| c.local.home_domain_answer = Some(false)).await;
     assert!(theirs(a.ask(APEX, rtype::A, HERE)));
     assert!(a.soa(reverse, rtype::SOA, HERE).starts_with(&localhost));
     assert_eq!(a.ask(shed, rtype::NS, HERE), Some((rcode::NOERROR, vec![])));
 
     // A private home domain: the other types are no data, through the query path too.
     a.change(|c| {
-        c.local.home_domain_answer = true;
+        c.local.home_domain_answer = Some(true);
         c.local.device_domain = Some("home.arpa".into());
         c.local.shared_name = Some("dns.home.arpa".into());
         let mut record = c.record[0].clone();
@@ -507,7 +510,6 @@ async fn dns_911_the_home_domain_on_the_query_path() {
     .await;
 
     a.change(|c| {
-        c.local.home_domain_answer = true;
         let mut record = c.record[0].clone();
         record.name = "home.example.net".into();
         record.value = "10.20.0.99".into();
@@ -523,52 +525,184 @@ async fn dns_911_the_home_domain_on_the_query_path() {
     }
 }
 
-/// An upstream that has the public address 192.0.2.7 for every `A` question, and nothing else.
-async fn public_upstream() -> SocketAddr {
-    let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let addr = s.local_addr().unwrap();
-    tokio::spawn(async move {
-        let mut b = [0u8; 512];
-        while let Ok((n, from)) = s.recv_from(&mut b).await {
-            let q = wrendns_proto::parse_query(&b[..n]).unwrap();
-            let mut out = [0u8; 512];
-            let mut r = wrendns_proto::ResponseBuilder::new(&q, &mut out, 0).unwrap();
-            if q.qtype == wrendns_proto::rtype::A {
-                r.answer_a(60, std::net::Ipv4Addr::new(192, 0, 2, 7))
-                    .unwrap();
-            }
-            let len = r.finish(None).unwrap();
-            let _ = s.send_to(&out[..len], from).await;
-        }
-    });
-    addr
+/// What the test upstream says to every question: no such name, a public `A`, addresses of a home, a
+/// failure, or nothing at all.
+const NO_NAME: u8 = 0;
+const PUBLIC: u8 = 1;
+const PRIVATE: u8 = 2;
+const FAILING: u8 = 3;
+const SILENT: u8 = 4;
+
+#[derive(Default)]
+struct Upstream {
+    says: AtomicU8,
+    asked: AtomicUsize,
 }
 
-/// REQ: DNS-911 - a home domain that also has a public address: the node's entry says which, so that the
-/// page can. Nothing is asked for a private domain or with the setting off, and it is never stored.
-#[tokio::test]
-async fn dns_911_the_entry_says_when_the_domain_has_a_public_address() {
+impl Upstream {
+    async fn start(says: u8) -> (Arc<Self>, SocketAddr) {
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = s.local_addr().unwrap();
+        let this = Arc::new(Self::default());
+        this.say(says);
+        let mine = Arc::clone(&this);
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((n, from)) = s.recv_from(&mut b).await {
+                let q = wrendns_proto::parse_query(&b[..n]).unwrap();
+                mine.asked.fetch_add(1, Ordering::Relaxed);
+                let says = mine.says.load(Ordering::Relaxed);
+                let code = match says {
+                    NO_NAME => wrendns_proto::rcode::NXDOMAIN,
+                    FAILING => wrendns_proto::rcode::SERVFAIL,
+                    SILENT => continue,
+                    _ => wrendns_proto::rcode::NOERROR,
+                };
+                let mut out = [0u8; 512];
+                let mut r = wrendns_proto::ResponseBuilder::new(&q, &mut out, code).unwrap();
+                match (says, q.qtype) {
+                    (PUBLIC, wrendns_proto::rtype::A) => {
+                        r.answer_a(60, Ipv4Addr::new(192, 0, 2, 7)).unwrap();
+                    }
+                    (PRIVATE, wrendns_proto::rtype::A) => {
+                        r.answer_a(60, Ipv4Addr::new(10, 9, 9, 9)).unwrap();
+                    }
+                    (PRIVATE, wrendns_proto::rtype::AAAA) => {
+                        r.answer_aaaa(60, "fd00::9".parse().unwrap()).unwrap();
+                    }
+                    _ => {}
+                }
+                let len = r.finish(None).unwrap();
+                let _ = s.send_to(&out[..len], from).await;
+            }
+        });
+        (this, addr)
+    }
+
+    fn say(&self, says: u8) {
+        self.says.store(says, Ordering::Relaxed);
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::Relaxed)
+    }
+}
+
+/// A node with a shared address whose upstream says `says`; `line`: one more of `[local]`.
+async fn with_upstream(says: u8, line: &str) -> (Asked, Arc<Upstream>) {
     let shared = own("dns.home.example.net", "10.20.0.53");
-    let a = Asked::of(&format!("shared_name = \"dns.home.example.net\"\n{shared}")).await;
-    let upstream: wrendns_config::Config = toml::from_str(&format!(
-        "[[upstream]]\nname = \"u\"\nurl = \"udp://{}\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n",
-        public_upstream().await
+    let (up, at) = Upstream::start(says).await;
+    let a = Asked::of(&format!(
+        "shared_name = \"dns.home.example.net\"\n{line}\n{shared}"
+    ))
+    .await;
+    let theirs: wrendns_config::Config = toml::from_str(&format!(
+        "[[upstream]]\nname = \"u\"\nurl = \"udp://{at}\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n"
     ))
     .unwrap();
-    let hidden = || a.h.src.pipeline.home_domain_public.load_full();
     a.change(|c| {
-        c.upstream = upstream.upstream.clone();
-        c.upstream_group = upstream.upstream_group.clone();
+        c.upstream = theirs.upstream.clone();
+        c.upstream_group = theirs.upstream_group.clone();
     })
     .await;
-    assert_eq!(*hidden(), ["192.0.2.7".parse::<IpAddr>().unwrap()]);
+    (a, up)
+}
+
+impl Asked {
+    /// One lookup of the home's domain, and what follows from it; whether there was an answer.
+    async fn looked(&self) -> bool {
+        // Fresh upstreams each time: a failed one would be passed over for a while.
+        self.reloaded().await;
+        let answered = home_public::check(&self.h.src).await;
+        self.reloaded().await;
+        answered
+    }
+
+    /// Whether the home's domain gets the shared address at home; else it is as if there were nothing.
+    fn answers(&self) -> bool {
+        let a = self.ask(APEX, wrendns_proto::rtype::A, HERE);
+        a.is_some_and(|(_, d)| d == [vec![10, 20, 0, 53]])
+    }
+
+    /// The card's state, and the public addresses it names.
+    fn card(&self) -> (&'static str, Vec<String>) {
+        let s = beacon::home_status(&self.h.src);
+        (s.state, s.public.iter().map(ToString::to_string).collect())
+    }
+}
+
+/// REQ: DNS-911 - not set: nothing until a lookup has said that there is no public address; addresses of a
+/// home don't count; a public one that appears later ends the answer, and the card says so.
+#[tokio::test]
+async fn dns_911_automatic_answers_only_without_a_public_address() {
+    let (a, up) = with_upstream(NO_NAME, "").await;
+    let none: Vec<String> = Vec::new();
+    assert!(!a.answers(), "nothing is known yet");
+    assert_eq!(a.card(), ("looking", none.clone()));
+    assert_eq!(up.asked(), 0, "working the names out asks nobody");
+
+    assert!(a.looked().await);
+    assert!(a.answers());
+    assert_eq!(a.card(), ("answers", none.clone()));
+    assert_eq!(up.asked(), 2, "A and AAAA");
+
+    up.say(PRIVATE);
+    assert!(a.looked().await);
+    assert!(a.answers());
+
+    up.say(PUBLIC);
+    assert!(a.looked().await);
+    assert!(!a.answers());
+    assert_eq!(a.card(), ("public_address", vec!["192.0.2.7".to_owned()]));
+
+    up.say(NO_NAME);
+    assert!(a.looked().await);
+    assert!(a.answers());
+
+    // A domain that no public zone can have asks nobody and waits for nothing.
+    let asked = up.asked();
+    a.change(|c| c.local.device_domain = Some("home.arpa".into()))
+        .await;
+    assert!(a.looked().await);
+    assert_eq!((a.card().0, up.asked()), ("answers", asked));
+}
+
+/// REQ: DNS-911 - a public address and the setting not set: left alone, also for HTTPS; "always" answers,
+/// "never" doesn't; the card's entry, sent back as read, stores nothing of it.
+#[tokio::test]
+async fn dns_911_a_public_address_until_the_setting_is_always() {
+    let (a, _up) = with_upstream(PUBLIC, "").await;
+    let public = vec!["192.0.2.7".to_owned()];
+    assert!(a.looked().await);
+    assert!(!a.answers());
+    let passed = a.ask(APEX, wrendns_proto::rtype::HTTPS, HERE);
+    assert!(passed.is_none_or(|(_, d)| d.is_empty()));
 
     let root = sign_in(&a.h, "root");
     let uri = "/api/v1/config/entries?kind=local";
     let v = ok(&a.h, &root, "GET", uri, Value::Null).await;
     let mut entry = v["items"][0]["definition"].clone();
-    assert_eq!(entry["home_domain_public"], json!(["192.0.2.7"]), "{v}");
-    // Sent back as read, as the companions' page does.
+    assert_eq!(entry["home_domain_answer"], Value::Null, "{v}");
+    assert_eq!(
+        entry["home_domain_status"],
+        json!({ "state": "public_address", "addresses": [], "public": ["192.0.2.7"] }),
+        "{v}"
+    );
+    a.change(|c| c.local.home_domain_answer = Some(true)).await;
+    assert!(a.answers());
+    assert_eq!(a.card(), ("answers", public.clone()));
+
+    // "Never" forgets what was looked up: back to automatic, nothing is answered before a new lookup.
+    a.change(|c| c.local.home_domain_answer = Some(false)).await;
+    assert!(a.looked().await);
+    assert_eq!(a.card().0, "off");
+    a.change(|c| c.local.home_domain_answer = None).await;
+    assert!(!a.answers());
+    assert_eq!(a.card().0, "looking");
+    assert!(a.looked().await);
+    assert_eq!(a.card(), ("public_address", public));
+
+    // The entry sent back as read. Last: the save reloads the harness from its files.
     entry["hosts_files"] = Value::Array(vec![]);
     let set = v["items"][0]["setByFile"].as_array().cloned();
     for k in set.unwrap_or_default() {
@@ -576,33 +710,120 @@ async fn dns_911_the_entry_says_when_the_domain_has_a_public_address() {
     }
     ok(&a.h, &root, "PUT", LOCAL, entry).await;
     let stored = crate::managed::entries(a.h.auth.state()).local.unwrap();
-    assert!(stored.get("home_domain_public").is_none(), "{stored}");
-
-    a.change(|c| c.local.home_domain_answer = false).await;
-    assert!(hidden().is_empty());
-    a.change(|c| {
-        c.local.home_domain_answer = true;
-        c.local.device_domain = Some("home.arpa".into());
-    })
-    .await;
-    assert!(hidden().is_empty());
+    assert!(stored.get("home_domain_status").is_none(), "{stored}");
+    assert!(stored.get("home_domain_answer").is_none(), "{stored}");
 }
 
-/// REQ: DNS-911, CLU-010 - the setting through the API: on is left out of what is stored, and a request that
-/// leaves it out keeps it.
+/// REQ: DNS-911 - a lookup without an answer changes nothing: not before the first, and neither an answer
+/// that is served nor the public addresses that were found.
+#[tokio::test]
+async fn dns_911_a_failed_lookup_changes_nothing() {
+    let (a, up) = with_upstream(FAILING, "").await;
+    assert!(!a.looked().await);
+    assert_eq!(a.card().0, "looking");
+    assert!(!a.answers());
+
+    up.say(NO_NAME);
+    assert!(a.looked().await);
+    for failure in [FAILING, SILENT] {
+        up.say(failure);
+        assert!(!a.looked().await);
+        assert!(a.answers(), "an offline home keeps its answer");
+    }
+
+    up.say(PUBLIC);
+    assert!(a.looked().await);
+    up.say(FAILING);
+    assert!(!a.looked().await);
+    assert!(!a.answers());
+    assert_eq!(a.card(), ("public_address", vec!["192.0.2.7".to_owned()]));
+}
+
+/// REQ: DNS-911 - what the last lookup said is kept in the data directory: a node that starts goes on with
+/// it, offline too, and not for another domain.
+#[tokio::test]
+async fn dns_911_after_a_restart() {
+    for (says, answered) in [(NO_NAME, true), (PUBLIC, false)] {
+        let (a, _up) = with_upstream(says, "").await;
+        assert!(a.looked().await);
+        let data_dir = a.h.src.config.load().node.data_dir.clone();
+
+        let (b, up) = with_upstream(FAILING, "").await;
+        b.change(|c| c.node.data_dir = data_dir.clone()).await;
+        assert_eq!(b.card().0, "looking");
+        home_public::load(&b.h.src).await;
+        b.reloaded().await;
+        assert_eq!(b.answers(), answered);
+        assert!(!b.looked().await, "offline");
+        assert_eq!(b.answers(), answered);
+        assert!(up.asked() > 0);
+        b.change(|c| c.local.device_domain = Some("other.example.net".into()))
+            .await;
+        assert_eq!(b.card().0, "looking");
+    }
+}
+
+/// REQ: DNS-911 - the running task looks by itself and answers; a lookup that hangs holds up neither the
+/// names nor the stop.
+#[tokio::test]
+async fn dns_911_the_lookup_runs_beside_the_names() {
+    let (a, up) = with_upstream(SILENT, "").await;
+    let idle = Arc::strong_count(&a.h.src);
+    let start = || {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        (
+            stop,
+            tokio::spawn(beacon::run(Arc::clone(&a.h.src), stopped)),
+        )
+    };
+    let (stop, task) = start();
+    for _ in 0..500 {
+        if up.asked() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(up.asked() > 0, "the task asks");
+    // The lookup hangs now.
+    let stopped = std::time::Instant::now();
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    while Arc::strong_count(&a.h.src) > idle {
+        assert!(stopped.elapsed() < Duration::from_secs(1), "still looking");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    up.say(NO_NAME);
+    a.reloaded().await;
+    let (stop, task) = start();
+    for _ in 0..500 {
+        if a.answers() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(a.answers(), "without anybody else working the names out");
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
+/// REQ: DNS-911, CLU-010 - the setting through the API: automatic (`null`, the default) is left out of what
+/// is stored, "always" and "never" are stored, and a request that leaves it out keeps it.
 #[tokio::test]
 async fn dns_911_the_setting_through_the_api() {
     let (h, root) = node(API).await;
     let stored = || crate::managed::entries(h.auth.state()).local.unwrap();
-    let body = json!({ "home_domain_answer": false });
+    for set in [false, true] {
+        let body = json!({ "home_domain_answer": set });
+        let v = ok(&h, &root, "PUT", LOCAL, body).await;
+        assert_eq!(v["after"]["home_domain_answer"], set);
+        let v = ok(&h, &root, "PUT", LOCAL, json!({ "device_ttl": 30 })).await;
+        assert_eq!(v["after"]["home_domain_answer"], set);
+        assert_eq!(stored()["home_domain_answer"], set);
+    }
+    let body = json!({ "home_domain_answer": null });
     let v = ok(&h, &root, "PUT", LOCAL, body).await;
-    assert_eq!(v["after"]["home_domain_answer"], false);
-    let v = ok(&h, &root, "PUT", LOCAL, json!({ "device_ttl": 30 })).await;
-    assert_eq!(v["after"]["home_domain_answer"], false);
-    assert_eq!(stored()["home_domain_answer"], false);
-    let body = json!({ "home_domain_answer": true });
-    let v = ok(&h, &root, "PUT", LOCAL, body).await;
-    assert_eq!(v["after"]["home_domain_answer"], true);
+    assert_eq!(v["after"]["home_domain_answer"], Value::Null);
     assert!(stored().get("home_domain_answer").is_none());
 }
 
@@ -663,6 +884,7 @@ async fn clu_010_the_settings_wait_for_every_member() {
         json!({ "companion_discovery": false }),
         json!({ "shared_name": "dns.home.example.net" }),
         json!({ "home_domain_answer": false }),
+        json!({ "home_domain_answer": true }),
     ] {
         let (s, _, v) = h.call("PUT", LOCAL, Some(&body)).await;
         assert_eq!(
@@ -674,7 +896,7 @@ async fn clu_010_the_settings_wait_for_every_member() {
         .call(
             "PUT",
             LOCAL,
-            Some(&json!({ "device_ttl": 30, "companion_discovery": true })),
+            Some(&json!({ "device_ttl": 30, "companion_discovery": true, "home_domain_answer": null })),
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");

@@ -326,9 +326,9 @@ pub(crate) struct Pipeline {
     pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
     /// REQ: API-919 - how companions find WrenDNS, for `device_dns::run`; never read on the query path.
     pub(crate) companion_discovery: arc_swap::ArcSwap<crate::name_grants::beacon::Found>,
-    /// REQ: DNS-911 - the public addresses of the home's domain that clients at home no longer get, for
-    /// the page; never read on the query path.
-    pub(crate) home_domain_public: arc_swap::ArcSwap<Vec<IpAddr>>,
+    /// REQ: DNS-911 - what was last looked up of the public addresses of the home's domain
+    /// (`name_grants::home_public`); never read on the query path.
+    pub(crate) home_domain_public: arc_swap::ArcSwap<crate::name_grants::home_public::Known>,
     /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
     /// the query path by `cloud::hosted_names::run`; one branch while there is none.
     pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
@@ -1186,6 +1186,22 @@ impl Pipeline {
             .resolve_shared(req, key, view, permit)
             .await?;
         Some(a.to_vec())
+    }
+
+    /// REQ: DNS-911 - the upstreams' own answer to `req`, past the cache and past every name of this
+    /// node's: what the public DNS has now. `None`: no answer.
+    pub(crate) async fn lookup_upstream(&self, req: &[u8]) -> Option<Arc<[u8]>> {
+        let q = parse_query(req).ok()?;
+        let (key, view) = {
+            let st = self.state.load();
+            let sel = st
+                .router
+                .select(&Question::from_query(&q), &[] as &[&str])?;
+            (self.key(&q, sel.view), sel.view)
+        };
+        let _permit = self.inflight.try_acquire().ok()?;
+        let (answer, _) = self.resolve_upstream(&q, key, view).await?;
+        Some(answer)
     }
 
     /// The A query for the AAAA query `req` (same ID, RD, and DO).

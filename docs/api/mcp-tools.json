@@ -2525,8 +2525,13 @@
           "type": "integer"
         },
         "homeDomainAnswer": {
-          "description": "Answer the domain itself with the shared address, or the nodes' addresses, for clients at home, and name the nodes in SOA and NS. A record of your own wins. On by default.",
-          "type": "boolean"
+          "description": "Whether the domain itself answers with the shared address, or the nodes' addresses, for clients at home, and SOA and NS name the nodes. automatic (the default): unless the domain has a public address. always: also then, which takes a public web site at that name away from devices at home. A record of your own wins.",
+          "enum": [
+            "automatic",
+            "always",
+            "never"
+          ],
+          "type": "string"
         },
         "reason": {
           "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",

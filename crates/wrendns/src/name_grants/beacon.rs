@@ -8,7 +8,8 @@
 //! - `GET /.well-known/wrendns`: the same as JSON.
 //!
 //! With the same addresses, and apart from whether companions may find WrenDNS: the home's domain itself,
-//! and the names of the nodes for SOA and name servers (`zone_apex`, REQ: DNS-911).
+//! and the names of the nodes for SOA and name servers (`zone_apex`, REQ: DNS-911). Working it out asks
+//! no upstream: what is known of the domain's public addresses is looked up by [`super::home_public`].
 //!
 //! Nothing of it is stored. [`run`] works it out every few seconds from the configuration in force and
 //! what the members announce, off the path of a query, and only when something changed the table of
@@ -22,6 +23,8 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use serde::Serialize;
+use tokio::sync::Notify;
 use tracing::info;
 use wrendns_api::name_grants::discovery::{
     DiscoveryDocument, DiscoveryNode, DiscoveryService, NameGrantDiscovery, nothing_here,
@@ -33,8 +36,9 @@ use wrendns_config::name_grant::{
     self, companion_name, service_types, wrendns_instance, wrendns_service,
 };
 use wrendns_policy::LocalData;
-use wrendns_proto::{EdnsOut, NameBuf, Query, Section, build_query, records, rtype};
+use wrendns_proto::{EdnsOut, NameBuf, Query, rtype};
 
+use super::home_public::{self, Known};
 use super::rules::{OnInterface, at_home};
 use crate::http::Sources;
 use crate::zone_apex::Apex;
@@ -56,6 +60,26 @@ fn txt() -> [String; 2] {
     ["v=1".to_owned(), format!("path={API}")]
 }
 
+/// REQ: DNS-911 - what the home's domain does on this node now, for the card: its `state`, the addresses
+/// it `answers` with, and its public ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct HomeStatus {
+    /// Empty until it was worked out. `answers`, `looking`, `public_address`, `no_address`,
+    /// `own_record`, `own_route`, `own_rewrite`, `no_domain` or `off`.
+    pub(crate) state: &'static str,
+    pub(crate) addresses: Vec<IpAddr>,
+    pub(crate) public: Vec<IpAddr>,
+}
+
+impl HomeStatus {
+    fn of(state: &'static str) -> Self {
+        Self {
+            state,
+            ..Self::default()
+        }
+    }
+}
+
 /// What this node answers now.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
@@ -68,6 +92,10 @@ pub(crate) struct Found {
     document: Option<Arc<str>>,
     /// REQ: DNS-911 - what is answered for the home's domain itself, and the nodes' names.
     apex: Apex,
+    /// REQ: DNS-911 - the same in words for the card.
+    home: HomeStatus,
+    /// REQ: DNS-911 - the home's domain, when its public addresses have to be looked up.
+    ask: Option<String>,
 }
 
 /// `data` follows from the rest.
@@ -79,6 +107,8 @@ impl PartialEq for Found {
             && self.shown == o.shown
             && self.document == o.document
             && self.apex == o.apex
+            && self.home == o.home
+            && self.ask == o.ask
     }
 }
 
@@ -124,6 +154,16 @@ impl Found {
     /// REQ: DNS-911 - whether `name` is the home's domain.
     pub(crate) fn is_home_domain(&self, name: &NameBuf) -> bool {
         *name == *self.apex.domain()
+    }
+
+    /// REQ: DNS-911 - the home's domain whose public addresses the upstreams are asked for.
+    pub(crate) fn asks(&self) -> Option<&str> {
+        self.ask.as_deref()
+    }
+
+    /// Whether this was worked out from a configuration, not the empty one of a node that starts.
+    pub(crate) fn is_worked_out(&self) -> bool {
+        !self.home.state.is_empty()
     }
 
     /// Whether `peer` is at home. This very machine isn't let in: a forwarder on it hides who asks.
@@ -576,7 +616,8 @@ fn node_names(
     out
 }
 
-/// REQ: DNS-911 - what the home's domain itself answers, with the names of the nodes in it.
+/// REQ: DNS-911 - what the home's domain itself answers, with the names of the nodes in it; the same for
+/// the card; and the domain whose public addresses have to be known. `known`: what the last lookup said.
 fn apex(
     cfg: &Config,
     home: &Home<'_>,
@@ -584,9 +625,10 @@ fn apex(
     zone: &str,
     interfaces: &[OnInterface],
     answered: &LocalData,
-) -> Apex {
+    known: &Known,
+) -> (Apex, HomeStatus, Option<String>) {
     let Ok(domain) = NameBuf::from_presentation(zone) else {
-        return Apex::default();
+        return (Apex::default(), HomeStatus::of("no_domain"), None);
     };
     let shared = shared_name(cfg, home, zone).1;
     let companion = companion_name(zone);
@@ -594,25 +636,58 @@ fn apex(
     let servers = node_names(home, nodes, &domain, interfaces, others, answered);
     let all: Vec<&Node> = nodes.iter().collect();
     let addresses = addresses(cfg, home, &all, interfaces, shared.as_deref(), false);
-    Apex::new(cfg, zone, addresses, servers, taken(cfg, home, zone, zone))
+    let mut apex = Apex::new(cfg, zone, addresses, servers, taken(cfg, home, zone, zone));
+    let ask = apex.may_be_public(zone).then(|| zone.to_owned());
+    // An address that is answered here anyway takes nothing away, and a resolver behind the upstreams
+    // that asks WrenDNS back would give it.
+    let public: Option<Vec<IpAddr>> = ask.as_deref().and_then(|d| known.of(d)).map(|list| {
+        let theirs = list.iter().filter(|ip| !apex.addresses().contains(ip));
+        theirs.copied().collect()
+    });
+    // Not set: an address only after a lookup that found no public one.
+    let automatic = cfg.local.home_domain_answer.is_none() && ask.is_some();
+    let state = match (apex.owners(), &public) {
+        (Some(owners), _) => owners,
+        (None, None) if automatic => "looking",
+        (None, Some(list)) if automatic && !list.is_empty() => "public_address",
+        _ if apex.addresses().is_empty() => "no_address",
+        _ => "answers",
+    };
+    if state != "answers" {
+        apex.withhold();
+    }
+    let status = HomeStatus {
+        state,
+        addresses: apex.addresses().to_vec(),
+        public: public.unwrap_or_default(),
+    };
+    (apex, status, ask)
 }
 
 /// REQ: API-919, DNS-911 - everything, from what is told. `nodes`: this one first. `approval`: every member
-/// knows the names of companions.
+/// knows the names of companions. `public`: what was looked up of the home's domain.
 fn work_out(
     cfg: &Config,
     home: &Home<'_>,
     nodes: &[Node],
     interfaces: Vec<OnInterface>,
     approval: bool,
+    public: &Known,
 ) -> Found {
+    let never = cfg.local.home_domain_answer == Some(false);
     let Some(zone) = name_grant::zone(cfg) else {
         let off = !cfg.local.companion_discovery;
-        return nothing(if off { "off" } else { "no_zone" });
+        let mut found = nothing(if off { "off" } else { "no_zone" });
+        found.home = HomeStatus::of(if never { "off" } else { "no_domain" });
+        return found;
     };
     let mut found = discovery(cfg, home, nodes, &zone, &interfaces, approval);
-    if cfg.local.home_domain_answer {
-        found.apex = apex(cfg, home, nodes, &zone, &interfaces, &found.data);
+    if never {
+        found.home = HomeStatus::of("off");
+    } else {
+        let data = &found.data;
+        (found.apex, found.home, found.ask) =
+            apex(cfg, home, nodes, &zone, &interfaces, data, public);
     }
     found.zone = NameBuf::from_presentation(&zone).unwrap_or_default();
     found.interfaces = interfaces;
@@ -704,7 +779,7 @@ fn discovery(
 /// Works it out for this node, and stores it when it changed.
 pub(crate) async fn refresh(src: &Arc<Sources>) {
     let cfg = src.config.load_full();
-    let apex = cfg.local.home_domain_answer && name_grant::zone(&cfg).is_some();
+    let apex = cfg.local.home_domain_answer != Some(false) && name_grant::zone(&cfg).is_some();
     let ifaces = if !apex && name_grant::discovery_names(&cfg).is_empty() {
         Vec::new() // nothing is answered: nobody has to be told from anybody
     } else {
@@ -733,58 +808,10 @@ pub(crate) async fn refresh(src: &Arc<Sources>) {
             .filter(|a| a.up)
             .map(|a| (a.ip, a.prefix))
             .collect();
-        work_out(&cfg, &home, &nodes, interfaces, approval)
+        let public = src.pipeline.home_domain_public.load();
+        work_out(&cfg, &home, &nodes, interfaces, approval, &public)
     };
-    let ask = name_grant::zone(&cfg).filter(|zone| now.apex.may_hide_public(zone));
-    let ours = now.apex.addresses().to_vec();
     store(src, now);
-    // After the names are in force: the upstreams may be slow to answer, or not at all.
-    let hidden = match ask {
-        Some(domain) => public_addresses(&src.pipeline, &domain, &ours).await,
-        None => Vec::new(),
-    };
-    src.pipeline.home_domain_public.store(Arc::new(hidden));
-}
-
-/// REQ: DNS-911 - the addresses that the upstreams give for `domain` and that are not in `ours`: clients at
-/// home got them before the domain itself answered here. Cached as any lookup.
-async fn public_addresses(
-    pipeline: &Arc<crate::pipeline::Pipeline>,
-    domain: &str,
-    ours: &[IpAddr],
-) -> Vec<IpAddr> {
-    let Ok(name) = NameBuf::from_presentation(domain) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for qtype in [rtype::A, rtype::AAAA] {
-        let mut req = [0u8; 512];
-        let Ok(len) = build_query(&mut req, 1, &name, qtype, 1, true, None) else {
-            continue;
-        };
-        let Some(answer) = pipeline.lookup_internal(req[..len].to_vec(), &[]).await else {
-            continue;
-        };
-        for r in records(&answer).into_iter().flatten().flatten() {
-            if r.section != Section::Answer {
-                continue;
-            }
-            let data = r.rdata(&answer);
-            let ip = match r.rtype {
-                rtype::A => <[u8; 4]>::try_from(data).map(IpAddr::from),
-                rtype::AAAA => <[u8; 16]>::try_from(data).map(IpAddr::from),
-                _ => continue,
-            };
-            out.extend(
-                ip.ok()
-                    .filter(|ip| !ip.is_unspecified() && !ours.contains(ip)),
-            );
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    out.truncate(MAX_ADDRESSES);
-    out
 }
 
 /// Stores it when it changed.
@@ -805,14 +832,30 @@ fn store(src: &Sources, now: Found) {
 }
 
 pub(crate) async fn run(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    // REQ: DNS-911 - before the first tick: an offline home goes on as it was. The upstreams are asked
+    // by a task of its own, which holds up no tick and no stop.
+    home_public::load(&src).await;
+    let said = Arc::new(Notify::new());
+    tokio::spawn(home_public::watch(
+        Arc::clone(&src),
+        Arc::clone(&said),
+        stop.clone(),
+    ));
     let mut tick = tokio::time::interval(EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = stop.changed() => return,
-            _ = tick.tick() => refresh(&src).await,
+            _ = tick.tick() => {}
+            () = said.notified() => {}
         }
+        refresh(&src).await;
     }
+}
+
+/// REQ: DNS-911 - what the card shows of the home's domain.
+pub(crate) fn home_status(src: &Sources) -> HomeStatus {
+    src.pipeline.companion_discovery.load().home.clone()
 }
 
 /// What the page shows of it.

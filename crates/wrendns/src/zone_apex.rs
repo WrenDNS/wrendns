@@ -30,6 +30,8 @@ pub(crate) struct Apex {
     addresses: Vec<IpAddr>,
     /// A zone of the owner's has the domain, and says itself that there is no other address.
     zoned: bool,
+    /// What of the owner's stands at the domain, so that it gets nothing from here.
+    owners: Option<&'static str>,
     /// Names in the domain that lead to the nodes, the primary's first.
     servers: Vec<NameBuf>,
     /// The domain's own SOA, when its SOA and name servers are answered here.
@@ -53,8 +55,8 @@ fn covers(suffix: &str, name: &NameBuf) -> bool {
 }
 
 /// Whether the owner sends the domain elsewhere: a `[[route]]` to another resolver (unless a `[[zone]]`
-/// has it) or a group's rewrite.
-fn elsewhere(cfg: &Config, domain: &NameBuf, has_zone: bool) -> bool {
+/// has it) or a group's rewrite; which of the two, in the words of the card.
+fn elsewhere(cfg: &Config, domain: &NameBuf, has_zone: bool) -> Option<&'static str> {
     let routed = !has_zone
         && cfg
             .route
@@ -69,7 +71,11 @@ fn elsewhere(cfg: &Config, domain: &NameBuf, has_zone: bool) -> bool {
             None => NameBuf::from_presentation(name).ok() == Some(*domain),
         }
     });
-    routed || rewritten
+    if routed {
+        Some("own_route")
+    } else {
+        rewritten.then_some("own_rewrite")
+    }
 }
 
 impl Apex {
@@ -87,7 +93,12 @@ impl Apex {
         };
         let zones = || cfg.zone.iter().filter(|z| covers(&z.name, &name));
         let has_zone = zones().next().is_some();
-        let left = taken || elsewhere(cfg, &name, has_zone);
+        let owners = if taken {
+            Some("own_record")
+        } else {
+            elsewhere(cfg, &name, has_zone)
+        };
+        let left = owners.is_some();
         let soa = (!left && !has_zone && never_public(domain))
             .then(|| made_up_soa(servers.first()?, domain))
             .flatten();
@@ -95,6 +106,7 @@ impl Apex {
             domain: name,
             addresses: if left { Vec::new() } else { addresses },
             zoned: zones().any(|z| z.groups.is_empty()),
+            owners,
             servers,
             soa,
         }
@@ -104,10 +116,20 @@ impl Apex {
         &self.domain
     }
 
-    /// REQ: DNS-911 - whether clients at home get addresses here for a `domain` that may have public
-    /// ones. A domain with a zone of the owner's was never asked in public.
-    pub(crate) fn may_hide_public(&self, domain: &str) -> bool {
-        !self.addresses.is_empty() && !self.zoned && !never_public(domain)
+    pub(crate) fn owners(&self) -> Option<&'static str> {
+        self.owners
+    }
+
+    /// REQ: DNS-911 - whether a client at home may be getting public addresses for `domain` now, which
+    /// ones from here would take away. A domain with a zone of the owner's was never asked in public.
+    pub(crate) fn may_be_public(&self, domain: &str) -> bool {
+        self.owners.is_none() && !self.zoned && !never_public(domain)
+    }
+
+    /// REQ: DNS-911 - no address from here: the domain is answered as if the node didn't know of it.
+    /// Only for one that may be public, which has no SOA from here either.
+    pub(crate) fn withhold(&mut self) {
+        self.addresses.clear();
     }
 
     pub(crate) fn addresses(&self) -> &[IpAddr] {
