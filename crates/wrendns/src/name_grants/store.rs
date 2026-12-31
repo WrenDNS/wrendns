@@ -141,7 +141,7 @@ pub(crate) struct NextKey {
 /// Something that an admin should look at. It stays until one has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Finding {
-    /// `new_machine`, `key_changed`, `address_lost`, `name_taken` or `in_use`.
+    /// `new_machine`, `key_changed`, `address_lost`, `name_taken`, `in_use` or `pair_lost`.
     pub(crate) kind: String,
     pub(crate) at: u64,
     pub(crate) text: String,

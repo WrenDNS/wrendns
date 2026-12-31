@@ -466,8 +466,8 @@ impl Turn<'_> {
             .der()
             .ok_or_else(|| Unrevoked::Failed("the certificate isn't kept any more".to_owned()))?;
         let why = match cause {
-            // An account that only proved the name can't say more.
-            _ if proved => Why::Cessation,
+            // An account that only proved the name can't say more of another one's certificate.
+            _ if proved && c.account != account.id() => Why::Cessation,
             issued::COMPROMISED => Why::KeyCompromise,
             issued::SUPERSEDED => Why::Superseded,
             _ => Why::Cessation,

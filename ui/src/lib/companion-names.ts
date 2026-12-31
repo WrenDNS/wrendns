@@ -39,6 +39,7 @@ const FINDINGS: Record<string, string> = {
   address_lost: 'Address lost',
   name_taken: 'Name taken',
   in_use: 'Two copies',
+  pair_lost: 'Addresses lost',
 };
 export const findingName = (kind: string) => FINDINGS[kind] ?? 'Look at this';
 

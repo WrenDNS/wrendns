@@ -103,16 +103,29 @@
       { id: 'ask-first', label: 'Ask me first when its address changes', on: g.askFirst, set: (askFirst) => ({ askFirst }) },
     ];
   };
+  /** A waiting pair against the one that the grant has: each address, changed or not. */
+  const twoOf = (w: NonNullable<Grant['waiting']>) => {
+    const to = w.addresses.join(', ');
+    const from = w.callsFrom !== w.callsFromBefore;
+    const at = to !== w.addressBefore;
+    const who = w.callsFromDeviceName ? ` (${w.callsFromDeviceName})` : '';
+    const there = w.deviceName ? ` (${w.deviceName})` : '';
+    return {
+      title: from && at ? 'Both of its addresses changed:' : from ? 'It calls from another address:' : at ? 'It is reached at another address:' : 'Check the address where it is reached:',
+      text: `calls from ${w.callsFrom}${who}${from ? `, not ${w.callsFromBefore}` : ' as before'}; reached at ${to}${there}${at ? `, not ${w.addressBefore}` : ' as before'}`,
+    };
+  };
   type Notice = { id: string; title: string; text?: string; do?: [string, () => unknown][] };
   /** What an administrator has to know of a companion, and can do about it. */
   const noticesOf = (g: Grant): Notice[] => {
     const out: Notice[] = [];
     const w = g.waiting;
     if (w) {
+      const two = w.callsFromBefore && w.addressBefore ? twoOf(w) : null;
       out.push({
         id: 'waiting',
-        title: 'A new address waits for you:',
-        text: `${w.addresses.join(', ')}${w.mac ? `, MAC ${w.mac}` : ''}${w.callsFrom ? `, calling from ${w.callsFrom}` : ''}, since ${ago(unix(w.at))}. ${words.waiting ?? ''}`,
+        title: two?.title ?? 'A new address waits for you:',
+        text: `${two?.text ?? `${w.addresses.join(', ')}${w.mac ? `, MAC ${w.mac}` : ''}`}, since ${ago(unix(w.at))}. ${(g.state === 'address_lost' ? words.waitingStopped : words.waiting) ?? ''}`,
         do: [
           ['Accept the new address', () => decide(g, true)],
           ['Refuse it', () => decide(g, false)],

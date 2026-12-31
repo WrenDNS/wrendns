@@ -3489,7 +3489,7 @@
       "summary": "A companion can ask for two narrow reads with its names: the devices behind addresses of its own clients (name, MAC and CMDB ID), and the name and address of your Home Assistant. Each has a box, ticked at first, and you can change both later.",
       "when": "A media companion wants to show your names for the TVs and phones that use it, or to find your Home Assistant.",
       "example": "Leave the devices box ticked and untick Home Assistant: the companion shows 'Living room TV' for a client, and gets a refusal when it asks for Home Assistant. Its DNS names work all the same.",
-      "caution": "It can ask about at most 64 different addresses an hour and never gets a list of your devices, but over many hours it could try all addresses of a small network. It gets no query log, no other integration and no password. A read counts only from the address that its names have.",
+      "caution": "It can ask about at most 64 different addresses an hour and never gets a list of your devices, but over many hours it could try all addresses of a small network. It gets no query log, no other integration and no password. A read counts only from the address that its names have, or, for a companion that is reached at another address, from the one that it calls from.",
       "docs": "companions"
     },
     {
@@ -3499,7 +3499,7 @@
       "summary": "An app behind a container bridge or NAT calls from one address and is reached at another. Tick the box to confirm both: its DNS name then answers with the address where it is reached, and only calls from the first one change it.",
       "when": "A container under Docker Desktop calls with the computer's main address, while its ports are published on another address of that computer.",
       "example": "It calls from 192.0.2.10 (Office PC) and asks to be reached at 192.0.2.41. Compare 192.0.2.41 with the address beside the code, check that 192.0.2.10 is that computer, tick the box and approve.",
-      "caution": "The calling address isn't part of the code, so compare it here. Every program on that computer calls from the same address: a copied approval key works from any of them, but not from another machine, and it can't move the name. When either address changes, the new pair waits for you.",
+      "caution": "The calling address isn't part of the code, so compare it here. A copied approval key works for everything whose calls come from the first address: every program on that computer, or, when that address is a router's or a virtual machine host's (NAT), every device behind it. A call from another address waits for you, and the key can't move the name. When either address changes, the new pair waits for you. When another device gets the address where it is reached, its names stop at once. WrenDNS notices that only when the router or the DHCP server shows which device has the address; when one appears there for the first time, WrenDNS tells you.",
       "docs": "companions"
     },
     {

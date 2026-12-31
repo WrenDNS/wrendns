@@ -218,7 +218,7 @@ A Docker host can't reach its own macvlan containers by default. When a node run
 | 7 | **A stale address** goes to a stranger's device | The rule for silence plus another MAC, and the 7 days. |
 | 8 | **A name with a meaning** (`wpad`, `_ldap._tcp`) | The IANA registry and the list of labels in section 3. |
 | 9 | **An old backup** brings a removed grant back | It changes nothing until an admin has confirmed it. |
-| 10 | **A copied key of a companion with a second address** | Every program on its host calls from the same address, so the key works from any program there, but not from another machine, and it can't move the name. The approval says so. |
+| 10 | **A copied key of a companion with a second address** | The key works for everything whose calls come from the first address (every program on its host, or everything behind a NAT device with that address), and it can't move the name. The approval says so. |
 
 ## 9. Decisions of the owner
 

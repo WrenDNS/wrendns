@@ -291,9 +291,9 @@ async fn preview(
         label,
         address: reached.to_string(),
         mac: r.ask.mac.clone(),
-        device_name: device_at(src, &around, reached, bound),
+        device_name: device_at(src, &around.tables, reached, bound),
         calls_from: calls_from.map(|a| a.to_string()),
-        calls_from_device_name: calls_from.and_then(|a| device_at(src, &around, a, None)),
+        calls_from_device_name: calls_from.and_then(|a| device_at(src, &around.tables, a, None)),
         mac_confirmed: bound.is_some(),
         vendor: bound
             .and_then(rules::parse_mac)
@@ -316,8 +316,13 @@ async fn preview(
 
 /// What the node's own data calls the device at `ip`: the router's or the DHCP server's name, the admin's, or
 /// the inventory's. `mac`: the companion's, when the router gives `ip` to it.
-fn device_at(src: &Sources, around: &Around, ip: IpAddr, mac: Option<&str>) -> Option<String> {
-    around.tables.name_of(ip).or_else(|| {
+fn device_at(
+    src: &Sources,
+    tables: &rules::Tables,
+    ip: IpAddr,
+    mac: Option<&str>,
+) -> Option<String> {
+    tables.name_of(ip).or_else(|| {
         let clients = &src.pipeline.current().policy.clients;
         clients
             .by_exact_ip(ip)
@@ -328,11 +333,7 @@ fn device_at(src: &Sources, around: &Around, ip: IpAddr, mac: Option<&str>) -> O
                 let entry = super::reads::entry_of(
                     &inventory,
                     ip,
-                    around
-                        .tables
-                        .mac_of(ip)
-                        .as_deref()
-                        .and_then(rules::parse_mac),
+                    tables.mac_of(ip).as_deref().and_then(rules::parse_mac),
                 )?;
                 Some(entry.display_name()?.label.clone())
             })
@@ -436,7 +437,7 @@ async fn put_new(
             let key = std::mem::replace(&mut row.key, o.key.clone());
             row.end_key(key);
         }
-        row.ask_first = o.ask_first;
+        row.ask_first |= o.ask_first;
     }
     let (now, counter) = (row.created, row.counter);
     let change = Change {
@@ -522,7 +523,10 @@ async fn approve(
     row.reads.clone_from(&reads);
     if p.calls_from.is_some() {
         let tables = rules::Tables::of(src);
-        row.pair = Some(Pair::new(r.source, separate::reached(&r), &tables));
+        let pair = Pair::new(r.source, separate::reached(&r), &tables);
+        separate::confirm(&mut row, Some(pair));
+        // REQ: API-917 (ADR-1243 point 16) - a build without pairs keeps this, so it asks before a move.
+        row.ask_first = true;
         row.lease_mac = tables.mac_of(r.source);
     }
     if let Some(ask) = r.ask.certificate {
@@ -592,12 +596,26 @@ fn signed(now: u64) -> i64 {
     i64::try_from(now).unwrap_or(i64::MAX)
 }
 
+/// REQ: API-917 (ADR-1243) - names the device that a waiting pair calls from.
+fn named(src: &Sources, mut g: NameGrantInfo) -> NameGrantInfo {
+    if let Some(w) = &mut g.waiting
+        && let Some(ip) = w.calls_from.as_deref().and_then(|a| a.parse().ok())
+    {
+        let tables = rules::Tables::of(src);
+        w.calls_from_device_name = device_at(src, &tables, ip, None);
+        w.device_name = (w.addresses.first())
+            .and_then(|a| a.parse().ok())
+            .and_then(|ip| device_at(src, &tables, ip, None));
+    }
+    g
+}
+
 fn one(src: &Sources, id: &str, row: &Row) -> NameGrantInfo {
     let live = src.name_grants.all_live().remove(id);
     let now = wrendns_verdict::unix_now();
     let mut i = info(id, row, live.as_ref(), &src.config.load(), now);
     i.certificate = certificate::info(&View::of(src), id, row, signed(now));
-    i
+    named(src, i)
 }
 
 pub(super) async fn put_row(
@@ -634,6 +652,7 @@ async fn patch(
     if let Some(given) = &p.reads {
         let known = READS.map(str::to_owned);
         row.reads = reads_of(given, &known, "there is no such read")?;
+        separate::keep_mark(&before, &mut row);
     }
     // REQ: API-918 - nothing of the change is made when the right can't be given.
     let right = match p.certificate {
@@ -641,7 +660,7 @@ async fn patch(
         None => false,
     };
     if row != before {
-        let (from, to) = (before.reads.clone(), row.reads.clone());
+        let (from, to) = (known_reads(&before.reads), known_reads(&row.reads));
         let more = Row {
             reads: before.reads.clone(),
             certificate: before.certificate.clone(),
@@ -720,11 +739,10 @@ async fn decide_address(
         }
         row.set = Some(w.set.clone());
         row.mac.clone_from(&w.mac);
-        row.pair = w
-            .pair
-            .as_ref()
-            .filter(|p| p.from != p.to)
-            .map(|p| Pair::new(p.from, p.to, &around.tables));
+        if let Some(p) = &w.pair {
+            let kept = (p.from != p.to).then(|| Pair::new(p.from, p.to, &around.tables));
+            separate::confirm(&mut row, kept);
+        }
         row.lease_mac = match &w.pair {
             Some(p) => around.tables.mac_of(p.from),
             None => w
@@ -923,6 +941,10 @@ pub(crate) async fn pair(
     let now = wrendns_verdict::unix_now();
     let same = old.is_some_and(|o| o.key == public_key);
     if !same {
+        // REQ: API-917 (ADR-1243) - a token says nothing about addresses: the new key is bound to the same two.
+        if old.is_some_and(separate::pair_lost) {
+            return Err(separate::no_new_key());
+        }
         let mut row = new_row(
             (public_key, issuer.clone()),
             &label,
@@ -931,6 +953,10 @@ pub(crate) async fn pair(
             &format!("{who} (scope names:own)"),
             now,
         );
+        if let Some(o) = old.filter(|o| o.pair.is_some()) {
+            separate::confirm(&mut row, o.pair.clone());
+            row.lease_mac.clone_from(&o.lease_mac);
+        }
         // No request came before, whose counter would say what is old: calls from before now are.
         row.counter = now.saturating_sub(300).saturating_mul(1000);
         // No administrator looked at the new key: it gets none of the reads that the old one had, and a
@@ -1001,7 +1027,7 @@ pub(crate) fn shown_list(
             .map(|(id, r)| {
                 let mut i = info(id, r, live.get(id), cfg, now);
                 i.certificate = certificate::info(&view, id, r, signed(now));
-                i
+                named(src, i)
             })
             .collect(),
         unreadable: Vec::new(),

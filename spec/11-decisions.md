@@ -9376,7 +9376,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 7. **An address that WrenDNS chose (#576) replaces the second one without a question.** Not built: there are no reservations yet (ADR-1240).
 8. **Older members** don't take such a request: the gate is `companion_separate_address`, and a row that an older build wrote has no pair.
 
-**Threat.** Every program on that host calls from the same address. A copied approval key works from any program there, but not from another machine, and it can't move the name.
+**Threat.** A copied approval key works for every program or device whose calls come from the first address: every program on that host, or, when the address is a NAT device's, everything behind it. (The issue's sentence, "not from another machine", is true only when the first address is one computer's own.) A call from another address waits for an administrator, and the key can't move the name.
 
 **Choices of the builder (Proposed).**
 9. A signed call states the second address in `address=`; the node that takes it no longer compares it with the source, the primary does, which knows the grant.
@@ -9386,4 +9386,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 13. A waiting pair whose two addresses are equal ends the pair once accepted: the companion moved to an address of its own.
 14. One pair per grant: a companion that calls over IPv4 and IPv6 in turn would wait each time, so it calls over one family.
 15. A member that joins after an approval and doesn't know the feature refuses such a companion's calls; it uses another member. No notice of its own is raised.
+16. An older build that writes a row again drops the pair. The row has a word among its reads that names no read (`confirmed_pair`), which that build keeps: a node that sees the word without a pair takes no call of the companion (422 `pair_lost`) and no key by token, and raises a finding. Approving again is the way on. A paired grant also gets *Ask me first*, which the older build honours.
+17. No call comes from the second address, so the router's and the DHCP server's MAC for it is compared on every records call and every look. Another MAC stops the records (`address_lost`) also while the companion is heard, and the MAC that was kept is not replaced without an administrator. Without any data for the address nothing can be compared.
+18. A new key by companion token is bound to the pair of the grant before; after the grant was given up or ended there is none. A MAC that the router shows at the second address for the first time after the approval is kept and raises `new_machine`, unless it is the calling machine's: stopping the names would end them for every host whose address the router learns of late.
 

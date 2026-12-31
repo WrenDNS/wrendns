@@ -767,6 +767,17 @@ pub struct NameGrantWaiting {
     /// The address that the call came from, for a companion that was confirmed with two: the new pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls_from: Option<String>,
+    /// What the node's data calls the device at `callsFrom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_from_device_name: Option<String>,
+    /// What the node's data calls the device at the first of `addresses`, for such a companion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// The two that the grant has now, on a companion that was confirmed with two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_from_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_before: Option<String>,
     pub at: String,
 }
 

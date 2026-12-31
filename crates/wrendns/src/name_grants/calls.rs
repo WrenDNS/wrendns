@@ -620,9 +620,11 @@ async fn set_records(
     let want = Set::of(&set);
 
     let same = |have: Option<&Set>, have_mac: Option<&str>| have == Some(&want) && have_mac == mac;
+    // REQ: API-917 (ADR-1243) - a call proves only the first address of a pair.
+    let taken = separate::taken_over(row, &around.tables);
     if changed.is_none()
         && same(row.set.as_ref(), row.mac.as_deref())
-        && (row.on_hold || (row.stopped.is_none() && row.waiting.is_none()))
+        && (row.on_hold || (row.stopped.is_none() && row.waiting.is_none() && taken.is_none()))
     {
         src.name_grants
             .live(id, Heard::default, |l| l.may_repeat(source.is_ipv4(), now))?;
@@ -691,7 +693,8 @@ async fn set_records(
     let auth = auth_of(src)?;
     // REQ: API-917 (ADR-1237 point 21) - records that stopped because of silence don't come back by a call from an
     // address that another MAC has now, when the companion states none to compare.
-    let strangers = separate::strangers(row, &around.tables)
+    let strangers = taken.is_some()
+        || separate::strangers(row, &around.tables)
         || !paired
             && matches!(row.stopped, Some(Stopped::AddressLost | Stopped::Silent))
             && mac.is_none()
@@ -713,6 +716,10 @@ async fn set_records(
             at: now,
             pair,
         });
+        // The answered address is another device's: it is not answered while this waits.
+        if let Some(by) = taken.as_ref().filter(|_| next.stopped.is_none()) {
+            separate::stop_taken(&mut next, by, now);
+        }
         let text = answer(src, id, &next, source, "waiting_for_admin", unconfirmed).await?;
         save(src, id, next, Vec::new()).await?;
         auth.record(
@@ -750,13 +757,12 @@ async fn set_records(
         );
     }
     next.mac.clone_from(&stated_mac);
-    if let Some(p) = &mut next.pair {
-        p.to_mac = around.tables.mac_of(p.to).or_else(|| p.to_mac.take());
-    }
     next.lease_mac = around
         .tables
         .mac_of(source)
         .or_else(|| next.lease_mac.take().filter(|_| !moved));
+    // Never another MAC than before: that would have waited above.
+    separate::learn(&mut next, &around.tables, now);
     next.set = Some(want.clone());
     next.stopped = None;
     next.waiting = None;

@@ -230,7 +230,11 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
             None => (holder, known.clone()),
         };
         let gone = taken(src, &cfg, &tables, (&hosts, &zones), (&id, &r));
-        match look(&mut r, heard, holder.as_deref(), was.as_deref(), gone, now) {
+        let next = match separate::lose(&mut r, &tables, now) {
+            Some(what) => Next::Changed(what),
+            None => look(&mut r, heard, holder.as_deref(), was.as_deref(), gone, now),
+        };
+        match next {
             Next::Stays => {
                 if heard.at > r.seen {
                     due |= heard.at >= r.seen.saturating_add(store::KEEP);
@@ -240,9 +244,8 @@ pub(crate) async fn pass(src: &Arc<Sources>, now: u64) -> Result<(), String> {
                         r.lease_mac = known;
                     }
                     // A second address that the router learns of only now.
-                    if let Some(p) = r.pair.as_mut().filter(|p| p.to_mac.is_none()) {
-                        p.to_mac = tables.mac_of(p.to);
-                    }
+                    // It is written at once: the next look reads the row, and compares with it.
+                    due |= separate::learn(&mut r, &tables, now);
                     newer.push((id, r));
                 }
             }
@@ -334,18 +337,10 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
             ));
         }
         if let Some(w) = &r.waiting {
-            let ips: Vec<String> = w.set.addresses.iter().map(ToString::to_string).collect();
-            let from = w
-                .pair
-                .as_ref()
-                .map_or_else(String::new, |p| format!(", called from {}", p.from));
             out.push((
                 "companion_names_address",
                 format!("{id}:address"),
-                format!(
-                    "{name} has a new address ({}{from}) that waits for you",
-                    ips.join(", ")
-                ),
+                separate::waiting_notice(r, w),
             ));
         }
         for f in &r.findings {

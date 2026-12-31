@@ -56934,6 +56934,12 @@
           "at"
         ],
         "properties": {
+          "addressBefore": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "addresses": {
             "type": "array",
             "items": {
@@ -56949,6 +56955,27 @@
               "null"
             ],
             "description": "The address that the call came from, for a companion that was confirmed with two: the new pair."
+          },
+          "callsFromBefore": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The two that the grant has now, on a companion that was confirmed with two."
+          },
+          "callsFromDeviceName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node's data calls the device at `callsFrom`."
+          },
+          "deviceName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node's data calls the device at the first of `addresses`, for such a companion."
           },
           "mac": {
             "type": [

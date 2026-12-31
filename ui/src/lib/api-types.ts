@@ -20180,10 +20180,17 @@ export interface components {
         };
         /** @description An address that waits for an administrator. */
         NameGrantWaiting: {
+            addressBefore?: string | null;
             addresses: string[];
             at: string;
             /** @description The address that the call came from, for a companion that was confirmed with two: the new pair. */
             callsFrom?: string | null;
+            /** @description The two that the grant has now, on a companion that was confirmed with two. */
+            callsFromBefore?: string | null;
+            /** @description What the node's data calls the device at `callsFrom`. */
+            callsFromDeviceName?: string | null;
+            /** @description What the node's data calls the device at the first of `addresses`, for such a companion. */
+            deviceName?: string | null;
             mac?: string | null;
         };
         /** @description The time in which companions may ask. */

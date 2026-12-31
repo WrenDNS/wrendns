@@ -1006,7 +1006,7 @@ A companion MAY ask for two narrow reads in its request: `"reads": ["devices", "
 
 ### 17.6 A Paired Companion
 
-A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones. It gets no read with it: an administrator gives one in WrenDNS. When it sends another public key later, the reads of the old key end, and the change is told to the administrators.
+A companion whose entry has the scope `names:own` needs no code. It sends its public key with its companion token (`POST /api/v1/companions/self/name-key`), and gets the names for its own `id` and the host name of its entry, which must be directly in the home's domain. Its calls are then the same signed ones. It gets no read with it: an administrator gives one in WrenDNS. When it sends another public key later, the reads of the old key end, and the change is told to the administrators. A grant with two addresses ([17.7](#177-reached-at-another-address-than-it-calls-from)) keeps them: the new key is bound to the same two. After its pair was lost, the token gets `409 conflict`, and only a new approval by code goes on.
 
 ### 17.7 Reached at Another Address than It Calls From
 
@@ -1019,8 +1019,11 @@ A companion whose entry has the scope `names:own` needs no code. It sends its pu
 5. **If either changes**, a `PUT …/records` with the new pair answers `state: "waiting_for_admin"` and the old records stay until an administrator accepts it, also when *Ask me first* is off. Sign off, give up, a new key and the reads answer `422 address_refused` with the reason `not_the_pair` meanwhile. A pair whose two addresses are the same, once accepted, makes it a companion like any other.
 6. **The second address** passes every check of the first (private, in a home network, no node, shared address, router or WrenDNS service) and MUST NOT be one that another companion's grant has (`another_grant`).
 7. **Silence** and the reads go by the calls from the first address.
-8. **What a copied key can do.** Every program on the host calls from the same address, so a copied key works from any program there, but not from another machine, and it can't move the name.
+8. **What a copied key can do.** It works for every program or device whose calls come from the first address: every program on the host, or, when that address is a NAT device's, everything behind it. A call from another address waits for an administrator, and the key can't move the name.
 9. **Older members** don't take such a request: it answers `409 upgrade_required` while a member doesn't know this section.
+10. **The second address is checked against the router and the DHCP server,** because no call comes from it. When they give it to another MAC than before, the records stop (`address_lost`), also while the companion calls. A `PUT …/records` then answers `waiting_for_admin` until the address is the same device's again or an administrator accepts it. When they show no MAC, nothing can be compared; the first one that they show later is kept, and the administrators are told of it.
+11. **A lost pair.** A node of an older build that writes the approval again drops the pair. From then on every signed call answers `422 address_refused` with the reason `pair_lost`, and the companion asks for a new approval.
+12. **With the scope `names:own`** ([17.6](#176-a-paired-companion)) a new key by companion token keeps the pair of the grant that is there. Once the grant was given up or ended, the token makes a new one without a pair: whoever has the token then sets the names for the address that it calls from.
 
 ### 17.8 A Certificate (Optional)
 

@@ -322,7 +322,7 @@ test('api_917 reached at another address: both are shown, and nothing is approve
   await look();
   await expect(card().getByTestId('names-two-addresses')).toContainText('It calls from 192.0.2.10 (Office PC) and asks to be reached at 192.0.2.41.');
   await expect(card().getByTestId('names-window')).toContainText("isn't part of the code");
-  await expect(card().getByTestId('names-window')).toContainText('works from any program there, but not from another machine');
+  await expect(card().getByTestId('names-window')).toContainText('every device behind it. A call from another address waits for you');
   const box = card().getByTestId('names-separate-address');
   await expect(box).not.toBeChecked();
   await expect(card().getByTestId('names-approve')).toBeDisabled();
@@ -333,10 +333,13 @@ test('api_917 reached at another address: both are shown, and nothing is approve
 });
 
 test('api_917 a new pair waits, and accepting it says where it calls from', async () => {
-  const waiting = { addresses: ['192.0.2.42'], callsFrom: '192.0.2.11', at: iso(60) };
+  const before = { callsFromBefore: '192.0.2.10', addressBefore: '192.0.2.41' };
+  const waiting = { addresses: ['192.0.2.42'], callsFrom: '192.0.2.11', callsFromDeviceName: 'Lab PC', ...before, at: iso(60) };
   const n = await stand({ grants: [grant({ callsFrom: '192.0.2.10', records: { addresses: ['192.0.2.41'], ttl: 60 }, waiting })] });
   await expect(row('films-app').getByTestId('names-facts')).toContainText('192.0.2.10');
-  await expect(row('films-app').getByTestId('names-waiting')).toContainText('calling from 192.0.2.11');
+  const notice = row('films-app').getByTestId('names-waiting');
+  await expect(notice).toContainText('Both of its addresses changed:');
+  await expect(notice).toContainText('calls from 192.0.2.11 (Lab PC), not 192.0.2.10; reached at 192.0.2.42, not 192.0.2.41');
   await row('films-app').getByRole('button', { name: 'Accept the new address' }).click();
   await expect(row('films-app').getByTestId('names-waiting')).toHaveCount(0);
   expect(n.sent.at(-1)?.body).toEqual({ addresses: ['192.0.2.42'], callsFrom: '192.0.2.11', accept: true });
