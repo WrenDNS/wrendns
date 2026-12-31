@@ -8965,7 +8965,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 
 **Alternatives rejected.** The configuration of the query's start for the exchange too: a query that waits would ask an upstream that was just removed. The number on the event in place of the ID: nodes with the same configuration share the ID, and the stored log keeps it.
 
-**Measured** against `main` (callgrind, `scripts/callgrind-per-query.sh`, thin LTO, medians, 2026-12-26): a cache hit takes 4,533 instructions and 4,527 without the change, one on a node with lists 6,495 and 6,484 (the gate is +40), and a miss 132,131 and 132,368. After the merge with the `main` of 2026-12-30: 4,575 and 4,575, 6,515 and 6,514, and 131,650 and 131,714 (a miss: 3 runs).
+**Measured** against `main` (callgrind, `scripts/callgrind-per-query.sh`, thin LTO, medians, 2026-12-26): a cache hit takes 4,533 instructions and 4,527 without the change, one on a node with lists 6,495 and 6,484 (the gate is +40), and a miss 132,131 and 132,368. After the merge with the `main` of 2026-12-30: 4,575 and 4,575, 6,515 and 6,514, and 131,650 and 131,714 (a miss: 3 runs). On 2026-12-31, with the number set before a query is parsed, against the `main` of that day (3 runs each): 4,557 and 4,559, 6,487 and 6,489, and 128,375 and 128,341.
 
 **Consequences.** `/metrics` names configured upstreams only: `wrendns_upstream_ede_total` and `wrendns_upstream_check_total` had a series `upstream="unknown"` for those that are gone. With more than 62 upstreams the rest share "other" in the time series. On the live map, what an upstream answered that is no longer configured stands under "removed upstream". **Not covered:** the rows of the query log, which keep the place (a decision of its own).
 
