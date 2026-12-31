@@ -131,7 +131,7 @@ to = ["inbox"]</code></pre>
   <p class="eyebrow">Export</p>
   <h2>Into the tools you already run</h2>
   <div class="grid">
-    <div class="card"><h3>Prometheus and Grafana</h3><p>A <code>/metrics</code> endpoint with query, cache, upstream, filter, cluster, and host series, and a ready-made <a href="https://github.com/nbacheller/wrendns/blob/main/deploy/grafana/wrendns-dashboard.json">Grafana dashboard</a>: service level, traffic by transport, latency, upstreams, filtering, cache, and the node itself (uptime, restarts after a crash or an OOM kill, CPU, temperature, disk), with configuration changes, list refreshes, and restarts marked on every panel. The Helm chart can add a ServiceMonitor, and alert and SLO burn-rate rules.</p></div>
+    <div class="card"><h3>Prometheus and Grafana</h3><p>A <code>/metrics</code> endpoint with query, cache, upstream, filter, cluster, and host series, and a ready-made <a href="https://github.com/WrenDNS/wrendns/blob/main/deploy/grafana/wrendns-dashboard.json">Grafana dashboard</a>: service level, traffic by transport, latency, upstreams, filtering, cache, and the node itself (uptime, restarts after a crash or an OOM kill, CPU, temperature, disk), with configuration changes, list refreshes, and restarts marked on every panel. The Helm chart can add a ServiceMonitor, and alert and SLO burn-rate rules.</p></div>
     <div class="card"><h3>OpenTelemetry</h3><p>Metrics, query events, and sampled or slow queries as traces, over OTLP/HTTP to a collector or any OTLP backend.</p></div>
     <div class="card"><h3>Event sinks</h3><p>Every query as a JSON line to a file, to syslog (RFC 5424, over UDP, TCP or TLS), or batched to a webhook, with the same fields as the query log. <span class="pill planned">Coming in 1.1</span> Over TCP or TLS, a syslog sink keeps events while the collector is down and counts any that no longer fit.</p></div>
     <div class="card"><h3>dnstap</h3><p>Raw query and response messages in the standard dnstap format, for DNS-specific tooling. <span class="pill planned">Coming in 1.1</span> With <code>resolver = true</code>, the built-in resolver's own queries to other servers and their answers are included too. The dnstap settings can be changed in the config file, or by an admin in <b>Settings → System</b>, for each node.</p></div>
@@ -143,8 +143,8 @@ to = ["inbox"]</code></pre>
   <h2>Go further</h2>
   <div class="cta">
     <a class="btn primary" href="guide-monitoring.html">Guide: set up monitoring and alerts</a>
-    <a class="btn" href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#monitoring">Monitoring documentation</a>
-    <a class="btn" href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#alerts">Alerts documentation</a>
+    <a class="btn" href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#monitoring">Monitoring documentation</a>
+    <a class="btn" href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#alerts">Alerts documentation</a>
   </div>
 </section>
 

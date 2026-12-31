@@ -121,7 +121,7 @@
       <p>Showed how complete a self-hosted DNS server can be: encrypted DNS, real zones, and a capable web console. Its API makes bringing a setup across to WrenDNS straightforward.</p>
     </div>
   </div>
-  <p class="muted small">WrenDNS is an independent, clean-room project under the <a href="https://github.com/nbacheller/wrendns/blob/main/LICENSING.md">AGPL-3.0-or-later</a>: it uses their public documentation and data formats, not their code.</p>
+  <p class="muted small">WrenDNS is an independent, clean-room project under the <a href="https://github.com/WrenDNS/wrendns/blob/main/LICENSING.md">AGPL-3.0-or-later</a>: it uses their public documentation and data formats, not their code.</p>
 </section>
 
 <section>
@@ -139,7 +139,7 @@
       <tr><th scope="row">Knows what each device is (a Roku player, a camera, a thermostat) from its maker and the names it asks for, and suggests a name and a group</th><td class="us p">◐</td></tr>
       <tr><th scope="row">Encrypted DNS both ways (DoT / DoH), and DNSSEC validation</th><td class="us y">✓</td></tr>
       <tr><th scope="row">Keeps answering when upstreams fail (serve-stale)</th><td class="us y">✓</td></tr>
-      <tr><th scope="row">A small footprint: about 50 MB on a Pi 4 with 2.7 million blocked names</th><td class="us y">✓</td></tr>
+      <tr><th scope="row">A small footprint: 23 MiB when idle, about 150 MiB on a Pi 4 with 4 million blocking rules</th><td class="us y">✓</td></tr>
       <tr><th scope="row">One cluster across a Pi and Kubernetes, managed from any node</th><td class="us y">✓</td></tr>
       <tr><th scope="row">Kubernetes pods named by the workload that runs them, one device across every rollout: <a href="kubernetes-workloads.html">see how</a></th><td class="us y">✓</td></tr>
       <tr><th scope="row">Failover drills: take a server out on purpose and see which devices really move to the other one: <a href="failover-drills.html">see how</a></th><td class="us y">✓</td></tr>

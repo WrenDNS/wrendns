@@ -98,7 +98,7 @@ plans_by_default = false   # true: agents' plans simulate even when they don't a
     <p><b>What it can't tell you.</b> A simulation is about decisions. It never asks an upstream or touches the cache, it can't count names nobody asked, and it doesn't predict latency or what an upstream would answer.</p>
     <p><b>Limits.</b> One simulation runs at a time per node (another gets <code>409 simulation_busy</code>; retry in a few seconds). Past <code>max_rows</code> or <code>max_secs</code> the answer says <code>partial</code>. The window is at most 7 days. At query-log privacy level 1, a change that depends on names can't be replayed; at level 2 and above, nothing can.</p>
   </div>
-  <p class="muted">In a cluster every node replays its own log and the counts are added up. Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#trying-a-change-against-yesterdays-traffic">Trying a change against yesterday's traffic</a>.</p>
+  <p class="muted">In a cluster every node replays its own log and the counts are added up. Details: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#trying-a-change-against-yesterdays-traffic">Trying a change against yesterday's traffic</a>.</p>
 </section>
 
 <section id="reload">
@@ -157,7 +157,7 @@ wrendns ctl rollout abort</code></pre>
   <div class="callout">
     <p><b>Good to know.</b> A newer change during a bake replaces the one baking, and the bake starts over. Users, tokens, and the member list wait for the bake to end. If no canary is online, a change goes to every node at once ("rollout skipped: no canary online").</p>
   </div>
-  <p class="muted">The full rules: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#rolling-a-change-out-in-stages">Rolling a change out in stages</a>.</p>
+  <p class="muted">The full rules: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#rolling-a-change-out-in-stages">Rolling a change out in stages</a>.</p>
 </section>
 
 <section id="pin">
@@ -219,7 +219,7 @@ wrendns ctl maintenance end --node pi</code></pre>
   <div class="callout">
     <p><b>Maintenance on the primary.</b> Under automatic failover with another eligible node online, the primary hands its role over first (configuration changes pause for about 30 seconds). In manual failover, or with no other eligible node online, the primary stays primary: <a href="guide-cluster.html#failover">promote another node first</a> if you're taking it offline.</p>
   </div>
-  <p class="muted">A node that's really failing during its window stays quiet until the window ends, so keep windows short. More: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#taking-a-node-down-for-maintenance">Taking a node down for maintenance</a>.</p>
+  <p class="muted">A node that's really failing during its window stays quiet until the window ends, so keep windows short. More: <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#taking-a-node-down-for-maintenance">Taking a node down for maintenance</a>.</p>
 </section>
 
 <section id="agents">

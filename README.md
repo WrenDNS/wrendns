@@ -8,9 +8,9 @@
 <p align="center"><strong>Put a bird on it!</strong></p>
 
 <p align="center">
-  <a href="https://github.com/nbacheller/wrendns/actions/workflows/main.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/nbacheller/wrendns/actions/workflows/main.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/nbacheller/wrendns/actions/workflows/image.yml?query=branch%3Amain"><img alt="Image" src="https://github.com/nbacheller/wrendns/actions/workflows/image.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/nbacheller/wrendns/actions/workflows/site.yml?query=branch%3Amain"><img alt="Site" src="https://github.com/nbacheller/wrendns/actions/workflows/site.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/WrenDNS/wrendns/actions/workflows/main.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/WrenDNS/wrendns/actions/workflows/main.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/WrenDNS/wrendns/actions/workflows/image.yml?query=branch%3Amain"><img alt="Image" src="https://github.com/WrenDNS/wrendns/actions/workflows/image.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/WrenDNS/wrendns/actions/workflows/site.yml?query=branch%3Amain"><img alt="Site" src="https://github.com/WrenDNS/wrendns/actions/workflows/site.yml/badge.svg?branch=main"></a>
   <a href="LICENSING.md"><img alt="Licence: AGPL-3.0-or-later" src="https://img.shields.io/badge/licence-AGPL--3.0--or--later-22609c.svg"></a>
   <a href="https://www.wrendns.com"><img alt="Website: www.wrendns.com" src="https://img.shields.io/badge/website-www.wrendns.com-16273a.svg"></a>
 </p>
@@ -62,7 +62,7 @@ Every connection on your network starts with a DNS lookup, so the resolver is th
 
 WrenDNS is developed spec first: the requirements, the architecture and every decision are in [`spec/`](spec/00-overview.md), and each feature traces to a numbered requirement and its tests. Since it became its own project in November 2026 it has added, in milestones M22 to M35 of the [roadmap](spec/10-roadmap-and-tasks.md): names and networks from UniFi and Home Assistant, secrets and integrations managed in the UI, a full replacement for a Pi-hole pair (with an importer and a VIP failover), a read-only network inventory over SNMP, a live network map, a UI control for every setting, a leaner image, domain icons, a CMDB that reconciles every source into one record per device, and the WrenDNS name and brand. Planned next: a cloud-hosted resolver for devices away from home (M32) and public authoritative DNS (M34).
 
-**Status:** 1.0. Tagged [releases](https://github.com/nbacheller/wrendns/releases) are the stable channel and `edge` is built from every commit on `main`. A release that changes a configuration key or an API says so in its notes.
+**Status:** 1.0. Tagged [releases](https://github.com/WrenDNS/wrendns/releases) are the stable channel and `edge` is built from every commit on `main`. A release that changes a configuration key or an API says so in its notes.
 
 ## Features
 
@@ -166,8 +166,8 @@ On a Raspberry Pi or any Linux host with Docker, with host networking so WrenDNS
 
 ```sh
 mkdir wrendns && cd wrendns
-curl -fsSLO https://raw.githubusercontent.com/nbacheller/wrendns/main/deploy/compose/compose.yaml
-curl -fsSLO https://raw.githubusercontent.com/nbacheller/wrendns/main/deploy/compose/wrendns.toml
+curl -fsSLO https://raw.githubusercontent.com/WrenDNS/wrendns/main/deploy/compose/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/WrenDNS/wrendns/main/deploy/compose/wrendns.toml
 docker compose up -d
 docker compose exec wrendns wrendns auth setup-token     # then open http://<host>:8053/
 ```
@@ -190,7 +190,7 @@ Details, host networking and port 53: [Container image](docs/running.md#containe
 `install.sh` downloads the static binary for your CPU, checks the release signature and the binary's SHA-256, creates a `wrendns` system user, installs a sandboxed systemd unit and a starter configuration, and starts the service:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/nbacheller/wrendns/main/deploy/systemd/install.sh
+curl -fsSLO https://raw.githubusercontent.com/WrenDNS/wrendns/main/deploy/systemd/install.sh
 less install.sh                     # read it before running it as root
 sudo sh install.sh                  # the latest release; --edge for builds of main
 ```
@@ -225,7 +225,7 @@ The integration in [`integrations/home-assistant`](integrations/home-assistant/R
 ### From source
 
 ```sh
-git clone https://github.com/nbacheller/wrendns && cd wrendns
+git clone https://github.com/WrenDNS/wrendns && cd wrendns
 (cd ui && npm ci && npm run build)          # the binary embeds the UI
 cargo build --release -p wrendns            # target/release/wrendns
 docker buildx build -t wrendns:dev .        # or the image (cross-compiles, no QEMU)
@@ -372,20 +372,23 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md): GitHub private vulner
 
 Performance is a feature, and every claim comes from the reproducible harness in [`bench/`](bench/README.md). The release gates ([`spec/00`](spec/00-overview.md), section 5):
 
-| Gate | Target |
-|---|---|
-| Cache-hit throughput, 4-core x86-64 / Raspberry Pi 4 | at least 150k / 25k queries a second |
-| Added latency for a cached or blocked answer (p99, at half load) | at most 250 µs |
-| Compressed container image | under 27 MiB per architecture (ADR-1233) |
-| Memory, idle with no lists | at most 32 MiB (ADR-1031) |
-| Memory with 1M blocked names, 100k cache entries and telemetry | at most 128 MiB (ADR-1031) |
-| List recompile, 2M names on a Pi 4 | at most 8 s, with p99 latency at most 10% worse during it |
-| Cold start to serving | at most 500 ms |
-| Query-log search, 30 days and 50M rows on a Pi 4 | at most 2 s |
-| Configuration reaching every node | at most 5 s (p95) |
-| DNS while the primary is down | 100%: every replica keeps answering |
+| Gate | Target | Measured |
+|---|---|---|
+| Cache-hit throughput, 4-core x86-64 | at least 150k queries a second | 181k (CI, December 2026) |
+| Cache-hit throughput, Raspberry Pi 4 | at least 25k queries a second | not measured yet |
+| Added latency for a cached or blocked answer (p99, at half load) | at most 250 µs | within 50 µs (October 2026) |
+| Compressed container image (ADR-1233) | at most 27 MiB per architecture | 26.8 MiB amd64, 25.4 arm64, 26.2 arm/v7 (December 2026) |
+| Memory, idle with no lists (ADR-1031) | at most 32 MiB | 23 MiB, 30 s after start; 44 MiB for a moment during start (December 2026) |
+| Memory with 1M blocked names, 100k cache entries and telemetry (ADR-1031) | at most 128 MiB | 60 MiB (October 2026); 35 MiB with an empty cache (December 2026) |
+| List recompile, 2M names on a Pi 4 | at most 8 s, with p99 latency at most 10% worse during it | new rules answer after 4.7 s (October 2026) |
+| Cold start to serving, 1M names | at most 500 ms | 153 ms (December 2026) |
+| Query-log search, 30 days and 50M rows on a Pi 4 | at most 2 s | under 2 s (October 2026) |
+| Configuration reaching every node | at most 5 s (p95) | 1.7 s (p95 of 56 changes on a 3-node home cluster, December 2026) |
+| DNS while the primary is down | 100%: every replica keeps answering | 100% (CI, every build of `main`) |
 
-The image gate and the memory gates are hard: CI fails a change that crosses them. Measurements are in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
+In daily use, a Raspberry Pi 4 with 4 million blocking rules uses about 150 MiB.
+
+The image gate is hard: CI fails a change that crosses it. How each figure was measured is in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
 
 ## Documentation
 
@@ -406,8 +409,8 @@ The image gate and the memory gates are hard: CI fails a change that crosses the
 
 ## Support
 
-- **Questions and ideas:** [GitHub Discussions](https://github.com/nbacheller/wrendns/discussions).
-- **Bugs:** [an issue](https://github.com/nbacheller/wrendns/issues/new/choose), with a support package (**Settings → System → Support package**, or `wrendns support-package`): it replaces addresses and names and removes secrets.
+- **Questions and ideas:** [GitHub Discussions](https://github.com/WrenDNS/wrendns/discussions).
+- **Bugs:** [an issue](https://github.com/WrenDNS/wrendns/issues/new/choose), with a support package (**Settings → System → Support package**, or `wrendns support-package`): it replaces addresses and names and removes secrets.
 - **Help by email:** [support@wrendns.com](mailto:support@wrendns.com); what to expect is on the [support page](https://www.wrendns.com/support).
 - **Support WrenDNS:** WrenDNS is free and stays free. If it saves you time, you can chip in, once ([choose the amount](https://donate.stripe.com/8x28wRghj8W011E1ClcIE00)) or monthly ([$3](https://buy.stripe.com/6oU8wR6GJgosbGi3KtcIE01), [$5](https://buy.stripe.com/14AdRb8ORb48dOqgxfcIE02), [$10](https://buy.stripe.com/3cI7sN3ux2xC8u680JcIE03)). Support is a payment to MySummitKeep, LLC, the company that makes WrenDNS. It is not a tax-deductible donation, and it buys no rights, features or priority support ([Terms](https://www.wrendns.com/terms)).
 
@@ -419,7 +422,7 @@ Contributions are welcome. WrenDNS is built spec first: read [`CONTRIBUTING.md`]
 
 WrenDNS is free software under the [GNU Affero General Public License, version 3 or later](LICENSE) (AGPL-3.0-or-later), copyright MySummitKeep, LLC. A **commercial licence** is available for anyone who can't accept the AGPL's terms: ask at [support@wrendns.com](mailto:support@wrendns.com).
 
-The last version released entirely under Apache-2.0 OR MIT is the [`permissive-final`](https://github.com/nbacheller/wrendns/releases/tag/permissive-final) tag and release; it stays available under those licences. The Home Assistant integration stays Apache-2.0. [LICENSING.md](LICENSING.md) explains it all in plain language, and [NOTICE](NOTICE) has the copyright notices.
+The last version released entirely under Apache-2.0 OR MIT is the [`permissive-final`](https://github.com/WrenDNS/wrendns/releases/tag/permissive-final) tag and release; it stays available under those licences. The Home Assistant integration stays Apache-2.0. [LICENSING.md](LICENSING.md) explains it all in plain language, and [NOTICE](NOTICE) has the copyright notices.
 
 ## Acknowledgement
 

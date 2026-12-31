@@ -2,8 +2,8 @@
 
 Thank you for helping. Bug reports, fixes, docs, tests and ideas are all welcome.
 
-- **A question?** Ask in [Discussions](https://github.com/nbacheller/wrendns/discussions).
-- **A bug?** Open an [issue](https://github.com/nbacheller/wrendns/issues/new/choose) with a support package (the form says how).
+- **A question?** Ask in [Discussions](https://github.com/WrenDNS/wrendns/discussions).
+- **A bug?** Open an [issue](https://github.com/WrenDNS/wrendns/issues/new/choose) with a support package (the form says how).
 - **A security problem?** Don't open an issue: follow [SECURITY.md](SECURITY.md).
 - **Code or docs?** Open a pull request, as below. You will be asked to sign the [Contributor Licence Agreement](#contributor-licence-agreement) once.
 
