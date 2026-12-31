@@ -1019,6 +1019,11 @@ async fn cld_912_t36_39_after_an_unlink_nothing_is_asked() {
             );
         } else {
             n.src.platform.sync_cluster_link(None);
+            // The button offers nothing either.
+            assert_eq!(
+                n.src.cloud.check_entitlements_now(&n.src),
+                CheckNow::NotOffered
+            );
         }
         n.advance(DAILY + DAILY_JITTER + 60);
         let asked = t.request_within(1_500).await;
