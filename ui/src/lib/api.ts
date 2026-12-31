@@ -1005,6 +1005,11 @@ export const api = {
     call<S['NameGrantInfo']>('POST', `/name-grants/${enc(id)}/address`, { body, keep }),
   confirmNames: (ids: string[], keep: PasswordKept) => call<S['NameGrantInfo'][]>('POST', '/name-grants/confirm', { body: { ids }, keep }),
   removeNames: (id: string) => del<void>(`/name-grants/${enc(id)}`),
+  // REQ: API-918 - a companion's certificate: the administrator's actions, and the revocation by name (also for a removed one).
+  certificateAction: (id: string, body: S['NameGrantCertificateAction'], keep: PasswordKept) =>
+    call<S['NameGrantInfo']>('POST', `/name-grants/${enc(id)}/certificate`, { body, keep }),
+  revokeCompanionCertificate: (name: string, keep: PasswordKept) =>
+    call<S['CertificateRevocation']>('POST', '/certificates/_companions/revoke', { body: { name }, keep }),
   companionOrigins: () => get<S['CompanionOriginsStatus']>('/companions/origins'),
   discoverCompanion: (body: S['CompanionDiscoverRequest']) => post<S['CompanionDiscovery']>('/companions/discover', body),
   patchCompanion: (id: string, body: S['CompanionPatch']) => call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body }),

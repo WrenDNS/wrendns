@@ -179,4 +179,89 @@ test.describe('cld_903 certificates in the UI', () => {
     await expect.poll(() => sent?.listeners.at(-1)).toMatchObject({ proto: 'dot', tls: { certificate: 'cluster' } });
     await page.close();
   });
+
+  test('api_918 the Companions entry is changed and stopped; no listener and no Renew now has it', async ({ browser }) => {
+    const put = await api.request.put('/api/v1/certificates/_companions', { headers, data: { provider: PROVIDER, agree_terms: true, enabled: true, staging: false } });
+    expect(put.status(), await put.text()).toBe(200);
+    try {
+      const page = await open(browser, ADMIN);
+      const part = page.getByTestId('cert-companions');
+      await expect(part.getByTestId('cert-companions-entry')).toContainText(PROVIDER);
+      await expect(page.getByTestId('cert-entry')).toHaveCount(0);
+      await expect(part.getByTestId('cert-renew')).toHaveCount(0);
+      await part.getByTestId('cert-companions-edit').click();
+      const form = page.getByTestId('cert-form');
+      await expect(form).toContainText("Companions' certificates");
+      await expect(form.getByLabel(/Test certificates/)).toHaveCount(0);
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('cert-preview')).toContainText('approved companions only');
+      await form.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByTestId('cert-companions-delete').click();
+      await expect(page.getByTestId('cert-companions-ask')).toContainText('certificates in use stay');
+      await page.getByTestId('cert-companions-yes').click();
+      await expect(page.getByTestId('cert-companions')).toHaveCount(0, { timeout: 10_000 });
+      await page.close();
+    } finally {
+      expect([200, 204, 404]).toContain((await api.request.delete('/api/v1/certificates/_companions', { headers })).status());
+    }
+  });
+
+  test('api_918 each name of a companion with its end and state; Revoke also for a removed one, and for an admin only', async ({ browser }) => {
+    const names = [
+      { name: 'films.home.example.net', grant: 'films-app', notAfter: now + 40 * DAY, state: 'valid' },
+      { name: 'old.home.example.net', notAfter: now + 20 * DAY, state: 'valid' },
+      { name: 'music.home.example.net', grant: 'music', state: 'failed', reason: 'dns', detail: "The DNS provider doesn't answer" },
+    ];
+    const definition = { name: '_companions', provider: PROVIDER, agree_terms: true, enabled: true, staging: false };
+    const list = {
+      items: [{ name: '_companions', source: 'api', definition, names: [], listeners: [], state: { state: 'on' } }],
+      companions: { account: 'https://acme.example.net/acct/1', orders: 4, maxOrders: 20, names },
+    };
+    const page = await open(browser, ADMIN);
+    await page.route('**/api/v1/certificates', (r) => r.fulfill({ json: list }));
+    const sent: unknown[] = [];
+    let old = true;
+    await page.route('**/api/v1/certificates/_companions/revoke', (r) => {
+      // The first one needs a new sign-in.
+      if (old) {
+        old = false;
+        return r.fulfill({ status: 403, contentType: 'application/problem+json', body: JSON.stringify({ code: 'reauth_required', status: 403, detail: 'sign in again' }) });
+      }
+      sent.push(r.request().postDataJSON());
+      return r.fulfill({ json: { dryRun: false, name: 'old.home.example.net', certificates: 1 } });
+    });
+    await page.reload();
+    const part = page.getByTestId('cert-companions');
+    await expect(part.getByTestId('cert-companions-orders')).toHaveText('4 of 20 orders in 7 days');
+    await expect(part).toContainText('https://acme.example.net/acct/1');
+    await expect(part.getByTestId('cert-companion')).toHaveCount(3);
+    await expect(part.getByTestId('cert-companion').nth(1)).toContainText('removed');
+    await expect(part.getByTestId('cert-companion').nth(2)).toContainText("doesn't answer");
+    await expect(part.getByTestId('cert-revoke')).toHaveCount(2);
+    await expect(page.getByTestId('cert-none'), 'there are certificates').toHaveCount(0);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 360, height: 740 });
+    expect(await page.getByTestId('certificates').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.setViewportSize(size);
+    // Only a companion that is still there makes a new key.
+    await part.getByRole('button', { name: 'Revoke films.home.example.net' }).click();
+    await expect(part.getByTestId('cert-revoke-ask')).toContainText('makes a new key');
+    await part.getByTestId('cert-revoke-ask').getByRole('button', { name: 'Keep' }).click();
+    await part.getByRole('button', { name: 'Revoke old.home.example.net' }).click();
+    await expect(part.getByTestId('cert-revoke-ask')).not.toContainText('new key');
+    await expect(part.getByTestId('cert-revoke-ask')).toContainText("don't check for revoked");
+    expect(sent, 'the admin is asked first').toHaveLength(0);
+    await part.getByTestId('cert-revoke-yes').click();
+    await page.getByTestId('cert-reauth-password').fill(ADMIN.pass);
+    await page.getByTestId('cert-reauth-go').click();
+    await expect.poll(() => sent).toEqual([{ name: 'old.home.example.net' }]);
+    await expect(part).toContainText('is being revoked');
+    await page.close();
+    const viewer = await open(browser, VIEWER);
+    await viewer.route('**/api/v1/certificates', (r) => r.fulfill({ json: list }));
+    await viewer.reload();
+    await expect(viewer.getByTestId('cert-companion')).toHaveCount(3);
+    await expect(viewer.getByTestId('cert-revoke')).toHaveCount(0);
+    await viewer.close();
+  });
 });

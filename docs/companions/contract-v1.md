@@ -106,7 +106,7 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `POST /api/v1/companions/self/name-key` | Companion token (`names:own`) | `{"publicKey": string}` | `{"issuer", "names", "members"}` | Same as `self`; 403 `companion_token_refused`, 409 `name_taken`; see [Section 17](#17-names-of-its-own-optional) |
 | `/api/v1/name-grants/…` | The companion's own signature, no token | | | [Section 17](#17-names-of-its-own-optional) |
 
-**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`, `block:write`; future: `companion:certificate`). `block:write` is never in a default grant.
+**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`, `block:write`). `block:write` is never in a default grant.
 
 ### 3.1 Node Wire Shapes
 
@@ -769,7 +769,7 @@ While `Self.enabled === true`, companion application pages and `embed` send `Con
 ### 11.2 Managed Record and Certificate
 
 - Registering a companion with `record = "managed"` creates `<id>.<location>.<domain>` (or `<id>.<device_domain>`) as a managed local DNS record in the same guarded write (`409 managed_by_companion` on manual edits). An identical ordinary A/AAAA record may be adopted in place (P3). Removing the companion removes the record by default unless the admin selects `keep_record=true` (P3).
-- In v1, the companion obtains its own browser-trusted TLS certificate (e.g. ACME DNS-01 scoped to `_acme-challenge.<name>`). The node never holds a companion's TLS private key. The Companions card warns when less than one-third of the certificate's lifetime remains (or per-companion `cert_warn_days`, 1–60).
+- The companion serves HTTPS with a browser-trusted certificate. It obtains one itself (files that its administrator installs, or its own ACME client, e.g. DNS-01 scoped to `_acme-challenge.<name>`), or, when it has [names of its own](#17-names-of-its-own-optional), WrenDNS orders one for its host name ([17.8](#178-a-certificate-optional)). In both cases the node never holds the companion's TLS private key. A companion MUST work without a certificate from WrenDNS, and MUST NOT replace one that its administrator installed unless that administrator chose WrenDNS. The Companions card warns when less than one-third of the certificate's lifetime remains (or per-companion `cert_warn_days`, 1–60).
 
 ---
 
@@ -1025,3 +1025,193 @@ A companion whose entry has the scope `names:own` needs no code. It sends its pu
 11. **A lost pair.** A node of an older build that writes the approval again drops the pair. From then on every signed call answers `422 address_refused` with the reason `pair_lost`, and the companion asks for a new approval.
 12. **With the scope `names:own`** ([17.6](#176-a-paired-companion)) a new key by companion token keeps the pair of the grant that is there. Once the grant was given up or ended, the token makes a new one without a pair: whoever has the token then sets the names for the address that it calls from.
 
+### 17.8 A Certificate (Optional)
+
+*(REQ: API-918, ADR-1241. A companion with names of its own can have WrenDNS get a certificate from Let's Encrypt for `<label>.<zone>` and renew it. The companion makes the key and keeps it. A node that doesn't know this section ignores `certificate` in the request for an approval and has no such routes; the companion goes on without.)*
+
+#### The right
+
+A companion that can use a certificate adds `"certificate": {"port": 443}` to its request for an approval ([17.2](#172-the-approval), step 2), with the port where it serves HTTPS. The code doesn't cover it: only the companion's key can use the right. The administrator sees a box, ticked, which says that the name becomes public for ever in the certificate logs, and can untick it, and can give or take the right later. A paired companion ([17.6](#176-a-paired-companion)) gets no right with its names: an administrator gives it on the companion's page.
+
+The right is for one name, the one that the administrator allowed. A new approval decides again. A change of the key that the old key signed keeps it; a paired companion that sends another key with its token loses it.
+
+#### The calls
+
+All three are signed as in [17.3](#173-a-signed-call), follow the rules of [17.1](#171-rules-for-every-call), and are answered only by the primary, and only to a call from an address that the companion's records have (`422 address_refused` with the reason `not_registered`): set the records first. A companion that is reached at another address than it calls from ([17.7](#177-reached-at-another-address-than-it-calls-from)) states the grant's pair: with another pair all three calls answer `422 address_refused` with the reason `not_the_pair`, until an administrator has confirmed the new pair, which a records call asks for.
+
+| Call | What it does |
+|---|---|
+| `PUT /api/v1/name-grants/{id}/certificate` with `{"csr": "…", "port": 443}` | Sends the certificate request. `csr` is its DER form in base64url without padding, at most 1024 octets of DER. |
+| `GET /api/v1/name-grants/{id}/certificate` | State and chain in one answer. |
+| `DELETE /api/v1/name-grants/{id}/certificate` | The companion doesn't want it any more: request and chain go and renewal stops; the right stays. Only from a confirmed address, otherwise `422 address_refused` with the reason `not_confirmed`. |
+
+A `PUT` isn't refused because something isn't set up: the request is kept, and the order follows when the administrator has done it. The same request (the same public key for the same name) again changes nothing and orders nothing, although its bytes differ, because an ECDSA signature is random.
+
+**The answer to all three** (`name` and `state` are always there, the rest when it applies; times are RFC 3339):
+
+```json
+{
+  "state": "ready",
+  "name": "films.home.example.net",
+  "requestKey": "spki_sha256:…",
+  "chain": "-----BEGIN CERTIFICATE-----\n…",
+  "chainKey": "spki_sha256:…",
+  "leaf": "sha256:…",
+  "notBefore": "2027-03-01T10:00:00Z",
+  "notAfter": "2027-05-04T09:59:59Z"
+}
+```
+
+- `name` is the name that the administrator allowed. The companion puts this one into its request, not one from `names`.
+- `requestKey` is the key of the request in use: `spki_sha256:` and the SHA-256 of the request's `SubjectPublicKeyInfo` (the 91 octets that begin with `30 59` below).
+- `waitingKey` is the key of a request that waits for an administrator. The certificate in use goes on meanwhile.
+- `chain` is PEM, the certificate first; `chainKey` is the key that it is for, written as `requestKey`; `leaf` is `sha256:` and the SHA-256 of the certificate's DER.
+- `askAgain` is in seconds: 30 when something is under way, 3600 in `waiting` for another reason; not there in `ready`.
+- `reason` and `detail` come with `waiting`, `nextTry` with the reason `failed`.
+- `detail` is a sentence for people. It never has the DNS provider's words, a credential or a command.
+
+| `state` | Meaning | What the companion does |
+|---|---|---|
+| `request_needed` | there is no request for `name` | makes a **new** key and sends a request |
+| `revoked` | the certificate was revoked | stops using that key **at once**, serves its self-signed pair, then as `request_needed` |
+| `waiting` | a request is there, or an administrator refused the key that came last; `reason` says why nothing is ordered | asks again after `askAgain` seconds |
+| `ordering` | it is being ordered | the same |
+| `ready` | the chain fits the request in use | fetches it when `leaf` is new |
+
+| `reason` of `waiting` (the first that applies) | Meaning |
+|---|---|
+| `not_set_up` | WrenDNS has no consent to order for companions, or it is off |
+| `outside_zone` | no DNS provider of WrenDNS covers the name |
+| `restored` | WrenDNS was restored from a backup |
+| `name_changed` | the home's domain changed, and an administrator has to allow the new name |
+| `admin` | a new key waits for an administrator, an administrator refused the key, or the companion's names aren't answered |
+| `limit` | the limit of orders is reached |
+| `dns` | WrenDNS couldn't write the proof at the DNS provider |
+| `failed` | an order failed; `nextTry` says when the next one is |
+| `queued` | it is its turn soon |
+
+**The records answer** ([17.3](#173-a-signed-call)) has `"certificate": {"state", "name", "requestKey"?, "waitingKey"?, "leaf"?}` while the companion has the right. So a companion needs no poll of its own: it sends a request in `request_needed` and `revoked`, and also when neither `requestKey` nor `waitingKey` is its own key; it fetches when `leaf` differs from the certificate that it has. When the object is gone, it asks once with `GET` for the reason.
+
+**Two exceptions to that rule.**
+
+- A companion that reads `revoked` and finds its **own key in `waitingKey`** waits. It MUST NOT make another key: its request is there and an administrator has to allow it. This happens when it sent the request from one address family and calls from the other.
+- **After a refusal** the answer to the address that sent the refused key is `waiting` with the reason `admin` and neither `requestKey` nor `waitingKey` for it (with a certificate in use, `requestKey` is still the key of that one). The companion MUST NOT send the refused key again (it gets `csr_key_refused`) and MUST NOT make another one by itself: only when its own administrator asks for it.
+
+**Errors.**
+
+| Answer | When |
+|---|---|
+| `403 name_certificate_not_granted` | the right isn't there. The names go on, and so does the certificate that the companion has. With the `reason` `revoked`: the certificate was revoked, stop using its key |
+| `400 invalid_parameter`, `field` `csr`, `reason` `csr_form` | the bytes differ from the template below. The message names the expected name |
+| the same, `reason` `csr_signature` | the signature is wrong, or the key isn't a point of the curve |
+| the same, `reason` `csr_key_revoked` | a certificate with this key was revoked for this name. Make a new key |
+| the same, `reason` `csr_key_refused` | the administrator refused this key. Don't send another one unless the companion's administrator asks for it |
+| `409 name_grant_on_hold`, `409 name_grant_in_use`, `401 name_grant_removed` | as for the names ([17.4](#174-duties)) |
+| `400 invalid_parameter`, `field` `port` | `port` is 0 (in the request for an approval, the `field` is `certificate`) |
+| `422 address_refused`, `reason` `not_registered`, `not_confirmed` or `not_the_pair` | see above. `not_confirmed` is for `DELETE` only |
+| `429` with `Retry-After` | the limit for changes that the records have: 6 a minute and 60 an hour |
+| `503` | no primary, or one that doesn't know these calls. Keep what you have |
+
+#### A new key, and renewal
+
+WrenDNS orders a key that has no certificate yet **without a question** only when all of these are true: the call comes from a **confirmed address** (that of the approved request, or the addresses that the grant had when an administrator last gave the right, accepted an address or allowed a key; for a companion reached at another address than it calls from, [17.7](#177-reached-at-another-address-than-it-calls-from), the confirmed **pair**: the call comes from the confirmed calling address and states the confirmed address); the router or the DHCP server gives that address to the same MAC as then, as far as both are known; and the companion has no finding that nobody has seen. Otherwise the request waits (`waitingKey`, reason `admin`) until an administrator allows or refuses that key. A companion sends its requests from the address family that it used for the approval.
+
+WrenDNS renews by itself with the stored request, so with the same key, also while the companion sleeps, as long as its records are answered. The companion learns of the new chain from `leaf`. A companion MAY send a new key at any time, and SHOULD when it thinks that somebody has the old one; the old chain stays until the new one is there, and one day after the companion fetched the new one from a confirmed address WrenDNS revokes the certificates of its earlier keys. Certificates last 90 days today and will last less (64 days from 2027-02-10, 45 from 2028-02-16); a companion MUST NOT depend on the number.
+
+#### The certificate request (CSR)
+
+WrenDNS passes the request on to Let's Encrypt unchanged, so it takes **one form only**: it builds the signed part itself, from the allowed name and the 65 octets of the public key, and compares byte for byte.
+
+- PKCS#10, version 0, an **empty subject**, an EC **P-256** key as an uncompressed point;
+- one attribute, the extension request, with one extension, `subjectAltName`, **not marked critical**, with exactly one DNS name, the allowed one, in lowercase;
+- the signature algorithm ECDSA with SHA-256 without parameters, a right signature, and nothing after it;
+- at most 1024 octets of DER. Every length is DER's shortest form.
+
+The request for `films.home.example.net` (22 octets), in hex; `X`, `Y` and the signature differ from key to key:
+
+```
+30 81 EF                                 CertificationRequest
+  30 81 96                               certificationRequestInfo (what is signed)
+    02 01 00                             version 0
+    30 00                                subject: empty
+    30 59                                SubjectPublicKeyInfo
+      30 13
+        06 07 2A 86 48 CE 3D 02 01       id-ecPublicKey
+        06 08 2A 86 48 CE 3D 03 01 07    prime256v1
+      03 42 00 04 <X: 32> <Y: 32>        the point
+    A0 34                                attributes
+      30 32
+        06 09 2A 86 48 86 F7 0D 01 09 0E     extensionRequest
+        31 25
+          30 23                              Extensions
+            30 21                            one Extension
+              06 03 55 1D 11                 subjectAltName, with no "critical"
+              04 1A
+                30 18
+                  82 16 66 69 6C 6D 73 2E 68 6F 6D 65 2E 65 78 61 6D 70 6C 65 2E 6E 65 74
+  30 0A 06 08 2A 86 48 CE 3D 04 03 02    ecdsa-with-SHA256, no parameters
+  03 48 00 30 45 02 21 00 … 02 20 …      BIT STRING: the DER signature over certificationRequestInfo
+```
+
+With another name the lengths change with it. For a name of `n` octets: `82 n`, `30 n+2`, `04 n+4`, `30 n+11`, `30 n+13`, `31 n+15`, `30 n+28`, `A0 n+30`, and certificationRequestInfo has `n+128` octets. The signature's length (usually 70 to 72 octets) sets the length of the BIT STRING and of the whole request.
+
+The `PUT` call in [`vectors/name-grant-vectors.json`](vectors/name-grant-vectors.json) has a whole request for this name, and `answers` has the answers (`certificateReady`, `certificateWaiting`, `recordsCertificate`).
+
+**How to make it.** Make the key once, keep it in the data volume (mode `0600`), and never send it anywhere.
+
+*OpenSSL* (3.x), which makes the key and the request:
+
+```sh
+openssl req -new -sha256 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem \
+  -subj / -addext "subjectAltName=DNS:films.home.example.net" -outform DER -out csr.der
+```
+
+In Git Bash on Windows, set `MSYS_NO_PATHCONV=1`, or `-subj /` is taken for a path. An OpenSSL configuration that adds request extensions of its own makes another form.
+
+*.NET:*
+
+```csharp
+using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+var request = new CertificateRequest(new X500DistinguishedName(""), key, HashAlgorithmName.SHA256);
+var names = new SubjectAlternativeNameBuilder();
+names.AddDnsName("films.home.example.net");
+request.CertificateExtensions.Add(names.Build()); // not critical
+byte[] der = request.CreateSigningRequest();
+```
+
+*Rust, rcgen:* rcgen marks `subjectAltName` **critical** when the subject is empty, so a request made with `subject_alt_names` is refused as `csr_form`. Leave those empty and add the extension whole:
+
+```rust
+fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+    let n = body.len();
+    let mut out = vec![tag];
+    match n {
+        0..=127 => out.push(n as u8),
+        128..=255 => out.extend([0x81, n as u8]),
+        _ => out.extend([0x82, (n >> 8) as u8, n as u8]),
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+let mut params = rcgen::CertificateParams::default();
+params.distinguished_name = rcgen::DistinguishedName::new();
+let names = der(0x30, &der(0x82, name.as_bytes()));
+params.custom_extensions
+    .push(rcgen::CustomExtension::from_oid_content(&[2, 5, 29, 17], names));
+let csr = params.serialize_request(&key)?.der().to_vec();
+```
+
+#### The companion's duties
+
+1. **One source of its certificate at a time, chosen in the companion:** its own self-signed certificate (the start), files that its administrator installed, its own ACME client, or WrenDNS.
+2. **WrenDNS is chosen by the companion's administrator.** A new companion that has only its self-signed certificate MAY choose it by itself when it is approved with the right. One with installed files or its own ACME client MUST NOT change by itself; it MAY offer it.
+3. **It always has something to serve:** it MUST keep its self-signed pair as the fallback.
+4. **It MUST check a chain before it uses it:** `chainKey` is a key that it has, the certificate fits that key, has the name, is valid now, and came over a call to a trusted member ([17.1](#171-rules-for-every-call)). It writes the pair to a new file, tries to load it, and only then changes over, without a restart.
+5. **It MUST NOT drop a working certificate because of what WrenDNS said,** with one exception: `revoked`. After any other `403`, `401`, `503` or silence it goes on with what it has.
+6. **It MUST make a new key for every `request_needed` and `revoked`,** and never send an old request again after the right was away.
+7. **It MUST NOT send `Strict-Transport-Security`** while WrenDNS is its source: with it, browsers refuse the self-signed fallback and offer no way to go on. Its settings stay reachable by its IP address.
+8. **To change to WrenDNS:** choose it, send the request, and serve the old certificate until the new chain is checked. **To change away:** set up the other source, check it, change over, then send `DELETE`.
+9. **When WrenDNS goes away** (removed, right taken away, or not reachable) it serves the certificate until its end. From a third of its life left it warns its administrator and names the other sources. When it has ended, it serves the self-signed one.
+10. The certificate is for the name, not for an address. A companion SHOULD lead a browser that opened it by its IP address to the name.

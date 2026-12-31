@@ -62,6 +62,94 @@ pub struct NameGrantAsk {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schema(example = json!(["devices", "home_assistant"]))]
     pub reads: Vec<String>,
+    /// REQ: API-918 - the companion can use a certificate that browsers trust. The administrator
+    /// decides. The code doesn't cover this: only the companion's key can use the right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<NameGrantCertificateAsk>,
+}
+
+/// REQ: API-918 - the companion's wish for a certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantCertificateAsk {
+    /// The port where it serves HTTPS.
+    #[schema(example = 443)]
+    pub port: u16,
+}
+
+/// REQ: API-918 - `PUT /api/v1/name-grants/{id}/certificate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantCertificateRequest {
+    /// The certificate request in DER, base64url without padding, at most 1024 octets of DER.
+    pub csr: String,
+    /// The port where the companion serves HTTPS.
+    #[schema(example = 443)]
+    pub port: u16,
+}
+
+/// REQ: API-918 - the answer to all three calls about the certificate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantCertificate {
+    /// `request_needed` (make a new key and send a request), `revoked` (stop using the key, then as
+    /// `request_needed`), `waiting`, `ordering` or `ready`.
+    #[schema(example = "ready")]
+    pub state: String,
+    /// The name that the administrator allowed: the one that goes into the request.
+    #[schema(example = "films.home.example.net")]
+    pub name: String,
+    /// With `waiting`, the first that applies: `not_set_up`, `outside_zone`, `restored`,
+    /// `name_changed`, `admin`, `limit`, `dns`, `failed` or `queued`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// A sentence for people. Never a provider's words, a credential or a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Ask again after this many seconds; absent with `ready`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_again: Option<u32>,
+    /// With the reason `failed`: when the node tries again (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<String>,
+    /// The key of the request in use, `spki_sha256:<base64url>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<String>,
+    /// The key of a request that waits for the administrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_key: Option<String>,
+    /// The chain in PEM, the certificate first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
+    /// The key that the chain is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_key: Option<String>,
+    /// SHA-256 of the certificate, `sha256:<base64url>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<String>,
+    /// RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<String>,
+    /// RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<String>,
+}
+
+/// REQ: API-918 - what the records answer says about the certificate, so that a companion needs no
+/// poll of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantCertificateState {
+    /// As in [`NameGrantCertificate`].
+    pub state: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_key: Option<String>,
+    /// Fetch the chain when this differs from the certificate in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<String>,
 }
 
 /// The node's half of the code.
@@ -182,6 +270,10 @@ pub struct NameGrantAnswer {
     /// What the companion may read now. An administrator can take a read away, or give one, at any time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// REQ: API-918 - there when the companion has the right to a certificate. When it is gone, ask
+    /// once for the reason (`GET …/certificate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Box<NameGrantCertificateState>>,
 }
 
 /// `POST /api/v1/name-grants/{id}/devices`: which devices have these addresses.
@@ -311,6 +403,21 @@ pub enum CompanionOp {
         id: String,
         call: SignedCall,
     },
+    /// REQ: API-918 - the request for a certificate (`PUT`).
+    PutCertificate {
+        id: String,
+        call: SignedCall,
+    },
+    /// REQ: API-918 - its state and chain (`GET`).
+    Certificate {
+        id: String,
+        call: SignedCall,
+    },
+    /// REQ: API-918 - the companion doesn't want it any more (`DELETE`).
+    DropCertificate {
+        id: String,
+        call: SignedCall,
+    },
     Devices {
         id: String,
         call: SignedCall,
@@ -331,9 +438,22 @@ impl CompanionOp {
             | Self::SignOff { call, .. }
             | Self::GiveUp { call, .. }
             | Self::NewKey { call, .. }
+            | Self::PutCertificate { call, .. }
+            | Self::Certificate { call, .. }
+            | Self::DropCertificate { call, .. }
             | Self::Devices { call, .. }
             | Self::HomeAssistant { call, .. } => Some(call),
         }
+    }
+
+    /// REQ: API-918, CLU-010 - one of the three calls about the certificate, which an older primary
+    /// doesn't know.
+    #[must_use]
+    pub const fn is_certificate(&self) -> bool {
+        matches!(
+            self,
+            Self::PutCertificate { .. } | Self::Certificate { .. } | Self::DropCertificate { .. }
+        )
     }
 }
 
@@ -355,6 +475,7 @@ pub enum CompanionReply {
     Answer(NameGrantAnswer),
     Devices(NameGrantDevices),
     HomeAssistant(NameGrantHomeAssistants),
+    Certificate(Box<NameGrantCertificate>),
 }
 
 // ---- the administrator's side
@@ -452,9 +573,45 @@ pub struct NameGrantApprove {
     /// The reads that the administrator gives, of those in the preview. Left out: none.
     #[serde(default)]
     pub reads: Vec<String>,
+    /// REQ: API-918 - the right to a certificate. Left out: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<NameGrantCertificateAllow>,
     /// *Yes, this app is reached at another address.* Required when the preview has `callsFrom`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub separate_address: bool,
+}
+
+/// REQ: API-918 - an administrator's word about the right to a certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NameGrantCertificateAllow {
+    /// Only `true` gives it.
+    pub allowed: bool,
+}
+
+/// REQ: API-918 - what the box *Give it a certificate that browsers trust* needs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantCertificateOffer {
+    /// The name that would be ordered; absent without a domain for the names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "films.home.example.net")]
+    pub name: Option<String>,
+    /// The port that the companion serves HTTPS on.
+    #[schema(example = 443)]
+    pub port: u16,
+    /// The entry `_companions` is there and on. Without it the box has the form for the DNS provider
+    /// and Let's Encrypt's terms.
+    pub set_up: bool,
+    /// The DNS providers that cover the name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// Why the box is off: `domain_not_public`, `no_provider` or `upgrade_required`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    /// The same in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_detail: Option<String>,
 }
 
 macro_rules! no_code_in_debug {
@@ -537,6 +694,9 @@ pub struct NameGrantPreview {
     /// What the companion would like to read. Nothing of it is given unless the approval names it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// REQ: API-918 - there when the companion can use a certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<NameGrantCertificateOffer>,
     /// When the request ends (RFC 3339).
     pub expires: String,
 }
@@ -560,6 +720,9 @@ pub struct NameGrantPatch {
     pub seen: Option<bool>,
     /// Everything that the companion may read from now on: `devices`, `home_assistant`, or none.
     pub reads: Option<Vec<String>>,
+    /// REQ: API-918 - give or take the right to a certificate. Giving it is refused while there is a
+    /// finding that wasn't seen, unless `seen` is `true` in the same call.
+    pub certificate: Option<NameGrantCertificateAllow>,
 }
 
 /// `POST /api/v1/name-grants/{id}/address`: the address that waits.
@@ -681,6 +844,86 @@ pub struct NameGrantInfo {
     /// What it may read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// REQ: API-918 - there when the companion can use a certificate or has the right to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<NameGrantCertificateInfo>,
+}
+
+/// REQ: API-918 - a new key that waits for an administrator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantCertificateKey {
+    /// `spki_sha256:<base64url>`: name it in `allow_key` or `refuse_key`.
+    pub key: String,
+    /// The address that sent the request.
+    pub address: String,
+    /// RFC 3339.
+    pub at: String,
+}
+
+/// REQ: API-918 - one grant's certificate, as its page shows it.
+#[allow(clippy::struct_excessive_bools)] // independent marks, as the page shows them
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NameGrantCertificateInfo {
+    pub allowed: bool,
+    /// `off`, `request_needed`, `waiting`, `ordering`, `ready` or `revoked`.
+    pub state: String,
+    /// The port that the companion serves HTTPS on, as it said last.
+    pub port: u16,
+    /// The name that an administrator allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The home's domain changed: the name that would be ordered now (`confirm_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
+    /// With `waiting`, as in the answer to the companion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// For the administrator: what is wrong and what to do, with the commands when the DNS provider
+    /// refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<String>,
+    /// RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<String>,
+    /// RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<String>,
+    /// When the companion fetched the chain (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched: Option<String>,
+    /// A renewed chain that the companion didn't fetch for 3 days.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_fetched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_key: Option<NameGrantCertificateKey>,
+    /// A certificate for the name is valid, so *Revoke* has something to do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revocable: bool,
+    /// A certificate for the name is marked and the authority hasn't accepted yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub being_revoked: bool,
+    /// While the right isn't given, and with `reason` `not_set_up`: what the box and the set-up need.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<NameGrantCertificateOffer>,
+}
+
+/// REQ: API-918 - `POST /api/v1/name-grants/{id}/certificate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NameGrantCertificateAction {
+    /// *Order now*: skips the wait after a failure, not the limits.
+    Order,
+    /// Allow the new key that was shown.
+    AllowKey { key: String },
+    /// Refuse the new key that was shown.
+    RefuseKey { key: String },
+    /// Order for the name that the home's domain gives now.
+    ConfirmName { name: String },
 }
 
 /// What an administrator wants, on the primary.
@@ -694,6 +937,7 @@ pub enum AdminOp {
     Refuse(NameGrantRefuse),
     Patch(String, NameGrantPatch),
     Address(String, NameGrantAddress),
+    Certificate(String, NameGrantCertificateAction),
     Confirm(NameGrantConfirm),
     Remove(String),
 }

@@ -301,7 +301,14 @@ async fn test(
             });
     }
     let h = handle(src, cfg)?;
-    let report = engine().test(auth, cfg, &h, who).await;
+    // REQ: API-918 (ADR-1241) - the report says so when companions' certificates use this entry.
+    let companions = src
+        .config
+        .load()
+        .certificate
+        .iter()
+        .any(|c| c.name.as_str() == "_companions" && c.provider.as_str() == cfg.name.as_str());
+    let report = engine().test(auth, cfg, &h, who, companions).await;
     let mut dry_run = cfg.dry_run;
     let mut cleared = false;
     let mut note = None;

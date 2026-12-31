@@ -21,6 +21,7 @@
     <li><a href="#how">How v1 works</a></li>
     <li><a href="#links">An app that is only a link</a></li>
     <li><a href="#names">DNS names of its own</a></li>
+    <li><a href="#certificate">A certificate that browsers trust</a></li>
     <li><a href="#endpoints">Endpoints</a></li>
     <li><a href="#handoff">Tickets &amp; sessions</a></li>
     <li><a href="#messages">Messages &amp; theme</a></li>
@@ -68,6 +69,16 @@
     <li><b>A silent companion</b> isn't answered any more after 7 days, or at once when another device gets its address.</li>
   </ul>
   <p>The rules for a companion's author are in section 17 of the contract, with test vectors. You approve a companion, see what it does and remove it in Settings, Companions.</p>
+</section>
+
+<section id="certificate">
+  <h2>A certificate that browsers trust</h2>
+  <p>A companion with names of its own can get a certificate from Let's Encrypt for its name. WrenDNS orders and renews it, and the private key stays on the companion. You need a domain that you own, and a DNS provider in WrenDNS that may write TXT records for the name.</p>
+  <ul>
+    <li><b>One box at the approval.</b> The name is then public for ever, in the certificate logs.</li>
+    <li><b>Renewals run by themselves.</b> You are asked only when something doesn't fit, such as a new key from another address.</li>
+    <li><b>Optional.</b> A companion works without it, and one that has its own certificate keeps it.</li>
+  </ul>
 </section>
 
 <section id="endpoints">

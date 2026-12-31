@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 use super::sigv4;
 use super::xml::{self, Node};
 use super::{
-    Change, DnsProvider, Fut, ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope,
+    Change, DnsProvider, Fut, ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope, Steps,
 };
 use crate::secrets::value::SecretValue;
 
@@ -664,8 +664,15 @@ impl DnsProvider for Route53 {
                 record_sets: None,
                 broader_than_needed: false,
                 notes,
+                txt_only: false,
             })
         })
+    }
+
+    fn steps(&self, record: &str) -> Steps {
+        Steps::sentence(format!(
+            "The policy needs `route53:ChangeResourceRecordSets` for TXT at `{record}`."
+        ))
     }
 
     fn list(&self) -> Fut<'_, Vec<RecordSet>> {

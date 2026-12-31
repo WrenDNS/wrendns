@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use wrendns_config::DnsProviderConfig;
 use zeroize::Zeroizing;
 
-use super::AzureDns;
+use super::{AzureDns, txt_only_write};
+use crate::dns_provider::engine::{Engine, TrialKind, Who};
 use crate::dns_provider::http_json::replay::{Answer, Seen, ok, start, status};
 use crate::dns_provider::registry::Handle;
 use crate::dns_provider::{DnsProvider, ProviderErrorKind, RecordSet, RecordType};
@@ -615,4 +616,150 @@ fn cld_904_azure_next_link_with_the_default_port_is_the_same_origin() {
     ] {
         assert!(!super::same_origin(base, bad), "{bad}");
     }
+}
+
+/// What the role for companions gives: `TXT` record sets of the zone, read and write.
+const PERMS_TXT: &str = r#"{"value":[{"actions":["Microsoft.Network/dnsZones/TXT/read","Microsoft.Network/dnsZones/TXT/write"],"notActions":[]},{"actions":["*/read"],"notActions":[]}]}"#;
+
+/// A right for `TXT` records only is told from a wider one; with a `_companions` entry it is the
+/// right one.
+#[tokio::test]
+async fn api_918_azure_scope_tells_a_txt_only_right_from_a_wider_one() {
+    let server = start(|r| {
+        if is_token(r) {
+            ok(TOKEN)
+        } else if r.target.contains("Microsoft.Authorization/permissions") {
+            ok(PERMS_TXT)
+        } else {
+            ok(r#"{"value":[]}"#)
+        }
+    })
+    .await;
+    let mut s = provider(&server.base).scope().await.unwrap();
+    assert!(s.txt_only && s.broader_than_needed, "{s:?}");
+    assert_eq!(s.record_types, vec![RecordType::Txt]);
+    s.for_companions();
+    assert!(!s.broader_than_needed, "{s:?}");
+    assert!(s.notes[0].contains("the right one for companions"), "{s:?}");
+
+    let server = start(|r| {
+        if is_token(r) {
+            ok(TOKEN)
+        } else if r.target.contains("Microsoft.Authorization/permissions") {
+            ok(PERMS_ZONE)
+        } else {
+            ok(r#"{"value":[]}"#)
+        }
+    })
+    .await;
+    let mut wide = provider(&server.base).scope().await.unwrap();
+    wide.for_companions();
+    assert!(!wide.txt_only && wide.broader_than_needed, "{wide:?}");
+    // Mail records as well as TXT is wider too.
+    let mx = json!({"value": [{"actions": [
+        "Microsoft.Network/dnszones/TXT/write", "Microsoft.Network/dnszones/MX/write"
+    ]}]});
+    assert!(!txt_only_write(&mx));
+    // So is every other type, and a right on the zone itself.
+    for other in [
+        "SOA/write",
+        "DS/write",
+        "TLSA/write",
+        "NAPTR/write",
+        "MX/delete",
+        "write",
+        "delete",
+    ] {
+        let v = json!({"value": [{"actions": [
+            "Microsoft.Network/dnsZones/TXT/write",
+            format!("Microsoft.Network/dnsZones/{other}")
+        ]}]});
+        assert!(!txt_only_write(&v), "{other}");
+    }
+}
+
+/// A refused trial write at Azure: the text has the record, the application and both commands, and
+/// no credential; the provider's own health reason is not set, and nothing was written.
+#[tokio::test]
+async fn api_918_azure_refused_trial_write_shows_both_commands() {
+    let server = start(|r| {
+        if is_token(r) {
+            ok(TOKEN)
+        } else if r.method == "PUT" {
+            status(403, FORBIDDEN)
+        } else {
+            ok(r#"{"value":[]}"#)
+        }
+    })
+    .await;
+    let h = crate::credential_tests::harness("");
+    let mut cfg = cfg();
+    cfg.dry_run = false;
+    let handle = Handle {
+        provider: Arc::new(provider(&server.base)),
+        secret: Some(secret()),
+    };
+    let eng = Engine::default();
+    let who = Who::System {
+        cause: "certificate of films.home.example.net".to_owned(),
+    };
+    let t = eng
+        .probe(
+            &h.auth,
+            &cfg,
+            &handle,
+            &who,
+            "_acme-challenge.films.home.example.net",
+        )
+        .await;
+    assert_eq!(t.kind, TrialKind::Forbidden, "{t:?}");
+    for part in [
+        "Nothing was ordered",
+        "Record: `_acme-challenge.films.home.example.net` (TXT), DNS provider `azure-home` (Azure DNS, zone `example.net`).",
+        "The application `app-1` needs the role **DNS Zone Contributor**",
+        "az network dns record-set txt create --subscription 00000000-0000-0000-0000-000000000001 --resource-group rg-dns --zone-name example.net --name _acme-challenge.films.home --ttl 60",
+        "az role assignment create --assignee app-1 --role \"DNS Zone Contributor\" --scope /subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-dns/providers/Microsoft.Network/dnszones/example.net/TXT/_acme-challenge.films.home",
+        "One permission for all companions",
+    ] {
+        assert!(t.text.contains(part), "{part}\n{}", t.text);
+    }
+    assert_eq!(t.steps.as_ref().unwrap().commands.len(), 2);
+    let all = format!("{t:?} {}", h.audit_text());
+    assert!(!all.contains(SECRET) && !all.contains(ACCESS), "{all}");
+    assert!(eng.failures().is_empty(), "{:?}", eng.failures());
+}
+
+/// A resource group with parentheses is quoted, so the command can be pasted into a shell.
+#[test]
+fn api_918_azure_commands_quote_what_a_shell_reads() {
+    let mut c = cfg();
+    c.resource_group = Some(serde_json::from_value(json!("rg(dns)")).unwrap());
+    let p = AzureDns::with_bases(&c, None, "http://127.0.0.1:1", "http://127.0.0.1:1");
+    let s = p.steps("_acme-challenge.films.home.example.net");
+    assert!(
+        s.commands[0].contains("--resource-group 'rg(dns)' "),
+        "{s:?}"
+    );
+    assert!(s.commands[1].contains("--scope '/subscriptions/"), "{s:?}");
+    assert!(
+        s.commands[1].ends_with("_acme-challenge.films.home'"),
+        "{s:?}"
+    );
+}
+
+/// The zone of the home's own domain (the setup the guide leads with): the commands name it, and
+/// the record inside it.
+#[test]
+fn api_918_azure_commands_for_the_homes_own_zone() {
+    let mut c = cfg();
+    c.zone = serde_json::from_value(json!("home.example.net")).unwrap();
+    let p = AzureDns::with_bases(&c, None, "http://127.0.0.1:1", "http://127.0.0.1:1");
+    let s = p.steps("_acme-challenge.films.home.example.net");
+    assert_eq!(
+        s.commands,
+        [
+            "az network dns record-set txt create --subscription 00000000-0000-0000-0000-000000000001 --resource-group rg-dns --zone-name home.example.net --name _acme-challenge.films --ttl 60",
+            "az role assignment create --assignee app-1 --role \"DNS Zone Contributor\" --scope /subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-dns/providers/Microsoft.Network/dnszones/home.example.net/TXT/_acme-challenge.films",
+        ]
+    );
 }

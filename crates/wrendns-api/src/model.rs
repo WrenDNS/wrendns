@@ -1688,13 +1688,74 @@ pub struct CertificateList {
     /// Why nothing is ordered now, whatever the entries say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// The companions' certificates, when there is an entry `_companions` or one was issued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companions: Option<CompanionCertificates>,
+}
+
+/// REQ: API-918 - what the certificates card shows about the companions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionCertificates {
+    /// The account's address at the authority, for a CAA record. Absent while there is no account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The orders for companions in the last 7 days.
+    pub orders: u32,
+    /// The most of them in 7 days.
+    pub max_orders: u32,
+    /// Every name with a valid certificate, and every companion's name whose certificate waits or
+    /// failed.
+    pub names: Vec<CompanionCertificateName>,
+}
+
+/// REQ: API-918 - one companion's name: its certificate, or why it has none yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionCertificateName {
+    #[schema(example = "films.home.example.net")]
+    pub name: String,
+    /// The grant that has the name; absent when the companion was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+    /// When the last of its certificates ends (Unix seconds); absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+    /// `valid`, `being_revoked` or `revoked`; without a certificate `waiting`, `ordering` or `failed`.
+    pub state: String,
+    /// Why it waits or failed, in one of the words of a companion's `reason` (`dns`, `failed`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Why it waits or failed, or why a revocation isn't done yet, in a sentence for an administrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// REQ: API-918 - `POST /api/v1/certificates/_companions/revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CertificateRevoke {
+    /// The full name whose certificates are revoked.
+    #[schema(example = "films.home.example.net")]
+    pub name: String,
+}
+
+/// REQ: API-918 - the answer of a revocation. The primary asks the authority afterwards, until it
+/// accepts or the certificate has ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateRevocation {
+    pub dry_run: bool,
+    pub name: String,
+    /// The certificates that are (with `dryRun`: would be) revoked.
+    pub certificates: u32,
 }
 
 /// REQ: CLD-903 (T36.10d) - one certificate of the cluster.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateEntry {
-    /// A location's slug, or `cluster`.
+    /// A location's slug, `cluster`, or `_companions`.
     pub name: String,
     /// `file` (read-only here) or `api`.
     pub source: String,
@@ -1721,7 +1782,8 @@ pub struct CertificateEntry {
 #[serde(rename_all = "camelCase")]
 pub struct CertificateState {
     /// `off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts
-    /// it), `failed` (the last order; one in use stays in use) or `ended`.
+    /// it), `failed` (the last order; one in use stays in use) or `ended`. The entry `_companions`,
+    /// which orders nothing itself, is `on` or `off`.
     pub state: String,
     /// Why the last order failed, in a sentence. Never a credential or a key.
     #[serde(default, skip_serializing_if = "Option::is_none")]

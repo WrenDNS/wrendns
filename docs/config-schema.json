@@ -1715,7 +1715,7 @@
           "default": true
         },
         "name": {
-          "description": "A location's slug: the certificate is for `*.<slug>.<domain>` and `<slug>.<domain>`. Or\n`cluster`: it is for `names`.",
+          "description": "A location's slug: the certificate is for `*.<slug>.<domain>` and `<slug>.<domain>`. Or\n`cluster`: it is for `names`. Or `_companions`: the consent to order certificates for\napproved companions, with no `names`, a provider that isn't `delegated`, and\n`staging = false`.",
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },

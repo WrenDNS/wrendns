@@ -1505,6 +1505,106 @@ For names that belong to no location, use `name = "cluster"` with `names = ["dns
 - **Not covered yet:** the web page's own certificate (`[api.tls]`), a name for each node, and other certificate authorities.
 - **Who.** Only an admin, never an agent. Agents read the state with `get_certificate_status`.
 
+### Certificates for companions
+
+A companion with names of its own ([companions](companions.md#7c-a-companion-that-sets-its-own-dns-names)) can get a certificate from Let's Encrypt for its name, such as `films.home.example.net` (API-918, ADR-1241). WrenDNS orders and renews it; the companion makes the private key and keeps it. DNS answering depends on none of this.
+
+**First condition: a domain that you own.** A public authority issues only for a public domain. When the home's domain (`[local] device_domain`) is a single label, `home.arpa`, or below `local`, `lan`, `home`, `internal`, `localhost`, `test`, `invalid` or `example`, there are no certificates, and the approval says so. The name is **public for ever**, in the certificate logs: it says that your home has such an app, not where. WrenDNS writes no address into the public zone for this, only the proofs.
+
+#### Which right at the DNS provider
+
+WrenDNS proves each name with a TXT record at `_acme-challenge.<name>`. It needs a [DNS provider](#dns-providers) that covers the name and isn't `delegated`. At Azure DNS there are three ways to give the application the right; all work the same in WrenDNS:
+
+| Way | Once | For each new companion | What a stolen credential can do |
+|---|---|---|---|
+| **A public zone of its own for the home's domain** (`home.example.net`), with a role for TXT records on it. Recommended | make the zone, 4 NS records in the parent, 1 role | nothing | change the TXT records of the home's zone, and get certificates for names in it. The parent with mail and web is safe |
+| The role for TXT records on the parent zone (`example.net`) | make the role and assign it | nothing | change every TXT record, so also SPF, DKIM and other proofs, and get certificates for any name in the zone. Not A, MX, CNAME or CAA |
+| A role on each challenge record | nothing | create the record and give the role: 2 commands | get certificates for these names only |
+
+*DNS Zone Contributor* on a whole zone that also has your mail and web works too and is not recommended: it opens all of it.
+
+**The zone of its own, made once.** The order matters, so that nothing stops:
+
+1. Make the public zone `home.example.net`. Nothing uses it yet.
+2. Give the application *Reader* on it and the role below. Do the same for each other program that gets certificates below the home's domain.
+3. Add the zone to WrenDNS as a DNS provider of its own, choose it in the certificate entries, and change the zone in the other programs.
+4. Copy **every** other record that the parent has below `home`. **Test and show scope** ends the new provider's dry run; a record that WrenDNS wrote itself (dynamic DNS, a published name) has to be adopted for the new provider and its entry has to name it.
+5. Add the 4 NS records `home` to the parent. From now on the new zone answers.
+6. Test each program, then remove the old records and rights from the parent.
+
+Certificates in use go on during all of this. A renewal between the steps fails once and is tried again. A record that you forget in step 4 stops renewals or names that work today.
+
+**The role for TXT records.** Save this as `wrendns-txt.json`:
+
+```json
+{
+  "Name": "WrenDNS TXT records",
+  "Description": "Write TXT records for certificate proofs",
+  "Actions": ["Microsoft.Network/dnsZones/TXT/read", "Microsoft.Network/dnsZones/TXT/write"],
+  "AssignableScopes": ["/subscriptions/<subscription>/resourceGroups/<group>"]
+}
+```
+
+```sh
+az role definition create --role-definition wrendns-txt.json
+az role assignment create --assignee <application ID> --role "WrenDNS TXT records" \
+  --scope /subscriptions/<subscription>/resourceGroups/<group>/providers/Microsoft.Network/dnszones/home.example.net
+```
+
+For the role on the parent zone, the scope ends in `example.net`. The application keeps *Reader* on the zone. No right to delete is needed, because WrenDNS empties a record in Azure and doesn't delete it. **Test and show scope** tells a right for TXT records only from a wider one.
+
+**A role on each record.** The record has to exist first. When WrenDNS may not write it, the companion's page, the certificates card and the Health page show the record, the application and both commands with your values (`az network dns record-set txt create …`, `az role assignment create … --role "DNS Zone Contributor" …`). Run them, wait up to 10 minutes and choose **Order now**.
+
+Other providers need this right: Cloudflare, an API token with *Zone, DNS, Edit* for the zone; Route 53, a policy that allows `route53:ChangeResourceRecordSets` for TXT at `_acme-challenge.<name>`; RFC 2136, a grant of the key that covers TXT at `_acme-challenge.<name>`.
+
+#### Turning it on
+
+The cluster's consent is one entry with the reserved name `_companions`, for admins only:
+
+```toml
+[[certificate]]
+name = "_companions"
+provider = "home-zone"         # a [[dns_provider]] that covers the companions' names; not `delegated`
+agree_terms = true             # you agree to the Let's Encrypt subscriber agreement
+staging = false                # must be written: companions get trusted certificates only
+```
+
+`names` is left out: an admin allows each companion's name. Without an entry, the approval of a companion that can use a certificate has a small form for the provider and the terms, and **Approve** saves the entry first. Then the box **Give it a certificate that browsers trust**, ticked, gives the right. The companion's page has the same box, to give it later, or to take it away (**Take it away** confirms it); **Set it up** there saves the entry when a companion has the right and the cluster has none yet. While the companion has a finding, tick **I have seen them** first. Through the API, only `"certificate": {"allowed": true}` gives the right. A cluster takes the entry when every member knows the feature; until then only this entry waits, and your own certificates go on.
+
+WrenDNS first writes a trial value at the record, so a missing right costs no order. A trial value never stays.
+
+#### A further lock: CAA (you decide)
+
+A stolen DNS credential can prove any name of its zone to any certificate authority. A CAA record that names WrenDNS's Let's Encrypt account stops that, and the role for TXT records can't change it. The certificates card shows the account's address:
+
+```
+home.example.net. CAA 0 issue "letsencrypt.org; validationmethods=dns-01; accounturi=<the account's address>"
+```
+
+Two warnings before you add it. **Every other program** that gets certificates in the zone, from Let's Encrypt or another authority, needs a line of its own first. And a node that was rebuilt from a backup has a **new account**, so you have to change the line. WrenDNS neither requires nor writes it. When a CAA record stops an order, the page shows the authority's words.
+
+#### When it asks you
+
+Requests, renewals and new chains run by themselves. You are asked when a **new key** doesn't come from the confirmed address (for a companion with [a separate address](companions.md#7c-a-companion-that-sets-its-own-dns-names): the confirmed pair), when the router gives that address to another MAC, or while the companion has a finding that you haven't seen: **Allow** or **Refuse** on the companion's page (first choose **I have seen this** at its findings: **Allow** is refused while one is unseen). The certificate in use goes on meanwhile. A refused key stays refused; the companion sends another one only when its own administrator asks for it. After a change of the home's domain nothing is ordered until you choose **Order for the new name**.
+
+**Limits:** 3 orders in 7 days for one name, 20 for all companions, and at most 8 valid certificates for a name. Your own `[[certificate]]` entries keep their own count and go first. **Order now** skips the wait after a failure, not the limits.
+
+**Revoke** (the companion's page or the certificates card, also for a companion that was removed) revokes every certificate of the name and the companion makes a new key. It needs a recent sign-in, and the password on a node that isn't the primary. **Also revoke** when you remove a companion is not ticked. Many phones and TVs don't check for revoked certificates: a removed companion goes on showing its certificate until its own admin changes it.
+
+#### What an outage does
+
+| What is away | What happens |
+|---|---|
+| WrenDNS | the companion serves the certificate that it has until it ends. A renewal starts about 21 days before the end of a 64-day certificate and 15 days before the end of a 45-day one, so there are about three weeks, later two, to bring WrenDNS back. When a certificate has ended, the companion serves its self-signed one and browsers warn again |
+| the DNS provider | nothing is ordered; the trial is repeated after 15 minutes, doubling to a day |
+| Let's Encrypt, or an order fails | the certificate in use stays; the next try is after a day, doubling to 7 |
+| the primary | the new primary goes on. An order that was running is lost and counted |
+| the companion | it is renewed while its records are answered (up to 7 days of silence). Its first call afterwards puts a due renewal in the queue |
+
+**After a restore** from a backup the right is off for every companion: give it again on its page. The companion keeps its certificate meanwhile and makes a new key then. As for your own certificates, a restored node orders nothing until an admin says so.
+
+**Health** (none of these affects DNS): `companion_certificate_dns` (the trial write was refused), `companion_certificate_waiting` (a new key or name waits for you), `companion_certificate_overdue` (a renewal or a revocation is more than a day late), `companion_certificate_not_fetched` (3 days after a new certificate that the companion hasn't fetched), `companion_certificate_expiring` (severe: less than 7 days left, for a companion that isn't silent). The alert condition `companion_names` sends these too.
+
 ### Local zones
 A zone makes WrenDNS the authority for a whole domain: names in it are answered from it, and names it doesn't have get NXDOMAIN (instead of going to the upstreams, as names not in `[[record]]` do).
 ```toml

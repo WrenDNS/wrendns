@@ -29,7 +29,7 @@ use wrendns_proto::{
 
 use super::tsig::{self, TsigError, TsigKey};
 use super::{
-    Change, DnsProvider, Fut, ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope,
+    Change, DnsProvider, Fut, ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope, Steps,
 };
 use crate::secrets::value::SecretValue;
 
@@ -535,8 +535,13 @@ impl DnsProvider for Rfc2136 {
                     "Not verified: a server does not report what a key may change: the grant for a name and a type is checked when a record is written, and a refusal then says so.".into(),
                     "Check the server's update-policy against the grant shown when the provider was added: it should name only the records WrenDNS writes.".into(),
                 ],
+                txt_only: false,
             })
         })
+    }
+
+    fn steps(&self, record: &str) -> Steps {
+        Steps::sentence(format!("The key's grant has to cover TXT at `{record}`."))
     }
 
     fn list(&self) -> Fut<'_, Vec<RecordSet>> {

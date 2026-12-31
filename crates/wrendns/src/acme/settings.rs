@@ -104,6 +104,10 @@ fn impact(cfg: &Config, d: &CertificateConfig) -> String {
     if !d.enabled {
         return "Nothing is ordered or renewed while it is off. A certificate in use is served until it ends.".to_owned();
     }
+    // REQ: API-918 - it names nothing: the grants say what is ordered.
+    if d.is_companions() {
+        return "The primary orders certificates for approved companions only, those that an admin allows one, and renews them by itself. Each such name is public for ever, in the certificate logs.".to_owned();
+    }
     format!(
         "The primary orders a certificate for {} and renews it by itself. These names are public for ever, in the certificate logs. {}{}",
         d.order_names().join(" and "),
@@ -116,6 +120,34 @@ fn impact(cfg: &Config, d: &CertificateConfig) -> String {
         } else {
             "Let's Encrypt gives at most 5 for the same names in 7 days."
         }
+    )
+}
+
+/// 409 `upgrade_required`, naming the member, for the first entry, and for `_companions` when it
+/// appears or changes (dry runs too).
+fn gate(src: &Sources, after: &Config) -> Result<(), Problem> {
+    let served = src.config.load_full();
+    // REQ: API-918 - while the hold keeps only `_companions` out, the served configuration lacks it
+    // though `after` has it: compare with the build kept before the strip, so that an unchanged held
+    // entry is not taken for a new one and the cluster's own entries stay changeable.
+    let before = match src.unheld.load_full() {
+        Some(unheld)
+            if crate::upgrade_gate::HOLD
+                .held_features()
+                .contains(&Feature::CompanionCertificates) =>
+        {
+            let mut before = (*served).clone();
+            before.certificate.retain(|c| !c.is_companions());
+            (before.certificate).extend(wrendns_config::certificate::companions(&unheld).cloned());
+            std::sync::Arc::new(before)
+        }
+        _ => served,
+    };
+    crate::upgrade_gate::enforce_certificates(src.cluster.as_deref(), &before, after).map_err(
+        |why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then repeat the write. DNS is unaffected.")
+        },
     )
 }
 
@@ -166,11 +198,7 @@ pub(crate) fn plan(
     let merged = crate::managed::merge(&file, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
     // REQ: DSC-908, CLU-010 - the first entry waits for every member's build to know the table.
-    crate::upgrade_gate::enforce_certificates(src.cluster.as_deref(), &src.config.load(), &merged)
-        .map_err(|why| {
-            Problem::new(Code::UpgradeRequired, why)
-                .hint("Upgrade the member named, then repeat the write. DNS is unaffected.")
-        })?;
+    gate(src, &merged)?;
     let mut warnings = Vec::new();
     if let Some(d) = &saved
         && let Some(c) = d.challenge(&merged, "x")
@@ -206,15 +234,19 @@ pub(crate) fn plan(
 
 /// The entries as this node configures them, without their state.
 pub(crate) fn list(src: &Sources) -> CertificateList {
-    let held = crate::upgrade_gate::HOLD.held_features();
+    let all_held = crate::upgrade_gate::HOLD.held_features();
+    // REQ: API-918 - a held `_companions` alone says nothing about the other entries: its state says why.
+    let companions_held = all_held.contains(&Feature::CompanionCertificates);
     let held = [
         Feature::Certificates,
         Feature::Locations,
         Feature::DnsProviders,
     ]
     .iter()
-    .any(|f| held.contains(f));
-    let cfg = if held && let Some(c) = src.unheld.load_full() {
+    .any(|f| all_held.contains(f));
+    let cfg = if (held || companions_held)
+        && let Some(c) = src.unheld.load_full()
+    {
         c
     } else {
         src.config.load_full()
@@ -229,6 +261,11 @@ pub(crate) fn list(src: &Sources) -> CertificateList {
     };
     let own = src.config.load();
     CertificateList {
+        // REQ: API-918 - the card's part about the companions is the primary's to fill. It is there with the
+        // entry, and also without it while a certificate was issued.
+        companions: (wrendns_config::certificate::companions(&cfg).is_some()
+            || crate::name_grants::certificate::View::of(src).any())
+        .then(Default::default),
         items: cfg
             .certificate
             .iter()

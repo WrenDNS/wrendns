@@ -236,6 +236,19 @@ pub(crate) async fn call(
     if !knows {
         return Err(super::desk::closed());
     }
+    // REQ: API-918, CLU-010 - a primary without certificates for companions: 503, and the companion
+    // keeps what it has.
+    if call.op.is_certificate()
+        && !c.members().iter().any(|m| {
+            m.node_id == primary && gate::knows(&m.features, Feature::CompanionCertificates)
+        })
+    {
+        return Err(Problem::unavailable(
+            "the primary runs a version that doesn't know certificates for companions",
+        )
+        .hint("Upgrade the primary. The certificate in use stays.")
+        .retry_after(60));
+    }
     // REQ: CLU-010, API-917 (ADR-1243) - an older primary would take such a request for the calling address,
     // and the code that the companion shows would match nothing.
     let separate = matches!(&call.op, CompanionOp::Ask { ask } if ask.separate_address);

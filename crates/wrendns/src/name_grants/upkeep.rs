@@ -47,6 +47,7 @@ pub(crate) async fn run(src: Arc<Sources>, mut stop: tokio::sync::watch::Receive
             {
                 cleared = on_state(&auth, |state| {
                     store::forget_all_heard(state);
+                    super::issued::forget_notes(state);
                     Ok(())
                 })
                 .await
@@ -304,16 +305,15 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
     else {
         return Vec::new();
     };
-    if held.is_empty() && unreadable.is_empty() {
-        return Vec::new();
-    }
     let live = src.name_grants.all_live();
     let mut out = Vec::new();
     // REQ: API-917, CLU-010 (ADR-1237 point 26) - a member of an older build that joined after the approval.
-    if let Err(why) = crate::upgrade_gate::judge(
-        src.cluster.as_deref(),
-        wrendns_cluster::gate::Feature::CompanionNames,
-    ) {
+    if !(held.is_empty() && unreadable.is_empty())
+        && let Err(why) = crate::upgrade_gate::judge(
+            src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::CompanionNames,
+        )
+    {
         out.push((
             "companion_names_member",
             "member".to_owned(),
@@ -379,6 +379,12 @@ pub(crate) fn notices(src: &Sources, now: u64) -> Vec<(&'static str, String, Str
             ));
         }
     }
+    // REQ: API-918 (section 10) - and of their certificates.
+    out.extend(super::certificate::notices(
+        src,
+        &held,
+        i64::try_from(now).unwrap_or(i64::MAX),
+    ));
     out
 }
 
@@ -390,9 +396,16 @@ pub(crate) fn health_reasons(src: &Sources, now: u64) -> Vec<HealthReason> {
         .filter(|(code, ..)| *code != "companion_names_silent")
         .map(|(code, _, text)| {
             crate::health::reason(
-                crate::health::DEGRADED,
+                if code == "companion_certificate_expiring" {
+                    crate::health::SEVERE
+                } else {
+                    crate::health::DEGRADED
+                },
                 code,
-                format!("{text}. DNS is unaffected"),
+                format!(
+                    "{}. DNS is unaffected",
+                    text.trim_end().trim_end_matches('.')
+                ),
                 "#/settings?tab=companions",
             )
         })

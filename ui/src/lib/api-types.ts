@@ -1744,6 +1744,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/certificates/_companions/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a companion's certificates.
+         * @description API-918. Every certificate that was issued for the name and hasn't ended is revoked, also when the
+         *     companion was removed since. The primary asks the authority at once and then every hour until it
+         *     accepts; the state is in `GET /api/v1/certificates`. Many phones and TVs don't check for revoked
+         *     certificates. With `dryRun` nothing is changed. A signed-in administrator at home only, with the
+         *     rules of a change of a grant: a sign-in of the last 10 minutes and, on another node than the primary,
+         *     the password. Never a token, an agent or the remote connection.
+         */
+        post: operations["revoke_companion_certificate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/certificates/{name}": {
         parameters: {
             query?: never;
@@ -1756,7 +1781,9 @@ export interface paths {
          * Add or change a certificate that the cluster gets by itself.
          * @description CLD-903 (T36.10d, ADR-1082, ADR-1232). The body has the fields of `[[certificate]]` (the name comes from
          *     the path): `provider`, `agree_terms` (the Let's Encrypt subscriber agreement), `enabled`,
-         *     `staging`, and for the entry `cluster` its `names`. For a location's slug the certificate is for
+         *     `staging`, and for the entry `cluster` its `names`. The entry `_companions` is the consent to order
+         *     for approved companions (API-918): no `names`, a provider that isn't `delegated`, and
+         *     `staging: false`; it waits until every member knows it. For a location's slug the certificate is for
          *     `*.<slug>.<domain>` and `<slug>.<domain>`: this write confirms them, as `names` or, when that is
          *     left out, as the location has them now. When someone changes the location's domain later, the
          *     certificate stays for the confirmed names until an admin writes the entry again (`newNames` in the
@@ -6487,6 +6514,8 @@ export interface paths {
         head?: never;
         /**
          * REQ: API-917 - *Ask me first*, *New key*, what the companion may read, and that the findings have been seen.
+         *     REQ: API-918 - and whether it has the right to a certificate (`certificate.allowed`): giving it needs
+         *     `seen: true` while a finding is unseen.
          * @description Only what is in the body changes. `reads` is the whole list: a read that isn't in it ends at once, and
          *     the companion's names go on. The companion learns of both from its next answer.
          */
@@ -6509,6 +6538,45 @@ export interface paths {
          */
         post: operations["decide_name_address"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/name-grants/{id}/certificate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-918 - the state of the companion's certificate, and its chain.
+         * @description After a request ask again after `askAgain` seconds; later the records answer says when `leaf` is
+         *     another one.
+         */
+        get: operations["get_companion_certificate"];
+        /**
+         * REQ: API-918 - send the request (CSR) for the companion's certificate.
+         * @description The companion makes the key and keeps it. `csr` is the DER form in base64url without padding, with
+         *     the allowed name as its only DNS name; the contract has the one form that is taken. The same key
+         *     for the same name again changes nothing. A request isn't refused because something isn't set up:
+         *     it is kept, and the order follows.
+         */
+        put: operations["put_companion_certificate"];
+        /**
+         * REQ: API-918 - what an administrator does about a companion's certificate: order it now, allow or
+         *     refuse a new key, or order for the home's new domain.
+         * @description A key or a name that isn't the present one is refused, so nothing is allowed by mistake. Giving and
+         *     taking the right is in the change of the grant (`certificate.allowed`).
+         */
+        post: operations["decide_companion_certificate"];
+        /**
+         * REQ: API-918 - the companion doesn't want the certificate any more.
+         * @description The request and the chain go and the renewal stops; the right stays. Only from an address that was
+         *     confirmed for the companion.
+         */
+        delete: operations["drop_companion_certificate"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10608,7 +10676,7 @@ export interface components {
             definition: Record<string, never>;
             /** @description The listeners of the answering node that use it, as `proto://address`. */
             listeners?: string[];
-            /** @description A location's slug, or `cluster`. */
+            /** @description A location's slug, `cluster`, or `_companions`. */
             name: string;
             /**
              * @description The names it is ordered for: the ones an admin confirmed. Empty when nobody did yet, and then
@@ -10628,6 +10696,7 @@ export interface components {
         CertificateList: {
             /** @description Why nothing is ordered now, whatever the entries say. */
             blocked?: string | null;
+            companions?: components["schemas"]["CompanionCertificates"] | null;
             items: components["schemas"]["CertificateEntry"][];
         };
         /** @description REQ: CLD-903 (T36.10d) - the answer of "renew now". */
@@ -10639,6 +10708,27 @@ export interface components {
             staging: boolean;
             /** @description The order was started (or runs already): its end is in the state. It takes some minutes. */
             started: boolean;
+        };
+        /**
+         * @description REQ: API-918 - the answer of a revocation. The primary asks the authority afterwards, until it
+         *     accepts or the certificate has ended.
+         */
+        CertificateRevocation: {
+            /**
+             * Format: int32
+             * @description The certificates that are (with `dryRun`: would be) revoked.
+             */
+            certificates: number;
+            dryRun: boolean;
+            name: string;
+        };
+        /** @description REQ: API-918 - `POST /api/v1/certificates/_companions/revoke`. */
+        CertificateRevoke: {
+            /**
+             * @description The full name whose certificates are revoked.
+             * @example films.home.example.net
+             */
+            name: string;
         };
         /** @description REQ: CLD-903 (T36.10d) - where a certificate stands. */
         CertificateState: {
@@ -10665,7 +10755,8 @@ export interface components {
             renewAt?: number | null;
             /**
              * @description `off`, `waiting` (none yet), `ordering`, `valid`, `test` (from the staging service: nothing trusts
-             *     it), `failed` (the last order; one in use stays in use) or `ended`.
+             *     it), `failed` (the last order; one in use stays in use) or `ended`. The entry `_companions`,
+             *     which orders nothing itself, is `on` or `off`.
              */
             state: string;
             /** @description Why nothing is ordered until an admin acts, and what to do. */
@@ -12760,7 +12851,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_certificate_not_granted" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
         /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
         CompanionAlertReply: {
             accepted: boolean;
@@ -12855,6 +12946,44 @@ export interface components {
             notAfter: string;
             notBefore: string;
             warn: boolean;
+        };
+        /** @description REQ: API-918 - one companion's name: its certificate, or why it has none yet. */
+        CompanionCertificateName: {
+            /** @description Why it waits or failed, or why a revocation isn't done yet, in a sentence for an administrator. */
+            detail?: string | null;
+            /** @description The grant that has the name; absent when the companion was removed. */
+            grant?: string | null;
+            /** @example films.home.example.net */
+            name: string;
+            /**
+             * Format: int64
+             * @description When the last of its certificates ends (Unix seconds); absent when it has none.
+             */
+            notAfter?: number | null;
+            /** @description Why it waits or failed, in one of the words of a companion's `reason` (`dns`, `failed`, …). */
+            reason?: string | null;
+            /** @description `valid`, `being_revoked` or `revoked`; without a certificate `waiting`, `ordering` or `failed`. */
+            state: string;
+        };
+        /** @description REQ: API-918 - what the certificates card shows about the companions. */
+        CompanionCertificates: {
+            /** @description The account's address at the authority, for a CAA record. Absent while there is no account. */
+            account?: string | null;
+            /**
+             * Format: int32
+             * @description The most of them in 7 days.
+             */
+            maxOrders: number;
+            /**
+             * @description Every name with a valid certificate, and every companion's name whose certificate waits or
+             *     failed.
+             */
+            names: components["schemas"]["CompanionCertificateName"][];
+            /**
+             * Format: int32
+             * @description The orders for companions in the last 7 days.
+             */
+            orders: number;
         };
         /** @description Parsed manifest returned by discovery (§7.14.12). */
         CompanionDiscoverManifest: {
@@ -19432,6 +19561,7 @@ export interface components {
         };
         /** @description The answer to every call of a grant's holder. */
         NameGrantAnswer: {
+            certificate?: components["schemas"]["NameGrantCertificateState"] | null;
             /** @description The members of the cluster now. */
             members: components["schemas"]["NameGrantMember"][];
             names: string[];
@@ -19450,6 +19580,7 @@ export interface components {
         };
         /** @description `POST /api/v1/name-grants/approve`. */
         NameGrantApprove: {
+            certificate?: components["schemas"]["NameGrantCertificateAllow"] | null;
             /** @example K7QD-9MXA */
             code: string;
             /**
@@ -19474,6 +19605,7 @@ export interface components {
              * @example 192.0.2.80
              */
             address: string;
+            certificate?: components["schemas"]["NameGrantCertificateAsk"] | null;
             /** @description SHA-256 of `wrendns-names-commit/1` and the companion's nonce, base64url. */
             commit: string;
             /** @description Its name for people, at most 64 characters. */
@@ -19523,6 +19655,175 @@ export interface components {
             /** @description The node's nonce: 32 random octets, base64url. */
             nonceN: string;
             requestId: string;
+        };
+        /** @description REQ: API-918 - the answer to all three calls about the certificate. */
+        NameGrantCertificate: {
+            /**
+             * Format: int32
+             * @description Ask again after this many seconds; absent with `ready`.
+             */
+            askAgain?: number | null;
+            /** @description The chain in PEM, the certificate first. */
+            chain?: string | null;
+            /** @description The key that the chain is for. */
+            chainKey?: string | null;
+            /** @description A sentence for people. Never a provider's words, a credential or a command. */
+            detail?: string | null;
+            /** @description SHA-256 of the certificate, `sha256:<base64url>`. */
+            leaf?: string | null;
+            /**
+             * @description The name that the administrator allowed: the one that goes into the request.
+             * @example films.home.example.net
+             */
+            name: string;
+            /** @description With the reason `failed`: when the node tries again (RFC 3339). */
+            nextTry?: string | null;
+            /** @description RFC 3339. */
+            notAfter?: string | null;
+            /** @description RFC 3339. */
+            notBefore?: string | null;
+            /**
+             * @description With `waiting`, the first that applies: `not_set_up`, `outside_zone`, `restored`,
+             *     `name_changed`, `admin`, `limit`, `dns`, `failed` or `queued`.
+             */
+            reason?: string | null;
+            /** @description The key of the request in use, `spki_sha256:<base64url>`. */
+            requestKey?: string | null;
+            /**
+             * @description `request_needed` (make a new key and send a request), `revoked` (stop using the key, then as
+             *     `request_needed`), `waiting`, `ordering` or `ready`.
+             * @example ready
+             */
+            state: string;
+            /** @description The key of a request that waits for the administrator. */
+            waitingKey?: string | null;
+        };
+        /** @description REQ: API-918 - `POST /api/v1/name-grants/{id}/certificate`. */
+        NameGrantCertificateAction: {
+            /** @enum {string} */
+            action: "order";
+        } | {
+            /** @enum {string} */
+            action: "allow_key";
+            key: string;
+        } | {
+            /** @enum {string} */
+            action: "refuse_key";
+            key: string;
+        } | {
+            /** @enum {string} */
+            action: "confirm_name";
+            name: string;
+        };
+        /** @description REQ: API-918 - an administrator's word about the right to a certificate. */
+        NameGrantCertificateAllow: {
+            /** @description Only `true` gives it. */
+            allowed: boolean;
+        };
+        /** @description REQ: API-918 - the companion's wish for a certificate. */
+        NameGrantCertificateAsk: {
+            /**
+             * Format: int32
+             * @description The port where it serves HTTPS.
+             * @example 443
+             */
+            port: number;
+        };
+        /** @description REQ: API-918 - one grant's certificate, as its page shows it. */
+        NameGrantCertificateInfo: {
+            allowed: boolean;
+            /** @description A certificate for the name is marked and the authority hasn't accepted yet. */
+            beingRevoked?: boolean;
+            /**
+             * @description For the administrator: what is wrong and what to do, with the commands when the DNS provider
+             *     refuses.
+             */
+            detail?: string | null;
+            /** @description When the companion fetched the chain (RFC 3339). */
+            fetched?: string | null;
+            /** @description The name that an administrator allowed. */
+            name?: string | null;
+            /** @description The home's domain changed: the name that would be ordered now (`confirm_name`). */
+            newName?: string | null;
+            /** @description RFC 3339. */
+            nextTry?: string | null;
+            /** @description RFC 3339. */
+            notAfter?: string | null;
+            /** @description RFC 3339. */
+            notBefore?: string | null;
+            /** @description A renewed chain that the companion didn't fetch for 3 days. */
+            notFetched?: boolean;
+            offer?: components["schemas"]["NameGrantCertificateOffer"] | null;
+            /**
+             * Format: int32
+             * @description The port that the companion serves HTTPS on, as it said last.
+             */
+            port: number;
+            /** @description With `waiting`, as in the answer to the companion. */
+            reason?: string | null;
+            /** @description A certificate for the name is valid, so *Revoke* has something to do. */
+            revocable?: boolean;
+            /** @description `off`, `request_needed`, `waiting`, `ordering`, `ready` or `revoked`. */
+            state: string;
+            waitingKey?: components["schemas"]["NameGrantCertificateKey"] | null;
+        };
+        /** @description REQ: API-918 - a new key that waits for an administrator. */
+        NameGrantCertificateKey: {
+            /** @description The address that sent the request. */
+            address: string;
+            /** @description RFC 3339. */
+            at: string;
+            /** @description `spki_sha256:<base64url>`: name it in `allow_key` or `refuse_key`. */
+            key: string;
+        };
+        /** @description REQ: API-918 - what the box *Give it a certificate that browsers trust* needs. */
+        NameGrantCertificateOffer: {
+            /** @description Why the box is off: `domain_not_public`, `no_provider` or `upgrade_required`. */
+            blocked?: string | null;
+            /** @description The same in a sentence. */
+            blockedDetail?: string | null;
+            /**
+             * @description The name that would be ordered; absent without a domain for the names.
+             * @example films.home.example.net
+             */
+            name?: string | null;
+            /**
+             * Format: int32
+             * @description The port that the companion serves HTTPS on.
+             * @example 443
+             */
+            port: number;
+            /** @description The DNS providers that cover the name. */
+            providers?: string[];
+            /**
+             * @description The entry `_companions` is there and on. Without it the box has the form for the DNS provider
+             *     and Let's Encrypt's terms.
+             */
+            setUp: boolean;
+        };
+        /** @description REQ: API-918 - `PUT /api/v1/name-grants/{id}/certificate`. */
+        NameGrantCertificateRequest: {
+            /** @description The certificate request in DER, base64url without padding, at most 1024 octets of DER. */
+            csr: string;
+            /**
+             * Format: int32
+             * @description The port where the companion serves HTTPS.
+             * @example 443
+             */
+            port: number;
+        };
+        /**
+         * @description REQ: API-918 - what the records answer says about the certificate, so that a companion needs no
+         *     poll of its own.
+         */
+        NameGrantCertificateState: {
+            /** @description Fetch the chain when this differs from the certificate in use. */
+            leaf?: string | null;
+            name: string;
+            requestKey?: string | null;
+            /** @description As in [`NameGrantCertificate`]. */
+            state: string;
+            waitingKey?: string | null;
         };
         /** @description `POST /api/v1/name-grants/confirm`: grants that came back with a backup. */
         NameGrantConfirm: {
@@ -19614,6 +19915,7 @@ export interface components {
             askFirst: boolean;
             /** @description Where its calls come from, when the administrator confirmed that it is reached somewhere else. */
             callsFrom?: string | null;
+            certificate?: components["schemas"]["NameGrantCertificateInfo"] | null;
             /** @description When the records changed last (RFC 3339). */
             changed?: string | null;
             /** @description A `[[companion]]` entry has the same ID. */
@@ -19739,6 +20041,8 @@ export interface components {
              * @default null
              */
             askFirst: boolean | null;
+            /** @default null */
+            certificate: components["schemas"]["NameGrantCertificateAllow"] | null;
             /**
              * @description *New key*: the companion is asked for a new key with the answer to its next call.
              * @default null
@@ -19769,6 +20073,7 @@ export interface components {
             callsFrom?: string | null;
             /** @description What the node's own data calls the device with that address. */
             callsFromDeviceName?: string | null;
+            certificate?: components["schemas"]["NameGrantCertificateOffer"] | null;
             /** @description A registered companion has this ID: confirm that it is the same app. */
             companion: boolean;
             /** @description What the node's own data calls the device with that address. */
@@ -27551,6 +27856,81 @@ export interface operations {
             };
         };
     };
+    revoke_companion_certificate: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CertificateRevoke"];
+            };
+        };
+        responses: {
+            /** @description Marked to be revoked (or, with dryRun, what would be). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateRevocation"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). Never a token or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No certificate was issued for this name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This cluster has no node that may order, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Certificates for companions can't be handled by this node or the primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     put_certificate: {
         parameters: {
             query?: {
@@ -27571,7 +27951,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description A location's slug, or `cluster`. */
+                /** @description A location's slug, `cluster`, or `_companions`. */
                 name: string;
             };
             cookie?: never;
@@ -27649,7 +28029,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description A location's slug, or `cluster`. */
+                /** @description A location's slug, `cluster`, or `_companions`. */
                 name: string;
             };
             cookie?: never;
@@ -38851,7 +39231,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `name_taken`; or `conflict`: the ID is in use, and `replace` or `sameApp` isn't set. */
+            /** @description `name_taken`; `conflict`: the ID is in use, and `replace` or `sameApp` isn't set; or `upgrade_required` with `certificate.allowed`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -38878,7 +39258,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description This cluster has no regular primary now. Nothing was made. */
+            /** @description This cluster has no regular primary now, or `certificate.allowed` can't be handled by this node. Nothing was made. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -39628,7 +40008,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: a member runs a version that can't forward this change, or this sign-in can't make it here. Make it on the primary, which the hint names. */
+            /** @description The certificate can't be given: a finding is unseen (send `seen: true`), or a member runs a version without certificates for companions (`upgrade_required`). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -39637,7 +40017,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description On a replica: the primary can't be reached, didn't take the change, or its clock is more than 5 minutes apart from this node's. Nothing was changed. */
+            /** @description The certificate can't be handled by this node. Nothing was changed. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -39723,6 +40103,316 @@ export interface operations {
             };
             /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_companion_certificate: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Where the certificate stands. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantCertificate"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_certificate_not_granted`; with the reason `revoked`, stop using the key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`; with the reason `not_registered` the companion's records don't have this address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary, or one that doesn't know certificates for companions. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_companion_certificate: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantCertificateRequest"];
+            };
+        };
+        responses: {
+            /** @description Where the certificate stands. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantCertificate"];
+                };
+            };
+            /** @description `invalid_parameter`, field `csr`, with the reason `csr_form`, `csr_signature`, `csr_key_revoked` or `csr_key_refused`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_certificate_not_granted`: the companion doesn't have the right. With the reason `revoked`, stop using the key. Also: not over the node's own HTTPS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`; with the reason `not_registered` the companion's records don't have this address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description 6 changes a minute, 60 an hour. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary, or one that doesn't know certificates for companions. Keep the certificate in use. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    decide_companion_certificate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Only on a node that isn't the primary, for a change that gives admin rights, takes over an admin's account, decides who can sign in or lets a companion set DNS names: your own password, as base64 of its UTF-8 bytes. Without it, or with a wrong one, the answer is 403 `password_required` and nothing is changed. */
+                "X-Wrendns-Password"?: string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NameGrantCertificateAction"];
+            };
+        };
+        responses: {
+            /** @description The companion as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantInfo"];
+                };
+            };
+            /** @description Only an administrator who is signed in at home, with a sign-in of the last 10 minutes (`reauth_required`) and, on another node than the primary, the password (`password_required`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such grant. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Another key or name is the present one, or an order can't be made now. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Certificates for companions can't be handled by this node or the primary. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a replica: the change was sent to the primary and no answer came back (`outcome_unknown`). It may have been applied: look before you try again. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    drop_companion_certificate: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The companion's signature. */
+                "X-Wrendns-Name-Grant": string;
+            };
+            path: {
+                /** @description The companion's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description There is no request any more. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameGrantCertificate"];
+                };
+            };
+            /** @description `name_grant_removed`, or the signature is wrong. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name_certificate_not_granted`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the records. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `address_refused`; with the reason `not_registered` or `not_confirmed`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No primary, or one that doesn't know certificates for companions. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

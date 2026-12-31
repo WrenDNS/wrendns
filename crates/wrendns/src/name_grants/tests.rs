@@ -20,7 +20,9 @@ use super::store::{self, Row, Stopped};
 use super::{cluster, upkeep};
 use crate::credential_tests::{Harness, harness_in};
 use crate::devices::{Lease, Leases};
-use crate::identity_forward_tests::{PASSWORD, Session, Two, as_session, as_token, sign_in};
+use crate::identity_forward_tests::{
+    PASSWORD, Session, Two, as_session, as_token, sign_in, signed_in_at,
+};
 use crate::secrets_api_tests::{GATE, pair, pair_both_features};
 
 const HERE: &str = "10.20.0.80";
@@ -59,6 +61,7 @@ fn ms() -> u64 {
 /// A companion, as the contract describes it.
 struct App {
     id: &'static str,
+    label: &'static str,
     key: Ed25519KeyPair,
     /// Where its calls come from.
     address: IpAddr,
@@ -70,12 +73,15 @@ struct App {
     issuer: String,
     /// What it asks to read.
     reads: Value,
+    /// REQ: API-918 - the port where it serves HTTPS, when it can use a certificate.
+    port: Option<u16>,
 }
 
 impl App {
     fn new(seed: u8) -> Self {
         Self {
             id: "films-app",
+            label: "films",
             key: Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap(),
             address: HERE.parse().unwrap(),
             reached: None,
@@ -84,6 +90,7 @@ impl App {
             instance: format!("instance-{seed:03}-0001"),
             issuer: String::new(),
             reads: json!([]),
+            port: None,
         }
     }
 
@@ -152,12 +159,15 @@ impl App {
 
     fn asking(&self, nonce: &[u8; 32]) -> Value {
         let mut ask = json!({
-            "publicKey": self.public(), "id": self.id, "label": "films",
+            "publicKey": self.public(), "id": self.id, "label": self.label,
             "displayName": "Films", "address": self.stated(), "mac": self.mac,
             "commit": proof::text(&proof::commit(nonce)), "reads": self.reads,
         });
         if self.reached.is_some() {
             ask["separateAddress"] = json!(true);
+        }
+        if let Some(port) = self.port {
+            ask["certificate"] = json!({ "port": port });
         }
         ask
     }
@@ -189,7 +199,7 @@ impl App {
             node_spki: &cluster::own_spki(&h.src.config.load()).unwrap(),
             public_key: self.key.public_key().as_ref().try_into().unwrap(),
             id: self.id,
-            label: "films",
+            label: self.label,
             address: self.stated(),
             nonce_c: &nonce,
             nonce_n: &nonce_n,
@@ -1791,5 +1801,384 @@ async fn api_917_a_paired_companion_needs_no_code() {
     assert_eq!(told.len(), 1, "{told:?}");
 }
 
+// ---- certificates for companions
+
+const CERTIFICATE: &str = "/api/v1/name-grants/films-app/certificate";
+const PROVIDER: &str = r#"
+[[dns_provider]]
+name = "main"
+kind = "cloudflare"
+zone = "example.net"
+credential_ref = "cf"
+"#;
+
+/// The three signed calls, each with a body of its form.
+fn certificate_calls() -> [(&'static str, Value); 3] {
+    [
+        ("PUT", json!({ "csr": "MIHv", "port": 443 })),
+        ("GET", Value::Null),
+        ("DELETE", Value::Null),
+    ]
+}
+
+/// REQ: API-918, CLU-010 (design section 1) - `_companions` waits for every member's build, whatever
+/// other entries there are, and a start-up hold takes only it out.
+#[tokio::test]
+async fn api_918_name_grants_older_members_wait_for_the_companions_entry() {
+    use wrendns_cluster::gate::Feature;
+    let _turn = GATE.lock().await;
+    let entry = |name: &str, more: &str| {
+        format!(
+            "[[certificate]]\nname = \"{name}\"\nprovider = \"main\"\nagree_terms = true\n{more}\n"
+        )
+    };
+    let cluster_entry = entry("cluster", "names = [\"dns.example.net\"]");
+    let before = crate::credential_tests::config(&format!("{PROVIDER}{cluster_entry}"));
+    let companions = entry("_companions", "staging = false");
+    let after = crate::credential_tests::config(&format!("{PROVIDER}{cluster_entry}{companions}"));
+    let mut old = own_features();
+    old.retain(|f| f != "companion_certificates");
+    let t = two(Some(old)).await;
+    let c = Some(t.nodes.primary.as_ref());
+    let why = crate::upgrade_gate::enforce_certificates(c, &before, &after).unwrap_err();
+    assert!(why.contains("certificates for companions"), "{why}");
+    crate::upgrade_gate::enforce_certificates(c, &after, &after).unwrap();
+    let mut off = after.clone();
+    off.certificate[1].enabled = false;
+    assert!(
+        crate::upgrade_gate::enforce_certificates(c, &after, &off).is_err(),
+        "a change"
+    );
+    crate::upgrade_gate::enforce_certificates(c, &after, &before).unwrap();
+    crate::upgrade_gate::forget_held();
+
+    let mut held = after.clone();
+    let gate_hold = crate::upgrade_gate::Hold::new();
+    assert!(gate_hold.at_start_for(
+        &mut held,
+        true,
+        &[Feature::Certificates, Feature::DnsProviders]
+    ));
+    assert_eq!(gate_hold.held_features(), [Feature::CompanionCertificates]);
+    assert_eq!(
+        held.certificate, before.certificate,
+        "the cluster's own stays"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = before.clone();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    let kept = wrendns_cluster::node::dir_of(dir.path());
+    std::fs::create_dir_all(&kept).unwrap();
+    for (entries, has) in [(&before.certificate, false), (&after.certificate, true)] {
+        std::fs::write(
+            kept.join("published-config.json"),
+            serde_json::to_vec(&json!({ "certificate": entries })).unwrap(),
+        )
+        .unwrap();
+        let published = crate::replication::published_features(&cfg);
+        assert_eq!(published.contains(&Feature::CompanionCertificates), has);
+    }
+    t.stop();
+}
+
+/// REQ: API-918, CLU-010 (design section 2) - a call to a primary that doesn't know certificates gives
+/// 503 at the member, and the companion keeps what it has. A primary that does answers through the member.
+#[tokio::test]
+async fn api_918_name_grants_a_call_to_an_older_primary_is_503() {
+    let _turn = GATE.lock().await;
+    let mut old = own_features();
+    old.retain(|f| f != "companion_certificates");
+    for (primary, older) in [(Some(old), true), (None, false)] {
+        let nodes = pair_both_features("1.2.0", "1.2.0", primary, None).await;
+        let t = Two::with(nodes, SETTINGS, true, Duration::from_secs(20));
+        ready(&t.primary);
+        ready(&t.replica);
+        crate::http::serve_peers(&t.replica.src);
+        cluster::refresh_members(&t.primary.src, 1).await;
+        let root = sign_in(&t.primary, "root");
+        let mut app = App::new(1);
+        app.approved(&t.primary, &root).await;
+        assert_eq!(app.put(&t.primary).await.0, StatusCode::OK);
+        for (method, body) in certificate_calls() {
+            let (s, v) = app.call(&t.replica, method, CERTIFICATE, &body).await;
+            if older {
+                assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{method}: {v}");
+                let says = v["detail"].as_str().unwrap();
+                assert!(says.contains("runs a version"), "{method}: {v}");
+            } else {
+                assert_eq!(v["code"], "name_certificate_not_granted", "{method}: {v}");
+            }
+        }
+        // The administrator's change on a member needs the password, as every change of a grant. A
+        // primary that doesn't know the route gets nothing: the change is made there.
+        let order = json!({ "action": "order" });
+        let (s, v) = t.ask("POST", CERTIFICATE, order.clone()).await;
+        let expected = if older {
+            (StatusCode::CONFLICT, Some("conflict"))
+        } else {
+            (StatusCode::FORBIDDEN, Some("password_required"))
+        };
+        assert_eq!((s, v["code"].as_str()), expected, "{v}");
+        if !older {
+            let (s, v) = confirmed(&t, "POST", CERTIFICATE, &order).await;
+            assert_eq!(s, StatusCode::CONFLICT, "it has no right: {v}");
+            assert!(v.to_string().contains("may not have"), "{v}");
+        }
+        t.stop();
+    }
+}
+
+/// REQ: API-918, CLD-903 (design sections 1, 2, 10) - an approval without the field gives no right, the calls
+/// are the companion's alone, no token does anything, and the entry `_companions` is only on or off.
+#[tokio::test]
+async fn api_918_name_grants_no_right_without_the_field() {
+    let (h, root) = node(PROVIDER).await;
+    let mut app = App::new(1);
+    app.approved(&h, &root).await;
+    let (s, v) = app.put(&h).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.get("certificate").is_none(), "{v}");
+    for (method, body) in certificate_calls() {
+        let (s, v) = app.call(&h, method, CERTIFICATE, &body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method}: {v}");
+        assert_eq!(v["code"], "name_certificate_not_granted", "{method}: {v}");
+    }
+    // Without the companion's signature these are nobody's calls.
+    let req = Request::builder().method("GET").uri(CERTIFICATE);
+    let (s, v) = send(&h, app.at(req, String::new())).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
+    let revoke = "/api/v1/certificates/_companions/revoke";
+    let (s, v) = as_session(&h, &root, "POST", revoke, json!({ "name": HOST })).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+
+    // REQ: API-918 - never a token.
+    for (uri, body) in [
+        (CERTIFICATE, json!({ "action": "order" })),
+        (revoke, json!({ "name": HOST })),
+    ] {
+        let (s, v) = as_token(&h, &h.bearer, "POST", uri, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{uri}: {v}");
+    }
+
+    // The entry: `staging = false` is written, and "renew now" is for the entries with names.
+    let entry = "/api/v1/certificates/_companions";
+    let mut body = json!({ "provider": "main", "agree_terms": true });
+    let (s, v) = as_session(&h, &root, "PUT", entry, body.clone()).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v.to_string().contains("staging = false"), "{v}");
+    body["staging"] = json!(false);
+    let v = ok(&h, &root, "PUT", entry, body).await;
+    assert!(
+        v["impact"]
+            .as_str()
+            .unwrap()
+            .contains("approved companions only"),
+        "{v}"
+    );
+    let v = ok(&h, &root, "GET", "/api/v1/certificates", Value::Null).await;
+    assert_eq!(v["items"][0]["state"]["state"], "on", "{v}");
+    let renew = "/api/v1/certificates/_companions/renew";
+    let (s, v) = as_session(&h, &root, "POST", renew, Value::Null).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v.to_string().contains("Order now"), "{v}");
+}
+
+const REVOKE: &str = "/api/v1/certificates/_companions/revoke";
+
+/// REQ: API-918, CLU-003 (design section 10) - revoking has the rules of a change of a grant: a sign-in of
+/// the last 10 minutes and, on a replica, the password. A member's word is not enough, and only the primary
+/// has to know the route.
+#[tokio::test]
+async fn api_918_name_grants_a_revocation_has_the_rules_of_a_change() {
+    let _turn = GATE.lock().await;
+    let body = json!({ "name": HOST });
+    let (alone, _) = node(PROVIDER).await;
+    let old = signed_in_at(&alone, "root", crate::pipeline::unix_now() - 3600);
+    let (s, v) = as_session(&alone, &old, "POST", REVOKE, body.clone()).await;
+    assert_eq!(v["code"], "reauth_required", "{s}: {v}");
+
+    let t = two(None).await;
+    let (s, v) = t.ask("POST", REVOKE, body.clone()).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("password_required"))
+    );
+    let (s, v) = confirmed(&t, "POST", REVOKE, &body).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "nothing was issued: {v}");
+    let relayed = wrendns_api::CertificateOp {
+        action: wrendns_api::CertificateAction::Revoke {
+            name: HOST.to_owned(),
+            dry_run: false,
+        },
+        by: "root".to_owned(),
+        remote: None,
+        reason: None,
+    };
+    let primary = t.nodes.replica.reachable_primary();
+    let e = crate::forward::certificate_op(Arc::clone(&t.nodes.replica), primary, relayed)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::Forbidden, "{e:?}");
+    t.stop();
+
+    // A primary without certificates for companions: nothing is sent to it.
+    let mut features = own_features();
+    features.retain(|f| f != "companion_certificates");
+    let nodes = pair_both_features("1.2.0", "1.2.0", Some(features), None).await;
+    let t = Two::with(nodes, SETTINGS, true, Duration::from_secs(20));
+    ready(&t.primary);
+    ready(&t.replica);
+    cluster::refresh_members(&t.primary.src, 1).await;
+    for (uri, body) in [(REVOKE, body), (CERTIFICATE, json!({ "action": "order" }))] {
+        let (s, v) = confirmed(&t, "POST", uri, &body).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{uri}: {v}");
+    }
+    t.stop();
+}
+
+/// REQ: API-918, CLU-010 (design section 1) - a replica sends `_companions` only to a cluster that knows
+/// it, and says which member is too old.
+#[tokio::test]
+async fn api_918_name_grants_a_replica_names_the_member_that_is_too_old() {
+    let _turn = GATE.lock().await;
+    let mut old = own_features();
+    old.retain(|f| f != "companion_certificates");
+    let nodes = pair_both_features("1.2.0", "1.2.0", Some(old), None).await;
+    let t = Two::with(
+        nodes,
+        &format!("{SETTINGS}{PROVIDER}"),
+        true,
+        Duration::from_secs(20),
+    );
+    ready(&t.primary);
+    ready(&t.replica);
+    let body = json!({ "provider": "main", "agree_terms": true, "staging": false });
+    let entry = "/api/v1/certificates/_companions";
+    let (s, v) = t.ask("PUT", entry, body).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("upgrade_required")),
+        "{v}"
+    );
+    assert!(v.to_string().contains("certificates for companions"), "{v}");
+    crate::upgrade_gate::forget_held();
+    t.stop();
+}
+
+/// REQ: API-918, CLU-010 (design section 1) - while `_companions` is held, the cluster's own entries are
+/// still changed and removed, and the entry says why it is off.
+#[tokio::test]
+async fn api_918_name_grants_a_held_entry_leaves_the_others_changeable() {
+    use wrendns_cluster::gate::Feature;
+    let _turn = GATE.lock().await;
+    let mut old = own_features();
+    old.retain(|f| f != "companion_certificates");
+    let nodes = pair_both_features("1.2.0", "1.1.0", None, Some(old)).await;
+    let t = Two::with(
+        nodes,
+        &format!("{SETTINGS}{PROVIDER}"),
+        true,
+        Duration::from_secs(20),
+    );
+    ready(&t.primary);
+    let state = t.primary.auth.state();
+    for (name, more) in [
+        ("cluster", r#","names":["dns.example.net"]"#),
+        ("_companions", r#","staging":false"#),
+    ] {
+        state
+            .put_managed(
+                "certificate",
+                name,
+                &format!(r#"{{"name":"{name}","provider":"main","agree_terms":true{more}}}"#),
+                None,
+                None,
+                crate::pipeline::unix_now(),
+                "test",
+            )
+            .unwrap();
+    }
+    let src = &t.primary.src;
+    let full =
+        crate::managed::merge(&src.file_config.load(), &crate::managed::entries(state)).unwrap();
+    src.unheld.store(Some(Arc::new(full.clone())));
+    crate::upgrade_gate::HOLD.begin_with(&[Feature::CompanionCertificates]);
+    let mut served = full;
+    crate::upgrade_gate::HOLD.apply(&mut served);
+    src.config.store(Arc::new(served));
+
+    let root = sign_in(&t.primary, "root");
+    let v = ok(
+        &t.primary,
+        &root,
+        "GET",
+        "/api/v1/certificates",
+        Value::Null,
+    )
+    .await;
+    let companions = (v["items"].as_array().unwrap().iter())
+        .find(|e| e["name"] == "_companions")
+        .unwrap();
+    assert_eq!(companions["state"]["state"], "off", "{v}");
+    assert!(companions["state"]["reason"].is_string(), "{v}");
+
+    let uri = "/api/v1/certificates/cluster";
+    let body = json!({ "provider": "main", "agree_terms": true, "enabled": false,
+        "names": ["dns.example.net"] });
+    let put = as_session(&t.primary, &root, "PUT", uri, body).await;
+    let delete = as_session(&t.primary, &root, "DELETE", uri, Value::Null).await;
+    crate::upgrade_gate::HOLD.clear();
+    crate::upgrade_gate::forget_held();
+    assert_eq!(put.0, StatusCode::OK, "{}", put.1);
+    assert_eq!(delete.0, StatusCode::OK, "{}", delete.1);
+    t.stop();
+}
+
+/// REQ: API-918, CLU-010 (design section 1) - when both entries are new and only `_companions` is refused,
+/// the cluster's own are applied; both refusals are recorded together.
+#[tokio::test]
+async fn api_918_name_grants_only_companions_stays_held() {
+    use wrendns_cluster::gate::Feature;
+    let _turn = GATE.lock().await;
+    let entries = "[[certificate]]\nname = \"cluster\"\nprovider = \"main\"\nagree_terms = true\nnames = [\"dns.example.net\"]\n\
+        [[certificate]]\nname = \"_companions\"\nprovider = \"main\"\nagree_terms = true\nstaging = false\n";
+    let full = crate::credential_tests::config(&format!("{PROVIDER}{entries}"));
+    let mut old = own_features();
+    old.retain(|f| f != "companion_certificates");
+    let t = two(Some(old)).await;
+    let primary = Some(t.nodes.primary.as_ref());
+
+    let hold = crate::upgrade_gate::Hold::new();
+    let mut served = full.clone();
+    assert!(hold.at_start_for(&mut served, true, &[]));
+    assert_eq!(served.certificate.len(), 0);
+    assert!(hold.release(primary, "x"), "the cluster's own can go");
+    let mut applied = full.clone();
+    hold.apply(&mut applied);
+    assert_eq!(applied.certificate.len(), 1);
+    assert_eq!(applied.certificate[0].name.as_str(), "cluster");
+    hold.finish();
+    assert_eq!(hold.held_features(), [Feature::CompanionCertificates]);
+    assert!(!hold.release(primary, "x"), "it waits");
+    t.stop();
+
+    let mut older = own_features();
+    older.retain(|f| f != "companion_certificates" && f != "certificates");
+    let t = two(Some(older)).await;
+    let mut before = full.clone();
+    before.certificate.clear();
+    let why =
+        crate::upgrade_gate::enforce_certificates(Some(t.nodes.primary.as_ref()), &before, &full)
+            .unwrap_err();
+    assert!(why.contains("certificates for companions"), "{why}");
+    assert_eq!(why.matches("upgrade it first").count(), 2, "{why}");
+    crate::upgrade_gate::forget_held();
+    t.stop();
+}
+
 #[path = "separate_tests.rs"]
 mod separate_address;
+
+#[path = "certificate_flow_tests.rs"]
+mod certificates;

@@ -25,14 +25,14 @@ fn note(src: &Sources) -> PathBuf {
 }
 
 /// What an admin is asked on a restored node, before it orders anything.
-pub(super) fn asks(src: &Sources) -> Option<String> {
+pub(crate) fn asks(src: &Sources) -> Option<String> {
     (note(src).exists() && !src.secrets.exists(store::ACCOUNT)).then(|| {
-        "this node was restored from a backup, and the machine it was made on may still order the same certificates: when that one is gone, use Renew now, and this node orders all of them from then on".to_owned()
+        "this node was restored from a backup, and the machine it was made on may still order the same certificates: when that one is gone, use Renew now (or Order now of a companion), and this node orders all of them from then on".to_owned()
     })
 }
 
 /// An admin's yes: this node orders from here on.
-pub(super) fn confirm(src: &Sources) -> std::io::Result<()> {
+pub(crate) fn confirm(src: &Sources) -> std::io::Result<()> {
     match std::fs::remove_file(note(src)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),

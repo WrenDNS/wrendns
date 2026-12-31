@@ -67,6 +67,8 @@
   import type { LinkDraft } from '../lib/companion-names';
   /** The menu entry that an approval leads to: the form for a new companion starts with it. */
   let linkDraft = $state<LinkDraft | null>(null);
+  // REQ: API-918 - *Check it by its name*, asked for on the companion's page and made on its menu entry.
+  let nameCheck = $state<{ id: string; host: string } | null>(null);
   import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
   $effect(() => { ensureUiData(); });
 
@@ -967,8 +969,8 @@
     <CloudSync />
   {:else if tab === 'companions' && can('operator')}
     {#if can('admin')}
-      <CompanionNames onLink={(d) => (linkDraft = d)} />
-      <CompanionsCard draftLink={linkDraft} onDraftTaken={() => (linkDraft = null)} />
+      <CompanionNames onLink={(d) => (linkDraft = d)} onCheckName={(at) => (nameCheck = at)} />
+      <CompanionsCard draftLink={linkDraft} onDraftTaken={() => (linkDraft = null)} {nameCheck} onNameCheckDone={() => (nameCheck = null)} />
     {/if}
     <CmdbFeedCard />
   {:else if tab === 'system'}
