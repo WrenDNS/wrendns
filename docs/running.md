@@ -1337,8 +1337,9 @@ device_ttl = 60               # seconds; names follow DHCP, so keep it short
 device_mdns = false           # also the names devices announce over mDNS ([clients] mdns)
 companion_discovery = true    # companions find WrenDNS by themselves (companion.<device_domain>)
 # shared_name = "dns.home.example.net"   # the name of the address that your nodes share
+home_domain_answer = true     # the domain itself answers, for clients at home
 ```
-- `companion_discovery` and `shared_name` are explained in [Companion pages, section 7E](companions.md#7e-how-a-companion-finds-wrendns).
+- `companion_discovery` and `shared_name` are explained in [Companion pages, section 7E](companions.md#7e-how-a-companion-finds-wrendns). `home_domain_answer` is explained below, in [the domain itself](#the-domain-itself).
 - Every device WrenDNS knows by name gets an A record and a PTR: devices you named (by one address, or by MAC at whatever address the router gives it), your routers' DHCP clients and reservations, and Home Assistant's devices. In a cluster, every node answers the names any node's routers know.
 - Names become one label: `Kitchen Tablet` → `kitchen-tablet.home.arpa`, `Alex's iPhone` → `alexs-iphone.home.arpa`. When two devices end up with the same label (two phones called *android*), one keeps it: a device you named, then a router's or Home Assistant's name, then an mDNS name, then the lower address. The log counts these collisions; name one of the devices to settle it.
 - Your own records win: a `[[record]]`, a hosts-file entry, or a zone's own record for the same name answers instead. Inside a [zone](#local-zones), a device name answers before the zone's NXDOMAIN.
@@ -1347,6 +1348,17 @@ companion_discovery = true    # companions find WrenDNS by themselves (companion
 - `local` isn't accepted as the domain: it belongs to mDNS. No device gets the names `wpad` or `isatap` (a device that calls itself that could redirect other computers' proxy or tunnel settings), or `localhost`.
 - In the UI: **Local DNS → Device names in DNS** shows the domain, the TTLs, the reverse-name switch, the mDNS switch, and how many names are answered now. *Change device names* checks each change before it's applied (an empty domain turns names off). The mDNS switch for names is disabled, with a link, while `[clients] mdns` is off. The **Listen for mDNS announcements** switch on the same card is an admin's, because it opens multicast listening on every node; an operator sees it read-only, and no agent can change it. It takes effect after a restart on every node (the listener starts once, at start-up), and the dry run says so. `mdns_port` and `hosts_files` are shown read-only (set in the file). API: `PUT`/`DELETE /api/v1/local-settings/default` (operator; agents with `config:write:local`) and `PUT`/`DELETE /api/v1/clients-settings/default` (admin only; no agent scope). MCP: `plan_set_device_names`.
 - The file's fields win over the UI's, field by field: a field `[local]` or `[clients]` sets in the file shows "set by file" and can't be changed in the UI, and a change that would set it there is refused (409 `set_by_file`).
+
+### The domain itself
+With `home_domain_answer` (on by default) the domain itself, such as `home.example.net`, answers too, so `http://home.example.net` reaches WrenDNS:
+
+- **Which addresses.** The address that your nodes share: the record of `shared_name`, else `[cloud] home_addresses`. Without one of these, the address of each node that is up. A node that is down leaves that list; a shared address stays. These are the same addresses that `companion.<device_domain>` answers.
+- **Who is answered.** Only a client at home: a private address, or an IPv6 address in a network of the node's own. A client outside, and a program on the node itself, get the same answer as before.
+- **Your own setting wins.** Any record of yours at the domain (of one type only, too), a wildcard above it, a public name, a `[[route]]` that sends the domain to another server, or a rewrite of it: then WrenDNS adds no address.
+- **Other names and types.** Names below and above the domain resolve as before. At the domain, `AAAA` or `A` without an address, `HTTPS` and `SVCB` get no data; `MX`, `TXT` and the other types resolve as before. **If the domain is also your public web site,** clients at home get WrenDNS instead: add a record of your own for it, or switch this off.
+- **SOA and name servers.** WrenDNS made these up with `localhost`. They now name your nodes, for a client at home: a name in the domain that a node announces or that its reverse record gives, else the shared name, else `companion.<device_domain>`. Without such a name nothing changes. This is so for a [zone](#local-zones) without its own SOA or NS (a reverse zone too) and for the subtree of a [location](#locations); these two get no address. A zone file's own SOA and NS stay.
+- **SOA and name servers of the domain itself** are answered only when no public zone can have that name: one label (`lan`), or a name under `home.arpa`, `internal`, `lan`, `home` or `corp`. Elsewhere the public answer stays, so tools that look for the public zone (such as ACME clients) still find it.
+- In the UI: **Local DNS → Device names in DNS → The domain itself answers**. In a cluster, switching it off waits until every member runs a version that knows the setting.
 
 ### Locations
 *(T36.10a; ADR-1081, ADR-1096; DSC-908 to DSC-913 and DSC-916.)* One `device_domain` is enough for a house. A location gives a part of the network, such as a second site, a lab or a VLAN of its own, a device-name subtree of its own, so `nas.home.example.net` and `nas.lab.example.net` are two devices:

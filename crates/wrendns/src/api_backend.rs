@@ -9460,12 +9460,9 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
         {
             Some(wrendns_cluster::gate::Feature::OwnFetchBypass)
         }
-        // REQ: API-919, CLU-010 (ADR-1242)
-        ManagedKind::Local
-            if w.body.is_some()
-                && crate::upgrade_gate::files_set_discovery(&src.file_config.load()) =>
-        {
-            Some(wrendns_cluster::gate::Feature::CompanionDiscovery)
+        // REQ: API-919, DNS-911, CLU-010 (ADR-1242, ADR-1245)
+        ManagedKind::Local if w.body.is_some() => {
+            crate::upgrade_gate::files_set_local_feature(&src.file_config.load())
         }
         // REQ: OBS-902, CLU-010 (T26.10, T26.11, ADR-1122 section 4) - `[map.geoip] databases` and
         // provider fields are left out of the stored entry while default; any non-default value is

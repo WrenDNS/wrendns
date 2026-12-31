@@ -105,6 +105,9 @@ pub(crate) struct Zone {
     /// made up (`localhost.`, as resolvers serving local zones do).
     pub(crate) soa: Vec<u8>,
     pub(crate) ns: Vec<NameBuf>,
+    /// REQ: DNS-911 — the SOA and the name servers came from the zone file, so they stay as they are.
+    pub(crate) own_soa: bool,
+    pub(crate) own_ns: bool,
     /// TTL of the SOA and NS answers.
     pub(crate) ttl: u32,
 }
@@ -1039,16 +1042,17 @@ impl Pipeline {
         let edns = response_edns(q, self.settings.edns_payload, None);
         // REQ: DNS-018 (T9.18) — the apex's SOA and NS.
         if q.qname == z.apex && matches!(q.qtype, rtype::SOA | rtype::NS) {
-            let mut b = ResponseBuilder::new(q, out, rcode::NOERROR).ok()?;
-            b.authoritative(true);
-            if q.qtype == rtype::SOA {
-                b.answer_rdata(None, rtype::SOA, z.ttl, &z.soa).ok()?;
-            } else {
-                for ns in &z.ns {
-                    b.answer_rdata(None, rtype::NS, z.ttl, ns.as_wire()).ok()?;
-                }
-            }
-            return b.finish(edns).ok();
+            let names = devices.and_then(|(d, peer)| d.companions.names(peer.copied()));
+            let mut buf = [0; crate::zone_apex::SOA_MAX];
+            let soa = match names {
+                Some(a) if !z.own_soa => a.name_primary(&z.soa, &mut buf),
+                _ => &z.soa,
+            };
+            let ns = match names {
+                Some(a) if !z.own_ns => a.servers(),
+                _ => &z.ns,
+            };
+            return crate::zone_apex::zone_records(q, soa, ns, z.ttl, out, edns);
         }
         if let Some(len) = z.data.answer(q, out, edns) {
             return Some(len);
@@ -1067,16 +1071,25 @@ impl Pipeline {
         // REQ: DSC-917 (T36.10f) - a published name exists, whatever the type asked for.
         let exists = q.qname == z.apex
             || z.data.has_below(&q.qname)
-            || devices.is_some_and(|(d, _)| d.published.holds(&q.qname, q.qtype).0);
+            || devices.is_some_and(|(d, peer)| {
+                d.published.holds(&q.qname, q.qtype).0
+                    || d.companions.holds_home(&q.qname, peer.copied())
+            });
         let rc = if exists {
             rcode::NOERROR
         } else {
             rcode::NXDOMAIN
         };
+        let names = devices.and_then(|(d, peer)| d.companions.names(peer.copied()));
+        let mut buf = [0; crate::zone_apex::SOA_MAX];
+        let soa = match names {
+            Some(a) if !z.own_soa => a.name_primary(&z.soa, &mut buf),
+            _ => &z.soa,
+        };
         let mut b = ResponseBuilder::new(q, out, rc).ok()?;
         // The zone's own SOA, owned by the apex (RFC 2308), with the negative TTL.
         b.authoritative(true)
-            .authority_rdata(&z.apex, rtype::SOA, z.negative_ttl, &z.soa)
+            .authority_rdata(&z.apex, rtype::SOA, z.negative_ttl, soa)
             .ok()?;
         b.finish(response_edns(q, self.settings.edns_payload, None))
             .ok()

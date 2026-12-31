@@ -971,6 +971,7 @@ pub struct LocalRecord {
 /// Local data settings (`spec/03` §3 step 5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
+#[allow(clippy::struct_excessive_bools)] // independent switches
 pub struct LocalConfig {
     /// Hosts files (`IP name [alias...]` per line) to import as A/AAAA records.
     pub hosts_files: Vec<SafeString>,
@@ -1000,6 +1001,12 @@ pub struct LocalConfig {
     /// Default: none, and companions are told of each node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_name: Option<SafeString>,
+    /// REQ: DNS-911 (ADR-1245) - let `<device_domain>` itself answer, for clients in the home's networks: the
+    /// shared address, or the nodes' addresses; and name the nodes, not `localhost`, in the SOA and name
+    /// servers of the zones that WrenDNS answers. A record, a route or a rewrite of your own for the
+    /// domain wins. Needs `device_domain`. Default: on.
+    #[serde(default = "default_true", skip_serializing_if = "discovery_is_on")]
+    pub home_domain_answer: bool,
 }
 
 /// REQ: API-919, CLU-010 - on (the default) is left out of the shared configuration, which a build that does
@@ -1020,6 +1027,7 @@ impl Default for LocalConfig {
             device_mdns: false,
             companion_discovery: true,
             shared_name: None,
+            home_domain_answer: true,
         }
     }
 }

@@ -2471,7 +2471,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Plans a change (nothing changes until apply_plan). Changes the device-name settings: the domain devices get names under (deviceDomain, e.g. home.arpa; local is refused), the TTL of those answers (deviceTtl), whether names devices announce over mDNS count (deviceMdns; needs the mDNS switch on, which an admin sets), automatic reverse names (autoPtr), the TTL of other local names (defaultTtl), whether companions find WrenDNS by themselves (companionDiscovery), and the name of the address that the nodes share (sharedName). Fields left out keep their current values; a field the config files set can't be changed here. Names change within about 10 seconds, with no restart. Needs config:write:local (and config:read to read the current settings).",
+    "description": "Plans a change (nothing changes until apply_plan). Changes the device-name settings: the domain devices get names under (deviceDomain, e.g. home.arpa; local is refused), the TTL of those answers (deviceTtl), whether names devices announce over mDNS count (deviceMdns; needs the mDNS switch on, which an admin sets), automatic reverse names (autoPtr), the TTL of other local names (defaultTtl), whether companions find WrenDNS by themselves (companionDiscovery), the name of the address that the nodes share (sharedName), and whether the domain itself answers with that address for clients at home (homeDomainAnswer). Fields left out keep their current values; a field the config files set can't be changed here. Names change within about 10 seconds, with no restart. Needs config:write:local (and config:read to read the current settings).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2500,6 +2500,10 @@
           "description": "Seconds for device names (they follow DHCP, so keep it short; 60 by default).",
           "minimum": 0,
           "type": "integer"
+        },
+        "homeDomainAnswer": {
+          "description": "Answer the domain itself with the shared address, or the nodes' addresses, for clients at home, and name the nodes in SOA and NS. A record of your own wins. On by default.",
+          "type": "boolean"
         },
         "reason": {
           "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",

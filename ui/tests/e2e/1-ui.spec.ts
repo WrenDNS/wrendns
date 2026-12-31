@@ -5469,6 +5469,24 @@ test('dns_023 turn on device names from the local DNS page', async () => {
   await expect(card.getByTestId('device-domain')).toContainText('off');
 });
 
+// REQ: DNS-911 — the switch beside the domain: on by default, stored off, and back.
+test('dns_911 the domain itself answers: the switch', async () => {
+  await page.goto('/#/local-dns');
+  const card = page.getByTestId('device-names-card');
+  const shown = card.getByTestId('home-domain-answer');
+  await expect(shown).toHaveText('on');
+  for (const on of [false, true]) {
+    await card.getByTestId('device-names-edit').click();
+    const form = page.getByTestId('device-names-form');
+    await form.getByRole('switch', { name: 'The domain itself answers' }).setChecked(on);
+    await form.getByRole('button', { name: 'Check' }).click();
+    await form.getByRole('button', { name: 'Apply' }).click();
+    await expect(form).toHaveCount(0);
+    await expect(shown).toHaveText(on ? 'on' : 'off');
+  }
+  await card.getByRole('button', { name: 'Revert to the file' }).click();
+});
+
 // The e2e server sets `[clients] mdns = true` in its file (T8.6 needs it), so the real server
 // shows that field as "set by file". The tests of the switch's own states answer the
 // `clients` entry from page.route (ADR: the e2e server has no such source), and the rest check

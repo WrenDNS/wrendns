@@ -7,6 +7,9 @@
 //! - `_services._dns-sd._udp.<zone>`: the service types, also those of companions that can be found;
 //! - `GET /.well-known/wrendns`: the same as JSON.
 //!
+//! With the same addresses, and apart from whether companions may find WrenDNS: the home's domain itself,
+//! and the names of the nodes for SOA and name servers (`zone_apex`, REQ: DNS-911).
+//!
 //! Nothing of it is stored. [`run`] works it out every few seconds from the configuration in force and
 //! what the members announce, off the path of a query, and only when something changed the table of
 //! the device names (`device_dns`) takes it over. A record of the administrator's own wins. Only a
@@ -14,7 +17,7 @@
 //!
 //! What a companion that can be found answers under its own names is in `wrendns_policy::local`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -24,6 +27,7 @@ use wrendns_api::name_grants::discovery::{
     DiscoveryDocument, DiscoveryNode, DiscoveryService, NameGrantDiscovery, nothing_here,
 };
 use wrendns_api::problem::{Code, Problem};
+use wrendns_cluster::net::Member;
 use wrendns_config::Config;
 use wrendns_config::name_grant::{
     self, companion_name, service_types, wrendns_instance, wrendns_service,
@@ -33,6 +37,7 @@ use wrendns_proto::{EdnsOut, NameBuf, Query, rtype};
 
 use super::rules::{OnInterface, at_home};
 use crate::http::Sources;
+use crate::zone_apex::Apex;
 
 const EVERY: Duration = Duration::from_secs(10);
 const TTL: u32 = 60;
@@ -61,6 +66,8 @@ pub(crate) struct Found {
     interfaces: Vec<OnInterface>,
     shown: NameGrantDiscovery,
     document: Option<Arc<str>>,
+    /// REQ: DNS-911 - what is answered for the home's domain itself, and the nodes' names.
+    apex: Apex,
 }
 
 /// `data` follows from the rest.
@@ -71,13 +78,14 @@ impl PartialEq for Found {
             && self.interfaces == o.interfaces
             && self.shown == o.shown
             && self.document == o.document
+            && self.apex == o.apex
     }
 }
 
 impl Found {
-    /// REQ: API-919, NFR-001 - the answer for a client at `peer`; `None` when the name is none of these or the
-    /// client isn't at home, and then the query goes on as if there were nothing. No allocation or
-    /// lock: for a name outside the home's domain it is one comparison.
+    /// REQ: API-919, DNS-911, NFR-001 - the answer for a client at `peer`; `None` when the name is none of these
+    /// or the client isn't at home, and then the query goes on as if there were nothing. No allocation
+    /// or lock: for a name outside the home's domain it is two comparisons.
     #[inline]
     pub(crate) fn answer(
         &self,
@@ -86,6 +94,13 @@ impl Found {
         out: &mut [u8],
         edns: Option<EdnsOut<'_>>,
     ) -> Option<usize> {
+        if q.qname == *self.apex.domain() {
+            return if self.lets(peer?) {
+                self.apex.answer(q, out, edns)
+            } else {
+                None
+            };
+        }
         if self.data.is_empty() || !q.qname.is_subdomain_of(&self.zone) {
             return None;
         }
@@ -95,24 +110,47 @@ impl Found {
         self.data.answer(q, out, edns)
     }
 
+    /// REQ: DNS-911 - the nodes' names for the SOA and name servers of a zone that this node owns, for a
+    /// client at home; `None`: they stay as they were.
+    pub(crate) fn names(&self, peer: Option<IpAddr>) -> Option<&Apex> {
+        (!self.apex.servers().is_empty() && self.lets(peer?)).then_some(&self.apex)
+    }
+
+    /// REQ: DNS-911 - whether `name` is the home's domain and exists for `peer`.
+    pub(crate) fn holds_home(&self, name: &NameBuf, peer: Option<IpAddr>) -> bool {
+        self.apex.holds(name) && peer.is_some_and(|p| self.lets(p))
+    }
+
+    /// REQ: DNS-911 - whether `name` is the home's domain.
+    pub(crate) fn is_home_domain(&self, name: &NameBuf) -> bool {
+        *name == *self.apex.domain()
+    }
+
     /// Whether `peer` is at home. This very machine isn't let in: a forwarder on it hides who asks.
     fn lets(&self, peer: IpAddr) -> bool {
         at_home(peer.to_canonical(), &self.interfaces)
     }
 }
 
-/// An HTTPS listener of a member, as it announces it.
+/// A listener of a member's API, as it announces it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Node {
+    /// Whether it speaks HTTPS, which a companion needs.
+    https: bool,
+    /// REQ: DNS-911 - the primary's name comes first in a zone's SOA and name servers.
+    primary: bool,
     /// Its host name, when it announces one and not an address.
     name: Option<String>,
     port: u16,
     addresses: Vec<IpAddr>,
 }
 
-/// The host and the port of `https://host[:port]`; `None` for plain HTTP.
-fn https_of(url: &str) -> Option<(String, u16)> {
-    let rest = url.strip_prefix("https://")?;
+/// Whether it is HTTPS, the host and the port of `http[s]://host[:port]`.
+fn endpoint(url: &str) -> Option<(bool, String, u16)> {
+    let (https, rest) = match url.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => (false, url.strip_prefix("http://")?),
+    };
     let authority = rest.split(['/', '?', '#']).next()?;
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
         let (h, p) = v6.split_once(']')?;
@@ -125,10 +163,11 @@ fn https_of(url: &str) -> Option<(String, u16)> {
     };
     let port = match port {
         Some(p) => p.parse().ok().filter(|p| *p != 0)?,
-        None => 443,
+        None if https => 443,
+        None => 80,
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    (!host.is_empty()).then_some((host, port))
+    (!host.is_empty()).then_some((https, host, port))
 }
 
 /// Whether clients at home can use `ip`: one of the home's, and not in a network that this host has for
@@ -154,17 +193,19 @@ impl Node {
     /// home can use an address. The one of the API's listener comes first; the others are looked at
     /// only when it is none or no use.
     fn of(url: &str, advertise: &[String], near: impl Fn(IpAddr) -> bool) -> Option<Self> {
-        let (host, port) = https_of(url)?;
+        let (https, host, port) = endpoint(url)?;
         let at = host.parse::<IpAddr>().ok();
         let mut addresses: Vec<IpAddr> = at.into_iter().filter(|ip| near(*ip)).collect();
         if addresses.is_empty() {
             addresses = advertise
                 .iter()
-                .filter_map(|a| https_of(a)?.0.parse().ok())
+                .filter_map(|a| endpoint(a)?.1.parse().ok())
                 .filter(|ip| near(*ip))
                 .collect();
         }
         Some(Self {
+            https,
+            primary: false,
             name: at.is_none().then_some(host),
             port,
             addresses,
@@ -172,8 +213,12 @@ impl Node {
     }
 }
 
-/// This node first, then the members that are up.
+/// This node first, then the members that are up and serve DNS: no witness, no passing pod.
 fn nodes(src: &Sources, cfg: &Config, interfaces: &[wrendns_net::IfAddr]) -> Vec<Node> {
+    let me_primary = src
+        .cluster
+        .as_deref()
+        .is_none_or(wrendns_cluster::net::Cluster::is_primary);
     let mut out = Vec::new();
     let mine = src
         .cluster
@@ -196,27 +241,51 @@ fn nodes(src: &Sources, cfg: &Config, interfaces: &[wrendns_net::IfAddr]) -> Vec
         }));
     } else if ip.is_unspecified() {
         out.push(Node {
+            https: cfg.api.tls.is_some(),
+            primary: false,
             name: None,
             port: cfg.api.listen.port(),
             addresses: own_addresses(cfg, interfaces),
         });
     }
+    if let Some(n) = out.first_mut() {
+        n.primary = me_primary;
+    }
     if let Some(c) = src.cluster.as_deref() {
         let now = crate::pipeline::unix_now() * 1000;
         let me = c.identity.meta.node_id.as_str();
-        let mut others: Vec<_> = c
-            .members()
+        let silent: HashSet<String> = c
+            .identity
+            .registry()
             .into_iter()
-            .filter(|m| m.node_id != me && m.up(now))
+            .filter(|n| n.witness || n.ephemeral)
+            .map(|n| n.node_id)
             .collect();
-        others.sort_by(|a, b| a.node_id.cmp(&b.node_id));
-        out.extend(
-            others
-                .iter()
-                .filter_map(|m| Node::of(&m.api_url, &m.advertise, near)),
-        );
+        let mut members = c.members();
+        members.retain(|m| m.node_id != me && !silent.contains(&m.node_id));
+        out.extend(peers(members, now, me_primary, near));
     }
     out
+}
+
+/// The other members that are up, by node ID. `me_primary`: then none of them is the primary.
+fn peers(
+    mut members: Vec<Member>,
+    now_ms: u64,
+    me_primary: bool,
+    near: impl Fn(IpAddr) -> bool,
+) -> Vec<Node> {
+    members.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    members
+        .iter()
+        .filter(|m| m.up(now_ms))
+        .filter_map(|m| {
+            Node::of(&m.api_url, &m.advertise, &near).map(|n| Node {
+                primary: !me_primary && m.primary,
+                ..n
+            })
+        })
+        .collect()
 }
 
 /// This host's addresses in the home, for a node that announces none: not those of containers.
@@ -247,16 +316,26 @@ impl Home<'_> {
         })
     }
 
-    fn addresses(&self, name: &str) -> Vec<IpAddr> {
-        let Ok(n) = NameBuf::from_presentation(name) else {
-            return Vec::new();
-        };
+    fn all(&self) -> impl Iterator<Item = &LocalData> {
         std::iter::once(self.local)
             .chain(self.zones.iter().copied())
             .chain([self.devices])
-            .map(|d| d.addresses(&n))
+    }
+
+    fn addresses(&self, name: &str) -> Vec<IpAddr> {
+        NameBuf::from_presentation(name).map_or_else(|_| Vec::new(), |n| self.addresses_of(&n))
+    }
+
+    fn addresses_of(&self, name: &NameBuf) -> Vec<IpAddr> {
+        self.all()
+            .map(|d| d.addresses(name))
             .find(|a| !a.is_empty())
             .unwrap_or_default()
+    }
+
+    /// REQ: DNS-911 - the name that the reverse record of `ip` gives.
+    fn name_of(&self, ip: IpAddr) -> Option<NameBuf> {
+        self.all().find_map(|d| d.name_of(ip))
     }
 
     /// Whether the service `name` of the companion `id` is answered with its instance: its grant isn't set
@@ -275,26 +354,31 @@ fn origin(host: &str, port: u16) -> String {
     }
 }
 
-/// The names of the zone that belong to WrenDNS and that something of the administrator's has.
-fn own_records(cfg: &Config, home: &Home<'_>, zone: &str) -> Vec<String> {
-    let location = |n: &str| {
+/// Whether something of the administrator's has `n`: a record, a location's subtree or a public name.
+fn taken(cfg: &Config, home: &Home<'_>, zone: &str, n: &str) -> bool {
+    let location = || {
         cfg.location.iter().any(|l| {
             let parent = l.domain.as_ref().map_or(zone, |d| d.as_str());
             format!("{}.{}", l.slug, parent.trim_end_matches('.')).eq_ignore_ascii_case(n)
         })
     };
-    let same = |a: &str, n: &str| a.trim_end_matches('.').eq_ignore_ascii_case(n);
-    let published = |n: &str| {
-        cfg.public_name.iter().any(|p| same(p.name.as_str(), n))
-            || home.published.iter().any(|(p, _)| same(p, n))
+    let same = |a: &str| a.trim_end_matches('.').eq_ignore_ascii_case(n);
+    let published = || {
+        cfg.public_name.iter().any(|p| same(p.name.as_str()))
+            || home.published.iter().any(|(p, _)| same(p))
     };
+    home.has_own(n) || location() || published()
+}
+
+/// The names of the zone that belong to WrenDNS and that something of the administrator's has.
+fn own_records(cfg: &Config, home: &Home<'_>, zone: &str) -> Vec<String> {
     [
         companion_name(zone),
         wrendns_service(zone),
         service_types(zone),
     ]
     .into_iter()
-    .filter(|n| home.has_own(n) || location(n) || published(n))
+    .filter(|n| taken(cfg, home, zone, n))
     .collect()
 }
 
@@ -345,13 +429,31 @@ fn state(word: &str) -> NameGrantDiscovery {
     }
 }
 
-/// What `companion.<zone>` answers: the shared address, or the nodes'.
+/// Whether `n` has a record where this node can see it: a name of the home without one leads nowhere.
+fn leads(home: &Home<'_>, zone: &str, n: &str) -> bool {
+    let inside = n.strip_suffix(zone).is_some_and(|p| p.ends_with('.'));
+    !inside || !home.addresses(n).is_empty()
+}
+
+/// `[local] shared_name` as set, and whether it is used.
+fn shared_name(cfg: &Config, home: &Home<'_>, zone: &str) -> (bool, Option<String>) {
+    let set = cfg
+        .local
+        .shared_name
+        .as_deref()
+        .map(|n| n.trim_end_matches('.').to_ascii_lowercase());
+    (set.is_some(), set.filter(|n| leads(home, zone, n)))
+}
+
+/// What `companion.<zone>` and the home's domain answer: the shared address, or the nodes'. `one_port`: a
+/// name that leads to a service, which has one port.
 fn addresses(
     cfg: &Config,
     home: &Home<'_>,
-    nodes: &[Node],
+    nodes: &[&Node],
     interfaces: &[OnInterface],
     shared: Option<&str>,
+    one_port: bool,
 ) -> Vec<IpAddr> {
     let mut out: Vec<IpAddr> = shared.iter().flat_map(|n| home.addresses(n)).collect();
     if out.is_empty() {
@@ -360,8 +462,8 @@ fn addresses(
     }
     if out.is_empty() {
         // One name has one port: a node with another one isn't reached by it.
-        let port = nodes.first().map(|n| n.port);
-        for n in nodes.iter().filter(|n| Some(n.port) == port) {
+        let port = nodes.first().filter(|_| one_port).map(|n| n.port);
+        for n in nodes.iter().filter(|n| port.is_none_or(|p| n.port == p)) {
             let named = n.name.iter().flat_map(|h| home.addresses(h));
             let named: Vec<IpAddr> = named.filter(|ip| at_home(*ip, interfaces)).collect();
             out.extend(if named.is_empty() {
@@ -429,8 +531,74 @@ fn answered(
     (records, data)
 }
 
-/// REQ: API-919 - everything, from what is told. `nodes`: this one first. `approval`: every member knows the
-/// names of companions.
+/// REQ: DNS-911 - the names in the home's domain that lead to the nodes, the primary's first: a node's own
+/// name (the one it announces, or what the reverse record of its address says), else the shared name or
+/// the companions' name, when that has an address.
+fn node_names(
+    home: &Home<'_>,
+    nodes: &[Node],
+    domain: &NameBuf,
+    interfaces: &[OnInterface],
+    others: [Option<&str>; 2],
+    answered: &LocalData,
+) -> Vec<NameBuf> {
+    let parse = |n: &str| NameBuf::from_presentation(n).ok();
+    let under = |n: &NameBuf| n != domain && n.is_subdomain_of(domain);
+    let resolves = |n: &NameBuf| {
+        home.addresses_of(n)
+            .iter()
+            .any(|ip| at_home(*ip, interfaces))
+    };
+    let mut named: Vec<(bool, NameBuf)> = nodes
+        .iter()
+        .filter_map(|n| {
+            let announced = n.name.iter().filter_map(|h| parse(h));
+            let reverse = n.addresses.iter().filter_map(|ip| home.name_of(*ip));
+            let name = announced.chain(reverse).find(|c| under(c) && resolves(c))?;
+            Some((!n.primary, name))
+        })
+        .collect();
+    named.sort_by(|a, b| (a.0, a.1.as_wire()).cmp(&(b.0, b.1.as_wire())));
+    let mut out: Vec<NameBuf> = Vec::new();
+    for (_, name) in named {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    if out.is_empty() {
+        let shared = others.into_iter().flatten().filter_map(parse);
+        out.extend(
+            shared
+                .into_iter()
+                .find(|n| under(n) && (resolves(n) || answered.holds(n, rtype::A).0)),
+        );
+    }
+    out
+}
+
+/// REQ: DNS-911 - what the home's domain itself answers, with the names of the nodes in it.
+fn apex(
+    cfg: &Config,
+    home: &Home<'_>,
+    nodes: &[Node],
+    zone: &str,
+    interfaces: &[OnInterface],
+    answered: &LocalData,
+) -> Apex {
+    let Ok(domain) = NameBuf::from_presentation(zone) else {
+        return Apex::default();
+    };
+    let shared = shared_name(cfg, home, zone).1;
+    let companion = companion_name(zone);
+    let others = [shared.as_deref(), Some(companion.as_str())];
+    let servers = node_names(home, nodes, &domain, interfaces, others, answered);
+    let all: Vec<&Node> = nodes.iter().collect();
+    let addresses = addresses(cfg, home, &all, interfaces, shared.as_deref(), false);
+    Apex::new(cfg, zone, addresses, servers, taken(cfg, home, zone, zone))
+}
+
+/// REQ: API-919, DNS-911 - everything, from what is told. `nodes`: this one first. `approval`: every member
+/// knows the names of companions.
 fn work_out(
     cfg: &Config,
     home: &Home<'_>,
@@ -438,35 +606,47 @@ fn work_out(
     interfaces: Vec<OnInterface>,
     approval: bool,
 ) -> Found {
-    let nothing = |word: &str| Found {
+    let Some(zone) = name_grant::zone(cfg) else {
+        let off = !cfg.local.companion_discovery;
+        return nothing(if off { "off" } else { "no_zone" });
+    };
+    let mut found = discovery(cfg, home, nodes, &zone, &interfaces, approval);
+    if cfg.local.home_domain_answer {
+        found.apex = apex(cfg, home, nodes, &zone, &interfaces, &found.data);
+    }
+    found.zone = NameBuf::from_presentation(&zone).unwrap_or_default();
+    found.interfaces = interfaces;
+    found
+}
+
+fn nothing(word: &str) -> Found {
+    Found {
         shown: state(word),
         ..Found::default()
-    };
+    }
+}
+
+/// REQ: API-919 - how companions find WrenDNS.
+fn discovery(
+    cfg: &Config,
+    home: &Home<'_>,
+    nodes: &[Node],
+    zone: &str,
+    interfaces: &[OnInterface],
+    approval: bool,
+) -> Found {
     if !cfg.local.companion_discovery {
         return nothing("off");
     }
-    let Some(zone) = name_grant::zone(cfg) else {
-        return nothing("no_zone");
-    };
     if !cfg.api.enabled || cfg.api.tls.is_none() {
         return nothing("no_https");
     }
-    let companion = companion_name(&zone);
-    let inside = |n: &str| {
-        n.strip_suffix(zone.as_str())
-            .is_some_and(|p| p.ends_with('.'))
-    };
-    // A name of the home that has no record leads nowhere.
-    let leads = |n: &str| !inside(n) || !home.addresses(n).is_empty();
+    // A member that answers plain HTTP only can't be called by a companion.
+    let nodes: Vec<&Node> = nodes.iter().filter(|n| n.https).collect();
+    let companion = companion_name(zone);
+    let (set, shared) = shared_name(cfg, home, zone);
 
-    let set = cfg
-        .local
-        .shared_name
-        .as_deref()
-        .map(|n| n.trim_end_matches('.').to_ascii_lowercase());
-    let shared = set.clone().filter(|n| leads(n));
-
-    let addresses = addresses(cfg, home, nodes, &interfaces, shared.as_deref());
+    let addresses = addresses(cfg, home, &nodes, interfaces, shared.as_deref(), true);
 
     // The name that this record leads to, for each listener.
     let reached = home.has_own(&companion) || !addresses.is_empty();
@@ -474,22 +654,23 @@ fn work_out(
     let target = |n: &Node| {
         shared
             .clone()
-            .or_else(|| n.name.clone().filter(|h| leads(h)))
+            .or_else(|| n.name.clone().filter(|h| leads(home, zone, h)))
             .or_else(|| (reached && Some(n.port) == port).then(|| companion.clone()))
             .map(|h| (h, n.port))
     };
-    let targets: BTreeSet<(String, u16)> = nodes.iter().filter_map(&target).collect();
+    let targets: BTreeSet<(String, u16)> = nodes.iter().copied().filter_map(&target).collect();
     let Some(first) = nodes
         .iter()
+        .copied()
         .find_map(&target)
         .or_else(|| targets.first().cloned())
     else {
         return nothing("no_address");
     };
 
-    let own = own_records(cfg, home, &zone);
-    let listed = services(cfg, home, &zone);
-    let (records, data) = answered(&zone, &own, &addresses, &targets, &listed);
+    let own = own_records(cfg, home, zone);
+    let listed = services(cfg, home, zone);
+    let (records, data) = answered(zone, &own, &addresses, &targets, &listed);
 
     let document = DiscoveryDocument {
         v: 1,
@@ -503,28 +684,28 @@ fn work_out(
     let mut ids: Vec<String> = document.services.iter().map(|s| s.id.clone()).collect();
     ids.dedup();
     Found {
-        zone: NameBuf::from_presentation(&zone).unwrap_or_default(),
         records,
         data,
-        interfaces,
         shown: NameGrantDiscovery {
             state: "on".to_owned(),
-            names: vec![companion, wrendns_service(&zone), service_types(&zone)],
+            names: vec![companion, wrendns_service(zone), service_types(zone)],
             own_records: own,
             over_wildcard: home.local.has_after(),
             targets: targets.iter().map(|(h, p)| format!("{h}:{p}")).collect(),
             addresses: addresses.iter().map(ToString::to_string).collect(),
-            shared_name_unknown: set.is_some() && shared.is_none(),
+            shared_name_unknown: set && shared.is_none(),
             services: ids,
         },
         document: serde_json::to_string(&document).ok().map(Arc::from),
+        ..Found::default()
     }
 }
 
 /// Works it out for this node, and stores it when it changed.
 pub(crate) async fn refresh(src: &Arc<Sources>) {
     let cfg = src.config.load_full();
-    let ifaces = if name_grant::discovery_names(&cfg).is_empty() {
+    let apex = cfg.local.home_domain_answer && name_grant::zone(&cfg).is_some();
+    let ifaces = if !apex && name_grant::discovery_names(&cfg).is_empty() {
         Vec::new() // nothing is answered: nobody has to be told from anybody
     } else {
         tokio::task::spawn_blocking(|| wrendns_net::local_addrs().unwrap_or_default())

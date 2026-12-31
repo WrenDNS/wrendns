@@ -191,6 +191,8 @@ pub(crate) enum Hit<'a> {
     Published,
     /// REQ: API-919 - a name by which companions find WrenDNS.
     Companions,
+    /// REQ: DNS-911 - the home's domain itself.
+    HomeDomain,
     /// A name in this location's subtree that is no device: no such name, said locally.
     NoSuchName(&'a str),
 }
@@ -249,7 +251,12 @@ impl DeviceNames {
         explain: bool,
     ) -> Option<(usize, Hit<'a>)> {
         if let Some(n) = self.companions.answer(q, peer, out, edns) {
-            return Some((n, Hit::Companions));
+            let hit = if explain && self.companions.is_home_domain(&q.qname) {
+                Hit::HomeDomain
+            } else {
+                Hit::Companions
+            };
+            return Some((n, hit));
         }
         if self.locs.is_empty() {
             return self
@@ -282,7 +289,19 @@ impl DeviceNames {
                 if let Some(hit) = self.published(q, true, out, edns) {
                     return Some(hit);
                 }
-                return Self::no_such_name(l, q, out, edns).map(|n| (n, Hit::NoSuchName(&l.slug)));
+                let names = self.companions.names(peer);
+                // REQ: DNS-911 - the subtree's own SOA and name servers, with no address.
+                if q.qname == l.apex
+                    && matches!(q.qtype, rtype::SOA | rtype::NS)
+                    && let Some(a) = names
+                {
+                    let mut buf = [0; crate::zone_apex::SOA_MAX];
+                    let soa = a.name_primary(&l.soa, &mut buf);
+                    return crate::zone_apex::zone_records(q, soa, a.servers(), l.ttl, out, edns)
+                        .map(|n| (n, Hit::Location(&l.slug)));
+                }
+                return Self::no_such_name(l, names, q, out, edns)
+                    .map(|n| (n, Hit::NoSuchName(&l.slug)));
             }
         }
         if let Some(hit) = self.published(q, false, out, edns) {
@@ -330,6 +349,7 @@ impl DeviceNames {
     /// unknown one to an outsider. The apex itself exists (it has names below it): no data.
     fn no_such_name(
         l: &LocTable,
+        names: Option<&crate::zone_apex::Apex>,
         q: &Query<'_>,
         out: &mut [u8],
         edns: Option<EdnsOut<'_>>,
@@ -339,9 +359,11 @@ impl DeviceNames {
         } else {
             rcode::NXDOMAIN
         };
+        let mut buf = [0; crate::zone_apex::SOA_MAX];
+        let soa = names.map_or(&*l.soa, |a| a.name_primary(&l.soa, &mut buf));
         let mut b = ResponseBuilder::new(q, out, rc).ok()?;
         b.authoritative(true)
-            .authority_rdata(&l.apex, rtype::SOA, l.ttl, &l.soa)
+            .authority_rdata(&l.apex, rtype::SOA, l.ttl, soa)
             .ok()?;
         b.finish(edns).ok()
     }

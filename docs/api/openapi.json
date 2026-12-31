@@ -18366,7 +18366,7 @@
           "config"
         ],
         "summary": "Set the device-name settings (DNS-023, ADR-901).",
-        "description": "The body has the fields of `[local]` that name devices: `device_domain` (a domain such as\n`home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce\nover mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:\n`companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share). A\nfield that is left out goes back to the file's value or the default, but these two stay as they are. `hosts_files` is set in\nthe file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).\nNames change within about 10 seconds on every node, with no restart.",
+        "description": "The body has the fields of `[local]` that name devices: `device_domain` (a domain such as\n`home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce\nover mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:\n`companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share); and\n`home_domain_answer` (on by default): the domain itself answers with that address, or the nodes'. A\nfield that is left out goes back to the file's value or the default, but these three stay as they are. `hosts_files` is set in\nthe file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).\nNames change within about 10 seconds on every node, with no restart.",
         "operationId": "put_local",
         "parameters": [
           {

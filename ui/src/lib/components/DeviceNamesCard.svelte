@@ -3,6 +3,7 @@
   // domain devices get names under, their TTL, reverse names, the mDNS switch (disabled while
   // `[clients] mdns` is off), and the count of names answered. The `[clients] mdns` switch is
   // admin-only, on the same card: turning it on opens multicast listening on every node.
+  // REQ: DNS-911 (ADR-1245) — and whether the domain itself answers.
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import ErrorNote from './ErrorNote.svelte';
@@ -14,7 +15,7 @@
   let notice = $state('');
 
   // The form (operators and admins).
-  type Form = { domain: string; device_ttl: number; auto_ptr: boolean; default_ttl: number; device_mdns: boolean };
+  type Form = { domain: string; device_ttl: number; auto_ptr: boolean; default_ttl: number; device_mdns: boolean; home_domain_answer: boolean };
   let form = $state<Form | null>(null);
   let preview = $state<S['ConfigChange'] | null>(null);
   let formError = $state<unknown>(null);
@@ -67,6 +68,7 @@
       auto_ptr: defs.auto_ptr !== false,
       default_ttl: Number(defs.default_ttl ?? 300),
       device_mdns: defs.device_mdns === true,
+      home_domain_answer: defs.home_domain_answer !== false,
     };
   }
 
@@ -81,6 +83,7 @@
       device_mdns: f.device_mdns,
       auto_ptr: f.auto_ptr,
       default_ttl: Number(f.default_ttl),
+      home_domain_answer: f.home_domain_answer,
     };
     for (const k of fileSet) delete all[k];
     return all;
@@ -177,6 +180,10 @@
     <dl data-testid="device-names-values">
       <dt>Domain</dt>
       <dd class="mono" data-testid="device-domain">{domainText}{#if fileSet.includes('device_domain')} <span class="muted small">(set by file)</span>{/if}</dd>
+      <dt>The domain itself answers</dt>
+      <dd data-testid="home-domain-answer">
+        {defs.home_domain_answer === false ? 'off' : 'on'}{#if fileSet.includes('home_domain_answer')} <span class="muted small">(set by file)</span>{/if}
+      </dd>
       <dt>Names answered now</dt>
       <dd data-testid="device-names-count">{local.answering ?? 0}</dd>
       <dt>TTL of device names</dt>
@@ -216,6 +223,15 @@
           <span class="warn-text small">local is refused: it belongs to mDNS (RFC 6762). Use home.arpa.</span>
         {/if}
       </label>
+      <label class="check">
+        <input type="checkbox" role="switch" aria-label="The domain itself answers" bind:checked={form.home_domain_answer} disabled={setByFile('home_domain_answer')} />
+        {#if setByFile('home_domain_answer')}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{/if}
+        The domain itself answers
+      </label>
+      <p class="muted small">
+        At home, the domain (such as home.example.net) answers with the address your nodes share, or with each node's
+        address. A record of your own for it wins. Switch it off if the domain is your public web site.<HelpButton id="home-domain-answer" />
+      </p>
       <label>
         TTL of device names (seconds)
         <input type="number" min="0" aria-label="TTL of device names (seconds)" bind:value={form.device_ttl} readonly={setByFile('device_ttl')} />

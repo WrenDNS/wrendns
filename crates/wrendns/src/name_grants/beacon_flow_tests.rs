@@ -32,9 +32,11 @@ fn open_with(more: &str) -> Harness {
 async fn refreshed(h: &Harness) {
     let cfg = h.src.config.load_full();
     let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+    let mut policy = crate::pipeline::Policy::from_config(&cfg, local);
+    policy.zones = Arc::new(crate::server::load_zones(&cfg).unwrap());
     h.src.pipeline.reload(
         Arc::new(wrendns_upstream::Router::from_config(&cfg).unwrap_or_default()),
-        crate::pipeline::Policy::from_config(&cfg, local),
+        policy,
     );
     beacon::refresh(&h.src).await;
 }
@@ -243,15 +245,31 @@ impl Asked {
             .store(Arc::new(lease("10.20.0.66", OTHER_MAC, "companion")));
         let (stop, stopped) = tokio::sync::watch::channel(false);
         tokio::spawn(crate::device_dns::run(Arc::clone(&p), false, stopped));
-        refreshed(&h).await;
+        let a = Self { h, stop };
+        a.reloaded().await;
+        a
+    }
+
+    /// Puts the configuration in force, and waits until the table of the device names has it.
+    async fn reloaded(&self) {
+        refreshed(&self.h).await;
+        let p = &self.h.src.pipeline;
         for _ in 0..100 {
             let found = p.companion_discovery.load_full();
             if Arc::ptr_eq(&p.device_names.load().companions, &found) {
-                return Self { h, stop };
+                return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("the table never took the names over");
+    }
+
+    /// Changes the configuration and reloads.
+    async fn change(&self, change: impl FnOnce(&mut wrendns_config::Config)) {
+        let mut cfg = (*self.h.src.config.load_full()).clone();
+        change(&mut cfg);
+        self.h.src.config.store(Arc::new(cfg));
+        self.reloaded().await;
     }
 
     fn query(name: &str, qtype: u16) -> Vec<u8> {
@@ -274,6 +292,24 @@ impl Asked {
     }
 
     fn ask(&self, name: &str, qtype: u16, peer: &str) -> Option<(u16, Vec<Vec<u8>>)> {
+        let (r, out) = self.handle(name, qtype, peer);
+        Self::read(&r, &out)
+    }
+
+    /// The RDATA of the SOA of the answer, in whichever section it is.
+    fn soa(&self, name: &str, qtype: u16, peer: &str) -> Vec<u8> {
+        let (Response::Ready(len), out) = self.handle(name, qtype, peer) else {
+            panic!("{name}: no answer");
+        };
+        let out = &out[..len];
+        wrendns_proto::records(out)
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|r| r.rtype == wrendns_proto::rtype::SOA)
+            .map_or_else(|| panic!("{name}: no SOA"), |r| r.rdata(out).to_vec())
+    }
+
+    fn handle(&self, name: &str, qtype: u16, peer: &str) -> (Response, Vec<u8>) {
         let meta = RequestMeta {
             peer: SocketAddr::new(peer.parse().unwrap(), 1000),
             local: None,
@@ -281,10 +317,10 @@ impl Asked {
             client_id: None,
             gated: false,
         };
-        let mut out = [0u8; 4096];
+        let mut out = vec![0u8; 4096];
         let handler = crate::pipeline::Handler(Arc::clone(&self.h.src.pipeline));
         let r = handler.handle(&Self::query(name, qtype), &meta, &mut out);
-        Self::read(&r, &out)
+        (r, out)
     }
 }
 
@@ -375,6 +411,101 @@ async fn api_919_a_wildcard_stays_the_answer_where_wrendns_gives_none() {
     assert_eq!(a.ask(COMPANION, rtype::A, "127.0.0.1"), wildcard);
 }
 
+const APEX: &str = "home.example.net";
+
+fn wire(name: &str) -> Vec<u8> {
+    wrendns_proto::NameBuf::from_presentation(name)
+        .unwrap()
+        .as_wire()
+        .to_vec()
+}
+
+/// REQ: DNS-911, DNS-018 - through the whole query path: the home's domain answers with the shared address,
+/// a reverse zone and a location's subtree name it in their SOA and name servers, only for a client at
+/// home; and a reload that switches it off, or gives the domain a record of the owner's, takes over.
+#[tokio::test]
+async fn dns_911_the_home_domain_on_the_query_path() {
+    use wrendns_proto::{rcode, rtype};
+    let shared = own("dns.home.example.net", "10.20.0.53");
+    let tables = "[[zone]]\nname = \"20.10.in-addr.arpa\"\n[[zone.record]]\nname = \"1.1.20.10.in-addr.arpa\"\ntype = \"PTR\"\nvalue = \"x.example.org\"\n[[location]]\nslug = \"lab\"\nnetworks = [\"10.21.0.0/16\"]\n";
+    let a = Asked::of(&format!(
+        "shared_name = \"dns.home.example.net\"\n{shared}{tables}"
+    ))
+    .await;
+    let theirs = |r: Option<(u16, Vec<Vec<u8>>)>| r.is_none_or(|(_, d)| d.is_empty());
+    let shared_address = Some((rcode::NOERROR, vec![vec![10, 20, 0, 53]]));
+    let dns = wire("dns.home.example.net");
+    let ns = Some((rcode::NOERROR, vec![dns.clone()]));
+    let localhost = wire("localhost");
+
+    assert_eq!(a.ask(APEX, rtype::A, HERE), shared_address);
+    assert_eq!(
+        a.ask(APEX, rtype::AAAA, HERE),
+        Some((rcode::NOERROR, vec![]))
+    );
+    assert!(theirs(a.ask(APEX, rtype::A, AWAY)));
+
+    let reverse = "20.10.in-addr.arpa";
+    let unknown = "9.9.20.10.in-addr.arpa";
+    assert_eq!(a.ask(reverse, rtype::NS, HERE), ns);
+    assert!(a.soa(reverse, rtype::SOA, HERE).starts_with(&dns));
+    assert!(a.soa(unknown, rtype::PTR, HERE).starts_with(&dns));
+    assert!(a.soa(reverse, rtype::SOA, AWAY).starts_with(&localhost));
+    assert_eq!(
+        a.ask(reverse, rtype::NS, AWAY),
+        Some((rcode::NOERROR, vec![localhost.clone()]))
+    );
+
+    // A location's subtree: SOA and name servers, no address.
+    let lab = "lab.home.example.net";
+    assert_eq!(a.ask(lab, rtype::NS, HERE), ns);
+    assert!(a.soa(lab, rtype::SOA, HERE).starts_with(&dns));
+    assert_eq!(a.ask(lab, rtype::A, HERE), Some((rcode::NOERROR, vec![])));
+    let missing = "nothing.lab.home.example.net";
+    assert!(a.soa(missing, rtype::A, HERE).starts_with(&dns));
+    assert!(a.soa(missing, rtype::A, AWAY).starts_with(&localhost));
+    assert_eq!(a.ask(lab, rtype::NS, AWAY), Some((rcode::NOERROR, vec![])));
+
+    a.change(|c| c.local.home_domain_answer = false).await;
+    assert!(theirs(a.ask(APEX, rtype::A, HERE)));
+    assert!(a.soa(reverse, rtype::SOA, HERE).starts_with(&localhost));
+    assert_eq!(a.ask(lab, rtype::NS, HERE), Some((rcode::NOERROR, vec![])));
+
+    a.change(|c| {
+        c.local.home_domain_answer = true;
+        let mut record = c.record[0].clone();
+        record.name = "home.example.net".into();
+        record.value = "10.20.0.99".into();
+        c.record.push(record);
+    })
+    .await;
+    for peer in [HERE, AWAY] {
+        assert_eq!(
+            a.ask(APEX, rtype::A, peer),
+            Some((rcode::NOERROR, vec![vec![10, 20, 0, 99]])),
+            "{peer}"
+        );
+    }
+}
+
+/// REQ: DNS-911, CLU-010 - the setting through the API: on is left out of what is stored, and a request that
+/// leaves it out keeps it.
+#[tokio::test]
+async fn dns_911_the_setting_through_the_api() {
+    let (h, root) = node(API).await;
+    let stored = || crate::managed::entries(h.auth.state()).local.unwrap();
+    let body = json!({ "home_domain_answer": false });
+    let v = ok(&h, &root, "PUT", LOCAL, body).await;
+    assert_eq!(v["after"]["home_domain_answer"], false);
+    let v = ok(&h, &root, "PUT", LOCAL, json!({ "device_ttl": 30 })).await;
+    assert_eq!(v["after"]["home_domain_answer"], false);
+    assert_eq!(stored()["home_domain_answer"], false);
+    let body = json!({ "home_domain_answer": true });
+    let v = ok(&h, &root, "PUT", LOCAL, body).await;
+    assert_eq!(v["after"]["home_domain_answer"], true);
+    assert!(stored().get("home_domain_answer").is_none());
+}
+
 /// REQ: API-919 - a request that leaves the two settings out keeps them: another page has the other fields.
 #[tokio::test]
 async fn api_919_a_request_without_the_settings_keeps_them() {
@@ -431,6 +562,7 @@ async fn clu_010_the_settings_wait_for_every_member() {
     for body in [
         json!({ "companion_discovery": false }),
         json!({ "shared_name": "dns.home.example.net" }),
+        json!({ "home_domain_answer": false }),
     ] {
         let (s, _, v) = h.call("PUT", LOCAL, Some(&body)).await;
         assert_eq!(
@@ -447,7 +579,7 @@ async fn clu_010_the_settings_wait_for_every_member() {
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let e = crate::managed::entries(h.auth.state()).local.unwrap();
-    for k in ["companion_discovery", "shared_name"] {
+    for k in ["companion_discovery", "shared_name", "home_domain_answer"] {
         assert!(e.get(k).is_none(), "an older member reads it: {e}");
     }
     // A file that sets one names it in every stored entry: any save waits.

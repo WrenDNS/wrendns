@@ -276,6 +276,10 @@ features! {
     /// the admin's revocation: an older member refuses the entry, and with it the shared
     /// configuration, and does not know the calls.
     CompanionCertificates: "companion_certificates", "certificates for companions";
+    /// REQ: DNS-911, CLU-010 (ADR-1245) - `home_domain_answer` in `[local]`: the section refuses unknown
+    /// fields, so an older member refuses a configuration that has it. It is left out while on (the
+    /// default), so only switching it off waits.
+    HomeDomainAnswer: "home_domain_answer", "the setting by which the home's domain answers";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -470,6 +474,7 @@ mod tests {
                 "companion_separate_address".to_owned(),
                 "certificates".to_owned(),
                 "companion_certificates".to_owned(),
+                "home_domain_answer".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));
