@@ -497,7 +497,8 @@ fn cld_922_a_tick_ends_with_another_source() {
 #[test]
 fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
     let barred = |url: &str| {
-        let mut c = Case::new(&format!("[[list]]\nname = \"mine\"\nurl = \"{url}\"\n"));
+        // A literal string, as a spelling can hold a backslash.
+        let mut c = Case::new(&format!("[[list]]\nname = \"mine\"\nurl = '{url}'\n"));
         c.tick("mine");
         assert!(ticked(&c.cfg, &c.cfg.list[0]));
         wrendns_config::categories::stays_home(&c.cfg.list[0]).is_some()
@@ -541,6 +542,58 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
         !barred(&format!("https://{host}:8443/{path}")),
         "another server"
     );
+    // A source that is one file, with no prefix that would cover its spellings.
+    let one = of("packettale-stalkerware");
+    assert_eq!(one.url, "https://blocklist.packettale.com/stalkerware.txt");
+    let host = "blocklist.packettale.com";
+    for spelled in [
+        format!("https://{host}/%73talkerware.txt"),
+        format!("https://{host}/%53talkerware%2Etxt"),
+        format!("https://{host}/stalkerware%2etx%74"),
+        format!("https://{host}/./stalkerware.txt"),
+        format!("https://{host}/a/../stalkerware.txt"),
+        format!("https://{host}/a/b/%2e%2E/.%2e/stalkerware.txt"),
+        format!("https://{host}/../../stalkerware.txt"),
+        format!("https://{host}//stalkerware.txt"),
+        format!("https://{host}/stalkerware.txt/"),
+        format!("https://{host}/a%2F..%2Fstalkerware.txt"),
+        format!("https://{host}/a\\..\\stalkerware.txt"),
+        format!("https://{host}:/stalkerware.txt"),
+        format!("https://{host}:0443/stalkerware.txt"),
+        format!("https://{host}:+443/stalkerware.txt"),
+        format!("https://{host}:https/stalkerware.txt"),
+        format!("https://{host}../stalkerware.txt"),
+    ] {
+        assert!(barred(&spelled), "{spelled}");
+    }
+    for other in [
+        format!("https://{host}/stalkerware.txt.old"),
+        format!("https://{host}/a/stalkerware.txt"),
+        format!("https://{host}/stalkerware.txt/.."),
+        format!("https://{host}/%2573talkerware.txt"),
+        format!("https://{host}"),
+    ] {
+        assert!(!barred(&other), "{other}");
+    }
+    // The repository of a source, also where the site with the code hands its files on; a path that
+    // leaves the repository is not in it.
+    for of_repo in [
+        "https://github.com/AssoEchap/stalkerware-indicators/raw/master/x",
+        "https://GitHub.com/Bon-Appetit/porn-domains/blob/main/meta.json?raw=true",
+        "https://raw.githubusercontent.com/x/../Bon-Appetit/porn-domains/main/a.txt",
+    ] {
+        assert!(barred(of_repo), "{of_repo}");
+    }
+    for outside in [
+        "https://raw.githubusercontent.com/Bon-Appetit/porn-domains/../other/list.txt",
+        "https://raw.githubusercontent.com/Bon-Appetit/porn-domains-other/main/a.txt",
+        "https://github.com/AssoEchap/other/raw/master/x",
+    ] {
+        assert!(!barred(outside), "{outside}");
+    }
+    // A prefix of the catalog names a whole folder, or the form above would not cover it.
+    let sources = &wrendns_config::categories::catalog().sources;
+    assert!((sources.iter().filter_map(|s| s.url_prefix.as_ref())).all(|p| p.ends_with('/')));
 
     let mut c = Case::new(&format!(
         "[[list]]\nname = \"mine\"\nurl = \"{}\"\n[[list]]\nname = \"ads\"\nurl = \"https://lists.example.org/ads.txt\"\n",

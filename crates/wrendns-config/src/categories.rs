@@ -674,16 +674,19 @@ pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
     let url = l.url.as_ref().map(|u| same_address(u));
     let at = |s: &Source| {
         url.as_deref().is_some_and(|u| {
-            let repo = s
-                .upstream_repo
-                .as_ref()
-                .map(|r| same_address(&format!("https://raw.githubusercontent.com/{r}/")));
-            let prefix = s.url_prefix.as_ref().map(|p| same_address(p));
+            let prefix = s.url_prefix.as_deref();
+            // The repository that the source names, or that its files are under.
+            let repo = s.upstream_repo.as_deref().or_else(|| {
+                (prefix?.strip_prefix("https://raw.githubusercontent.com/"))?.strip_suffix('/')
+            });
+            // Its files as they are served, and as the site with the code hands them on.
+            let of_repo = ["raw.githubusercontent.com", "github.com"]
+                .into_iter()
+                .filter_map(|host| Some(same_address(&format!("https://{host}/{}/", repo?))));
             u == same_address(&s.url)
-                || [repo, prefix]
-                    .iter()
-                    .flatten()
-                    .any(|p| u.starts_with(p.as_str()))
+                || (prefix.map(same_address).into_iter())
+                    .chain(of_repo)
+                    .any(|p| u.starts_with(&p))
         })
     };
     let named = source_of_list(l.name.as_str());
@@ -692,18 +695,71 @@ pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
         .find(|s| named.is_some_and(|n| n.id == s.id) || at(s))
 }
 
-/// One form for the spellings of an address, to see that two are the same one: in lower case, without
-/// the scheme, the user information, the scheme's own port, a dot after the host, a query or a
-/// fragment. Only for [`stays_home`]: it takes more for the same than a download would.
+/// REQ: CLD-924 — one form for the spellings of an address that a download takes, to see that two are
+/// the same one: the host and the path, in lower case, with a slash at the end. The scheme, the user
+/// information, the scheme's own port (also written as nothing, as no number, or with zeros before
+/// it), dots after the host, a query and a fragment are left out; the path is [`plain_path`]. A host
+/// with other letters than ASCII, or with `%`, needs no form: the download refuses it. Only for
+/// [`stays_home`]: it takes more for the same than a server would.
 fn same_address(url: &str) -> String {
-    let url = url.trim().to_ascii_lowercase();
+    let url = url.trim();
     let url = url.split(['?', '#']).next().unwrap_or_default();
     let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
     let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let port = if scheme == "http" { ":80" } else { ":443" };
-    let host = host.strip_suffix(port).unwrap_or(host);
-    format!("{}{path}", host.trim_end_matches('.'))
+    let own = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        443
+    };
+    // The `:` of an address in brackets is no port.
+    let (host, port) = match host.rsplit_once(':') {
+        Some((h, port)) if !port.contains(']') => {
+            (h, port.parse::<u16>().ok().filter(|p| *p != own))
+        }
+        _ => (host, None),
+    };
+    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+    format!("{}{port}{}", host.trim_end_matches('.'), plain_path(path)).to_ascii_lowercase()
+}
+
+/// The path as a server can read it: a `%XX` that stands for a character which needs none, or for a
+/// slash, is that character; `\` is `/`; empty, `.` and `..` segments are resolved. It begins and ends
+/// with `/`.
+fn plain_path(path: &str) -> String {
+    let mut rest = path.as_bytes();
+    let mut plain = Vec::with_capacity(rest.len());
+    while let Some((&first, tail)) = rest.split_first() {
+        let encoded = (first == b'%')
+            .then(|| tail.split_at_checked(2))
+            .flatten()
+            .filter(|(hex, _)| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|(hex, after)| {
+                let c = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+                (c.is_ascii_alphanumeric() || b"-._~/\\".contains(&c)).then_some((c, after))
+            });
+        let (byte, after) = encoded.unwrap_or((first, tail));
+        plain.push(if byte == b'\\' { b'/' } else { byte });
+        rest = after;
+    }
+    // Only whole ASCII characters were put in the place of ASCII ones.
+    let plain = String::from_utf8_lossy(&plain);
+    let mut kept = Vec::new();
+    for segment in plain.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                kept.pop();
+            }
+            s => kept.push(s),
+        }
+    }
+    let mut out = String::from("/");
+    for s in kept {
+        out.push_str(s);
+        out.push('/');
+    }
+    out
 }
 
 /// The source a `cat-` list name stands for.
