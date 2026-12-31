@@ -951,7 +951,8 @@ mod tests {
 
     // REQ: OBS-906 (T55.1, ADR-1139 point 7) — certificate actions (ACME orders, the restore note and
     // the companion name grants' certificate steps) are security changes like sign-in and token
-    // actions: severity 5. A failed or refused step stays severity 6.
+    // actions: severity 5. `certificate.order` is 5 whatever its outcome, which is in the detail and
+    // not in the action. An action that names a failure, `name_grant.certificate_failed`, stays 6.
     #[test]
     fn obs_906_certificate_actions_are_security_changes() {
         for action in [
@@ -967,9 +968,7 @@ mod tests {
         ] {
             assert_eq!(audit_severity(action), 5, "{action}");
         }
-        for action in ["certificate.failed", "name_grant.certificate_failed"] {
-            assert_eq!(audit_severity(action), 6, "{action}");
-        }
+        assert_eq!(audit_severity("name_grant.certificate_failed"), 6);
     }
 
     fn assert_hostile_query(hostile: &str) {
