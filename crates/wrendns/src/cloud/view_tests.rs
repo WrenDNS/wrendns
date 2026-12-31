@@ -591,6 +591,29 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
     ] {
         assert!(!barred(outside), "{outside}");
     }
+    // The other hosts of that site, and the CDN that is made for its repositories.
+    for via in [
+        "https://raw.github.com/Bon-Appetit/porn-domains/main/block.txt",
+        "https://www.github.com/Bon-Appetit/porn-domains/raw/main/block.txt",
+        "https://github.com/Bon-Appetit/porn-domains.git/raw/main/block.txt",
+        "https://codeload.github.com/Bon-Appetit/porn-domains/tar.gz/main",
+        "https://media.githubusercontent.com/media/Bon-Appetit/porn-domains/main/block.txt",
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains@main/block.txt",
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains/block.txt",
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains%40main/block.txt",
+        "https://fastly.jsdelivr.net/gh/Bon-Appetit/porn-domains@main/block.txt",
+        "https://gcore.jsdelivr.net/gh/Bon-Appetit/porn-domains@1.0/block.txt",
+        "https://testingcf.jsdelivr.net/gh/AssoEchap/stalkerware-indicators@master/x",
+    ] {
+        assert!(barred(via), "{via}");
+    }
+    for outside in [
+        "https://cdn.jsdelivr.net/gh/Bon-Appetit/porn-domains-other@main/a.txt",
+        "https://cdn.jsdelivr.net/gh/AssoEchap/other@master/x",
+        "https://raw.github.com/Bon-Appetit/porn-domains.github/main/a.txt",
+    ] {
+        assert!(!barred(outside), "{outside}");
+    }
     // A prefix of the catalog names a whole folder, or the form above would not cover it.
     let sources = &wrendns_config::categories::catalog().sources;
     assert!((sources.iter().filter_map(|s| s.url_prefix.as_ref())).all(|p| p.ends_with('/')));

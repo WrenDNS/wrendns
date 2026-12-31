@@ -667,6 +667,31 @@ pub fn is_category_list(name: &str) -> bool {
     name.starts_with(PREFIX)
 }
 
+/// Where the files of a repository are served: the site with the code, under each of its host names,
+/// and the CDN that is made for its repositories.
+const REPO_HOSTS: [&str; 10] = [
+    "raw.githubusercontent.com",
+    "raw.github.com",
+    "github.com",
+    "www.github.com",
+    "codeload.github.com",
+    "media.githubusercontent.com/media",
+    "cdn.jsdelivr.net/gh",
+    "fastly.jsdelivr.net/gh",
+    "gcore.jsdelivr.net/gh",
+    "testingcf.jsdelivr.net/gh",
+];
+
+/// True when `url`, in the form of [`same_address`], is of the repository `repo` (`owner/name`): after
+/// its name comes a folder, `.git`, or the `@` before a version on the CDN.
+fn in_repo(url: &str, repo: &str) -> bool {
+    REPO_HOSTS.iter().any(|host| {
+        let base = same_address(&format!("https://{host}/{repo}"));
+        url.strip_prefix(base.trim_end_matches('/'))
+            .is_some_and(|next| ["/", ".git/", "@"].iter().any(|n| next.starts_with(n)))
+    })
+}
+
 /// REQ: CLD-924 (ADR-1192 point 9) — the catalog source whose text may not be passed on and that `l` is: by its
 /// name, or by an address of the source or of the repository that it is made from. Of any other list
 /// this build does not know the licence.
@@ -679,14 +704,9 @@ pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
             let repo = s.upstream_repo.as_deref().or_else(|| {
                 (prefix?.strip_prefix("https://raw.githubusercontent.com/"))?.strip_suffix('/')
             });
-            // Its files as they are served, and as the site with the code hands them on.
-            let of_repo = ["raw.githubusercontent.com", "github.com"]
-                .into_iter()
-                .filter_map(|host| Some(same_address(&format!("https://{host}/{}/", repo?))));
             u == same_address(&s.url)
-                || (prefix.map(same_address).into_iter())
-                    .chain(of_repo)
-                    .any(|p| u.starts_with(&p))
+                || prefix.is_some_and(|p| u.starts_with(&same_address(p)))
+                || repo.is_some_and(|r| in_repo(u, r))
         })
     };
     let named = source_of_list(l.name.as_str());
@@ -723,9 +743,8 @@ fn same_address(url: &str) -> String {
     format!("{}{port}{}", host.trim_end_matches('.'), plain_path(path)).to_ascii_lowercase()
 }
 
-/// The path as a server can read it: a `%XX` that stands for a character which needs none, or for a
-/// slash, is that character; `\` is `/`; empty, `.` and `..` segments are resolved. It begins and ends
-/// with `/`.
+/// The path as a server can read it: each `%XX` is its character, once; `\` is `/`; empty, `.` and
+/// `..` segments are resolved. It begins and ends with `/`.
 fn plain_path(path: &str) -> String {
     let mut rest = path.as_bytes();
     let mut plain = Vec::with_capacity(rest.len());
@@ -736,13 +755,14 @@ fn plain_path(path: &str) -> String {
             .filter(|(hex, _)| hex.iter().all(u8::is_ascii_hexdigit))
             .and_then(|(hex, after)| {
                 let c = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
-                (c.is_ascii_alphanumeric() || b"-._~/\\".contains(&c)).then_some((c, after))
+                Some((c, after))
             });
         let (byte, after) = encoded.unwrap_or((first, tail));
         plain.push(if byte == b'\\' { b'/' } else { byte });
         rest = after;
     }
-    // Only whole ASCII characters were put in the place of ASCII ones.
+    // Bytes that are no text become one mark, so two such paths can look alike: that only keeps more
+    // at home.
     let plain = String::from_utf8_lossy(&plain);
     let mut kept = Vec::new();
     for segment in plain.split('/') {
@@ -1889,5 +1909,21 @@ mod tests {
         serde_json::from_value::<Source>(row.clone()).unwrap();
         row.as_object_mut().unwrap().remove("cloud_text");
         assert!(serde_json::from_value::<Source>(row).is_err(), "no default");
+    }
+
+    /// REQ: CLD-924 (ADR-1192 point 9) — a server reads every `%XX` of a path, so the form does too,
+    /// once: a source that is barred later can have a character other than a letter in its address.
+    #[test]
+    fn cld_924_an_address_is_the_same_with_any_character_as_percent_xx() {
+        let at = |path: &str| same_address(&format!("https://h.example/{path}"));
+        assert_eq!(
+            at("a%40b%2Bc%2c%28d%29%3De%3bf%21g%27h%24i%26j%20k/l.txt"),
+            at("a@b+c,(d)=e;f!g'h$i&j k/l.txt")
+        );
+        assert_eq!(at("list%C3%A9.txt"), at("list\u{e9}.txt"));
+        // Once, and not into a query or a fragment.
+        assert_ne!(at("%2541"), at("a"));
+        assert_ne!(at("a%3Fb"), at("a"));
+        assert_ne!(at("a%23b"), at("a"));
     }
 }
