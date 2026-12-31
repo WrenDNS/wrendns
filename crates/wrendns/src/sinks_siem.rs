@@ -123,6 +123,8 @@ pub(crate) fn audit_severity(action: &str) -> u8 {
             "hosted.",
             "cloud.",
             "cluster.",
+            "certificate",
+            "name_grant.certificate",
             "pihole_api.",
             "settings.guarded",
             "guarded.",
@@ -945,6 +947,29 @@ mod tests {
         assert_eq!(a_fail["event"]["category"], json!(["authentication"]));
         assert_eq!(a_fail["event"]["type"], json!(["denied"]));
         assert_eq!(a_fail["event"]["outcome"], "failure");
+    }
+
+    // REQ: OBS-906 (T55.1, ADR-1139 point 7) — certificate actions (ACME orders, the restore note and
+    // the companion name grants' certificate steps) are security changes like sign-in and token
+    // actions: severity 5. A failed or refused step stays severity 6.
+    #[test]
+    fn obs_906_certificate_actions_are_security_changes() {
+        for action in [
+            "certificate.order",
+            "certificate.renew",
+            "certificate.count_clear",
+            "certificates.restored",
+            "name_grant.certificate",
+            "name_grant.certificate_request",
+            "name_grant.certificate_issued",
+            "name_grant.certificate_key",
+            "name_grant.certificate_revoked",
+        ] {
+            assert_eq!(audit_severity(action), 5, "{action}");
+        }
+        for action in ["certificate.failed", "name_grant.certificate_failed"] {
+            assert_eq!(audit_severity(action), 6, "{action}");
+        }
     }
 
     fn assert_hostile_query(hostile: &str) {
