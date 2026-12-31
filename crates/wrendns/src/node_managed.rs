@@ -382,32 +382,34 @@ pub(crate) fn strip_ids(blob: &[u8], in_force: &[(String, String)]) -> Vec<u8> {
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
-/// `blob` with its entries of `kind` replaced by those of `from` (either one unreadable: `blob`
-/// without any of `kind`, or as it is when it cannot be read itself).
-pub(crate) fn with_kind_of(blob: &[u8], from: &[u8], kind: &str) -> Vec<u8> {
+/// `blob` with its entries of `kind` replaced by those of `from`, as [`with_those_of`] does.
+fn with_kind_of(blob: &[u8], from: &[u8], kind: &str) -> Vec<u8> {
+    with_those_of(blob, from, |e| e.kind == kind)
+}
+
+/// `blob` with the entries that `these` takes replaced by those of `from` (either one unreadable: `blob`
+/// without any of them, or as it is when it cannot be read itself).
+pub(crate) fn with_those_of(blob: &[u8], from: &[u8], these: impl Fn(&Entry) -> bool) -> Vec<u8> {
     let Ok(mut doc) = serde_json::from_slice::<Doc>(blob) else {
         return blob.to_vec();
     };
-    doc.entries.retain(|e| e.kind != kind);
+    doc.entries.retain(|e| !these(e));
     if let Ok(from) = serde_json::from_slice::<Doc>(from) {
         doc.entries
-            .extend(from.entries.into_iter().filter(|e| e.kind == kind));
+            .extend(from.entries.into_iter().filter(|e| these(e)));
     }
     doc.entries
         .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
-/// REQ: API-917 (ADR-1237 point 7) - the entries of `kinds` in `blob`, and the others, each as a text to
+/// REQ: API-917 (ADR-1237 point 7) - the entries of `blob` that `these` takes, and the others, each as a text to
 /// compare. An unreadable blob is all "others".
-pub(crate) fn parted(blob: &[u8], kinds: &[&str]) -> (String, String) {
+pub(crate) fn parted(blob: &[u8], these: impl Fn(&Entry) -> bool) -> (String, String) {
     let Ok(doc) = serde_json::from_slice::<Doc>(blob) else {
         return (String::new(), String::from_utf8_lossy(blob).into_owned());
     };
-    let (of_kind, others): (Vec<Entry>, Vec<Entry>) = doc
-        .entries
-        .into_iter()
-        .partition(|e| kinds.contains(&e.kind.as_str()));
+    let (of_kind, others): (Vec<Entry>, Vec<Entry>) = doc.entries.into_iter().partition(these);
     let text = |e: &[Entry]| serde_json::to_string(e).unwrap_or_default();
     (text(&of_kind), text(&others))
 }
@@ -423,19 +425,30 @@ const OF_NOW: &[&str] = &[
     // REQ: API-918 - a pin neither forgets a revoked key nor a certificate that is to be revoked.
     crate::name_grants::issued::KIND,
 ];
-/// REQ: API-917, API-918 - the kinds that companions and their certificates change by themselves: they go to
-/// every node at once, whatever version bakes. The first is the names, the others the certificates'.
-pub(crate) const COMPANIONS_OWN: &[&str] = &[
-    crate::name_grants::store::KIND,
-    crate::name_grants::issued::KIND,
-];
+/// REQ: API-917, API-918 - whether companions and their certificates change `e` by themselves: such an entry goes
+/// to every node at once, whatever version bakes, and makes no version of its own in the history. The
+/// names, what was issued for them, and the count of all companions' orders (not the cluster's own).
+pub(crate) fn companions_own(e: &Entry) -> bool {
+    e.kind == crate::name_grants::store::KIND
+        || e.kind == crate::name_grants::issued::KIND
+        || is_companions_count(e)
+}
 
-/// The blob `pinned` of an older version with the rows of `now` for the kinds [`OF_NOW`], and with
-/// nothing else changed. A kind with no row in either changes nothing; a version from before the blob
+fn is_companions_count(e: &Entry) -> bool {
+    e.kind == crate::acme::orders::KIND && e.name == wrendns_config::certificate::COMPANIONS
+}
+
+/// The blob `pinned` of an older version with the rows of `now` for the kinds [`OF_NOW`] and the count of
+/// the companions' orders, and with nothing else changed. A kind with no row in either changes nothing; a version from before the blob
 /// gets one when there is a row for it.
 pub(crate) fn with_rows_of_now(pinned: Option<Vec<u8>>, now: &[u8]) -> Option<Vec<u8>> {
     let has = |b: &[u8], kind: &str| parse(b).is_ok_and(|e| e.iter().any(|e| e.kind == kind));
+    let counted = |b: &[u8]| parse(b).is_ok_and(|e| e.iter().any(is_companions_count));
     let mut out = pinned;
+    if counted(now) || out.as_deref().is_some_and(counted) {
+        let base = out.unwrap_or_else(|| encode(&[]));
+        out = Some(with_those_of(&base, now, is_companions_count));
+    }
     for kind in OF_NOW {
         if has(now, kind) || out.as_deref().is_some_and(|b| has(b, kind)) {
             let base = out.unwrap_or_else(|| encode(&[]));
@@ -946,6 +959,13 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
             "this node was promoted: its node-managed entries are seeded from the last cluster version"
         );
     }
+    // REQ: API-918, CLU-010 - the former primary may have been of a build that publishes no such rows.
+    if let Err(e) =
+        crate::name_grants::issued::recall(&state, i64::try_from(now_secs()).unwrap_or(i64::MAX))
+    {
+        warn!("can't bring back what is known of the companions' certificates: {e}");
+        return false;
+    }
     if let Err(e) = crate::client_names::seed_entries(&state, &entries) {
         warn!("can't seed the inherited client name records: {e}");
         return false;
@@ -970,6 +990,17 @@ pub(crate) fn clear_stale(state_path: &Path, cluster_dir: &Path) {
     if state_path.exists()
         && let Ok(state) = State::open(state_path)
     {
+        // REQ: API-918 - what this node knew as the primary, for when the next one is of an older build.
+        let own = crate::name_grants::issued::all(&state);
+        if !own.is_empty()
+            && let Err(e) = crate::name_grants::issued::learn(
+                &state,
+                &own,
+                i64::try_from(now_secs()).unwrap_or(i64::MAX),
+            )
+        {
+            warn!("can't keep what is known of the companions' certificates: {e}");
+        }
         for kind in KINDS {
             if *kind == crate::client_names::KIND || *kind == crate::assistant::store::KIND {
                 continue;

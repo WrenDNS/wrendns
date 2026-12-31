@@ -985,6 +985,13 @@ async fn apply(
     {
         warn!("cluster: acknowledged anomalies not taken in: {e}");
     }
+    // REQ: API-918, CLU-010 - before the version counts as applied. Best effort: it matters only when a
+    // primary of an older build comes after this one.
+    if let Some(b) = &m.node_managed
+        && let Err(e) = learn_certificates(sources, store, b).await
+    {
+        warn!("cluster: what is known of the companions' certificates is not kept: {e}");
+    }
     let json = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
     write_atomic(&cdir.join(APPLIED), &json).map_err(|e| e.to_string())?;
     // REQ: OBS-033 — the marker: a replica knows the version and whether Git made it, not who.
@@ -1099,6 +1106,27 @@ async fn export_node_managed(
         *cache = Some((version, bytes, h));
     }
     cache.as_ref().map(|(_, _, h)| h.clone())
+}
+
+/// REQ: API-918, CLU-015 - a replica keeps what the version says of the companions' certificates, beside what
+/// it knew ([`crate::name_grants::issued::learn`]).
+async fn learn_certificates(
+    sources: &Sources,
+    store: &BlobStore,
+    b: &BlobRef,
+) -> Result<(), String> {
+    let Some(auth) = sources.auth.get().cloned() else {
+        return Ok(()); // the API isn't up yet: the next version brings them again
+    };
+    let entries = crate::node_managed::parse(&store.read(b)?)?;
+    let rows = crate::name_grants::issued::of_entries(&entries);
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let now = i64::try_from(crate::pipeline::unix_now()).unwrap_or(i64::MAX);
+    tokio::task::spawn_blocking(move || crate::name_grants::issued::learn(auth.state(), &rows, now))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// REQ: OBS-014 (ADR-103) — a replica takes the primary's acknowledged anomalies.
@@ -1552,7 +1580,7 @@ fn parted_grants(g: &Gathered) -> (String, String) {
     g.node_managed
         .as_deref()
         .map_or_else(Default::default, |b| {
-            crate::node_managed::parted(b, crate::node_managed::COMPANIONS_OWN)
+            crate::node_managed::parted(b, crate::node_managed::companions_own)
         })
 }
 
@@ -2525,9 +2553,8 @@ impl Primary {
                 Some(b) => store.read(b).ok()?,
                 None => crate::node_managed::encode(&[]),
             };
-            let bytes = (crate::node_managed::COMPANIONS_OWN.iter()).fold(old, |b, kind| {
-                crate::node_managed::with_kind_of(&b, now, kind)
-            });
+            let bytes =
+                crate::node_managed::with_those_of(&old, now, crate::node_managed::companions_own);
             let r = blob_ref(crate::node_managed::BLOB, &bytes);
             let _ = store.put(&r, &bytes);
             blobs.insert(r.hash.clone(), BlobSource::Bytes(Bytes::from(bytes)));
@@ -3775,6 +3802,28 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
             .unwrap();
     }
 
+    /// REQ: API-918, CLU-010 - a replica keeps what a version says of the companions' certificates, also when
+    /// the next version, of an older primary, says nothing.
+    #[tokio::test]
+    async fn api_918_a_replica_keeps_what_was_issued() {
+        use crate::name_grants::issued;
+        let h = crate::credential_tests::harness("");
+        let dir = tempfile::tempdir().unwrap();
+        let store = BlobStore::open(dir.path()).unwrap();
+        let row = r#"{"revokedKeys":["k"]}"#.to_owned();
+        let name = "films.home.arpa".to_owned();
+        for rows in [vec![(issued::KIND.to_owned(), name, row)], Vec::new()] {
+            let bytes = crate::node_managed::encode(&rows);
+            let b = blob_ref(crate::node_managed::BLOB, &bytes);
+            store.put(&b, &bytes).unwrap();
+            learn_certificates(&h.src, &store, &b).await.unwrap();
+        }
+        let state = h.auth.state();
+        assert_eq!(issued::all(state), []);
+        issued::recall(state, 1).unwrap();
+        assert!(issued::of(state, "films.home.arpa").unwrap().revoked("k"));
+    }
+
     /// REQ: API-917, CLU-013 (ADR-1237 point 7) - a companion's new address goes to every node while a
     /// version bakes, without that version; takes one place in the history however often it changes;
     /// and a pin to an earlier version keeps the address of now.
@@ -3845,6 +3894,20 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
         assert_eq!(p.last.seq, v1 + 4);
         assert_eq!(p.versions.entries.len(), kept);
         assert_eq!(read(&new.primary.published().unwrap()).1, "10.20.0.5");
+
+        // REQ: API-918 - nor does an order for a companion's certificate, which counts in two rows.
+        let now = i64::try_from(crate::pipeline::unix_now()).unwrap() - 8 * 86_400;
+        let what = crate::name_grants::issued::For::Certificate;
+        crate::name_grants::issued::count(&state, "music.home.arpa", now, what).unwrap();
+        assert!(p.pass(epoch).await);
+        assert_eq!((p.last.seq, p.versions.entries.len()), (v1 + 5, kept));
+        for (kind, name) in [
+            (crate::name_grants::issued::KIND, "music.home.arpa"),
+            (crate::acme::orders::KIND, "_companions"),
+        ] {
+            state.delete_managed(kind, name, None).unwrap();
+        }
+        assert!(p.pass(epoch).await);
         let before = (epoch, p.last.seq);
 
         // A configuration change bakes on the canary. A name that changed with it doesn't wait either.
@@ -3894,6 +3957,25 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
             let entries = crate::node_managed::parse(&bytes.unwrap()).unwrap();
             let rows = crate::name_grants::issued::of_entries(&entries);
             assert!(rows[0].1.revoked("k"), "{rows:?}");
+        }
+        // An order is counted for its name and for all companions: both counts go out together.
+        let now = i64::try_from(crate::pipeline::unix_now()).unwrap();
+        let what = crate::name_grants::issued::For::Certificate;
+        crate::name_grants::issued::count(&state, "films.home.arpa", now, what).unwrap();
+        assert!(p.pass(epoch).await);
+        let head = new.primary.canary().unwrap().signed;
+        for signed in [&new.primary.published().unwrap(), &head] {
+            let bytes = store.read(read(signed).0.node_managed.as_ref().unwrap());
+            let entries = crate::node_managed::parse(&bytes.unwrap()).unwrap();
+            let count = |kind: &str| {
+                let of_kind = entries.iter().filter(|e| e.kind == kind);
+                of_kind
+                    .map(|e| e.body["orders"].clone())
+                    .collect::<Vec<_>>()
+            };
+            let once = [serde_json::json!([now])];
+            assert_eq!(count(crate::name_grants::issued::KIND), once);
+            assert_eq!(count(crate::acme::orders::KIND), once);
         }
         // Taking the last grant away doesn't wait for the bake either (ADR-1237 point 7).
         let id = [(crate::name_grants::store::KIND, "films-app")];
