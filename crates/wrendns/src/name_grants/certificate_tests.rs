@@ -178,3 +178,72 @@ fn api_918_an_object_that_does_not_read_gives_no_right() {
         assert_eq!(r.certificate.is_some_and(|c| c.allowed), right, "{object}");
     }
 }
+
+/// An order whose answer never came is given up after 7 days. A certificate that is known to be signed in it
+/// and that nobody got is revoked then; one that the companion has isn't.
+#[test]
+fn api_918_a_certificate_of_a_given_up_order_is_revoked() {
+    use super::super::issued::{ByName, CESSATION, COMPROMISED, Issued, Mark, Sent};
+    let cert = |leaf: &str, order: &str, kept| Issued {
+        leaf: leaf.to_owned(),
+        der: "x".to_owned(),
+        key: format!("key-{leaf}"),
+        account: "a".to_owned(),
+        grant: "films-app".to_owned(),
+        not_before: 0,
+        not_after: 90 * DAY,
+        kept,
+        order: order.to_owned(),
+        unsure: false,
+        revoke: None,
+    };
+    let sent = |order: &str, key: &str| Sent {
+        order: order.to_owned(),
+        account: "a".to_owned(),
+        grant: "films-app".to_owned(),
+        by: "k".to_owned(),
+        key: key.to_owned(),
+        fresh: true,
+        at: 0,
+    };
+    let mut k = ByName {
+        issued: vec![
+            cert("lost", "1", false),
+            cert("used", "2", true),
+            cert("other", "3", false),
+            cert("stolen", "4", false),
+        ],
+        sent: vec![
+            sent("1", "key-lost"),
+            sent("2", "key-used"),
+            sent("4", "key-stolen"),
+        ],
+        ..ByName::default()
+    };
+    k.remember("key-stolen");
+    assert!(!k.outdated(6 * DAY) && k.outdated(8 * DAY));
+    k.give_up(8 * DAY, |s| s.at < DAY);
+    assert_eq!(k.sent, []);
+    let why = |k: &ByName| -> Vec<Option<String>> {
+        let whys = k.issued.iter().map(|c| c.revoke.as_ref());
+        whys.map(|m| m.map(|m: &Mark| m.why.clone())).collect()
+    };
+    let (gone, stolen) = (Some(CESSATION.to_owned()), Some(COMPROMISED.to_owned()));
+    assert_eq!(why(&k), [gone, None, None, stolen]);
+    assert!(!k.revoked("key-lost"), "the key is still the companion's");
+}
+
+/// The worker doesn't look again for a minute when it found nothing and nothing changed.
+#[test]
+fn api_918_an_idle_look_is_not_made_again_at_once() {
+    let (m, cfg) = (Memory::default(), Arc::new(Config::default()));
+    assert!(!m.is_idle(1, &cfg, 100));
+    m.set_idle(1, &cfg, 100);
+    assert!(m.is_idle(1, &cfg, 100) && m.is_idle(1, &cfg, 159));
+    assert!(!m.is_idle(1, &cfg, 160) && !m.is_idle(1, &cfg, 99));
+    assert!(!m.is_idle(2, &cfg, 110), "an entry changed");
+    assert!(!m.is_idle(1, &Arc::new(Config::default()), 110));
+    m.ask("films.home.example.net");
+    assert!(!m.is_idle(1, &cfg, 110), "an administrator asked");
+    assert!(m.may_ask_account(100) && !m.may_ask_account(101) && m.may_ask_account(3700));
+}

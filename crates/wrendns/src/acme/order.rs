@@ -265,6 +265,8 @@ pub(super) enum Finish<'a> {
 /// Where an order asks its caller whether it may go on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
+    /// Before each write of a proof.
+    Write,
     /// Before the authority is told to look at a proof.
     Announce,
     /// Immediately before the request is sent: after it, the authority signs.
@@ -279,8 +281,9 @@ pub(super) trait Guard: Send + Sync {
 
     /// The request goes out now, for the order at the address `order`. From here on the certificate
     /// may be signed, also when [`Order::run`] then fails and [`Guard::signed`] was never called:
-    /// [`late_chain`] reads it.
-    fn sent(&self, order: &str);
+    /// [`late_chain`] reads it. When the caller can't keep the address, the request isn't sent: a
+    /// certificate that nobody knows of could never be revoked.
+    fn sent(&self, order: &str) -> Result<(), Fault>;
 
     /// The authority signed: its chain, before anything else is done, the proof's clean-up included.
     fn signed(&self, chain: &str);
@@ -442,8 +445,7 @@ impl Order<'_> {
                 continue;
             }
             // Writing and waiting took minutes: another node may order by now.
-            super::issuer(self.src)?;
-            self.guard.check(Step::Announce)?;
+            self.may(Step::Announce)?;
             let mut c = a
                 .challenge(ChallengeType::Dns01)
                 .ok_or("Let's Encrypt offered no proof by DNS")?;
@@ -466,9 +468,8 @@ impl Order<'_> {
             }
         };
         // REQ: API-918 - the last look: after the request the authority signs.
-        super::issuer(self.src)?;
-        self.guard.check(Step::Send)?;
-        self.guard.sent(order.url());
+        self.may(Step::Send)?;
+        self.guard.sent(order.url())?;
         order.finalize_csr(&csr).await.map_err(|e| words(&e))?;
         let chain = order
             .poll_certificate(&patience)
@@ -482,6 +483,13 @@ impl Order<'_> {
             },
             None => Got::Theirs { chain },
         })
+    }
+
+    /// Whether the order goes on at `step`. The caller is asked first: a node that orders no more is no
+    /// failure of the order, and the caller has to know that.
+    fn may(&self, step: Step) -> Result<(), Fault> {
+        self.guard.check(step)?;
+        super::issuer(self.src)
     }
 
     /// A new key, and the request for it.
@@ -528,7 +536,7 @@ impl Order<'_> {
         let (cfg, h, auth) = provider(self.src, place)?;
         let ensure = || async {
             // Looked at again after each wait: only the node that orders writes.
-            super::issuer(self.src).map_err(EngineError::Refused)?;
+            self.may(Step::Write).map_err(EngineError::Refused)?;
             engine().ensure(&auth, &cfg, &h, &self.who, &want).await
         };
         let mut r = paced(end, ensure).await;

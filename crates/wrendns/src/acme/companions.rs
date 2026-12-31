@@ -13,6 +13,7 @@
 //!   certificate that was signed although no answer came is found later, also by a new primary.
 //! - Nothing here makes, sees or stores a private key.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +28,7 @@ use super::{ASK_WINDOW, Ca, Clock, DAY, HOUR, lock};
 use crate::dns_provider::engine::{Trial, TrialHealth, TrialKind, Who, engine};
 use crate::http::Sources;
 use crate::name_grants::certificate::{self, Chain, Halt, Start};
-use crate::name_grants::issued::{self, Issued, Note, Sent};
+use crate::name_grants::issued::{self, ByName, For, Issued, Note, Sent};
 use crate::name_grants::store::{self as grants, Row};
 
 /// How often an order whose answer was lost is asked about, at first and after an hour.
@@ -63,6 +64,9 @@ pub(super) fn any(src: &Sources) -> bool {
     })
 }
 
+/// The rows by host name, as they were read once in a look.
+type Kept = Vec<(String, ByName)>;
+
 /// One look at the companions. `true` when an order was made or tried, so that the cluster's own entries
 /// are looked at again before the next one.
 pub(super) async fn turn(src: &Arc<Sources>, now: i64) -> bool {
@@ -71,6 +75,12 @@ pub(super) async fn turn(src: &Arc<Sources>, now: i64) -> bool {
     };
     let cfg = src.config.load_full();
     let Some(e) = entry(&cfg) else { return false };
+    let memory = &src.name_grants.certificates;
+    // Read before the rows: what changes from here on is looked at next time.
+    let version = auth.state().config_version().ok();
+    if version.is_some_and(|v| memory.is_idle(v, &cfg, now)) {
+        return false;
+    }
     let ca = super::ca(&e);
     let rows = || {
         grants::rows(auth.state()).map_err(|e| {
@@ -85,25 +95,47 @@ pub(super) async fn turn(src: &Arc<Sources>, now: i64) -> bool {
         ca: &ca,
         clock: Clock::at(now),
     };
-    let Ok(before) = rows() else { return false };
-    t.tidy(&before, now);
-    t.drop_revoked(&before).await;
-    t.late(now).await;
-    if t.revoke_due(now).await {
+    let Ok(mut held) = rows() else { return false };
+    let mut kept = issued::all(auth.state());
+    if t.tidy(&held, &kept, now) {
+        kept = issued::all(auth.state());
+    }
+    let dropped = t.drop_revoked(&held, &kept).await;
+    // What is found late is in both kinds of rows.
+    if t.late(&kept, now).await || dropped {
+        let Ok(again) = rows() else { return false };
+        held = again;
+        kept = issued::all(auth.state());
+    }
+    if t.revoke_due(&kept, now).await {
         return true;
     }
-    // What was found late is in the rows by now.
-    let Ok(rows) = rows() else { return false };
-    t.leftovers(&rows, now).await;
-    if certificate::consent(&cfg).is_none() {
-        return false;
+    t.leftovers(&held, now).await;
+    if certificate::consent(&cfg).is_some() {
+        // The address for a CAA record, on a node that has the key and never used it since it can tell.
+        if super::has_account(src)
+            && issued::account(auth.state()).is_none()
+            && memory.may_ask_account(now)
+            && let Err(why) = super::account(src, &ca).await
+        {
+            tracing::warn!("the account's address can't be read now: {why}");
+        }
+        t.windows(&held, now).await;
+        if let Some(next) = t.queue(&held, kept, now).into_iter().next() {
+            t.order(next).await;
+            return true;
+        }
     }
-    t.windows(&rows, now).await;
-    let Some(next) = t.queue(&rows, now).into_iter().next() else {
-        return false;
-    };
-    t.order(next).await;
-    true
+    if let Some(v) = version {
+        memory.set_idle(v, &cfg, now);
+    }
+    false
+}
+
+/// Whether this node still is the one that orders, though it may have lost touch for a moment.
+fn leads(src: &Sources) -> bool {
+    (src.cluster.as_deref())
+        .is_none_or(|c| matches!(c.role().0, wrendns_cluster::node::Role::Primary))
 }
 
 /// A companion whose certificate is to be ordered now.
@@ -151,8 +183,13 @@ impl Turn<'_> {
         issued::note(self.auth.state(), name)
     }
 
+    /// Keeps what the primary remembers. A node that isn't it any more forgets: its notes were cleared when
+    /// it was replaced, and one that comes after that would be an old one when it is the primary again.
     fn keep(&self, name: &str, n: &Note) {
         issued::keep_note(self.auth.state(), name, n);
+        if !leads(self.src) {
+            issued::keep_note(self.auth.state(), name, &Note::default());
+        }
     }
 
     fn who(cause: String) -> Who {
@@ -166,14 +203,25 @@ impl Turn<'_> {
     }
 
     /// What needs no authority: rows that say nothing any more go, and so do the notes of names that nobody
-    /// has; an earlier key's certificates are marked a day after the chain for the new key was fetched.
-    fn tidy(&self, rows: &[(String, Row)], now: i64) {
+    /// has; an earlier key's certificates are marked a day after the companion fetched the chain for the new
+    /// key. `true` when a row by host name changed.
+    fn tidy(&self, rows: &[(String, Row)], kept: &Kept, now: i64) -> bool {
         let state = self.auth.state();
+        let of = |name: &str| kept.iter().find(|(n, _)| n == name).map(|(_, k)| k);
+        let mut changed = false;
         for (id, r) in rows {
             let Some(c) = r.certificate.as_ref().filter(|c| c.allowed) else {
                 continue;
             };
-            let (Some(chain), Some(fetched)) = (&c.chain, c.fetched) else {
+            let Some(chain) = &c.chain else { continue };
+            // A primary of an older build publishes no rows by host name: a certificate in use is known by
+            // its chain all the same, so that it can be revoked.
+            if now < chain.not_after
+                && !of(&c.name).is_some_and(|k| k.issued.iter().any(|i| i.leaf == chain.leaf))
+            {
+                changed |= self.known_again(id, &c.name, chain, now);
+            }
+            let Some(fetched) = c.fetched_confirmed else {
                 continue;
             };
             let used = c.csr.as_ref().is_some_and(|q| q.key == chain.key);
@@ -182,18 +230,17 @@ impl Turn<'_> {
             }
             let old =
                 |i: &Issued| i.kept && i.grant == *id && i.key != chain.key && i.revoke.is_none();
-            let have = issued::of(state, &c.name).is_ok_and(|k| k.valid(now).any(old));
-            if have
-                && let Err(e) = issued::edit(state, &c.name, now, |k| {
+            if of(&c.name).is_some_and(|k| k.valid(now).any(old)) {
+                changed = true;
+                if let Err(e) = issued::edit(state, &c.name, now, |k| {
                     k.mark(issued::SUPERSEDED, now, old)
-                })
-            {
-                tracing::warn!("{e}");
+                }) {
+                    tracing::warn!("{e}");
+                }
             }
         }
-        let kept = issued::all(state);
-        for (name, _) in &kept {
-            // Only writes when something ended.
+        for (name, _) in kept.iter().filter(|(_, k)| k.outdated(now)) {
+            changed = true;
             if let Err(e) = issued::edit(state, name, now, |_| ()) {
                 tracing::warn!("{e}");
             }
@@ -207,28 +254,56 @@ impl Turn<'_> {
                 self.keep(name, &Note::default());
             }
         }
+        changed
+    }
+
+    /// Notes the certificate of a stored chain that no row knows.
+    fn known_again(&self, id: &str, name: &str, chain: &Chain, now: i64) -> bool {
+        let Some(der) = store::leaf_of(&chain.pem) else {
+            return false;
+        };
+        let done = issued::edit(self.auth.state(), name, now, |k| {
+            k.issued.push(Issued {
+                leaf: chain.leaf.clone(),
+                der: issued::text_of(&der),
+                key: chain.key.clone(),
+                account: String::new(),
+                grant: id.to_owned(),
+                not_before: chain.not_before,
+                not_after: chain.not_after,
+                kept: true,
+                order: String::new(),
+                unsure: true,
+                revoke: None,
+            });
+        });
+        if let Err(e) = &done {
+            tracing::warn!("{e}");
+        }
+        done.is_ok()
     }
 
     /// The certificates that were signed although their order failed, was cut off, or ran on another primary.
-    async fn late(&self, now: i64) {
-        let state = self.auth.state();
-        for (name, k) in issued::all(state) {
-            let mut note = self.note(&name);
+    /// `true` when an order was looked at.
+    async fn late(&self, kept: &Kept, now: i64) -> bool {
+        let mut any = false;
+        for (name, k) in kept {
+            let mut note = self.note(name);
             if k.sent.is_empty() || now < note.late_next {
                 continue;
             }
+            any = true;
             let account = match super::account(self.src, self.ca).await {
                 Ok(a) => a,
                 Err(why) => {
                     tracing::warn!("an order for {name} can't be looked at: {why}");
                     note.late_next = now + HOUR;
-                    self.keep(&name, &note);
+                    self.keep(name, &note);
                     continue;
                 }
             };
-            issued::note_account(state, account.id());
             let (mut waits, mut good) = (false, false);
-            for s in k.sent {
+            for s in &k.sent {
                 // Only the account that made an order can read it.
                 let late = if s.account == account.id() {
                     order::late_chain(&account, &s.order).await
@@ -238,13 +313,13 @@ impl Turn<'_> {
                 match late {
                     Ok(Late::Signed(chain)) => {
                         let why = "it was signed in an order that failed";
-                        good |= self.settle(&name, &s, &chain, why).await.is_ok();
+                        good |= self.settle(name, s, &chain, why).await.is_ok();
                     }
-                    Ok(Late::Nothing) => self.forget_sent(&name, &s.order, now),
+                    Ok(Late::Nothing) => self.forget_sent(name, &s.order, now),
                     Ok(Late::Pending) | Err(_) => waits = true,
                 }
             }
-            note = self.note(&name);
+            note = self.note(name);
             if good {
                 (note.failures, note.next_try, note.error) = (0, 0, None);
             }
@@ -257,12 +332,15 @@ impl Turn<'_> {
             } else {
                 0
             };
-            self.keep(&name, &note);
+            self.keep(name, &note);
         }
+        any
     }
 
-    /// A request whose key was revoked is of no use, also when the change of the grant was cut off.
-    async fn drop_revoked(&self, rows: &[(String, Row)]) {
+    /// A request whose key was revoked is of no use, also when the change of the grant was cut off. `true`
+    /// when there was one.
+    async fn drop_revoked(&self, rows: &[(String, Row)], kept: &Kept) -> bool {
+        let mut any = false;
         for (id, r) in rows {
             let Some(c) = r.certificate.as_ref().filter(|c| c.allowed) else {
                 continue;
@@ -270,10 +348,10 @@ impl Turn<'_> {
             let Some(key) = c.csr.as_ref().map(|q| q.key.clone()) else {
                 continue;
             };
-            let kept = issued::of(self.auth.state(), &c.name);
-            if !kept.is_ok_and(|k| k.revoked(&key)) {
+            if !kept.iter().any(|(n, k)| *n == c.name && k.revoked(&key)) {
                 continue;
             }
+            any = true;
             let done = crate::name_grants::change_certificate(self.src, id, |r| {
                 if let Some(c) = &mut r.certificate
                     && c.csr.as_ref().is_some_and(|q| q.key == key)
@@ -287,6 +365,7 @@ impl Turn<'_> {
                 tracing::warn!(%id, "a revoked key's request stays: {}", p.detail);
             }
         }
+        any
     }
 
     /// A trial value or a proof that stayed at the DNS provider when its order was given up for good.
@@ -313,7 +392,7 @@ impl Turn<'_> {
 
     fn forget_sent(&self, name: &str, order: &str, now: i64) {
         let done = issued::edit(self.auth.state(), name, now, |k| {
-            k.sent.retain(|s| s.order != order);
+            k.give_up(now, |s| s.order == order);
         });
         if let Err(e) = done {
             tracing::warn!("{e}");
@@ -322,11 +401,10 @@ impl Turn<'_> {
 
     /// REQ: API-918 (section 6) - revokes what is marked: at once, and then every hour until the authority has
     /// accepted it. `true` when the name had to be proved in an order for it.
-    async fn revoke_due(&self, now: i64) -> bool {
-        let state = self.auth.state();
-        for (name, k) in issued::all(state) {
+    async fn revoke_due(&self, kept: &Kept, now: i64) -> bool {
+        for (name, k) in kept {
             let due: Vec<Issued> = (k.valid(now).filter(|c| c.pending())).cloned().collect();
-            let mut note = self.note(&name);
+            let mut note = self.note(name);
             if due.is_empty() || now < note.revoke_next {
                 continue;
             }
@@ -337,15 +415,14 @@ impl Turn<'_> {
             match super::account(self.src, self.ca).await {
                 Err(why) => failed = Some(why),
                 Ok(account) => {
-                    issued::note_account(state, account.id());
                     for c in &due {
-                        let r = match self.revoke(&account, &name, c, proved).await {
+                        let r = match self.revoke(&account, name, c, proved).await {
                             Err(Unrevoked::NotAllowed(_)) if !proved && !ordered => {
                                 ordered = true;
-                                match self.prove(&account, &name).await {
+                                match self.prove(&account, name).await {
                                     Ok(()) => {
                                         proved = true;
-                                        self.revoke(&account, &name, c, true).await
+                                        self.revoke(&account, name, c, true).await
                                     }
                                     Err(why) => {
                                         // An order for the proof is counted: not every hour.
@@ -362,10 +439,14 @@ impl Turn<'_> {
                     }
                 }
             }
-            note = self.note(&name);
+            if super::issuer(self.src).is_err() {
+                // No failure: the primary asks, this node or another one.
+                return ordered;
+            }
+            note = self.note(name);
             note.revoke_next = if failed.is_some() { now + wait } else { 0 };
             note.revoke_error = failed;
-            self.keep(&name, &note);
+            self.keep(name, &note);
             if ordered {
                 return true;
             }
@@ -420,7 +501,7 @@ impl Turn<'_> {
         const HOLDER: &str = "only the holder of the certificate's key can revoke it now";
         let place = (self.place(name))
             .ok_or_else(|| format!("no DNS provider can prove {name} any more: {HOLDER}"))?;
-        issued::may(self.auth.state(), name, self.clock.now())?;
+        issued::may(self.auth.state(), name, self.clock.now(), For::Proof)?;
         let who = Self::who(format!("the revocation of a certificate for {name}"));
         let _running = self.src.name_grants.certificates.run(name);
         self.trial(name, &place, &who, 0)
@@ -468,11 +549,11 @@ impl Turn<'_> {
     }
 
     /// The companions whose certificate can be ordered now, in their order.
-    fn queue(&self, rows: &[(String, Row)], now: i64) -> Vec<Due> {
-        let state = self.auth.state();
+    fn queue(&self, rows: &[(String, Row)], kept: Kept, now: i64) -> Vec<Due> {
         let memory = &self.src.name_grants.certificates;
         let settings = serde_json::to_string(self.e).unwrap_or_default();
-        let view = certificate::View::of(self.src);
+        let kept: HashMap<String, ByName> = kept.into_iter().collect();
+        let view = certificate::View::with(self.src, Some(self.auth.state()), kept);
         let mut out = Vec::new();
         for (id, r) in rows.iter().filter(|(_, r)| !r.on_hold) {
             let Some(c) = r.certificate.as_ref().filter(|c| c.allowed) else {
@@ -506,7 +587,7 @@ impl Turn<'_> {
             if view.halted(id, r, c).is_some() || (!asked && now < n.next_try) {
                 continue;
             }
-            if issued::may(state, &c.name, now).is_err() {
+            if view.may_order(&c.name, now).is_err() {
                 // The word of an administrator doesn't outlive a limit.
                 memory.take_asked(&c.name);
                 continue;
@@ -526,7 +607,13 @@ impl Turn<'_> {
     /// One order, and what comes of it.
     async fn order(&self, d: Due) {
         let _ = self.src.name_grants.certificates.take_asked(&d.name);
-        let r = self.obtain(&d).await;
+        let r = match self.obtain(&d).await {
+            // This node may not order any more, or lost touch for a moment: that is no failure either.
+            Err(Fail::Failed(_) | Fail::NotYet(_)) if super::issuer(self.src).is_err() => {
+                Err(Fail::stop("this node doesn't order any more"))
+            }
+            r => r,
+        };
         let now = self.clock.now();
         let mut n = self.note(&d.name);
         match r {
@@ -614,7 +701,7 @@ impl Turn<'_> {
             by: d.row.key.clone(),
             name: d.name.clone(),
             key: request.key.clone(),
-            fresh: !kept.has_for(&request.key)
+            fresh: !kept.has_for(&d.id, &request.key)
                 && c.chain.as_ref().is_none_or(|k| k.key != request.key),
         };
         certificate::check(self.src, &start).map_err(Fail::Halted)?;
@@ -670,7 +757,6 @@ impl Turn<'_> {
     ) -> Result<String, String> {
         let state = self.auth.state();
         let account = super::account(self.src, self.ca).await?;
-        issued::note_account(state, account.id());
         account.id().clone_into(&mut lock(&guard.account));
         // The authority doesn't count an order that names the certificate it replaces, and refuses it from
         // another account than the one that ordered that. Not after a failure, as for the cluster's own.
@@ -708,7 +794,11 @@ impl Turn<'_> {
         guard: &dyn Guard,
         who: Who,
     ) -> Result<Got, String> {
-        let count = || issued::count(self.auth.state(), name, self.clock.now());
+        let what = match finish {
+            Finish::ProofOnly => For::Proof,
+            _ => For::Certificate,
+        };
+        let count = || issued::count(self.auth.state(), name, self.clock.now(), what);
         count()?;
         let names = [name.to_owned()];
         let place = |d: &str| self.e.challenge(self.cfg, d);
@@ -745,6 +835,7 @@ impl Turn<'_> {
             unanswered: false,
         })?;
         // Before the write: also when this node stops in the middle, the value is taken away later.
+        let was_left = self.note(name).left;
         self.may_be_left(name, true);
         let t: Trial = engine()
             .probe(self.auth, &cfg, &h, who, &place.record)
@@ -752,8 +843,12 @@ impl Turn<'_> {
         let Some(wait) = t.next_try(unanswered) else {
             return Ok(());
         };
-        if !matches!(t.kind, TrialKind::Unanswered | TrialKind::Other) {
-            self.may_be_left(name, false);
+        match t.kind {
+            TrialKind::Unanswered | TrialKind::Other => {}
+            // Somebody else's values are there, and none of ours.
+            TrialKind::NotOwned => self.may_be_left(name, false),
+            // This trial wrote nothing: what an earlier one left is there as before.
+            _ => self.may_be_left(name, was_left),
         }
         Err(NotYet {
             wait: i64::try_from(wait.as_secs()).unwrap_or(DAY).max(1),
@@ -799,7 +894,8 @@ impl Turn<'_> {
     async fn settle(&self, name: &str, s: &Sent, chain: &str, why: &str) -> Result<(), Fail> {
         let state = self.auth.state();
         let now = self.clock.now();
-        note_signed(state, name, s, chain, now);
+        // The order stays noted when its certificate can't be, so that it is read again.
+        note_signed(state, name, s, chain, now).map_err(Fail::Failed)?;
         let leaf = store::leaf_of(chain).map(|l| issued::leaf_name(&l));
         let start = Start {
             id: s.grant.clone(),
@@ -902,15 +998,21 @@ impl Fail {
 }
 
 /// Notes a signed certificate, once.
-fn note_signed(state: &wrendns_store::state::State, name: &str, s: &Sent, chain: &str, now: i64) {
+fn note_signed(
+    state: &wrendns_store::state::State,
+    name: &str,
+    s: &Sent,
+    chain: &str,
+    now: i64,
+) -> Result<(), String> {
     let Some(der) = store::leaf_of(chain) else {
         tracing::warn!("the authority signed something for {name} that is no certificate");
-        return;
+        return Ok(());
     };
     let leaf = issued::leaf_name(&der);
     // One whose dates don't read is kept for as long as any lives.
     let (not_before, not_after) = store::dates_of(&der).unwrap_or((now, now + 100 * DAY));
-    let done = issued::edit(state, name, now, |k| {
+    issued::edit(state, name, now, |k| {
         if !k.issued.iter().any(|i| i.leaf == leaf) {
             k.issued.push(Issued {
                 leaf,
@@ -921,13 +1023,13 @@ fn note_signed(state: &wrendns_store::state::State, name: &str, s: &Sent, chain:
                 not_before,
                 not_after,
                 kept: false,
+                order: s.order.clone(),
+                unsure: false,
                 revoke: None,
             });
         }
-    });
-    if let Err(e) = done {
-        tracing::error!("a signed certificate for {name} can't be noted: {e}");
-    }
+    })
+    .map_err(|e| format!("a signed certificate can't be noted: {e}"))
 }
 
 /// The caller's say in a companion's order: the check of the grant at each step, and the notes.
@@ -953,7 +1055,7 @@ impl Guard for Watch<'_> {
             })
     }
 
-    fn sent(&self, order: &str) {
+    fn sent(&self, order: &str) -> Result<(), String> {
         let s = Sent {
             order: order.to_owned(),
             account: lock(&self.account).clone(),
@@ -963,20 +1065,22 @@ impl Guard for Watch<'_> {
             fresh: self.start.fresh,
             at: self.clock.now(),
         };
-        let kept = issued::edit(self.auth.state(), &self.start.name, s.at, |k| {
+        issued::edit(self.auth.state(), &self.start.name, s.at, |k| {
             k.sent.push(s.clone());
-        });
-        if let Err(e) = kept {
-            tracing::error!("an order that is being signed can't be noted: {e}");
-        }
+        })
+        .map_err(|e| format!("the order can't be noted, so its request is not sent: {e}"))?;
         *lock(&self.sent) = Some(s);
+        Ok(())
     }
 
     fn signed(&self, chain: &str) {
         self.signed.store(true, Ordering::SeqCst);
         if let Some(s) = lock(&self.sent).as_ref() {
-            let state = self.auth.state();
-            note_signed(state, &self.start.name, s, chain, self.clock.now());
+            let (state, name) = (self.auth.state(), &self.start.name);
+            // `Turn::settle` does it again, and keeps the order when it fails there too.
+            if let Err(e) = note_signed(state, name, s, chain, self.clock.now()) {
+                tracing::error!(%name, "{e}");
+            }
         }
     }
 }
@@ -989,7 +1093,9 @@ impl Guard for Proof<'_> {
         super::issuer(self.0)
     }
 
-    fn sent(&self, _: &str) {}
+    fn sent(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
 
     fn signed(&self, _: &str) {}
 }

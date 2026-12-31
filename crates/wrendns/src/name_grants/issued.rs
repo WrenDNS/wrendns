@@ -6,7 +6,8 @@
 //! It is a row of the node-managed kind `companion_cert`, by host name, so it outlives the grant: a new
 //! approval doesn't start a count again, and a certificate can be revoked after its companion was
 //! removed. A row holds certificates and hashes of public keys, never a secret. An older build skips the
-//! kind.
+//! kind, and a cluster whose primary was an older build for a while has lost the rows: every member of
+//! this build keeps what it knew of them ([`learn`]) and brings it back when it is promoted ([`recall`]).
 //!
 //! What the primary alone remembers (a wait after a failure, the last error) is a [`Note`] in its
 //! `meta`: a new primary starts without waits.
@@ -30,6 +31,8 @@ pub(crate) const VALID: usize = 8;
 const KEYS: usize = 8;
 const NOTE: &str = "acme.companion.";
 const ACCOUNT: &str = "acme.account";
+/// What this node knew of the rows when it last saw them, by host name.
+const KNOWN: &str = "acme.issued";
 const DAY: i64 = 86_400;
 /// How long an order whose answer was lost is asked about.
 pub(crate) const LATE_FOR: i64 = 7 * DAY;
@@ -71,6 +74,13 @@ pub(crate) struct Issued {
     /// Its chain was stored for the companion. Otherwise nobody got it from here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) kept: bool,
+    /// The address of the order that it was signed in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) order: String,
+    /// What is known of it is out of a backup or an old copy: its key may have been revoked since, so a
+    /// request with that key is judged as one with a new key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unsure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) revoke: Option<Mark>,
 }
@@ -137,8 +147,67 @@ impl ByName {
     /// Drops what counts for nothing any more.
     fn tidy(&mut self, now: i64) {
         self.orders.retain(|t| orders::counts(*t, now));
+        self.give_up(now, |s| s.at + LATE_FOR <= now);
         self.issued.retain(|c| c.not_after > now);
-        self.sent.retain(|s| s.at + LATE_FOR > now);
+    }
+
+    /// The orders that `of` takes are asked about no more. A certificate that is known to be signed in one
+    /// of them and that nobody got is revoked.
+    pub(crate) fn give_up(&mut self, now: i64, of: impl Fn(&Sent) -> bool) {
+        let (gone, stay): (Vec<Sent>, Vec<Sent>) =
+            std::mem::take(&mut self.sent).into_iter().partition(of);
+        self.sent = stay;
+        for s in gone {
+            let revoked = self.revoked(&s.key);
+            let left = |c: &Issued| !c.kept && c.order == s.order && c.revoke.is_none();
+            self.mark(if revoked { COMPROMISED } else { CESSATION }, now, left);
+        }
+    }
+
+    /// Adds what an older copy of the row knows and this one doesn't. Where both know a certificate this
+    /// one counts, but a mark and a revoked key are never lost.
+    fn absorb(&mut self, old: &Self) {
+        if self.is_empty() {
+            self.sent.clone_from(&old.sent);
+        }
+        for t in &old.orders {
+            if !self.orders.contains(t) {
+                self.orders.push(*t);
+            }
+        }
+        self.orders.sort_unstable();
+        for o in &old.issued {
+            match self.issued.iter_mut().find(|c| c.leaf == o.leaf) {
+                None => self.issued.push(Issued {
+                    unsure: true,
+                    ..o.clone()
+                }),
+                Some(c) if o.revoke.is_some() && !c.done() => {
+                    let stolen = o.revoke.as_ref().is_some_and(|m| m.why == COMPROMISED);
+                    let better = c.revoke.is_none() || o.done() || stolen;
+                    if better {
+                        c.revoke.clone_from(&o.revoke);
+                    }
+                    if o.done() {
+                        c.der.clear();
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        let mut keys = old.revoked_keys.clone();
+        keys.retain(|k| !self.revoked(k));
+        keys.append(&mut self.revoked_keys);
+        for k in &keys {
+            self.remember(k);
+        }
+    }
+
+    /// The row without what counts for nothing any more, when that is another one.
+    pub(crate) fn outdated(&self, now: i64) -> bool {
+        let mut row = self.clone();
+        row.tidy(now);
+        row != *self
     }
 
     fn is_empty(&self) -> bool {
@@ -153,9 +222,11 @@ impl ByName {
         (self.issued.iter()).filter(move |c| c.not_after > now && !c.done())
     }
 
-    /// Whether the companion got a certificate for `key` that isn't to be revoked.
-    pub(crate) fn has_for(&self, key: &str) -> bool {
-        (self.issued.iter()).any(|c| c.kept && c.key == key && c.revoke.is_none())
+    /// Whether the companion `grant` got a certificate for `key` that isn't to be revoked. One of another
+    /// companion, or one that only a backup tells of, says nothing.
+    pub(crate) fn has_for(&self, grant: &str, key: &str) -> bool {
+        (self.issued.iter())
+            .any(|c| c.kept && !c.unsure && c.grant == grant && c.key == key && c.revoke.is_none())
     }
 
     pub(crate) fn revoked(&self, key: &str) -> bool {
@@ -186,9 +257,10 @@ impl ByName {
     }
 
     /// Whether one more order is allowed now, by what is counted for the name.
-    fn may(&self, now: i64) -> Result<(), String> {
+    pub(crate) fn may(&self, now: i64, what: For) -> Result<(), String> {
         let valid = self.valid(now).count();
-        if valid >= VALID {
+        // An order for a proof signs nothing, and it is what a revocation needs.
+        if valid >= VALID && what == For::Certificate {
             return Err(format!(
                 "{valid} certificates for this name are valid, and there is no reason for more: revoke those that nobody uses"
             ));
@@ -200,6 +272,14 @@ impl ByName {
             "the most WrenDNS orders for one companion's name",
         )
     }
+}
+
+/// What an order is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum For {
+    Certificate,
+    /// Only the proof of the name, so that this account may revoke.
+    Proof,
 }
 
 /// `sha256:<base64url>` of a certificate.
@@ -290,17 +370,17 @@ pub(crate) fn edit<T>(
 }
 
 /// REQ: API-918 (section 3) - whether one more order for `name` is allowed now, by both limits.
-pub(crate) fn may(state: &State, name: &str, now: i64) -> Result<(), String> {
-    of(state, name)?.may(now)?;
+pub(crate) fn may(state: &State, name: &str, now: i64, what: For) -> Result<(), String> {
+    of(state, name)?.may(now, what)?;
     orders::may_for_companions(state, now)
 }
 
 /// Counts an order for `name` in both counts, before it is made. An error when none is allowed, or when
 /// it can't be kept.
-pub(crate) fn count(state: &State, name: &str, now: i64) -> Result<(), String> {
+pub(crate) fn count(state: &State, name: &str, now: i64, what: For) -> Result<(), String> {
     let _turn = turn();
     let mut row = of(state, name)?;
-    row.may(now)?;
+    row.may(now, what)?;
     row.tidy(now);
     row.orders.push(now);
     let total = orders::one_more_for_companions(state, now)?;
@@ -320,6 +400,76 @@ pub(crate) fn count(state: &State, name: &str, now: i64) -> Result<(), String> {
         )
         .map(|_| ())
         .map_err(|e| format!("the order can't be counted, so it is not made: {e}"))
+}
+
+// ---- what a member keeps of the rows
+
+fn known(state: &State) -> Result<Vec<(String, ByName)>, String> {
+    let Some(text) = state.meta_get(KNOWN).map_err(|e| e.to_string())? else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_str(&text).unwrap_or_else(|e| {
+        tracing::warn!("what this node knew of the companions' certificates can't be read: {e}");
+        Vec::new()
+    }))
+}
+
+/// REQ: API-918, CLU-010, CLU-015 - keeps the rows that this node sees, beside what it knew. A primary of
+/// an older build publishes none of them, and what is to be revoked and which keys were revoked must
+/// not be forgotten with it.
+pub(crate) fn learn(state: &State, rows: &[(String, ByName)], now: i64) -> Result<(), String> {
+    let before = known(state)?;
+    let mut all = before.clone();
+    for (name, row) in rows {
+        match all.iter_mut().find(|(n, _)| n == name) {
+            Some((_, k)) => {
+                let old = std::mem::replace(k, row.clone());
+                k.absorb(&old);
+            }
+            None => all.push((name.clone(), row.clone())),
+        }
+    }
+    for (_, k) in &mut all {
+        k.tidy(now);
+    }
+    all.retain(|(_, k)| !k.is_empty());
+    if all == before {
+        return Ok(());
+    }
+    let text = (!all.is_empty())
+        .then(|| serde_json::to_string(&all))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    state
+        .meta_set(KNOWN, text.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+/// A promoted node brings back what it knew and the rows that it took over don't have.
+pub(crate) fn recall(state: &State, now: i64) -> Result<(), String> {
+    for (name, k) in known(state)? {
+        // A row that doesn't read stops the orders for its name as it is.
+        if let Err(e) = of(state, &name) {
+            tracing::warn!("{e}");
+            continue;
+        }
+        edit(state, &name, now, |row| row.absorb(&k))?;
+    }
+    Ok(())
+}
+
+/// REQ: API-918, API-007 (section 3) - a restored database: a key may have been revoked since the backup was
+/// made, so none of them is ordered again without the rule for a new key. The account is another one.
+pub(crate) fn mark_restored(state: &State, now: i64) -> Result<(), String> {
+    for key in [KNOWN, ACCOUNT] {
+        state.meta_set(key, None).map_err(|e| e.to_string())?;
+    }
+    for (name, _) in all(state) {
+        edit(state, &name, now, |k| {
+            k.issued.iter_mut().for_each(|c| c.unsure = true);
+        })?;
+    }
+    Ok(())
 }
 
 /// What the primary remembers of the certificate for one name.
@@ -375,8 +525,12 @@ pub(crate) fn noted(state: &State) -> Vec<String> {
         .collect()
 }
 
-/// Drops the notes of a node that isn't the primary: they would be old ones when it is again.
+/// Drops the notes of a node that isn't the primary: they would be old ones when it is again. So would the
+/// account's address: the cluster may have another account by then.
 pub(crate) fn forget_notes(state: &State) {
+    if account(state).is_some() {
+        forget_account(state);
+    }
     for name in noted(state) {
         keep_note(state, &name, &Note::default());
     }
@@ -385,6 +539,12 @@ pub(crate) fn forget_notes(state: &State) {
 /// The account's address at Let's Encrypt, for a CAA record.
 pub(crate) fn account(state: &State) -> Option<String> {
     state.meta_get(ACCOUNT).ok().flatten()
+}
+
+pub(crate) fn forget_account(state: &State) {
+    if let Err(e) = state.meta_set(ACCOUNT, None) {
+        tracing::warn!("an old account's address stays: {e}");
+    }
 }
 
 pub(crate) fn note_account(state: &State, id: &str) {

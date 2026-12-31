@@ -75,8 +75,14 @@ fn right(r: &Row) -> Result<Certificate, Problem> {
     (r.certificate.clone().filter(|c| c.allowed)).ok_or_else(|| not_granted(r.certificate.as_ref()))
 }
 
-fn reply(src: &Sources, id: &str, r: &Row) -> CompanionReply {
-    CompanionReply::Certificate(Box::new(certificate::told(src, id, r, unix_now())))
+async fn reply(
+    src: &Arc<Sources>,
+    id: &str,
+    r: &Row,
+    source: IpAddr,
+) -> Result<CompanionReply, Problem> {
+    let told = certificate::tell(src, id, r, Place::of(r, source)).await?;
+    Ok(CompanionReply::Certificate(Box::new(told)))
 }
 
 fn bad_csr(reason: &str, text: impl Into<String>) -> Problem {
@@ -145,7 +151,7 @@ pub(super) async fn put(
             row.certificate = Some(c);
             save(src, id, row.clone(), Vec::new()).await?;
         }
-        return Ok(reply(src, id, &row));
+        return reply(src, id, &row, source).await;
     }
     may_change(src, id)?;
     let place = Place::of(&row, source);
@@ -157,14 +163,14 @@ pub(super) async fn put(
     };
     c.asked = ask.port;
     // REQ: API-918 (section 5) - a key that got a certificate before is the companion's: nothing is asked.
-    let waits = if kept.has_for(&key) {
+    let waits = if kept.has_for(id, &key) {
         None
     } else {
         certificate::unsettled(&row, &c, place, &Tables::of(src))
     };
     if waits.is_some() {
+        // `ended` stays: nothing is in use yet, and the companion may be another caller than this one.
         c.waiting = Some(new);
-        c.ended = None;
     } else {
         // What waited from the same place is out of date by now.
         c.waiting.take_if(|w| w.place == place);
@@ -179,7 +185,7 @@ pub(super) async fn put(
         &json!({ "key": key, "address": place, "waits": waits }),
     );
     crate::acme::worker().wake();
-    Ok(reply(src, id, &row))
+    reply(src, id, &row, source).await
 }
 
 /// REQ: API-918 (section 2) - where the certificate stands, with its chain.
@@ -192,13 +198,23 @@ pub(super) async fn get(
     let _turn = src.name_grants.turn.lock().await;
     let mut row = admitted(src, id, call, "GET", source).await?;
     let mut c = right(&row)?;
-    // Once for each chain: from then on the companion has it, and an earlier key's certificate can go.
-    if c.chain.is_some() && c.fetched.is_none() {
-        c.fetched = Some(unix_now());
-        row.certificate = Some(c);
-        save(src, id, row.clone(), Vec::new()).await?;
+    // Once for each chain: from then on the companion has it. An earlier key's certificate goes only after a
+    // call from a confirmed place: a thief with the approval key could end the companion's own otherwise.
+    if c.chain.is_some() {
+        let before = c.clone();
+        let now = unix_now();
+        c.fetched.get_or_insert(now);
+        if c.fetched_confirmed.is_none()
+            && c.is_confirmed(Place::of(&row, source), &Tables::of(src))
+        {
+            c.fetched_confirmed = Some(now);
+        }
+        if c != before {
+            row.certificate = Some(c);
+            save(src, id, row.clone(), Vec::new()).await?;
+        }
     }
-    Ok(reply(src, id, &row))
+    reply(src, id, &row, source).await
 }
 
 /// REQ: API-918 (sections 2 and 6) - the companion doesn't want it any more. The right stays.
@@ -221,7 +237,7 @@ pub(super) async fn drop_it(
     }
     let key = (c.csr.as_ref().or(c.waiting.as_ref())).map(|r| r.key.clone());
     if key.is_none() && c.chain.is_none() {
-        return Ok(reply(src, id, &row));
+        return reply(src, id, &row, source).await;
     }
     may_change(src, id)?;
     c.drop_all();
@@ -233,7 +249,7 @@ pub(super) async fn drop_it(
         id,
         &json!({ "key": key }),
     );
-    Ok(reply(src, id, &row))
+    reply(src, id, &row, source).await
 }
 
 // ---- the administrator's
@@ -322,8 +338,10 @@ pub(super) async fn act(
     };
     let (what, detail) = match action {
         NameGrantCertificateAction::Order => {
-            order_now(src, &id, &row, &c)?;
-            let detail = json!({ "action": "order", "name": c.name });
+            let (node, named, r) = (Arc::clone(src), id.clone(), row.clone());
+            on_state(&auth_of(src)?, move |_| order_now(&node, &named, &r, &c)).await?;
+            let name = row.certificate.as_ref().map(|c| &c.name);
+            let detail = json!({ "action": "order", "name": name });
             auth_of(src)?.record(&by.actor, "name_grant.certificate", &id, &detail);
             return admin::shown(src, &id).await;
         }
@@ -348,7 +366,7 @@ pub(super) async fn act(
             }
             c.confirm_places_of(&row, &Tables::of(src));
             c.waiting = None;
-            c.refused = None;
+            (c.refused, c.refused_from) = (None, None);
             c.accept(new);
             (
                 "name_grant.certificate_key",
@@ -356,9 +374,10 @@ pub(super) async fn act(
             )
         }
         NameGrantCertificateAction::RefuseKey { key } => {
-            seen_key(&c, &key)?;
+            let from = seen_key(&c, &key)?.place;
             c.waiting = None;
             c.refused = Some(key.clone());
+            c.refused_from = Some(from);
             (
                 "name_grant.certificate_key",
                 json!({ "key": key, "allowed": false }),
@@ -400,14 +419,14 @@ fn order_now(src: &Sources, id: &str, r: &Row, c: &Certificate) -> Result<(), Pr
         return Err(conflict("the companion hasn't sent its request yet")
             .hint("It does so within 10 minutes when it is on."));
     }
-    let state = auth_of(src)?;
-    if let Some(s) = View::of(src).halted(id, r, c)
+    let view = View::of(src);
+    if let Some(s) = view.halted(id, r, c)
         && s.reason != Some("restored")
     {
         return Err(conflict(s.detail.unwrap_or_default()).reason(s.reason.unwrap_or_default()));
     }
     crate::acme::issuer(src).map_err(conflict)?;
-    issued::may(state.state(), &c.name, unix_now()).map_err(|e| conflict(e).reason("limit"))?;
+    (view.may_order(&c.name, unix_now())).map_err(|e| conflict(e).reason("limit"))?;
     // After a restore this is the administrator's yes, for every certificate.
     confirm_restored(src)?;
     memory.ask(&c.name);

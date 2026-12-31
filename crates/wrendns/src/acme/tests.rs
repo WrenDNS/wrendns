@@ -1609,6 +1609,8 @@ const FILMS: &str = "films.example.net";
 #[derive(Default)]
 struct Say {
     refuse: Option<Step>,
+    /// It can't keep the order's address.
+    forgetful: bool,
     asked: std::sync::Mutex<Vec<Step>>,
     sent: std::sync::Mutex<Vec<String>>,
     signed: std::sync::Mutex<Vec<String>>,
@@ -1626,8 +1628,12 @@ impl Guard for Say {
         Ok(())
     }
 
-    fn sent(&self, order: &str) {
+    fn sent(&self, order: &str) -> Result<(), String> {
+        if self.forgetful {
+            return Err("it can't be noted".to_owned());
+        }
         self.sent.lock().unwrap().push(order.to_owned());
+        Ok(())
     }
 
     fn signed(&self, chain: &str) {
@@ -1752,7 +1758,8 @@ async fn api_918_an_order_sends_the_companions_request_and_makes_no_key() {
     assert_eq!(r.ca.requests(), [csr.der().to_vec()], "sent unchanged");
     assert_eq!(*say.proved.lock().unwrap(), [true], "before the clean-up");
     assert_eq!(say.sent.lock().unwrap().len(), 1);
-    assert_eq!(*say.asked.lock().unwrap(), [Step::Announce, Step::Send]);
+    let steps = [Step::Write, Step::Announce, Step::Send];
+    assert_eq!(*say.asked.lock().unwrap(), steps);
     assert_eq!(*say.signed.lock().unwrap(), std::slice::from_ref(&chain));
     let f = r.judged(&chain, &csr, FILMS).unwrap();
     assert_eq!(Some(f.leaf), store::leaf_of(&chain));
@@ -1769,7 +1776,11 @@ async fn api_918_an_order_sends_the_companions_request_and_makes_no_key() {
 /// signed, and the proof does not stay.
 #[tokio::test]
 async fn api_918_nothing_is_signed_when_the_caller_says_no() {
-    for (slug, step, told) in [("before", Step::Announce, 0), ("atlast", Step::Send, 1)] {
+    for (slug, step, told) in [
+        ("first", Step::Write, 0),
+        ("before", Step::Announce, 0),
+        ("atlast", Step::Send, 1),
+    ] {
         let r = rig(slug, LIVE).await;
         let (account, csr) = (r.account().await, companion());
         let say = Say {
@@ -1777,13 +1788,30 @@ async fn api_918_nothing_is_signed_when_the_caller_says_no() {
             ..Say::default()
         };
         let got = r.order_of(&account, Finish::Theirs(&csr), None, &say).await;
-        assert_eq!(got.err().unwrap(), "the right was taken away", "{slug}");
+        let why = got.err().unwrap();
+        assert!(why.contains("the right was taken away"), "{slug}: {why}");
         assert_eq!(r.told(), told, "{slug}");
         assert!(r.ca.signed().is_empty(), "{slug}");
         assert!(say.sent.lock().unwrap().is_empty(), "{slug}");
         assert!(say.signed.lock().unwrap().is_empty(), "{slug}");
         assert_eq!(r.films_proof(), None, "{slug}");
     }
+}
+
+/// An order whose address can't be kept sends no request: its certificate could never be found.
+#[tokio::test]
+async fn api_918_an_order_that_cannot_be_noted_signs_nothing() {
+    let r = rig("unnoted", LIVE).await;
+    let (account, csr) = (r.account().await, companion());
+    let say = Say {
+        forgetful: true,
+        ..Say::default()
+    };
+    let got = r.order_of(&account, Finish::Theirs(&csr), None, &say).await;
+    assert_eq!(got.err().unwrap(), "it can't be noted");
+    assert_eq!(r.ca.requests(), Vec::<Vec<u8>>::new());
+    assert_eq!(r.ca.signed(), Vec::<Vec<u8>>::new());
+    assert_eq!(r.films_proof(), None);
 }
 
 /// With a proof that the authority still holds there is nothing to announce, and the last look is
@@ -1962,7 +1990,7 @@ async fn api_918_a_revocation_by_another_account_works_after_the_proof() {
     let say = Say::default();
     let got = r.order_of(&new, Finish::ProofOnly, None, &say).await;
     assert!(matches!(got, Ok(Got::Proved)));
-    assert_eq!(*say.asked.lock().unwrap(), [Step::Announce]);
+    assert_eq!(*say.asked.lock().unwrap(), [Step::Write, Step::Announce]);
     assert_eq!(r.ca.signed().len(), 2, "nothing more is signed");
     assert_eq!(r.films_proof(), None);
     revoke(src, &new, &second, Why::Cessation).await.unwrap();

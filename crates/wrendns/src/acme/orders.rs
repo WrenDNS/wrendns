@@ -61,18 +61,27 @@ pub(crate) fn within(orders: &[i64], now: i64, most: usize, what: &str) -> Resul
     }
 }
 
-/// REQ: API-918 (design `companion-certificates`, section 3) - the orders for all companions that count now.
-pub(crate) fn for_companions(state: &State, now: i64) -> Result<Vec<i64>, String> {
+/// REQ: API-918 (design `companion-certificates`, section 3) - the orders for all companions, as they are kept.
+pub(crate) fn of_companions(state: &State) -> Result<Vec<i64>, String> {
     let all = state.managed(KIND).map_err(|e| e.to_string())?;
-    let mut orders =
-        (all.iter().find(|m| m.name == COMPANIONS)).map_or(Ok(Vec::new()), |m| read(&m.body))?;
+    (all.iter().find(|m| m.name == COMPANIONS)).map_or(Ok(Vec::new()), |m| read(&m.body))
+}
+
+/// Those that count now.
+pub(crate) fn for_companions(state: &State, now: i64) -> Result<Vec<i64>, String> {
+    let mut orders = of_companions(state)?;
     orders.retain(|t| counts(*t, now));
     Ok(orders)
 }
 
 pub(crate) fn may_for_companions(state: &State, now: i64) -> Result<(), String> {
+    room_for_companions(&of_companions(state)?, now)
+}
+
+/// Whether one more order for a companion is allowed after `orders`.
+pub(crate) fn room_for_companions(orders: &[i64], now: i64) -> Result<(), String> {
     within(
-        &for_companions(state, now)?,
+        orders,
         now,
         COMPANIONS_WEEKLY,
         "the most WrenDNS orders for all companions",

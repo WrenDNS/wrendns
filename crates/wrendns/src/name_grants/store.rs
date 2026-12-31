@@ -507,6 +507,7 @@ pub(crate) fn mark_restored(db: &Path, now: u64) -> Result<usize, String> {
             };
         }
     };
+    super::issued::mark_restored(&state, i64::try_from(now).unwrap_or(i64::MAX))?;
     let all: Vec<(String, Row)> = rows(&state)?
         .into_iter()
         .map(|(id, r)| {

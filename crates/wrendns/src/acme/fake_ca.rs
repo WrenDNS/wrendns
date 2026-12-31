@@ -204,6 +204,7 @@ pub(super) fn for_entry(e: &CertificateConfig) -> Ca {
         return super::nowhere();
     };
     Ca {
+        staging: e.staging,
         directory: ca.url(if e.staging {
             "staging/dir"
         } else {

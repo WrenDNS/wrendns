@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -32,7 +32,8 @@ use super::store::Row;
 use crate::acme::csr::{self, Csr};
 use crate::http::Sources;
 
-const DAY: i64 = 86_400;
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
 /// A renewed chain that the companion doesn't fetch for this long is told.
 const NOT_FETCHED: i64 = 3 * DAY;
 /// A renewal or a revocation this late is a warning, and this little life left is severe.
@@ -167,11 +168,18 @@ pub(crate) struct Certificate {
     /// The key that an administrator refused last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) refused: Option<String>,
+    /// Where that one came from, until the place is confirmed: a companion there makes no other key by
+    /// itself. One at another place isn't meant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refused_from: Option<Place>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) chain: Option<Chain>,
     /// When the companion fetched [`Self::chain`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fetched: Option<i64>,
+    /// When it fetched it from a confirmed place: an earlier key's certificate is revoked a day after that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fetched_confirmed: Option<i64>,
     /// [`REVOKED`], until the next request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ended: Option<String>,
@@ -209,8 +217,10 @@ impl Certificate {
         self.csr = None;
         self.before = None;
         self.waiting = None;
+        self.refused_from = None;
         self.chain = None;
         self.fetched = None;
+        self.fetched_confirmed = None;
     }
 
     /// REQ: API-918 (sections 5 and 9) - `place` is confirmed from now on, with the MACs of now: the one
@@ -218,6 +228,7 @@ impl Certificate {
     pub(crate) fn confirm(&mut self, place: Place, tables: &Tables) {
         self.confirmed.retain(|c| c.place != place);
         self.confirmed.push(Confirmed::new(place, tables));
+        self.refused_from.take_if(|p| *p == place);
     }
 
     /// The places that the grant `r` has now are the confirmed ones.
@@ -412,7 +423,22 @@ pub(crate) fn check(src: &Sources, s: &Start) -> Result<Row, Halt> {
 pub(crate) struct Memory {
     running: Mutex<Option<String>>,
     asked: Mutex<HashSet<String>>,
+    idle: Mutex<Option<Idle>>,
+    /// When the account's address is asked for again.
+    account_next: Mutex<i64>,
 }
+
+/// A look of the worker that found nothing to do, and what it looked at.
+#[derive(Debug)]
+struct Idle {
+    at: i64,
+    version: u64,
+    cfg: Weak<Config>,
+}
+
+/// How long nothing is looked at again when nothing changed. Every wait of the worker is longer or doesn't
+/// have to be exact.
+const IDLE: i64 = 60;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -452,6 +478,35 @@ impl Memory {
     pub(crate) fn forget_asked(&self) {
         lock(&self.asked).clear();
     }
+
+    /// Whether a look less than a minute ago found nothing to do, and neither the stored entries
+    /// (`version`) nor the configuration changed since.
+    pub(crate) fn is_idle(&self, version: u64, cfg: &Arc<Config>, now: i64) -> bool {
+        lock(&self.asked).is_empty()
+            && lock(&self.idle).as_ref().is_some_and(|i| {
+                i.version == version
+                    && (i.at..i.at + IDLE).contains(&now)
+                    && std::ptr::eq(i.cfg.as_ptr(), Arc::as_ptr(cfg))
+            })
+    }
+
+    pub(crate) fn set_idle(&self, version: u64, cfg: &Arc<Config>, now: i64) {
+        *lock(&self.idle) = Some(Idle {
+            at: now,
+            version,
+            cfg: Arc::downgrade(cfg),
+        });
+    }
+
+    /// Whether the account's address may be asked for now; the next time is an hour later.
+    pub(crate) fn may_ask_account(&self, now: i64) -> bool {
+        let mut next = lock(&self.account_next);
+        let may = !(*next - HOUR..*next).contains(&now);
+        if may {
+            *next = now + HOUR;
+        }
+        may
+    }
 }
 
 // ---- where a certificate stands
@@ -490,6 +545,8 @@ impl Status {
 pub(crate) struct View<'a> {
     src: &'a Sources,
     names: HashMap<String, ByName>,
+    /// The orders for all companions, on the primary.
+    orders: Result<Vec<i64>, String>,
     state: Option<&'a State>,
 }
 
@@ -502,11 +559,30 @@ impl<'a> View<'a> {
             Some(s) => issued::all(s),
             None => issued::of_entries(&crate::node_managed::applied_entries(&src.config.load())),
         };
+        Self::with(src, state, names.into_iter().collect())
+    }
+
+    /// The same from rows that were read already.
+    pub(crate) fn with(
+        src: &'a Sources,
+        state: Option<&'a State>,
+        names: HashMap<String, ByName>,
+    ) -> Self {
+        let orders = state.map_or(Ok(Vec::new()), crate::acme::orders::of_companions);
         Self {
             src,
-            names: names.into_iter().collect(),
+            names,
+            orders,
             state,
         }
+    }
+
+    /// Whether one more order for `name` is allowed now, by both limits.
+    pub(crate) fn may_order(&self, name: &str, now: i64) -> Result<(), String> {
+        if let Some(k) = self.name(name) {
+            k.may(now, issued::For::Certificate)?;
+        }
+        crate::acme::orders::room_for_companions(self.orders.as_ref().map_err(Clone::clone)?, now)
     }
 
     /// Whether anything is kept of a companion's certificate.
@@ -523,15 +599,29 @@ impl<'a> View<'a> {
             .map_or_else(Note::default, |s| issued::note(s, name))
     }
 
-    /// Where the certificate of the grant stands, when it has the right.
-    pub(crate) fn status(&self, id: &str, r: &Row, now: i64) -> Option<Status> {
+    /// Where the certificate of the grant stands, when it has the right. `from`: the place of the companion
+    /// that asks; without one it is for an administrator.
+    pub(crate) fn status(
+        &self,
+        id: &str,
+        r: &Row,
+        from: Option<Place>,
+        now: i64,
+    ) -> Option<Status> {
         let c = r.certificate.as_ref().filter(|c| c.allowed)?;
-        if c.csr.is_none() && c.waiting.is_none() {
-            return Some(Status::of(if c.is_revoked() {
-                REVOKED
-            } else {
-                "request_needed"
-            }));
+        if c.csr.is_none() {
+            // Whoever holds the approval key can send a key that waits, and have it refused. It must neither
+            // hide from the companion at its own address that its certificate was revoked, nor keep it
+            // from sending its own key.
+            let theirs = |p: Option<Place>| p.is_some() && (from.is_none() || p == from);
+            let waits = theirs(c.waiting.as_ref().map(|w| w.place));
+            let refused = theirs(c.refused_from);
+            if c.is_revoked() && !waits && !(refused && from.is_some()) {
+                return Some(Status::of(REVOKED));
+            }
+            if c.waiting.is_none() && !refused {
+                return Some(Status::of("request_needed"));
+            }
         }
         if c.ready(now).is_some() {
             return Some(Status::of("ready"));
@@ -541,7 +631,7 @@ impl<'a> View<'a> {
         }
         let note = self.note(&c.name);
         Some(self.halted(id, r, c).unwrap_or_else(|| {
-            if let Some(Err(why)) = self.state.map(|s| issued::may(s, &c.name, now)) {
+            if let Err(why) = self.may_order(&c.name, now) {
                 return Status::waits("limit", why);
             }
             let asked = self.src.name_grants.certificates.is_asked(&c.name);
@@ -602,7 +692,11 @@ impl<'a> View<'a> {
         if c.csr.is_none() {
             return Some(Status::waits(
                 "admin",
-                "A new key for the certificate waits for you.",
+                if c.waiting.is_some() {
+                    "A new key for the certificate waits for you."
+                } else {
+                    "You refused the companion's key. It sends another one when its own administrator asks for it."
+                },
             ));
         }
         r.answered().is_none().then(|| {
@@ -635,12 +729,27 @@ fn told_detail(reason: &str) -> &'static str {
     }
 }
 
-/// REQ: API-918 (section 2) - the answer to the three signed calls, for a grant that has the right.
-pub(crate) fn told(src: &Sources, id: &str, r: &Row, now: i64) -> NameGrantCertificate {
+/// REQ: API-918 (section 2) - the answer to the three signed calls to the companion at `from`, for a grant that
+/// has the right. It reads the state database, so not on the caller's thread.
+pub(crate) async fn tell(
+    src: &Arc<Sources>,
+    id: &str,
+    r: &Row,
+    from: Place,
+) -> Result<NameGrantCertificate, Problem> {
+    let (src, id, r) = (Arc::clone(src), id.to_owned(), r.clone());
+    let now = i64::try_from(wrendns_verdict::unix_now()).unwrap_or(i64::MAX);
+    tokio::task::spawn_blocking(move || told(&src, &id, &r, from, now))
+        .await
+        .map_err(|e| Problem::internal(format!("request worker failed: {e}")))
+}
+
+fn told(src: &Sources, id: &str, r: &Row, from: Place, now: i64) -> NameGrantCertificate {
     let Some(c) = r.certificate.as_ref() else {
         return NameGrantCertificate::default();
     };
-    let s = (View::of(src).status(id, r, now)).unwrap_or_else(|| Status::of("request_needed"));
+    let s = (View::of(src).status(id, r, Some(from), now))
+        .unwrap_or_else(|| Status::of("request_needed"));
     let chain = c.chain.as_ref();
     NameGrantCertificate {
         ask_again: match (s.state, s.reason) {
@@ -666,21 +775,23 @@ pub(crate) fn told(src: &Sources, id: &str, r: &Row, now: i64) -> NameGrantCerti
 }
 
 /// REQ: API-918 (section 2) - what the records answer says, when the right is there.
-pub(crate) fn brief(
-    src: &Sources,
+pub(crate) async fn brief(
+    src: &Arc<Sources>,
     id: &str,
     r: &Row,
-    now: i64,
-) -> Option<Box<NameGrantCertificateState>> {
-    r.certificate.as_ref().filter(|c| c.allowed)?;
-    let t = told(src, id, r, now);
-    Some(Box::new(NameGrantCertificateState {
+    from: Place,
+) -> Result<Option<Box<NameGrantCertificateState>>, Problem> {
+    if !r.certificate.as_ref().is_some_and(|c| c.allowed) {
+        return Ok(None);
+    }
+    let t = tell(src, id, r, from).await?;
+    Ok(Some(Box::new(NameGrantCertificateState {
         state: t.state,
         name: t.name,
         request_key: t.request_key,
         waiting_key: t.waiting_key,
         leaf: t.leaf,
-    }))
+    })))
 }
 
 // ---- for an administrator
@@ -752,7 +863,7 @@ pub(crate) fn info(v: &View<'_>, id: &str, r: &Row, now: i64) -> Option<NameGran
     let kept = name.as_deref().and_then(|n| v.name(n));
     let being_revoked = kept.is_some_and(|k| k.valid(now).any(issued::Issued::pending));
     let revocable = kept.is_some_and(|k| k.valid(now).any(|c| c.revoke.is_none()));
-    let Some(s) = v.status(id, r, now) else {
+    let Some(s) = v.status(id, r, None, now) else {
         return Some(NameGrantCertificateInfo {
             state: "off".to_owned(),
             port: c.asked,
@@ -836,7 +947,7 @@ pub(crate) fn listed(
                 .max()
         };
         let note = v.note(name);
-        let status = grant.and_then(|(id, r)| v.status(id, r, now));
+        let status = grant.and_then(|(id, r)| v.status(id, r, None, now));
         let waits = status.filter(|s| matches!(s.state, "waiting" | "ordering"));
         let (state, reason, detail) = if last(false).is_some() {
             ("valid", None, note.error)

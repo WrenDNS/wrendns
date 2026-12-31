@@ -239,7 +239,7 @@ pub(crate) async fn store_chain(
         return Ok(());
     }
     c.chain = Some(chain);
-    c.fetched = None;
+    (c.fetched, c.fetched_confirmed) = (None, None);
     c.before = None;
     put_by_worker(src, id, row).await
 }

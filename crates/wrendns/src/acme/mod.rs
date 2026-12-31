@@ -66,6 +66,8 @@ const STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
 /// An authority: where it is, and the roots its certificates have to lead to.
 struct Ca {
     directory: String,
+    /// It signs test certificates.
+    staging: bool,
     roots: Arc<RootCertStore>,
 }
 
@@ -74,6 +76,7 @@ struct Ca {
 fn ca(e: &CertificateConfig) -> Ca {
     Ca {
         directory: if e.staging { STAGING } else { PRODUCTION }.to_owned(),
+        staging: e.staging,
         roots: store::public_roots(),
     }
 }
@@ -95,6 +98,7 @@ fn ca(_: &CertificateConfig) -> Ca {
 fn nowhere() -> Ca {
     Ca {
         directory: "https://127.0.0.1:1/dir".to_owned(),
+        staging: false,
         roots: store::public_roots(),
     }
 }
@@ -135,7 +139,9 @@ impl order::Guard for OwnNames {
     }
 
     // The cluster's own certificates are not noted apart from the stored chain.
-    fn sent(&self, _: &str) {}
+    fn sent(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
 
     fn signed(&self, _: &str) {}
 }
@@ -428,11 +434,6 @@ impl Worker {
         let name = e.name.as_str();
         store::room(src, name)?;
         let account = account(src, ca).await?;
-        if !e.staging
-            && let Some(a) = src.auth.get()
-        {
-            crate::name_grants::issued::note_account(a.state(), account.id());
-        }
         orders::count(src, e, clock.now())?;
         let place = |d: &str| e.challenge(cfg, d);
         let order = order::Order {
@@ -605,7 +606,15 @@ async fn account(src: &Arc<Sources>, ca: &Ca) -> Result<instant_acme::Account, S
         store::keep_account(src, &k).await?;
         k
     };
-    order::account(&ca.directory, &key).await
+    let account = order::account(&ca.directory, &key).await?;
+    // REQ: API-918 (design `companion-certificates`, section 4) - at every use, so that the address for a CAA
+    // record is the one of the key that is stored now.
+    if !ca.staging
+        && let Some(a) = src.auth.get()
+    {
+        crate::name_grants::issued::note_account(a.state(), account.id());
+    }
+    Ok(account)
 }
 
 /// REQ: API-918 - whether an account key is stored: a node that was rebuilt gets another account.
