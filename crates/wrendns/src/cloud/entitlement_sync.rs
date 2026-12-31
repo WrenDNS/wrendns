@@ -12,7 +12,9 @@
 
 use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::{Deserialize, Serialize};
-use wrendns_tunnel::entitlement::{STATUS_OK, STATUS_RATE_LIMITED, STATUS_STORE_UNAVAILABLE};
+use wrendns_tunnel::entitlement::{
+    MAX_RETRY_AFTER_S, STATUS_OK, STATUS_RATE_LIMITED, STATUS_STORE_UNAVAILABLE,
+};
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 3_600;
@@ -195,6 +197,24 @@ impl Asking {
         }
     }
 
+    /// REQ: CLD-912 — a time that was written while the node's clock was ahead never silences the
+    /// node: no time is taken as further from `now` than the node itself could have set it.
+    fn bound(&mut self, now: u64) {
+        self.last_complete = self.last_complete.filter(|&at| at <= now);
+        let cap = |t: &mut Option<u64>, by: u64| *t = t.map(|t| t.min(now + by));
+        cap(&mut self.daily_at, DAILY + DAILY_JITTER);
+        cap(&mut self.wait_until, LONGEST_WAIT + LONGEST_WAIT / 10);
+        cap(&mut self.held_until, u64::from(MAX_RETRY_AFTER_S));
+        // After `store_unavailable` the requests after a revocation wait out the named time too.
+        let latest = (now + REVOKED_LONGEST).max(self.wait_until.unwrap_or(0));
+        if let Some(r) = self.revoked.as_mut() {
+            r.next_at = r.next_at.min(latest);
+        }
+        if let Some(at) = self.outstanding.as_mut().and_then(|o| o.sent_at.as_mut()) {
+            *at = (*at).min(now);
+        }
+    }
+
     /// What to do now. `tunnel` is the number of the full tunnel that is up, when both sides list
     /// the group; `sent` says whether a request has left the queue.
     pub(crate) fn poll(
@@ -204,6 +224,7 @@ impl Asking {
         facts: Facts,
         sent: impl Fn(&[u8; 16]) -> bool,
     ) -> Option<Action> {
+        self.bound(now);
         if (self.outstanding.as_ref()).is_some_and(|o| o.sent_at.is_none() && sent(&o.request_id)) {
             self.note_sent(now);
         }
@@ -235,11 +256,12 @@ impl Asking {
             self.wait_until = None;
             self.want = true;
         }
-        if self.daily_at.is_some_and(|t| now >= t) {
-            self.daily_at = None;
-            self.want |=
-                self.wait_until.is_none() && self.revoked.is_none() && self.outstanding.is_none();
-        }
+        // REQ: CLD-912 — the daily time stays until a request goes, which sets the next one: a
+        // wait or an outstanding request only holds it back.
+        self.want |= self.daily_at.is_some_and(|t| now >= t)
+            && self.wait_until.is_none()
+            && self.revoked.is_none()
+            && self.outstanding.is_none();
         if !std::mem::take(&mut self.want) {
             return None;
         }
@@ -283,7 +305,6 @@ impl Asking {
                 if after_revocation {
                     self.revoked = None;
                 }
-                self.last_complete = Some(now);
                 self.held_until = None;
                 self.store_step = 0;
             }
@@ -295,17 +316,11 @@ impl Asking {
 
     /// A set arrived unasked and is looked at. `true`: the outstanding request is given up.
     pub(crate) fn unasked(&mut self, now: u64, status: &str, retry_after_s: u32) -> bool {
-        match status {
-            STATUS_OK => {
-                self.last_complete = Some(now);
-                false
-            }
-            STATUS_RATE_LIMITED => {
-                self.rate_limited(now, retry_after_s);
-                self.outstanding.take().is_some()
-            }
-            _ => false,
+        if status != STATUS_RATE_LIMITED {
+            return false;
         }
+        self.rate_limited(now, retry_after_s);
+        self.outstanding.take().is_some()
     }
 
     fn rate_limited(&mut self, now: u64, retry_after_s: u32) {
@@ -335,6 +350,9 @@ impl Asking {
     /// The node has checked a complete set. `unknown_key`: an object of it needs a key manifest
     /// that the node does not have.
     pub(crate) fn taken(&mut self, now: u64, facts: Facts, unknown_key: bool) {
+        // REQ: CLD-912 — noted here and not when the set arrives, so that the stored state never
+        // says that a set came of which nothing was stored.
+        self.last_complete = Some(now);
         self.unknown_key = unknown_key;
         // The set was checked with this manifest: it is no news.
         self.manifest_seq = Some(facts.manifest_seq);
@@ -387,6 +405,7 @@ impl Asking {
     /// # Errors
     /// The time until which the wait after `rate_limited` runs.
     pub(crate) fn ask_now(&mut self, now: u64) -> Result<(), u64> {
+        self.bound(now);
         if let Some(until) = self.held_until.filter(|&t| t > now) {
             return Err(until);
         }

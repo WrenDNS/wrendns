@@ -239,10 +239,10 @@ impl PlatformState {
             return (false, Vec::new());
         }
         let manifest = self.manifest.as_ref();
-        let licence_now = self
-            .entitlements
-            .licence_now(now, manifest, &self.timestamps);
-        let retired = !self.entitlements.retire_ended(licence_now).is_empty();
+        // REQ: CLD-912 — a deletion can't be taken back, so it is decided by signed times alone,
+        // never by the node's clock, which can be ahead.
+        let signed = self.entitlements.licence_now(0, manifest, &self.timestamps);
+        let retired = !self.entitlements.retire_ended(signed).is_empty();
         let products: BTreeSet<String> = self
             .entitlements
             .products()
@@ -544,6 +544,15 @@ impl PlatformService {
             .is_some()
     }
 
+    /// Whether the store holds a link: without one nothing of the tenant is asked for or kept.
+    pub(crate) fn is_linked(&self) -> bool {
+        self.state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entitlements
+            .is_linked()
+    }
+
     /// REQ: CLD-912 (T36.39) — runs `f` on the node's asking state with what the store says.
     pub(crate) fn with_asking<R>(&self, f: impl FnOnce(&mut Asking, Facts) -> R) -> R {
         let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
@@ -779,24 +788,33 @@ impl PlatformService {
                         }
                         // REQ: CLD-912 — the one before never counts in its place.
                         st.entitlements.forget_unread(&unread);
+                        // REQ: CLD-912 (ADR-1249 point 21) — these two are damaged entries too.
                         for value in persisted.limits {
+                            let product = first_name(&value);
                             match serde_json::from_value::<(String, RevocationLimits)>(value) {
                                 Ok((product, limits)) => {
                                     st.entitlements.restore_limits(&product, limits);
                                 }
-                                Err(err) => warn!(
-                                    "platform: ignored unreadable persisted revocation limits: {err}"
-                                ),
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored unreadable persisted revocation limits: {err}"
+                                    );
+                                    st.entitlements.forget_statements(product.as_deref());
+                                }
                             }
                         }
                         for value in persisted.retired {
+                            let product = first_name(&value);
                             match serde_json::from_value::<(String, RetiredStatement)>(value) {
                                 Ok((product, retired)) => {
                                     st.entitlements.restore_retired(&product, retired);
                                 }
-                                Err(err) => warn!(
-                                    "platform: ignored an unreadable deleted entitlement: {err}"
-                                ),
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored an unreadable deleted entitlement: {err}"
+                                    );
+                                    st.entitlements.forget_statements(product.as_deref());
+                                }
                             }
                         }
                         for value in persisted.timestamps {
@@ -2140,6 +2158,11 @@ async fn fetch_json(client: &FetchClient, url: &str, timeout: Duration) -> Resul
         return Err(format!("HTTP {}", status.as_u16()));
     }
     Ok(resp.into_body())
+}
+
+/// The product that a stored `(product, …)` pair names, when that much of it can be read.
+fn first_name(pair: &Value) -> Option<String> {
+    pair.get(0)?.as_str().map(str::to_owned)
 }
 
 /// The product that an unverified payload names, to place a stored entry that was refused.

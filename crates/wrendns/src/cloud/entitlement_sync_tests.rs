@@ -19,9 +19,13 @@ use wrendns_tunnel::proto::{self, Body, BrokerHello, HeartbeatAck, frame};
 use wrendns_tunnel::relay::AddressTable;
 use wrendns_tunnel::tls::{CaKey, KeyType, PinSet};
 
-use super::binding::{BindingFile, CloudState, LinkBinding};
+use super::binding::{
+    BindingFile, BindingStore, CloudState, LinkBinding, UnlinkMarker, UnlinkReason,
+};
 use super::cluster_ops_tests::{fast_timeouts, join_member, start_primary};
-use super::entitlement_sync::{Action, Asking, DAILY, DAILY_JITTER, FIRST_WAIT, Facts};
+use super::entitlement_sync::{
+    Action, Asking, DAILY, DAILY_JITTER, FIRST_WAIT, Facts, LONGEST_WAIT, NO_ANSWER,
+};
 use super::identity::{Identity, NodeKind, SystemClock, layout, write_atomic};
 use super::platform::{ArrivedSet, PlatformService};
 use super::platform_tests::{
@@ -89,7 +93,7 @@ struct Node {
     stop: watch::Sender<bool>,
     cluster: [u8; 8],
     id: [u8; 8],
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 async fn broker() -> (Arc<TestCa>, FakeBroker) {
@@ -142,7 +146,7 @@ impl Node {
             stop,
             cluster: cluster_id,
             id: node_id,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -185,6 +189,8 @@ impl Node {
                 TAKEN,
             )
             .await;
+        // As held from long ago: its next tunnel asks.
+        platform.with_asking(|a, _| *a = Asking::default());
     }
 
     /// The node's time and the age of its requests go on by `secs`.
@@ -904,4 +910,119 @@ fn cld_912_t36_39_a_rate_limit_comes_before_a_revocation() {
     assert!(asked(&mut a, TAKEN + 5_001).is_none(), "once");
     a.answered(TAKEN + 5_001, &id, "ok", 0);
     assert!(asked(&mut a, TAKEN + 5_000 + HOUR).is_none(), "answered");
+}
+
+/// `a` as a restart reads it.
+fn restarted(a: &Asking) -> Asking {
+    serde_json::from_value(serde_json::to_value(a).unwrap()).unwrap()
+}
+
+// REQ: CLD-912 — times that were written while the clock was ahead do not silence the node once
+// the clock is right.
+#[test]
+fn cld_912_t36_39_a_clock_that_was_ahead_does_not_silence_the_node() {
+    let ahead = TAKEN + 200 * DAILY;
+    let answered = |status: &str| {
+        let mut a = Asking::default();
+        let id = asked(&mut a, ahead).expect("on the new tunnel");
+        a.answered(ahead, &id, status, 0);
+        a
+    };
+    // The last complete set and the daily time.
+    let mut a = answered("ok");
+    a.taken(ahead, Facts::default(), false);
+    assert!(asked(&mut restarted(&a), TAKEN).is_some(), "a new tunnel");
+    assert!(asked(&mut a, TAKEN).is_none(), "the same tunnel");
+    assert!(asked(&mut a, TAKEN + DAILY + DAILY_JITTER).is_some());
+
+    // A growing wait.
+    let mut a = answered("unheard_of");
+    assert!(asked(&mut a, TAKEN).is_none());
+    assert!(asked(&mut a, TAKEN + LONGEST_WAIT + LONGEST_WAIT / 10).is_some());
+
+    // A rate limit: nothing longer than the cloud can name, for the button too.
+    let mut a = answered("rate_limited");
+    assert_eq!(a.ask_now(TAKEN), Err(TAKEN + 86_400));
+    assert!(asked(&mut a, TAKEN + 86_400).is_some());
+
+    // The wait after a revocation.
+    let mut a = Asking::default();
+    a.revoked(ahead);
+    let id = asked(&mut a, ahead).expect("at once");
+    a.answered(ahead, &id, "unheard_of", 0);
+    assert!(asked(&mut a, TAKEN).is_none());
+    assert!(asked(&mut a, TAKEN + FIRST_WAIT).is_some());
+
+    // A request with no answer.
+    let mut a = Asking::default();
+    asked(&mut a, ahead).expect("on the new tunnel");
+    let mut poll = |now| a.poll(now, Some(1), Facts::default(), |_| true);
+    assert_eq!(poll(ahead), None);
+    assert_eq!(poll(TAKEN), None);
+    assert_eq!(poll(TAKEN + NO_ANSWER), Some(Action::GiveUp));
+}
+
+// REQ: CLD-912 — a daily time that passes during a wait is kept: when an unasked set ends the
+// wait, the request goes.
+#[test]
+fn cld_912_t36_39_the_daily_time_is_kept_through_a_wait() {
+    let mut a = Asking::default();
+    let id = asked(&mut a, TAKEN).expect("on the new tunnel");
+    assert!(asked(&mut a, TAKEN).is_none(), "noted as sent");
+    // The wait ends after 29 hours and the daily time comes after at most 26.
+    let later = TAKEN + 5 * HOUR;
+    a.answered(later, &id, "store_unavailable", 86_400);
+    let now = TAKEN + DAILY + DAILY_JITTER + 1;
+    assert!(asked(&mut a, now).is_none(), "the wait holds it back");
+    assert!(!a.unasked(now, "ok", 0));
+    a.taken(now, Facts::default(), false);
+    assert!(asked(&mut a, now).is_some());
+}
+
+// REQ: CLD-912 — the last complete set is noted when the set is taken, so that a restart between
+// the answer and the store asks again.
+#[test]
+fn cld_912_t36_39_a_set_counts_as_complete_once_it_is_taken() {
+    let mut a = Asking::default();
+    let id = asked(&mut a, TAKEN).expect("on the new tunnel");
+    a.answered(TAKEN, &id, "ok", 0);
+    assert!(!a.unasked(TAKEN, "ok", 0));
+    assert!(asked(&mut restarted(&a), TAKEN + 60).is_some());
+    a.taken(TAKEN + 30, Facts::default(), false);
+    assert!(asked(&mut restarted(&a), TAKEN + 60).is_none());
+}
+
+// REQ: CLD-912 — after an unlink the node asks nothing on the tunnel that is still up, also when
+// only the stored binding says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_912_t36_39_after_an_unlink_nothing_is_asked() {
+    for on_disk in [false, true] {
+        let mut n = Node::started().await;
+        let mut t = n.tunnel().await;
+        let id = t.request().await;
+        t.answer(id, ok()).await;
+        if on_disk {
+            let kind = NodeKind {
+                witness: false,
+                ephemeral: false,
+            };
+            let identity = Identity::open(n.dir.path(), kind).unwrap();
+            let mut binding = identity.load_binding().unwrap().unwrap();
+            // A newer state, as the primary sends it.
+            binding.seq += 1;
+            binding.state.unlink = Some(UnlinkMarker {
+                reason: UnlinkReason::Unlink,
+            });
+            assert_eq!(
+                identity.save_binding(&binding).unwrap(),
+                BindingStore::Stored
+            );
+        } else {
+            n.src.platform.sync_cluster_link(None);
+        }
+        n.advance(DAILY + DAILY_JITTER + 60);
+        let asked = t.request_within(1_500).await;
+        assert!(asked.is_none(), "on_disk={on_disk}");
+        n.src.cloud.stop().await;
+    }
 }

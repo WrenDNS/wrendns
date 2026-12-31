@@ -2263,12 +2263,13 @@ async fn cld_912_t36_38_a_long_ended_statement_is_deleted_and_its_sequence_kept(
     let ended = T0 + 20 * DAY;
     let set = keys.set(&[draft("one", 4, ended)], None);
     take(&svc, set.clone(), TAKEN).await;
-    let empty = keys.set(&[], None);
+    // An empty statement list, with a timestamp that gives the signed time.
+    let signed = |at| keys.set(&[], Some((at, &[("one", 4)])));
     // Its latest end is `not_after` plus the 30 days of the offline grace.
     let gone = ended + (30 + 90) * DAY;
-    take(&svc, empty.clone(), gone).await;
+    take(&svc, signed(gone), gone).await;
     assert!(svc.stored_entitlement("one").is_some());
-    take(&svc, empty, gone + 1).await;
+    take(&svc, signed(gone + 1), gone + 1).await;
     assert!(svc.stored_entitlement("one").is_none());
     drop(svc);
     let again = node_over(
@@ -2285,4 +2286,62 @@ async fn cld_912_t36_38_a_long_ended_statement_is_deleted_and_its_sequence_kept(
     let renewed = keys.set(&[draft("one", 5, T0 + 250 * DAY)], None);
     take(&again, renewed, gone + 3).await;
     assert_eq!(answer_of(&again, "one").0, Some(5));
+}
+
+// REQ: CLD-912 — a clock that is ahead deletes no statement: only a signed time says that a
+// licence ended long ago, so the licence is there when the clock is right again.
+#[tokio::test]
+async fn cld_912_t36_39_a_clock_that_is_ahead_deletes_no_statement() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    let set = keys.set(&[draft("one", 4, T0 + 100 * DAY)], None);
+    take(&svc, set.clone(), TAKEN).await;
+    // The clock is years ahead while the service settles.
+    take(&svc, keys.set(&[], None), T0 + 1_000 * DAY).await;
+    assert!(svc.stored_entitlement("one").is_some());
+    take(&svc, set, TAKEN).await;
+    assert!(state_of(&svc, "one", TAKEN).permits_access());
+}
+
+// REQ: CLD-912 (ADR-1249 point 21) — an unreadable entry of the revocation limits or of the
+// deleted statements keeps no statement of the product that it names, or of any product.
+#[tokio::test]
+async fn cld_912_t36_39_an_unreadable_limit_or_deletion_keeps_no_statement() {
+    let keys = TestKeys::generate();
+    let paid = T0 + 100 * DAY;
+    let base = "https://platform.wrendns.test/platform/v1/";
+    for (list, damaged, other_stays) in [
+        ("limits", json!(["one", 7]), true),
+        ("limits", json!(7), false),
+        ("retired", json!(["one", 7]), true),
+        ("retired", json!({}), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = linked_node(&keys, dir.path(), &[]);
+        let set = keys.set(&[draft("one", 1, paid), draft("two", 1, paid)], None);
+        take(&svc, set, TAKEN).await;
+        drop(svc);
+
+        let store = State::open(&dir.path().join("state.db")).unwrap();
+        let mut held: Value =
+            serde_json::from_str(&store.meta_get("platform.entitlements").unwrap().unwrap())
+                .unwrap();
+        held[list] = json!([damaged]);
+        store
+            .meta_set("platform.entitlements", Some(&held.to_string()))
+            .unwrap();
+        drop(store);
+
+        let again = node_over(&keys, dir.path(), base);
+        assert!(
+            again.stored_entitlement("one").is_none(),
+            "{list} {damaged}"
+        );
+        assert_eq!(
+            again.stored_entitlement("two").is_some(),
+            other_stays,
+            "{list} {damaged}"
+        );
+    }
 }

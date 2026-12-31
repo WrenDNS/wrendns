@@ -1005,7 +1005,8 @@ impl CloudRuntime {
     #[allow(dead_code)] // called by the page's API (T36.40) and by tests
     pub(crate) fn check_entitlements_now(&self, sources: &Sources) -> CheckNow {
         let platform = &sources.platform;
-        let Some(active) = self.active().filter(|_| platform.has_root_keys()) else {
+        let offers = platform.has_root_keys() && platform.is_linked();
+        let Some(active) = self.active().filter(|_| offers) else {
             return CheckNow::NotOffered;
         };
         let snap = active.tunnel.status.snapshot();
@@ -3118,12 +3119,27 @@ async fn on_member_removed_result(
     }
 }
 
+/// Whether the stored binding says that the cluster is unlinked, also when another member did it.
+/// A binding that can't be read says nothing.
+async fn marked_unlinked(active: &Arc<ActiveRuntime>) -> bool {
+    let active = Arc::clone(active);
+    tokio::task::spawn_blocking(move || match active.identity.load_binding() {
+        Ok(Some(file)) => file.state.unlink.is_some(),
+        Ok(None) => true,
+        Err(_) => false,
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// REQ: CLD-912 (T36.39, `spec/14` §6.9 "Who asks, and when") — takes an unasked set that waits,
 /// and queues or gives up the request for one. Each full member does it for itself, the primary
 /// or not; a witness has no tunnel.
 async fn drive_entitlements(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
     let platform = &sources.platform;
-    if !platform.has_root_keys() {
+    // REQ: CLD-912 — this runtime goes on until the broker confirms an unlink: it asks for nothing
+    // and takes nothing from then on.
+    if !platform.has_root_keys() || !platform.is_linked() || marked_unlinked(active).await {
         return;
     }
     let now = active.clock.now_unix();

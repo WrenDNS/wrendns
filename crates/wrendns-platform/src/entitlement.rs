@@ -478,6 +478,17 @@ impl EntitlementStore {
         }
     }
 
+    /// REQ: CLD-912 (ADR-1249 point 21) — for a damaged entry of local state that is not a
+    /// statement: none of the statements of `product` are kept, or of any product when the entry
+    /// does not say which, until a set brings one. What a revocation left stays.
+    pub fn forget_statements(&mut self, product: Option<&str>) {
+        for (name, record) in &mut self.products {
+            if product.is_none_or(|p| p == name) {
+                record.history.clear();
+            }
+        }
+    }
+
     /// Bounds the timestamps' streams: of those that no held statement has, only the latest stay,
     /// up to [`MAX_SET_STATEMENTS`] streams in all.
     pub(crate) fn trim_timestamps(&mut self) {
@@ -546,7 +557,8 @@ impl EntitlementStore {
     }
 
     /// REQ: CLD-912 (`spec/14` §6.9 "What the node keeps") — deletes every statement whose licence
-    /// ended more than [`KEPT_AFTER_END_DAYS`] days ago. When the one that counts is deleted, the
+    /// ended more than [`KEPT_AFTER_END_DAYS`] days before `now`. The deletion is for good, so
+    /// `now` is a signed time, never the node's own clock. When the one that counts is deleted, the
     /// earlier ones go with it, so that none of them counts in its place, and its stream, sequence
     /// and key ID stay. Returns the products whose counting statement was deleted.
     pub fn retire_ended(&mut self, now: u64) -> Vec<String> {
