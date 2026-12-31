@@ -1264,6 +1264,7 @@ fn cld_912_api_906_what_counts_again_is_still_bounded_after_a_restart() {
 
 /// Two statements of one product, the later of which ends the licence early.
 #[test]
+#[allow(clippy::too_many_lines)] // one stored state, damaged in each way
 fn cld_912_an_unreadable_later_statement_never_lets_the_one_before_count() {
     let keys = TestKeys::generate();
     let dir = tempfile::tempdir().unwrap();
@@ -1300,6 +1301,31 @@ fn cld_912_an_unreadable_later_statement_never_lets_the_one_before_count() {
             T0 + sequence,
             T0 + 300 * DAY,
             "entitlement:wrenhub",
+        )
+        .0
+    };
+    let other_product = || {
+        let statement = EntitlementStatement {
+            id: "ent-wrencinema-1".into(),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: "wrencinema".into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after: T0 + 200 * DAY,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence: 1,
+        };
+        make_entitlement_bundle(
+            "ent-1",
+            &keys.entitlement_p256,
+            &statement,
+            T0 + 3,
+            T0 + 300 * DAY,
+            "entitlement:wrencinema",
         )
         .0
     };
@@ -1347,4 +1373,36 @@ fn cld_912_an_unreadable_later_statement_never_lets_the_one_before_count() {
     }
     // A damaged earlier one takes nothing away.
     assert_eq!(sequence(&damaged(0, "not base64!")), Some(2));
+
+    // A second product beside it. A stored entry whose stream was changed matches no restored
+    // product, so no statement of this state is kept.
+    let store = open();
+    store
+        .meta_set("platform.entitlements", Some(&stored))
+        .unwrap();
+    let svc = service(store);
+    svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &other_product(), T0 + 40 * DAY)
+        .unwrap();
+    drop(svc);
+    let both = open().meta_get("platform.entitlements").unwrap().unwrap();
+    for entry in [0, 1] {
+        let mut doc: serde_json::Value = serde_json::from_str(&both).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        let changed = entries
+            .iter_mut()
+            .filter(|e| e["signed"]["envelope"]["stream"] == "entitlement:wrenhub")
+            .nth(entry)
+            .unwrap();
+        changed["signed"]["envelope"]["stream"] = json!("entitlement:changed");
+        let store = open();
+        store
+            .meta_set("platform.entitlements", Some(&doc.to_string()))
+            .unwrap();
+        let svc = service(store);
+        assert_eq!(sequence(&svc), None, "entry {entry}");
+        assert!(
+            svc.stored_entitlement("wrencinema").is_none(),
+            "entry {entry}"
+        );
+    }
 }

@@ -12,7 +12,6 @@
 //!   are raised only once root keys are configured and either platform state has been loaded or
 //!   the cluster is linked to WrenDNS Cloud.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -434,14 +433,16 @@ impl PlatformService {
                         (persisted.tenant_id, persisted.cluster_id)
                     {
                         st.entitlements.set_link(tenant_id, cluster_id);
-                        // The streams whose latest stored statement could not be restored.
-                        let mut unread = BTreeSet::new();
+                        // The entries after which nothing of their stream could be restored:
+                        // the stream, and the product when the payload can still be read.
+                        let mut unread: Vec<(String, Option<String>)> = Vec::new();
                         for entry in persisted.entries {
                             let stream = entry.signed.envelope.stream.clone();
                             match base64::engine::general_purpose::STANDARD
                                 .decode(&entry.raw_payload_b64)
                             {
                                 Ok(raw_payload) => {
+                                    let product = named_product(&raw_payload);
                                     match st.entitlements.restore_stored(
                                         entry.signed,
                                         raw_payload,
@@ -450,14 +451,14 @@ impl PlatformService {
                                         eval_now,
                                     ) {
                                         Ok(()) => {
-                                            unread.remove(&stream);
+                                            unread.retain(|(named, _)| *named != stream);
                                         }
                                         Err(err) => {
                                             warn!(
                                                 reason = err.reason_code(),
                                                 "platform: refused persisted entitlement on startup: {err}"
                                             );
-                                            unread.insert(stream);
+                                            unread.push((stream, product));
                                         }
                                     }
                                 }
@@ -465,14 +466,12 @@ impl PlatformService {
                                     warn!(
                                         "platform: ignored persisted entitlement with invalid base64: {err}"
                                     );
-                                    unread.insert(stream);
+                                    unread.push((stream, None));
                                 }
                             }
                         }
                         // REQ: CLD-912 — the one before never counts in its place.
-                        for stream in &unread {
-                            st.entitlements.forget_statements(stream);
-                        }
+                        st.entitlements.forget_unread(&unread);
                         for (product, limits) in persisted.limits {
                             st.entitlements.restore_limits(&product, limits);
                         }
@@ -1356,6 +1355,12 @@ async fn fetch_json(client: &FetchClient, url: &str, timeout: Duration) -> Resul
         return Err(format!("HTTP {}", status.as_u16()));
     }
     Ok(resp.into_body())
+}
+
+/// The product that an unverified payload names, to place a stored entry that was refused.
+fn named_product(payload: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    value.get("product")?.as_str().map(str::to_owned)
 }
 
 /// Splits a strict I-JSON entitlement bundle into `(raw_signed_envelope_json, raw_payload_bytes)`.

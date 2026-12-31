@@ -419,13 +419,15 @@ impl EntitlementStore {
         }
     }
 
-    /// REQ: CLD-912 (ADR-1249 point 12) — for local state of which a later statement of `stream`
-    /// could not be read or was refused: keeps none of that product's statements until a set
-    /// brings one. The one before it must not count in its place, because the later one may have
-    /// ended the licence early. What a revocation left stays.
-    pub fn forget_statements(&mut self, stream: &str) {
-        for record in self.products.values_mut() {
-            if record
+    /// REQ: CLD-912 (ADR-1249 point 12) — for local state with entries that could not be read or
+    /// were refused, each named by the stream of its envelope and, when its payload says so, its
+    /// product. None of the statements of a named product are kept until a set brings one: the
+    /// one before must not count in its place, because the later one may have ended the licence
+    /// early. An entry that matches no restored product cannot be placed, so then no restored
+    /// statement is kept. What a revocation left stays.
+    pub fn forget_unread(&mut self, unread: &[(String, Option<String>)]) {
+        let matches = |name: &str, record: &ProductRecord, entry: &(String, Option<String>)| {
+            record
                 .history
                 .last()
                 .is_some_and(|held| held.signed.envelope.stream == entry.0)
@@ -598,9 +600,9 @@ impl EntitlementStore {
                 actual: env.scope.to_string(),
             });
         }
+        check_stream_kind(&env.stream)?;
         if env.tenant == "*" {
             return Err(PlatformError::EntitlementForbidsWildcardTenant);
-        check_stream_kind(&env.stream)?;
         }
         if env.tenant != link.tenant {
             return Err(PlatformError::TenantMismatch {
@@ -729,9 +731,9 @@ impl EntitlementStore {
     ) -> Result<EntitlementStatement, PlatformError> {
         let link = self.link.as_ref().ok_or(PlatformError::ClusterNotLinked)?;
 
+        check_stream_kind(&signed.envelope.stream)?;
         let value = parse_strict_ijson(payload)?;
         let statement: EntitlementStatement = serde_json::from_value(value)
-        check_stream_kind(&signed.envelope.stream)?;
             .map_err(|e| PlatformError::InvalidEntitlementField(e.to_string()))?;
 
         if statement.id.is_empty() {
@@ -1013,8 +1015,6 @@ impl EntitlementStore {
 }
 
 /// Keeps the statement that counts and [`MAX_EARLIER_STATEMENTS`] before it.
-fn trim(history: &mut Vec<StoredEntitlement>) {
-    let over = history.len().saturating_sub(MAX_EARLIER_STATEMENTS + 1);
 /// REQ: CLD-912 (§6.9 check 3) — a statement's stream is of the tenant's kind.
 pub(crate) fn check_stream_kind(stream: &str) -> Result<(), PlatformError> {
     if stream.starts_with(TENANT_STREAM_PREFIX) {
@@ -1026,6 +1026,8 @@ pub(crate) fn check_stream_kind(stream: &str) -> Result<(), PlatformError> {
     }
 }
 
+fn trim(history: &mut Vec<StoredEntitlement>) {
+    let over = history.len().saturating_sub(MAX_EARLIER_STATEMENTS + 1);
     history.drain(..over);
 }
 
