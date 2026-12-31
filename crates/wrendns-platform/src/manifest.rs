@@ -522,6 +522,7 @@ impl ManifestStore {
                 scope: scope.to_string(),
             });
         }
+        check_signature_form(key, scope, signature_b64)?;
         let message = domain_input(domain, canonical_payload);
         key.verify_signature(&message, signature_b64)?;
         Ok(key)
@@ -603,10 +604,29 @@ impl ManifestStore {
         now: u64,
     ) -> Result<&ManifestKey, PlatformError> {
         let key = self.lookup_key(key_id, scope, now)?;
+        check_signature_form(key, scope, signature_b64)?;
         let message = domain_input(domain, canonical_payload);
         key.verify_signature(&message, signature_b64)?;
         Ok(key)
     }
+}
+
+/// REQ: CLD-912 (`spec/14` §6.9, contract §14.1) — a statement and a timestamp signed with P-256
+/// have the 64 bytes r and s, never DER.
+fn check_signature_form(
+    key: &ManifestKey,
+    scope: &PlatformScope,
+    signature_b64: &str,
+) -> Result<(), PlatformError> {
+    if key.alg == KeyAlgorithm::EcdsaP256
+        && matches!(scope, PlatformScope::Entitlement | PlatformScope::Timestamp)
+        && decode_base64(signature_b64)?.len() != 64
+    {
+        return Err(PlatformError::InvalidSignatureEncoding(
+            "a statement or timestamp has a 64-byte signature (r, s), not DER".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_manifest_contents(manifest: &KeyManifest) -> Result<(), PlatformError> {

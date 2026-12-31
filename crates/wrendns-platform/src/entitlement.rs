@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::envelope::{SignedEnvelope, TenantExpectation, verify_envelope, verify_envelope_json};
+use crate::envelope::{
+    ContentEnvelope, SignedEnvelope, TenantExpectation, verify_envelope, verify_envelope_json,
+};
 use crate::error::PlatformError;
 use crate::jcs::parse_strict_ijson;
 use crate::manifest::{ManifestStore, PlatformScope, SignedTime};
@@ -420,6 +422,54 @@ impl EntitlementStore {
         &self.timestamps
     }
 
+    /// The tenant's timestamps, for a set from the cloud link.
+    pub(crate) const fn timestamps_mut(&mut self) -> &mut TenantTimestamps {
+        &mut self.timestamps
+    }
+
+    /// The statement that counts for `product`, when it has this very envelope. An earlier one
+    /// that was replaced is an older statement, and check 6 refuses it.
+    pub(crate) fn held_envelope(
+        &self,
+        product: &str,
+        envelope: &ContentEnvelope,
+    ) -> Option<&StoredEntitlement> {
+        self.get(product)
+            .filter(|held| held.signed.envelope == *envelope)
+    }
+
+    /// Check 6 of `spec/14` §6.9 for a statement that is not held yet.
+    pub(crate) fn check_new(
+        &self,
+        signed: &SignedEnvelope,
+        statement: &EntitlementStatement,
+        manifest_store: &ManifestStore,
+    ) -> Result<(), PlatformError> {
+        self.products
+            .get(&statement.product)
+            .map_or(Ok(()), |record| {
+                record.check_new(signed, statement, manifest_store)
+            })
+    }
+
+    /// Keeps a statement that passed every check: it counts now.
+    pub(crate) fn keep(
+        &mut self,
+        signed: SignedEnvelope,
+        raw_payload: Vec<u8>,
+        statement: EntitlementStatement,
+    ) {
+        let record = self.products.entry(statement.product.clone()).or_default();
+        record.history.push(StoredEntitlement {
+            signed,
+            raw_payload,
+            statement,
+            revoked_at: None,
+        });
+        trim(&mut record.history);
+        record.limits = RevocationLimits::default();
+    }
+
     /// Takes a tenant's timestamp that arrived as strict I-JSON bytes (`ADR-1249` point 7).
     pub fn apply_timestamp_json(
         &mut self,
@@ -688,7 +738,8 @@ impl EntitlementStore {
     }
 
     /// A statement for other clusters is taken too: it takes the place of the held one and gives
-    /// no licence on this cluster (ADR-1249 point 17).
+    /// no licence on this cluster (ADR-1249 point 17). The very same envelope again is no fault
+    /// and changes nothing.
     fn commit_verified_entitlement(
         &mut self,
         signed: SignedEnvelope,
@@ -698,21 +749,12 @@ impl EntitlementStore {
     ) -> Result<&StoredEntitlement, PlatformError> {
         let statement = self.check_statement(&signed, &payload, expected_product)?;
         let product = statement.product.clone();
-        if let Some(record) = self.products.get(&product) {
-            record.check_new(&signed, &statement, manifest_store)?;
+        let envelope = signed.envelope.clone();
+        if self.held_envelope(&product, &envelope).is_none() {
+            self.check_new(&signed, &statement, manifest_store)?;
+            self.keep(signed, payload, statement);
         }
-        let record = self.products.entry(product).or_default();
-        record.history.push(StoredEntitlement {
-            signed,
-            raw_payload: payload,
-            statement,
-            revoked_at: None,
-        });
-        trim(&mut record.history);
-        record.limits = RevocationLimits::default();
-        record
-            .history
-            .last()
+        self.held_envelope(&product, &envelope)
             .ok_or_else(|| PlatformError::InvalidEntitlementField("store insert failed".to_owned()))
     }
 

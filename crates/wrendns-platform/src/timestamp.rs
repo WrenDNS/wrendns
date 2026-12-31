@@ -459,15 +459,29 @@ impl TenantTimestamps {
     ) -> Result<(), PlatformError> {
         let (signed, canonical) = parse_signed(raw_json)?;
         // The very same statement again is no fault and changes nothing.
-        if self
-            .by_stream
-            .values()
-            .any(|held| held.statement == signed.statement)
-        {
+        if self.holds(&signed.statement) {
             return Ok(());
         }
-        verify_arriving(&signed, &canonical, manifest_store, now)?;
+        self.apply_new(&signed, &canonical, manifest_store, now)
+    }
+
+    /// Whether this very statement is held.
+    pub(crate) fn holds(&self, statement: &TimestampStatement) -> bool {
+        self.by_stream
+            .values()
+            .any(|held| held.statement == *statement)
+    }
+
+    /// The checks of a timestamp that is not held yet, in the order of `spec/14` §6.9.
+    pub(crate) fn apply_new(
+        &mut self,
+        signed: &SignedTimestamp,
+        canonical: &[u8],
+        manifest_store: &ManifestStore,
+        now: u64,
+    ) -> Result<(), PlatformError> {
         require_tenant_streams(&signed.statement)?;
+        verify_arriving(signed, canonical, manifest_store, now)?;
 
         // It does not go back, measured against all that are held.
         let latest_issued = self.latest_issued().unwrap_or(0);
@@ -488,7 +502,7 @@ impl TenantTimestamps {
                 incoming_manifest_seq: signed.statement.manifest_seq,
             });
         }
-        self.adopt(&signed);
+        self.adopt(signed);
         Ok(())
     }
 

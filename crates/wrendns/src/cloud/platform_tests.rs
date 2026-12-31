@@ -919,13 +919,15 @@ fn api_906_entitlement_ingest_evaluate_grace_and_companion_bundle_round_trip() {
         svc.evaluate_entitlement(true, "wrenhub", T0 + 30).0,
         EntitlementStatus::OtherClusters
     );
-    // Re-ingest for CLUSTER_A, then test rollback (same seq=1) & change assertion refusal.
-    svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 30)
+    // Re-ingest for CLUSTER_A, then the very same envelope again (ADR-1249: no fault, nothing
+    // changes) & change assertion refusal.
+    let first = svc
+        .ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 30)
         .unwrap();
-    assert!(matches!(
+    assert_eq!(
         svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 31),
-        Err(PlatformError::EntitlementRollback { .. })
-    ));
+        Ok(first)
+    );
     let change_assertion =
         br#"{"authenticatorData":"abc","clientDataJSON":"def","payload":"e30="}"#;
     assert!(matches!(
