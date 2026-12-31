@@ -521,6 +521,25 @@ fn work_out(
     }
 }
 
+/// REQ: API-920 - the addresses that the records in the home give `[local] shared_name` now; empty
+/// when it isn't set or has no record.
+pub(crate) fn shared_name_addresses(src: &Sources, cfg: &Config) -> Vec<IpAddr> {
+    let Some(name) = cfg.local.shared_name.as_deref() else {
+        return Vec::new();
+    };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let state = src.pipeline.current();
+    let devices = src.pipeline.device_names.load();
+    let published = src.pipeline.published_names.load();
+    let home = Home {
+        local: &state.policy.local,
+        zones: state.policy.zones.iter().map(|z| &z.data).collect(),
+        devices: &devices.data,
+        published: &published,
+    };
+    home.addresses(&name)
+}
+
 /// Works it out for this node, and stores it when it changed.
 pub(crate) async fn refresh(src: &Arc<Sources>) {
     let cfg = src.config.load_full();

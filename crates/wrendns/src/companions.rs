@@ -30,11 +30,12 @@ use wrendns_api::companions_api::{
     CompanionDiscovery, CompanionEntry, CompanionNameHolder, CompanionNodeHealth,
     CompanionPageInfo, CompanionPatch, CompanionsList,
 };
+use wrendns_api::node_facts::NodeFactsSetting;
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::companion::{
-    ALLOWED_ICONS, CompanionConfig, CompanionPage, CompanionRecord, CompanionSection,
-    ParsedUpstream, parse_upstream, refused_address_reason, valid_companion_id, valid_label,
-    valid_page_id, valid_page_path, valid_product_id,
+    ALLOWED_ICONS, CompanionConfig, CompanionNodeFacts, CompanionPage, CompanionRecord,
+    CompanionSection, ParsedUpstream, parse_upstream, refused_address_reason, valid_companion_id,
+    valid_label, valid_page_id, valid_page_path, valid_product_id,
 };
 use wrendns_config::{Config, SafeString};
 use wrendns_filter::fetch::Resolve as _;
@@ -2222,6 +2223,13 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
         .iter()
         .map(|c| {
             let mut entry = entry_from_config(c, snaps.get(c.id.as_str()), &node, is_admin);
+            // REQ: API-920 - during a start-up hold the key is out of the configuration in force.
+            if entry.node_facts.is_some()
+                && let Some(judged) = crate::node_facts::entry(src, c.id.as_str())
+            {
+                entry.node_facts = Some(node_facts_setting(judged.node_facts));
+                entry.node_facts_allowed = Some(judged.node_facts_allowed());
+            }
             if c.enabled
                 && let Some(product) = &c.product
             {
@@ -2376,6 +2384,9 @@ pub(crate) fn entry_from_config(
         header_timeout_s: is_admin.then(|| u16::try_from(c.header_timeout_s).unwrap_or(30)),
         enabled: is_admin.then_some(c.enabled),
         paired: None,
+        // REQ: API-920 - not for a link, which has no token.
+        node_facts: (is_admin && !c.link).then(|| node_facts_setting(c.node_facts)),
+        node_facts_allowed: (is_admin && !c.link).then(|| c.node_facts_allowed()),
         product: is_admin
             .then(|| c.product.as_ref().map(ToString::to_string))
             .flatten(),
@@ -3425,6 +3436,16 @@ pub(crate) async fn patch_companion(
         .into_iter()
         .find(|c| c.id.as_str() == id)
         .ok_or_else(|| Problem::new(Code::CompanionNotFound, format!("no companion `{id}`")))?;
+    // REQ: API-920, CLU-010 - judged here too: an older primary would drop the field from the patch.
+    let mut after = (*src.config.load_full()).clone();
+    if let Some(c) = after.companion.iter_mut().find(|c| c.id == updated.id) {
+        c.node_facts = updated.node_facts;
+    }
+    crate::upgrade_gate::enforce_companions(src.cluster.as_deref(), &src.config.load(), &after)
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade every member named, then repeat the write. DNS is unaffected.")
+        })?;
     edit_cluster_companions(
         src,
         EditOp::Patch {
@@ -3563,7 +3584,31 @@ fn patch_entry(entry: &mut CompanionConfig, patch: CompanionPatch) -> Result<(),
     if let Some(false) = patch.enabled {
         entry.enabled = false;
     }
+    if let Some(setting) = patch.node_facts {
+        // REQ: API-920 (ADR-1248) - off is always taken here; a new right is the guarded row's.
+        let had = entry.node_facts_allowed();
+        entry.node_facts = match setting {
+            NodeFactsSetting::Automatic => CompanionNodeFacts::Automatic,
+            NodeFactsSetting::On => CompanionNodeFacts::On,
+            NodeFactsSetting::Off => CompanionNodeFacts::Off,
+        };
+        if entry.node_facts_allowed() && !had {
+            return Err(Problem::new(
+                Code::WeakeningNeedsGuarded,
+                "changing `nodeFacts` gives the companion a new right",
+            )
+            .hint("Preview and confirm this change through /api/v1/guarded/companions."));
+        }
+    }
     Ok(())
+}
+
+fn node_facts_setting(s: CompanionNodeFacts) -> NodeFactsSetting {
+    match s {
+        CompanionNodeFacts::Automatic => NodeFactsSetting::Automatic,
+        CompanionNodeFacts::On => NodeFactsSetting::On,
+        CompanionNodeFacts::Off => NodeFactsSetting::Off,
+    }
 }
 
 #[cfg(test)]

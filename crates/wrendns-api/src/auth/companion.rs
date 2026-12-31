@@ -39,6 +39,8 @@ pub const TICKET_RATE_PER_MINUTE: usize = 10;
 pub const BLOCK_WRITE_RATE_PER_MINUTE: usize = 60;
 /// Maximum distinct token keys retained in the block write rate limiter.
 const BLOCK_WRITE_RATE_MAX_KEYS: usize = 1024;
+/// REQ: API-920 — maximum `GET /api/v1/companions/self/node-facts` calls per minute per token.
+pub const NODE_FACTS_RATE_PER_MINUTE: usize = 60;
 /// Maximum pass requests per minute per `(session, companion)` (§8.3).
 pub const PASS_RATE_PER_MINUTE: usize = 10;
 /// Window over which a session's client addresses remain valid for pass binding (§8.3).
@@ -294,6 +296,8 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
                 | "/api/v1/companions/self/keys"
                 | "/api/v1/companions/self/ended-sessions"
                 | "/api/v1/companions/self/entitlement"
+                // REQ: API-920 — the handler judges the right and has a code of its own for it.
+                | "/api/v1/companions/self/node-facts"
         )
     {
         return true;
@@ -378,6 +382,48 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
     false
 }
 
+/// A limit of `limit` calls a minute for each token, bounding the tracked keys at
+/// [`BLOCK_WRITE_RATE_MAX_KEYS`].
+fn check_token_rate(
+    rates: &Mutex<HashMap<String, Vec<u64>>>,
+    limit: usize,
+    what: &str,
+    token_id: &str,
+    now: u64,
+) -> Result<(), Problem> {
+    let mut map = rates.lock().unwrap_or_else(PoisonError::into_inner);
+    let cutoff = now.saturating_sub(60);
+    if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS && !map.contains_key(token_id) {
+        map.retain(|_, v| {
+            v.retain(|t| *t > cutoff);
+            !v.is_empty()
+        });
+        if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.last().copied().unwrap_or(0))
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    let times = map.entry(token_id.to_owned()).or_default();
+    times.retain(|t| *t > cutoff);
+    if times.len() >= limit {
+        let wait = times
+            .first()
+            .map_or(60, |oldest| oldest.saturating_add(60).saturating_sub(now))
+            .max(1);
+        return Err(Problem::new(
+            Code::RateLimited,
+            format!("at most {limit} {what} a minute per token"),
+        )
+        .retry_after(wait));
+    }
+    times.push(now);
+    Ok(())
+}
+
 type SessionStepUpMap = HashMap<Vec<u8>, (u64, Vec<String>)>;
 type SessionIpMap = HashMap<Vec<u8>, Vec<(IpAddr, u64)>>;
 
@@ -390,6 +436,7 @@ pub(crate) struct CompanionAuthStore {
     ticket_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
     pass_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
     block_write_rates: Mutex<HashMap<String, Vec<u64>>>,
+    node_facts_rates: Mutex<HashMap<String, Vec<u64>>>,
     step_up_last: Mutex<HashMap<(String, String), u64>>,
     /// Most recent step-up `(auth_time, amr)` per session hash so B4 assertions carry fresh
     /// step-up proof after the node's dialog succeeds (§7.6, §8.9).
@@ -1220,40 +1267,24 @@ impl CompanionAuthStore {
     /// REQ: API-912 (T55.2) — enforces at most [`BLOCK_WRITE_RATE_PER_MINUTE`] block writes
     /// (`PUT`/`DELETE`) per minute per token, bounding tracked keys at [`BLOCK_WRITE_RATE_MAX_KEYS`].
     pub(crate) fn check_block_write_rate(&self, token_id: &str, now: u64) -> Result<(), Problem> {
-        let mut map = self
-            .block_write_rates
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let cutoff = now.saturating_sub(60);
-        if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS && !map.contains_key(token_id) {
-            map.retain(|_, v| {
-                v.retain(|t| *t > cutoff);
-                !v.is_empty()
-            });
-            if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS
-                && let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, v)| v.last().copied().unwrap_or(0))
-                    .map(|(k, _)| k.clone())
-            {
-                map.remove(&oldest_key);
-            }
-        }
-        let times = map.entry(token_id.to_owned()).or_default();
-        times.retain(|t| *t > cutoff);
-        if times.len() >= BLOCK_WRITE_RATE_PER_MINUTE {
-            let wait = times
-                .first()
-                .map_or(60, |oldest| oldest.saturating_add(60).saturating_sub(now))
-                .max(1);
-            return Err(Problem::new(
-                Code::RateLimited,
-                format!("at most {BLOCK_WRITE_RATE_PER_MINUTE} block writes a minute per token"),
-            )
-            .retry_after(wait));
-        }
-        times.push(now);
-        Ok(())
+        check_token_rate(
+            &self.block_write_rates,
+            BLOCK_WRITE_RATE_PER_MINUTE,
+            "block writes",
+            token_id,
+            now,
+        )
+    }
+
+    /// REQ: API-920 — at most [`NODE_FACTS_RATE_PER_MINUTE`] node facts calls a minute per token.
+    pub(crate) fn check_node_facts_rate(&self, token_id: &str, now: u64) -> Result<(), Problem> {
+        check_token_rate(
+            &self.node_facts_rates,
+            NODE_FACTS_RATE_PER_MINUTE,
+            "node facts calls",
+            token_id,
+            now,
+        )
     }
 
     /// Checks the 30-second cooldown between step-up tickets for `(session_key, companion_id)`.

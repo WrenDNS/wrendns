@@ -1365,3 +1365,77 @@ test('api_912 companion block:write scope, guarded warning, pairing summary, act
     await page.request.delete(`/api/v1/companions/${id}`, { headers: h() }).catch(() => {});
   }
 });
+
+// REQ: API-920, API-901 (issue #612, ADR-1248) — the node facts on the entry of the companion `xdr`:
+// on without being set, what it sees, off at once, on again through the guarded change, and the call
+// with the companion's token.
+test('api_920 node facts: on by default for xdr, what it sees, off and on again', async () => {
+  const id = 'xdr';
+  try {
+    await page.goto('/#/settings?tab=companions');
+    const card = page.getByTestId('companions-card');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    const confirm = async (start: string) => {
+      await card.getByRole('button', { name: start }).click();
+      const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+      await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+      await card.getByLabel('Confirmation phrase').fill((await phraseEl.innerText()).trim());
+      await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+    };
+
+    await card.getByTestId('companion-add-btn').click();
+    await card.getByTestId('companion-upstream').fill('https://xdr.home.example.net');
+    await card.getByTestId('companion-address').fill('192.0.2.88');
+    await card.getByTestId('companion-id').fill(id);
+    await card.getByTestId('companion-label').fill('E2E Security');
+    await confirm('Review registration');
+
+    const line = card.getByTestId(`companion-node-facts-${id}`);
+    const state = card.getByTestId(`companion-node-facts-state-${id}`);
+    const sw = card.getByTestId(`companion-node-facts-switch-${id}`);
+    await expect(line).toContainText('Can read what this node is and which DNS servers it asks', { timeout: 15_000 });
+    await expect(state).toHaveText('On (automatic)');
+    await expect(sw).toBeChecked();
+
+    await card.getByTestId(`companion-node-facts-show-${id}`).click();
+    const view = card.getByTestId(`companion-node-facts-view-${id}`);
+    await expect(view).toContainText('Answers DNS on:', { timeout: 15_000 });
+    await expect(view).toContainText('Upstreams:');
+
+    await card.getByTestId(`companion-token-${id}`).click();
+    const bundleBox = card.getByTestId('companion-pairing-bundle');
+    await expect(bundleBox).toBeVisible({ timeout: 15_000 });
+    const bundle = JSON.parse(await bundleBox.locator('pre').innerText()) as { token: string };
+    const apiCtx = await request.newContext({
+      baseURL: page.url().split('#')[0],
+      extraHTTPHeaders: { authorization: `Bearer ${bundle.token}` },
+    });
+    try {
+      const call = () => apiCtx.get('/api/v1/companions/self/node-facts');
+      const on = await call();
+      expect(on.status(), await on.text()).toBe(200);
+      expect(on.headers()['cache-control']).toBe('no-store');
+      const { validateSchema } = await import('../../../tools/companion-conformance/validate.mjs');
+      const schema = JSON.parse(readFileSync(resolve(process.cwd(), '../docs/companions/schemas/node-facts.schema.json'), 'utf8'));
+      expect(validateSchema(schema, await on.json()), 'the real answer matches the contract schema').toEqual([]);
+
+      await sw.click();
+      await expect(state).toHaveText('Off', { timeout: 15_000 });
+      await expect(sw).not.toBeChecked();
+      const off = await call();
+      expect(off.status()).toBe(403);
+      expect((await off.json()).code).toBe('companion_node_facts_off');
+
+      // Turning it on again is a guarded change, so the switch waits for it.
+      await sw.click();
+      await expect(sw).not.toBeChecked();
+      await confirm('Review change');
+      await expect(state).toHaveText('On (automatic)', { timeout: 15_000 });
+      expect((await call()).status()).toBe(200);
+    } finally {
+      await apiCtx.dispose();
+    }
+  } finally {
+    await page.request.delete(`/api/v1/companions/${id}`, { headers: h() }).catch(() => {});
+  }
+});

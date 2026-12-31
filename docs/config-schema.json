@@ -2228,6 +2228,10 @@
           "description": "Minimum WrenDNS role required to see and open this companion.",
           "$ref": "#/$defs/CompanionRole"
         },
+        "node_facts": {
+          "description": "Whether the companion may read what a node is and which DNS servers it asks (`automatic`,\n`on` or `off`; API-920). Left out means `automatic`: on for the id `xdr`, off otherwise.",
+          "$ref": "#/$defs/CompanionNodeFacts"
+        },
         "pages": {
           "description": "Up to 16 menu pages exposed by the companion.",
           "type": "array",
@@ -2292,6 +2296,23 @@
         "id",
         "upstream",
         "label"
+      ]
+    },
+    "CompanionNodeFacts": {
+      "description": "REQ: API-920 (issue #612, ADR-1248) — whether a companion may read what a node is and which DNS\nservers it asks (`GET /api/v1/companions/self/node-facts`).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        {
+          "description": "Not set: on for the companion with the id `xdr`, off for every other one.",
+          "type": "string",
+          "const": "automatic"
+        }
       ]
     },
     "CompanionPage": {

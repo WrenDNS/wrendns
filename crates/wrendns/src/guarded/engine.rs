@@ -1429,6 +1429,30 @@ impl Engine {
         );
     }
 
+    /// REQ: API-920 - each change of the right to read the node facts is in the audit log.
+    fn audit_node_facts(
+        &self,
+        c: &GuardedCaller,
+        before: &[wrendns_config::CompanionConfig],
+        after: &[wrendns_config::CompanionConfig],
+    ) {
+        for (comp_id, prev, now) in super::companions::node_facts_changes(before, after) {
+            self.audit_best_effort(
+                &c.actor,
+                "companion.node_facts",
+                &comp_id,
+                &json!({
+                    "id": comp_id,
+                    "node": self.node,
+                    "nodeFacts": now.node_facts.as_str(),
+                    "before": prev.map(|b| b.node_facts.as_str()),
+                    "allowed": now.node_facts_allowed(),
+                }),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // one branch for each kind of row
     async fn apply_immediate(
         self: &Arc<Self>,
         c: &GuardedCaller,
@@ -1448,6 +1472,7 @@ impl Engine {
                 .await?;
             self.finish_audit(c, row, req, &before, "applied", pre.weakening);
             let reason = req.reason.clone().or_else(|| c.actor.reason.clone());
+            self.audit_node_facts(c, &before_list, &companions);
             for (action, comp_id) in super::companions::audit_deltas(&before_list, &companions) {
                 self.audit_best_effort(
                     &c.actor,

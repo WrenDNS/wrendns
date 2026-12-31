@@ -777,6 +777,24 @@ fn tls_connector_alpn(
 }
 
 impl Upstream {
+    /// REQ: API-920 — the addresses of the server as this node knows them now: the address in the
+    /// URL, or what the last lookup of its host name gave (nothing is looked up here).
+    pub fn known_addresses(&self) -> Vec<std::net::IpAddr> {
+        match &self.target.host {
+            Host::Ip(ip) => vec![*ip],
+            Host::Name(n) => self
+                .target
+                .bootstrap
+                .as_ref()
+                .map_or_else(Vec::new, |b| b.known(n)),
+        }
+    }
+
+    /// REQ: API-920 — the servers that are asked for the address of this upstream's host name.
+    pub fn bootstrap_servers(&self) -> &[SocketAddr] {
+        self.target.bootstrap.as_ref().map_or(&[], |b| b.servers())
+    }
+
     /// REQ: UPS-013 — the source address sockets are bound to, if one is set.
     pub fn source(&self) -> Option<std::net::IpAddr> {
         self.target.source.as_ref().and_then(Source::ip)

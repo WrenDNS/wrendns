@@ -1,0 +1,79 @@
+{
+  "forwarding": {
+    "schema": "wrendns.companion.node-facts/1",
+    "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+    "node": "pi-01",
+    "time": "2026-12-31T10:00:00Z",
+    "valid_for_s": 300,
+    "addresses": ["192.0.2.10", "192.0.2.11", "2001:db8::11"],
+    "dns_server": true,
+    "listeners": [
+      { "protocol": "udp", "port": 53, "addresses": ["192.0.2.10", "192.0.2.11"] },
+      { "protocol": "tcp", "port": 53, "addresses": ["192.0.2.10", "192.0.2.11"] }
+    ],
+    "shared_addresses": [{ "address": "192.0.2.10", "held": true }],
+    "resolves_from_root": false,
+    "upstreams": [
+      {
+        "name": "cloudflare-doh",
+        "protocol": "https",
+        "host": "cloudflare-dns.com",
+        "port": 443,
+        "addresses": ["203.0.113.5", "203.0.113.6"],
+        "host_shortened": false,
+        "through_proxy": false
+      },
+      {
+        "name": "profile-dot",
+        "protocol": "tls",
+        "host": "example.org",
+        "port": 853,
+        "addresses": ["198.51.100.20"],
+        "host_shortened": true,
+        "through_proxy": false
+      }
+    ],
+    "dns_traffic": [
+      {
+        "kind": "name_lookup",
+        "servers": [{ "host": "192.0.2.1", "port": 53, "addresses": ["192.0.2.1"] }],
+        "zones": []
+      },
+      {
+        "kind": "certificate_check",
+        "servers": [{ "host": "ns1.example.net", "port": 53, "addresses": ["198.51.100.53"] }],
+        "zones": ["example.net"]
+      }
+    ],
+    "links": [{ "kind": "cloud_tunnel", "host": "tunnel.example.com", "port": 443 }],
+    "planned": [
+      { "kind": "certificate_renewal", "state": "scheduled", "start": "2027-02-01T03:00:00Z", "end": null }
+    ]
+  },
+  "from_root": {
+    "schema": "wrendns.companion.node-facts/1",
+    "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+    "node": "pi-02",
+    "time": "2026-12-31T10:00:00Z",
+    "valid_for_s": 300,
+    "addresses": ["192.0.2.12"],
+    "dns_server": true,
+    "listeners": [{ "protocol": "udp", "port": 53, "addresses": ["192.0.2.12"] }],
+    "shared_addresses": [{ "address": "192.0.2.10", "held": false }],
+    "resolves_from_root": true,
+    "upstreams": [
+      {
+        "name": "own",
+        "protocol": "recursive",
+        "host": null,
+        "port": 53,
+        "addresses": [],
+        "host_shortened": false,
+        "through_proxy": false
+      }
+    ],
+    "dns_traffic": [],
+    "links": [],
+    "planned": [{ "kind": "update_rollout", "state": "running", "start": "2026-12-31T09:55:00Z", "end": null }]
+  }
+}

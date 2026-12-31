@@ -276,6 +276,9 @@ features! {
     /// the admin's revocation: an older member refuses the entry, and with it the shared
     /// configuration, and does not know the calls.
     CompanionCertificates: "companion_certificates", "certificates for companions";
+    /// REQ: API-920, CLU-010 (ADR-1248) - `node_facts` on `[[companion]]` set to `on` or `off`: an older
+    /// member refuses the unknown key. Not set, the field is left out and nothing waits.
+    CompanionNodeFacts: "companion_node_facts", "the setting that says which companion may read node facts";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -470,6 +473,7 @@ mod tests {
                 "companion_separate_address".to_owned(),
                 "certificates".to_owned(),
                 "companion_certificates".to_owned(),
+                "companion_node_facts".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

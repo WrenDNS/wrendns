@@ -91,6 +91,22 @@ pub(crate) fn audit_deltas(
     events
 }
 
+/// REQ: API-920 — the entries whose right to read the node facts is changed, with the entry before (none
+/// for a new one that sets it) and after.
+pub(crate) fn node_facts_changes<'a>(
+    before: &'a [CompanionConfig],
+    after: &'a [CompanionConfig],
+) -> Vec<(String, Option<&'a CompanionConfig>, &'a CompanionConfig)> {
+    after
+        .iter()
+        .filter_map(|c| {
+            let prev = before.iter().find(|p| p.id == c.id);
+            let was = prev.map_or_else(Default::default, |p| p.node_facts);
+            (was != c.node_facts).then(|| (c.id.to_string(), prev, c))
+        })
+        .collect()
+}
+
 /// REQ: API-906 (issue #555, ADR-1236) — what an existing pairing comes to when an entry becomes a link,
 /// or a link becomes a full companion.
 fn link_change_warning(cfg: &Config, next: &CompanionConfig) -> Option<String> {
@@ -341,13 +357,14 @@ impl Applier for Companions {
                 continue;
             }
             summaries.push(format!(
-                "{} ({}) at {} [{}]; claims: {}; scopes: {}; min role: {}",
+                "{} ({}) at {} [{}]; claims: {}; scopes: {}; node facts: {}; min role: {}",
                 c.label,
                 c.id,
                 c.upstream,
                 dns_text,
                 claims_text,
                 scopes_text,
+                if c.node_facts_allowed() { "yes" } else { "no" },
                 c.min_role.as_str()
             ));
         }

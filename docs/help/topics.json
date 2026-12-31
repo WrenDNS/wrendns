@@ -3523,6 +3523,16 @@
       "docs": "companions"
     },
     {
+      "id": "companion-node-facts",
+      "title": "What a companion can read of a node",
+      "term": "Node facts",
+      "summary": "A companion that may read the node facts gets from each node where it answers DNS, which upstreams it asks and what other DNS traffic it makes, so that a security companion does not take that traffic for an attack. It gets no path or query of a DoH address, no account ID, no client, list or token.",
+      "when": "A security companion, such as WrenXDR, raises alerts for the node's own DNS traffic. It is on for the companion with the id xdr and off for every other one.",
+      "example": "The entry xdr shows On (automatic). Choose What it sees to read the answer of this node: the upstream https cloudflare-dns.com port 443 with the addresses in use.",
+      "caution": "The answer is the node's own statement, not a proof: a companion uses it only for DNS traffic from that node to what is stated, and still shows it. Turning it off is saved at once; turning it on is a guarded change.",
+      "docs": "companions.md#what-a-companion-can-read-of-a-node"
+    },
+    {
       "id": "companion-blocks",
       "title": "Blocks added by a companion",
       "term": "Companion blocks",

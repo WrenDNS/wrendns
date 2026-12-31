@@ -9511,3 +9511,22 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 3. The loaded gate of 128 MiB does not change, nor the rule that a change that adds memory reports it.
 
 **Rejected.** One limit of 48 MiB: a leak of a few MiB would pass. A second release of the code pages after the first run of the background jobs: tried on 2026-12-31, it went from 37.7 to 28.7 MiB and was back at 36.0 within a minute. Building the crate `wrendns` for size (ADR-1233) is open for a later look.
+
+## ADR-1248 — A paired companion reads what a node is and which upstreams it uses; on by default for the security companion (Accepted 2026-12-31, owner decision on building it and on the default; the points marked Proposed are the builder's; API-920, API-906, API-902, CLU-010; T31.42; issue #612; adds to ADR-1121)
+
+**Context.** A companion that watches the network, such as WrenXDR, sees a node ask public resolvers and name servers and can't tell that this is the node's normal work, so it raises alerts. Contract v1 had nothing that says what a node is or which upstreams it asks.
+
+**Decision (owner, 2026-12-31).** Build it. It is **on by default for WrenXDR** with no extra step for the owner, shown on the companion's entry with a switch to turn it off.
+
+**How (Proposed).**
+
+1. An optional addition to contract v1: `GET /api/v1/companions/self/node-facts`, each node for itself only, `Cache-Control: no-store`, 60 calls a minute per token. An older node answers 404. `Self.node_facts` says whether the companion has the right; a call without it answers `403 companion_node_facts_off`.
+2. **The right is a field of the entry, not a scope:** `[[companion]] node_facts`, not set, `on` or `off`. A scope can't say "off" against a default, and a default scope would need a migration of the entries that exist. Not set means on for the id `xdr` and off for every other one; a link never has it. Giving the right (`off` or not set to on) is a weakening and goes through the guarded row; taking it away is a plain `PATCH`. Each change is audited as `companion.node_facts`.
+3. **Older members.** The field is left out when not set, so nothing changes for them. A value that is set (`on` or `off`) waits for the feature `companion_node_facts` on every member, also the `off` of `xdr` during an upgrade: an older member would refuse the configuration. A primary that starts with such a file holds the key back and judges the right from the file's value meanwhile. A newer replica in that short state sees the key as not set.
+4. **No secret.** Of an upstream only protocol, host and port. A host name is given in full only when it is a preset's, or `one.one.one.one`, or every label before the registrable domain is an ordinary word (`dns`, `doh`, `dns10`, ...). Otherwise the registrable domain and `host_shortened`. The rule errs towards shortening, because an ID can be letters only. The registrable domain is the approximation that the node has already (two labels, or three under a country code with a common second level); no new data file.
+5. **Protocols.** Besides `udp`, `tcp`, `tls`, `https`, `quic` and `recursive`, the node uses `h3` and `dnscrypt`, so they are named. `unix://` and `exec://` upstreams are left out: the node knows nothing of their traffic. Upstreams in no group are left out: they are not asked.
+6. **Other DNS traffic** is a closed list: `name_lookup`, `certificate_check`, `record_check`, `dns_update`, `network_dns_check`, `listener_probe`, `root_zone_copy`. Name servers are named only when the node has looked them up for its own work (kept in memory, at most 16 zones); nothing is looked up for the answer. Writes to a DNS provider's HTTPS API, dynamic DNS among them, are no DNS traffic.
+7. **Planned work:** this node's record of a running update rollout; on the node that orders certificates, whether an order runs and the earliest set time of a renewal, without a name, so nothing is said of other companions.
+8. The answer counts 300 seconds. An administrator reads the same answer at `GET /api/v1/companions/{id}/node-facts` (**What it sees**). Nothing is stored and nothing is on the query path.
+
+**Consequences.** A compromised node could state any server as its upstream; contract section 18.2 therefore limits what a companion does with the answer. An account ID that a provider puts into an address literal, or that an administrator writes into an upstream's name, is given as it is.

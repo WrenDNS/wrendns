@@ -183,6 +183,7 @@ export function loadSchemas(schemaDir) {
     'keys',
     'ended-sessions',
     'endpoints',
+    'node-facts',
   ];
   const map = {};
   for (const name of names) {

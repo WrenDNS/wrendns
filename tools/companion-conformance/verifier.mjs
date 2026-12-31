@@ -1395,3 +1395,55 @@ export class CompanionState {
     return { ok: true, claims };
   }
 }
+
+// ============================================================================================
+// Section 18.2 (REQ: API-920): what of a node's traffic is expected from its node facts
+// ============================================================================================
+
+const TRANSPORTS = {
+  udp: ['udp'],
+  tcp: ['tcp'],
+  tls: ['tcp'],
+  https: ['tcp'],
+  h3: ['udp'],
+  quic: ['udp'],
+  dnscrypt: ['udp', 'tcp'],
+  recursive: ['udp', 'tcp'],
+};
+const TRAFFIC_KINDS = new Set([
+  'name_lookup',
+  'certificate_check',
+  'record_check',
+  'dns_update',
+  'network_dns_check',
+  'listener_probe',
+  'root_zone_copy',
+]);
+
+/**
+ * Whether an outbound flow of a node is its stated normal work. `facts` is the last answer of that
+ * node, or null once it has lapsed with the pairing. `flow`: `{ from, to, toName?, port, transport }`.
+ * A companion still shows such a flow, marked as expected.
+ */
+export function expectedByNodeFacts(facts, flow, now = Date.now()) {
+  if (!facts || now > Date.parse(facts.time) + facts.valid_for_s * 1000) return false;
+  const held = facts.shared_addresses.filter((s) => s.held).map((s) => s.address);
+  if (![...facts.addresses, ...held].includes(flow.from)) return false;
+  const plain = flow.transport === 'udp' || flow.transport === 'tcp';
+  // From the root servers: every name server, on port 53 only.
+  if (facts.resolves_from_root && flow.port === 53 && plain) return true;
+  const upstream = facts.upstreams.some(
+    (u) =>
+      !u.through_proxy &&
+      (TRANSPORTS[u.protocol] ?? []).includes(flow.transport) &&
+      u.port === flow.port &&
+      u.addresses.includes(flow.to),
+  );
+  const other = facts.dns_traffic.some(
+    (t) => TRAFFIC_KINDS.has(t.kind) && t.servers.some((s) => s.port === flow.port && s.addresses.includes(flow.to)),
+  );
+  const link = facts.links.some(
+    (l) => l.kind === 'cloud_tunnel' && l.host === flow.toName && l.port === flow.port && flow.transport === 'tcp',
+  );
+  return upstream || (other && plain) || link;
+}
