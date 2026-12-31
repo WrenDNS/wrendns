@@ -73,6 +73,9 @@ pub(crate) struct HomeStatus {
     pub(crate) public: Vec<IpAddr>,
     /// The others: private addresses and the like.
     pub(crate) others: Vec<IpAddr>,
+    /// A location's subtree is at the domain or above it: while no address is added here, the location
+    /// answers the domain with no address, so another server's site isn't reached by it.
+    pub(crate) located: bool,
 }
 
 impl HomeStatus {
@@ -741,6 +744,7 @@ fn apex(
         addresses: apex.addresses().to_vec(),
         public,
         others,
+        located: apex.located(),
     };
     (apex, status, ask, own)
 }

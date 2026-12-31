@@ -45,7 +45,10 @@
   // REQ: DNS-911 — the setting (`null`: automatic), and the node's own answer about it.
   const choice = $derived<Choice>(defs.home_domain_answer === true ? 'always' : defs.home_domain_answer === false ? 'never' : 'automatic');
   const choiceWords: Record<Choice, string> = { automatic: 'Automatic', always: 'Always', never: 'Never' };
-  const home = $derived((defs.home_domain_status ?? {}) as { state?: string; addresses?: string[]; public?: string[]; others?: string[] });
+  const home = $derived((defs.home_domain_status ?? {}) as { state?: string; addresses?: string[]; public?: string[]; others?: string[]; located?: boolean });
+  // A location's subtree is at the domain or above it: without an address from WrenDNS the location
+  // answers the domain with none, so what the upstream servers give is not reached at home.
+  const located = $derived(home.located === true);
   // What the upstream servers give for the domain that is not WrenDNS's own: public, and not.
   const publicAddresses = $derived((home.public ?? []).join(', '));
   const otherAddresses = $derived((home.others ?? []).join(', '));
@@ -54,9 +57,9 @@
       case 'answers':
         return `answers with ${(home.addresses ?? []).join(', ')}`;
       case 'public_address':
-        return 'a public address exists, so it is left alone';
+        return located ? 'a location answers it with no address' : 'a public address exists, so it is left alone';
       case 'other_server':
-        return 'another server answers for it, so it is left alone';
+        return located ? 'a location answers it with no address' : 'another server answers for it, so it is left alone';
       case 'looking':
         return 'waiting to hear whether another server answers for it';
       case 'own_record':
@@ -269,7 +272,14 @@
       <dt>Hosts files</dt>
       <dd class="mono small">{hostsFiles.length ? hostsFiles.join(', ') : 'none'} <span class="muted small">(read-only: set in the configuration file)</span></dd>
     </dl>
-    {#if home.state === 'public_address'}
+    {#if located && (home.state === 'public_address' || home.state === 'other_server')}
+      <p class="notice warn small" data-testid="home-domain-location">
+        <strong>A location answers {domainText} with no address.</strong> Your upstream servers give it
+        {publicAddresses || otherAddresses}, which devices at home do not get, so what is there is not reached by
+        that name at home. To lead them to your nodes, set “The domain itself answers” to Always. To lead them to
+        that address, add your own record for the domain.
+      </p>
+    {:else if home.state === 'public_address'}
       <p class="notice warn small" data-testid="home-domain-public">
         <strong>{domainText} has a public address</strong> ({publicAddresses}), so WrenDNS adds no address: a public
         web site there keeps working at home. There is nothing to do to keep it. To lead devices at home to your
@@ -284,12 +294,22 @@
     {:else if home.state === 'answers' && publicAddresses}
       <p class="notice warn small" data-testid="home-domain-public">
         <strong>{domainText} also has a public address</strong> ({publicAddresses}). Devices at home get WrenDNS
-        instead. To keep that address at home, choose Automatic or Never, or add your own record for the domain.
+        instead.
+        {#if located}
+          A location has this name or one above it: to lead them to that address, add your own record for the domain.
+        {:else}
+          To keep that address at home, choose Automatic or Never, or add your own record for the domain.
+        {/if}
       </p>
     {:else if home.state === 'answers' && otherAddresses}
       <p class="notice warn small" data-testid="home-domain-other">
         <strong>Another server answers for {domainText}</strong> ({otherAddresses}). Devices at home get WrenDNS
-        instead. To keep that server, choose Automatic or Never, or add your own record for the domain.
+        instead.
+        {#if located}
+          A location has this name or one above it: to lead them to that server, add your own record for the domain.
+        {:else}
+          To keep that server, choose Automatic or Never, or add your own record for the domain.
+        {/if}
       </p>
     {/if}
     {#if writable && !form}

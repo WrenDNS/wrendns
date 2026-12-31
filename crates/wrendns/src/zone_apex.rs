@@ -128,6 +128,11 @@ impl Apex {
         self.owners
     }
 
+    /// REQ: DNS-911 - whether a location's subtree is at the domain or above it.
+    pub(crate) fn located(&self) -> bool {
+        self.located
+    }
+
     /// REQ: DNS-911 - whether the upstreams are asked for the domain: a client at home may be getting
     /// addresses for it from them now, which ones from here would take away. Also one that no public
     /// zone can have, where a gateway may name a server at home. Not one that the owner has: something

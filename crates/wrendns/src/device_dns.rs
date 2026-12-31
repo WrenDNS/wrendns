@@ -376,7 +376,8 @@ impl DeviceNames {
     }
 
     /// REQ: DNS-911 - whether a location gives a device the name `name`: its own name there or its flat
-    /// alias. Off the query path.
+    /// alias. For the home's domain that is only a name of the admin's ([`compose_with_reserved`]). Off the
+    /// query path.
     pub(crate) fn located_at(&self, name: &NameBuf) -> bool {
         !self.locs.is_empty()
             && (self.data.has_exact(name)
@@ -451,7 +452,8 @@ pub(crate) struct Composed {
 }
 
 /// REQ: DNS-023, DSC-909, DSC-910, DSC-916 - composes every device's name. A device's location is
-/// its `[[client]] location` when it has one, else the location whose resolved networks hold its
+/// its `[[client]] location` when it has one (REQ: DNS-911 - `domain` itself only as a `[[client]]`
+/// name), else the location whose resolved networks hold its
 /// address; the router and `[[client]]` data only, never the device inventory's records (DSC-901). Names are claimed in
 /// ADR-901's order (a named device, then a router's name, then mDNS, then the lowest address), the
 /// first claimant keeping a name and every other getting nothing at it: a device that loses its
@@ -561,7 +563,7 @@ pub(crate) fn compose_with_reserved(
     let mut v6_taken: HashSet<Ipv6Addr> = HashSet::new();
     let mut out: Vec<Named> = Vec::new();
     let mut collisions: Vec<Collision> = Vec::new();
-    for (_, ip, label, pin, from_dhcp) in ranked {
+    for (rank, ip, label, pin, from_dhcp) in ranked {
         let by_pin = located.and_then(|l| pin.as_deref().and_then(|s| l.plan.index_of(s)));
         let loc = by_pin.or_else(|| located.and_then(|l| l.resolved.locate(IpAddr::V4(ip))));
         let (fwd, flat) = match (loc, located) {
@@ -575,6 +577,11 @@ pub(crate) fn compose_with_reserved(
             _ if domain.is_empty() => continue,
             _ => (format!("{label}.{domain}"), None),
         };
+        // REQ: DNS-911 - no device gets the home's domain by a name that it gave itself (a location above
+        // the domain composes it), whatever `home_domain_answer` says: only an admin's name does.
+        if rank != NAMED && fwd.eq_ignore_ascii_case(domain) {
+            continue;
+        }
         if apexes.contains(&fwd) {
             collisions.push(Collision {
                 name: fwd,

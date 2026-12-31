@@ -2900,7 +2900,8 @@ pub(crate) async fn delete_special(
 /// (automatic, the default): it answers unless the upstream servers give the domain another address; `true`: always;
 /// `false`: never. A field that is left out goes back to the file's value or the default, but these three
 /// stay as they are. `hosts_files` is set in the file only. The entry's `home_domain_status` says what
-/// this node does now, and is read-only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
+/// this node does now, and whether a location's subtree is at the domain or above it (`located`); it is
+/// read-only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
 /// Names change within about 10 seconds on every node, with no restart.
 #[utoipa::path(put, path = "/api/v1/local-settings/default", tag = "config",
     params(DryRun),

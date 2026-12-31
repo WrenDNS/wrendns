@@ -972,16 +972,31 @@ fn device(name: &str) -> String {
     format!("[[client]]\nname = \"{name}\"\nmatch = [\"10.20.0.30\"]\n")
 }
 
+/// What devices say of themselves: the tables of routers, own DHCPv4 leases and mDNS, this node's and
+/// the peers'.
+#[derive(Default)]
+struct Learned {
+    routers: [crate::devices::Leases; 2],
+    dhcp: [crate::devices::Leases; 2],
+    mdns: [crate::devices::Leases; 2],
+}
+
 /// The device names of `cfg` as the node composes them with its locations.
 fn located(cfg: &Config) -> crate::device_dns::DeviceNames {
+    located_with(cfg, &Learned::default())
+}
+
+fn located_with(cfg: &Config, learned: &Learned) -> crate::device_dns::DeviceNames {
     let (local, _) = LocalData::from_config(cfg);
     let policy = crate::pipeline::Policy::from_config(cfg, local);
-    let none = crate::devices::Leases::new();
+    let [r0, r1] = &learned.routers;
+    let [d0, d1] = &learned.dhcp;
+    let [m0, m1] = &learned.mdns;
     let inputs = crate::device_dns::Inputs {
         clients: &policy.clients,
-        routers: [&none, &none],
-        dhcp: [&none, &none],
-        mdns: [&none, &none],
+        routers: [r0, r1],
+        dhcp: [d0, d1],
+        mdns: [m0, m1],
     };
     let plan = (*policy.locations).clone();
     let resolved = crate::locations::Resolved::resolve(&plan, &[], &[]);
@@ -1000,7 +1015,14 @@ fn located(cfg: &Config) -> crate::device_dns::DeviceNames {
 
 /// The device names with what is found for the home's domain, as the query path has them.
 fn with_locations(cfg: &Config, known: &Known) -> (crate::device_dns::DeviceNames, HomeStatus) {
-    let mut names = located(cfg);
+    found_for(cfg, known, located(cfg))
+}
+
+fn found_for(
+    cfg: &Config,
+    known: &Known,
+    mut names: crate::device_dns::DeviceNames,
+) -> (crate::device_dns::DeviceNames, HomeStatus) {
     let (data, _) = LocalData::from_config(cfg);
     let none = LocalData::default();
     let nodes = two();
@@ -1066,6 +1088,7 @@ fn dns_911_a_location_of_the_same_name_holds_nothing_back() {
     let c = with("", &tables);
     let (names, status) = with_locations(&c, &Known::default());
     assert_eq!(status.state, "looking");
+    assert!(status.located);
     no_data(&names, APEX, rtype::A);
 
     let (names, status) = with_locations(&c, &no_public(&c));
@@ -1105,6 +1128,8 @@ fn dns_911_a_location_of_the_same_name_holds_nothing_back() {
     let public = Known::new(APEX, vec!["198.51.100.20".parse().unwrap()]);
     let (names, status) = with_locations(&c, &public);
     assert_eq!(status.state, "public_address");
+    // The card is told that the location is why nothing upstream is reached by the name.
+    assert!(status.located);
     no_data(&names, APEX, rtype::A);
     let always = with("home_domain_answer = true", &tables);
     let (names, status) = with_locations(&always, &public);
@@ -1160,8 +1185,19 @@ fn dns_911_with_such_a_location_the_owners_own_is_named() {
 fn dns_911_a_location_above_the_home_domain() {
     let above = location("example", "net");
     let c = with("", &above);
+    // Another server has the name: the location's subtree says "no such name", and the card is told.
+    let public = Known::new(APEX, vec!["198.51.100.20".parse().unwrap()]);
+    let (names, status) = with_locations(&c, &public);
+    assert_eq!(status.state, "public_address");
+    assert!(status.located);
+    assert_eq!(
+        answer_of(&names, APEX, rtype::A),
+        Some((rcode::NXDOMAIN, vec![]))
+    );
+
     let (names, status) = with_locations(&c, &no_public(&c));
     assert_eq!(status.state, "answers");
+    assert!(status.located);
     assert_eq!(
         answer_of(&names, APEX, rtype::A),
         Some((rcode::NOERROR, nodes_a()))
@@ -1185,6 +1221,7 @@ fn dns_911_a_location_below_the_home_domain() {
     let c = with("", &(location("lab", APEX) + &device("nas")));
     let (names, status) = with_locations(&c, &no_public(&c));
     assert_eq!(status.state, "answers");
+    assert!(!status.located);
     assert_eq!(
         answer_of(&names, APEX, rtype::A),
         Some((rcode::NOERROR, nodes_a()))
@@ -1216,4 +1253,77 @@ fn dns_911_a_private_domain_with_a_location_has_one_soa() {
         assert_eq!(negative.as_ref(), Some(&soa[0].1), "{name}");
     }
     no_data(&names, "home.arpa", rtype::AAAA);
+}
+
+/// REQ: DNS-911 - a name that a device gave itself (router, own DHCPv4 lease, mDNS, this node's or a
+/// peer's) never gets the home's domain from a location above it: the domain stays with the nodes, for
+/// every type, and is nobody's "own record". Only a `[[client]]` name holds it.
+#[test]
+fn dns_911_a_name_a_device_gave_itself_never_gets_the_home_domain() {
+    let guest: std::net::Ipv4Addr = "10.20.0.66".parse().unwrap();
+    let said = || -> crate::devices::Leases {
+        let lease = crate::devices::Lease {
+            mac: "aa:bb:cc:00:00:66".into(),
+            ip: guest,
+            hostname: Some("Home".into()),
+            ipv6: vec!["2001:db8:7::66".parse().unwrap()],
+            expires: 0,
+            router: None,
+            offline: false,
+        };
+        [(guest, lease)].into()
+    };
+    let public = Known::new(APEX, vec!["198.51.100.20".parse().unwrap()]);
+    for source in 0..6 {
+        let mut learned = Learned::default();
+        let tables = [&mut learned.routers, &mut learned.dhcp, &mut learned.mdns];
+        *tables.into_iter().flatten().nth(source).unwrap() = said();
+        for (lines, visibility) in [
+            ("", ""),
+            ("home_domain_answer = true", ""),
+            ("", "visibility = \"private\"\n"),
+        ] {
+            let c = with(lines, &(location("example", "net") + visibility));
+            let built = located_with(&c, &learned);
+            assert_eq!(built.by_ip.get(&guest), None, "{source}");
+            let (names, status) = found_for(&c, &no_public(&c), built);
+            assert_eq!(status.state, "answers", "{source} {lines}");
+            assert_eq!(
+                answer_of(&names, APEX, rtype::A),
+                Some((rcode::NOERROR, nodes_a())),
+                "{source}"
+            );
+            // The nodes have no IPv6 address: not the device's in its place.
+            no_data(&names, APEX, rtype::AAAA);
+            // Nor while no address is added here.
+            if lines.is_empty() {
+                let (names, status) = found_for(&c, &public, located_with(&c, &learned));
+                assert_eq!(status.state, "public_address");
+                for qtype in [rtype::A, rtype::AAAA] {
+                    assert_eq!(
+                        answer_of(&names, APEX, qtype).map(|(_, a)| a),
+                        Some(vec![]),
+                        "{source}"
+                    );
+                }
+            }
+        }
+    }
+    // Another name of the same device, and the same name where it isn't the domain, are as before.
+    let mut learned = Learned::default();
+    learned.routers[0] = said();
+    let built = located_with(&with("", &location("lab", "example.net")), &learned);
+    assert_eq!(
+        built.by_ip.get(&guest).map(String::as_str),
+        Some("home.lab.example.net")
+    );
+    // The admin names the device at the router by its MAC address: that holds, as any `[[client]]` name.
+    let by_mac = "[[client]]\nname = \"home\"\nmatch = [\"aa:bb:cc:00:00:66\"]\n";
+    let c = with("", &(location("example", "net") + by_mac));
+    let (names, status) = found_for(&c, &no_public(&c), located_with(&c, &learned));
+    assert_eq!(status.state, "own_location_record");
+    assert_eq!(
+        answer_of(&names, APEX, rtype::A),
+        Some((rcode::NOERROR, vec![(rtype::A, vec![10, 20, 0, 66])]))
+    );
 }
