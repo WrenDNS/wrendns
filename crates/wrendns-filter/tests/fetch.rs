@@ -1314,3 +1314,80 @@ async fn flt_901_last_user_removed_deletes_list() {
         .unwrap()
         .unwrap();
 }
+
+// REQ: CLD-924 (ADR-1192 point 2) — the stored content keeps where it came from. A download from a new
+// source that fails, or a 304 that nothing asked for, does not make the old (typed, private) text that
+// source's.
+#[tokio::test]
+async fn cld_924_a_failed_download_does_not_move_the_content_to_the_new_source() {
+    let srv = serve(
+        handler(|_, n| match n {
+            1 => status(404),
+            2 => status(304),
+            _ => ok("ads.example.com\n"),
+        }),
+        None,
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let public = spec("l", srv.url("http", "lists.test", "/l.txt"));
+    let typed = ListSpec {
+        source: ListSource::Inline(vec!["||secret.example^".into()]),
+        ..public.clone()
+    };
+    let from = |f: &Fetcher| f.store().load_meta("l").content_source;
+    assert_eq!(f.refresh_one(&typed).await, Outcome::Updated);
+    assert_eq!(from(&f), Some(typed.source.key()));
+
+    for _ in 0..2 {
+        assert!(matches!(f.refresh_one(&public).await, Outcome::Failed(_)));
+        assert_eq!(f.store().load_meta("l").source, public.source.key());
+        assert_eq!(from(&f), Some(typed.source.key()));
+    }
+    assert_eq!(f.refresh_one(&public).await, Outcome::Updated);
+    assert_eq!(from(&f), Some(public.source.key()));
+}
+
+// REQ: CLD-924 (ADR-1192 point 7) — content that an older build stored does not say where it came from until
+// its source gives it again: by a 304 that was asked for, or the same text. Typed rules, which are
+// never fetched again otherwise, are taken once more.
+#[tokio::test]
+async fn cld_924_content_of_an_older_build_is_confirmed_by_its_source() {
+    let srv = serve(
+        handler(|req, _| {
+            if req.headers.contains_key("if-none-match") {
+                status(304)
+            } else {
+                ok("ads.example.com\n").header("ETag", "\"v1\"")
+            }
+        }),
+        None,
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = spec("u", srv.url("http", "lists.test", "/l.txt"));
+    let typed = ListSpec {
+        source: ListSource::Inline(vec!["||ads.example^".into()]),
+        ..spec("t", String::new())
+    };
+    let f = fetcher(tmp.path(), settings(), &[]);
+    for s in [&url, &typed] {
+        assert_eq!(f.refresh_one(s).await, Outcome::Updated);
+        let mut old = f.store().load_meta(&s.name);
+        (old.content_source, old.info) = (None, None);
+        f.store().save_meta(&s.name, &old).unwrap();
+    }
+
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let due = f.due(std::slice::from_ref(&typed), now).0;
+    assert_eq!(due.len(), 1, "typed rules of an older build are due");
+    for s in [&url, &typed] {
+        assert_eq!(f.refresh_one(s).await, Outcome::Unchanged);
+        let meta = f.store().load_meta(&s.name);
+        assert_eq!(meta.content_source, Some(s.source.key()), "{}", s.name);
+    }
+    assert!(f.store().load_meta("t").info.is_some(), "kept from now on");
+    assert_eq!(f.due(std::slice::from_ref(&typed), now).0.len(), 0);
+}

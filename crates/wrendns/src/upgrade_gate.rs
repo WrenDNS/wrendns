@@ -697,20 +697,29 @@ pub(crate) fn enforce_companion_discovery(
     let off = !a.companion_discovery && b.companion_discovery;
     let named = a.shared_name.is_some() && a.shared_name != b.shared_name;
     if off || named {
-        return enforce(cluster, Feature::CompanionDiscovery);
+        enforce(cluster, Feature::CompanionDiscovery)?;
+    }
+    // REQ: DNS-911, CLU-010 (ADR-1245) - the same for "always" and "never" of the home's domain; going
+    // back to automatic never waits.
+    if a.home_domain_answer.is_some() && a.home_domain_answer != b.home_domain_answer {
+        enforce(cluster, Feature::HomeDomainAnswer)?;
     }
     Ok(())
 }
 
-/// REQ: API-919, CLU-010 (ADR-1242) - whether the files set one of the two: it is then in every stored `[local]`
-/// entry, whatever the request says. What a request sets itself is [`enforce_companion_discovery`]'s.
-pub(crate) fn files_set_discovery(files: &wrendns_config::Config) -> bool {
-    files.file_set.iter().any(|k| {
-        matches!(
-            k.as_str(),
-            "local.companion_discovery" | "local.shared_name"
-        )
-    })
+/// REQ: API-919, DNS-911, CLU-010 (ADR-1242, ADR-1245) - what a write of `[local]` waits for because the files
+/// set one of the newer fields: it is then in every stored entry, whatever the request says. What a
+/// request sets itself is [`enforce_companion_discovery`]'s.
+pub(crate) fn files_set_local_feature(files: &wrendns_config::Config) -> Option<Feature> {
+    let set = |key: &str| files.file_set.iter().any(|k| k == key);
+    if set("local.home_domain_answer") {
+        // A member that knows this one knows the two older ones.
+        Some(Feature::HomeDomainAnswer)
+    } else if set("local.companion_discovery") || set("local.shared_name") {
+        Some(Feature::CompanionDiscovery)
+    } else {
+        None
+    }
 }
 
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS

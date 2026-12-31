@@ -150,6 +150,69 @@ impl Tunnel {
         streams::offer_out(&c, kind, bytes).await
     }
 
+    /// REQ: CLD-924 (`spec/14` §6.5) — offers an open file by reference. `sha256` and `size` are of the
+    /// bytes in the file, as they travel. It is read as the broker fetches it, one stream at a time, and
+    /// `again` is asked before it goes a second time. `tunnel` is the number of the tunnel that it was
+    /// asked for on.
+    ///
+    /// # Errors
+    /// That tunnel is not the live one, 16 offers outstanding, the same object offered already, or a
+    /// full queue.
+    #[allow(clippy::result_unit_err)]
+    pub fn offer_file(
+        &self,
+        tunnel: u64,
+        kind: &str,
+        file: std::fs::File,
+        sha256: [u8; 32],
+        size: u64,
+        again: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<(), ()> {
+        let c = self.numbered(tunnel).ok_or(())?;
+        streams::offer_file(&c, kind, file, sha256, size, Arc::new(again))
+    }
+
+    /// The live connection, when it is the tunnel with this number.
+    fn numbered(&self, tunnel: u64) -> Option<Arc<Conn>> {
+        let c = self.shared.current.lock().ok().and_then(|g| g.clone());
+        c.filter(|c| c.number.load(Ordering::Acquire) == tunnel)
+    }
+
+    /// REQ: CLD-924 (`spec/14` §6.5) — answers a `ListBlobRequest` on the tunnel with the number that asked,
+    /// if it is still the live one. An answer is of no use on another one: the cloud asks again there.
+    pub fn answer_list(&self, tunnel: u64, r: crate::cloud::ListBlobResult) -> bool {
+        let c = self.numbered(tunnel);
+        c.is_some_and(|c| c.try_queue(proto::frame(proto::Body::ListBlobResult(r))))
+    }
+
+    /// REQ: CLD-924 (`spec/14` §6.4 "Switching off", §6.5) — takes back every offer of an open file, which
+    /// is what a list's text goes as: a new `GET` finds nothing, and a stream that runs is reset. The few
+    /// frames that the connection holds already can still arrive.
+    pub fn withdraw_files(&self) {
+        let Some(c) = self.shared.current.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        if let Ok(mut b) = c.blob.lock() {
+            for o in b.outbound.values_mut() {
+                if matches!(o.body, crate::conn::OutBody::File(..)) {
+                    o.over();
+                }
+            }
+        }
+    }
+
+    /// Whether the offer of `sha256` is still on its way: it is neither answered nor run out, or a
+    /// stream of its file still runs (REQ: CLD-924; one can, for the last 30 s before the offer's slot
+    /// is freed).
+    #[must_use]
+    pub fn offering(&self, sha256: &[u8; 32]) -> bool {
+        let c = self.shared.current.lock().ok().and_then(|g| g.clone());
+        c.is_some_and(|c| {
+            (c.blob.lock())
+                .is_ok_and(|b| (b.outbound.get(sha256)).is_some_and(|o| !o.ended || o.streaming()))
+        })
+    }
+
     /// Replaces the relayed-stream address sanity table without reconnecting (T36.5 step B1).
     pub fn set_address_table(&self, table: AddressTable) {
         if let Ok(mut g) = self.shared.table.write() {
@@ -969,7 +1032,9 @@ impl Ctl {
         if let Ok(mut b) = self.conn.blob.lock() {
             let keep = t.blob_free.saturating_sub(Duration::from_secs(30));
             for o in b.outbound.values_mut() {
-                if now >= o.sent + keep {
+                if now >= o.sent + t.blob_free {
+                    o.over();
+                } else if now >= o.sent + keep {
                     o.ended = true;
                 }
             }
@@ -1216,6 +1281,17 @@ impl Ctl {
                             Metrics::bump(&conn.metrics().frames_ignored);
                         }
                     }
+                    // REQ: CLD-924 (§6.5) — the text is asked for by a hash of the view.
+                    proto::Body::ListBlobRequest(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        let tunnel = conn.number.load(Ordering::Acquire);
+                        sh.emit_identity(IdentityEvent::ListBlobRequest(r, tunnel));
+                    }
                     // REQ: CLD-923 (§6.6) — the answer to a set of device keys or to a revocation.
                     proto::Body::DeviceKeyResult(r)
                         if sh
@@ -1352,6 +1428,8 @@ impl Ctl {
         sh.status.set_error("");
         // Before the state: whoever sees it up sees its number.
         Metrics::bump(&sh.status.metrics.tunnels);
+        let number = sh.status.metrics.tunnels.load(Ordering::Relaxed);
+        conn.number.store(number, Ordering::Release);
         sh.status.metrics.acks.store(0, Ordering::Relaxed);
         sh.status.set_state(State::Up);
         sh.status

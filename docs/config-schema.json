@@ -4452,6 +4452,13 @@
           "default": 60,
           "minimum": 0
         },
+        "home_domain_answer": {
+          "description": "REQ: DNS-911 (ADR-1245) - whether `<device_domain>` itself answers, for clients in the home's networks,\nwith the shared address or the nodes' addresses; and whether the SOA and name servers of the zones\nthat WrenDNS answers name the nodes, not `localhost`. Not set (automatic, the default): it answers,\nunless the upstream servers give the domain an address that is not WrenDNS's own, public or\nprivate. `true`: always. `false`: never. A record, a route or a rewrite of your own for the domain\nwins. Needs `device_domain`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "hosts_files": {
           "description": "Hosts files (`IP name [alias...]` per line) to import as A/AAAA records.",
           "type": "array",

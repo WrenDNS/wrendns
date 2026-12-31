@@ -147,6 +147,18 @@ pub enum Resolve {
     MetaJson,
 }
 
+/// REQ: CLD-924 (ADR-1192 points 9 and 10) — whether a source's text may go to WrenDNS Cloud, for a tenant that
+/// the cloud takes lists from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudText {
+    Yes,
+    No,
+}
+
+/// What a credit says of a source that the program promised its maintainer not to pass on.
+const PROMISE: &str = "never redistributed";
+
 /// One downloadable source, with the facts checked when the catalog was built.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +171,11 @@ pub struct Source {
     /// SPDX licence identifier.
     pub licence: String,
     pub licence_url: String,
+    /// No default: a new source needs a decision.
+    pub cloud_text: CloudText,
+    /// Why its text stays home.
+    #[serde(default)]
+    pub cloud_text_reason: Option<String>,
     /// A line shown next to the checkbox (CC BY-SA sources).
     #[serde(default)]
     pub attribution: Option<String>,
@@ -574,6 +591,19 @@ impl Catalog {
             {
                 p.push(format!("source `{id}` is used by no category"));
             }
+            let promised = s
+                .attribution
+                .as_deref()
+                .is_some_and(|a| a.contains(PROMISE));
+            match s.cloud_text {
+                CloudText::Yes if promised || s.licence.starts_with("LicenseRef-") => p.push(format!(
+                    "source `{id}`: its own terms, or a credit that says `{PROMISE}`, keep its text home"
+                )),
+                CloudText::No if s.cloud_text_reason.is_none() => {
+                    p.push(format!("source `{id}`: `cloud_text = \"no\"` needs a reason"));
+                }
+                CloudText::Yes | CloudText::No => {}
+            }
             if s.attribution.is_none() && s.licence.starts_with("CC-BY") {
                 p.push(format!(
                     "source `{id}`: a CC BY licence needs an attribution line"
@@ -635,6 +665,160 @@ pub fn list_name(source_id: &str) -> String {
 /// True for a list name the catalog owns.
 pub fn is_category_list(name: &str) -> bool {
     name.starts_with(PREFIX)
+}
+
+/// Where the files of a repository are served: the site with the code, under each of its host names,
+/// and the CDN that is made for its repositories.
+const REPO_HOSTS: [&str; 10] = [
+    "raw.githubusercontent.com",
+    "raw.github.com",
+    "github.com",
+    "www.github.com",
+    "codeload.github.com",
+    "media.githubusercontent.com/media",
+    "cdn.jsdelivr.net/gh",
+    "fastly.jsdelivr.net/gh",
+    "gcore.jsdelivr.net/gh",
+    "testingcf.jsdelivr.net/gh",
+];
+
+/// True when `url`, in the form of [`same_address`], is of the repository `repo` (`owner/name`): after
+/// its name comes a folder, `.git`, or the `@` before a version on the CDN.
+fn in_repo(url: &str, repo: &str) -> bool {
+    REPO_HOSTS.iter().any(|host| {
+        let base = same_address(&format!("https://{host}/{repo}"));
+        url.strip_prefix(base.trim_end_matches('/'))
+            .is_some_and(|next| ["/", ".git/", "@"].iter().any(|n| next.starts_with(n)))
+    })
+}
+
+/// REQ: CLD-924 (ADR-1192 point 9) — the catalog source whose text may not be passed on and that `l` is: by its
+/// name, or by an address of the source or of the repository that it is made from. Of any other list
+/// this build does not know the licence.
+pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
+    let read = l.url.as_ref().map(|u| read_address(u));
+    let at = |s: &Source| {
+        let Some((u, dot_dot)) = &read else {
+            return false;
+        };
+        let prefix = s.url_prefix.as_deref();
+        // The repository that the source names, or that its files are under.
+        let repo = s.upstream_repo.as_deref().or_else(|| {
+            (prefix?.strip_prefix("https://raw.githubusercontent.com/"))?.strip_suffix('/')
+        });
+        if *dot_dot {
+            let repos = repo.iter().flat_map(|r| {
+                REPO_HOSTS
+                    .iter()
+                    .map(move |host| format!("https://{host}/{r}"))
+            });
+            std::iter::once(s.url.as_str())
+                .chain(prefix)
+                .map(str::to_owned)
+                .chain(repos)
+                .any(|barred| in_order(u, &same_address(&barred)))
+        } else {
+            *u == same_address(&s.url)
+                || prefix.is_some_and(|p| u.starts_with(&same_address(p)))
+                || repo.is_some_and(|r| in_repo(u, r))
+        }
+    };
+    let named = source_of_list(l.name.as_str());
+    (catalog().sources.iter())
+        .filter(|s| s.cloud_text == CloudText::No)
+        .find(|s| named.is_some_and(|n| n.id == s.id) || at(s))
+}
+
+/// REQ: CLD-924 — one form for the spellings of an address that a download takes, to see that two are
+/// the same one: the host and the path, in lower case, with a slash at the end. The scheme, the user
+/// information, the scheme's own port (also written as nothing, as no number, or with zeros before
+/// it), dots after the host, a query and a fragment are left out; the path is [`plain_path`]. A host
+/// with other letters than ASCII, or with `%`, needs no form: the download refuses it. Only for
+/// [`stays_home`]: it takes more for the same than a server would.
+fn same_address(url: &str) -> String {
+    read_address(url).0
+}
+
+/// [`same_address`], and whether the path has a `..`, however it is written.
+fn read_address(url: &str) -> (String, bool) {
+    let (host, path) = host_and_path(url);
+    let (path, dot_dot) = plain_path(path);
+    (format!("{host}{path}").to_ascii_lowercase(), dot_dot)
+}
+
+/// REQ: CLD-924 — for an address with a `..`: a server takes parts of a path away and adds none, so it
+/// can be `barred` when it has the same host and the segments of that path come in their order in it,
+/// with any others between them. A segment may go on with `.git`, or with `@` and a version. Both are
+/// in the form of [`same_address`].
+fn in_order(url: &str, barred: &str) -> bool {
+    let mut have = url.split_terminator('/');
+    let mut want = barred.split_terminator('/');
+    have.next() == want.next()
+        && want.all(|w| {
+            have.any(|h| {
+                h.strip_prefix(w)
+                    .is_some_and(|more| more.is_empty() || more == ".git" || more.starts_with('@'))
+            })
+        })
+}
+
+/// The host of an address, with a port of its own, and its path as written.
+fn host_and_path(url: &str) -> (String, &str) {
+    let url = url.trim();
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let own = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        443
+    };
+    // The `:` of an address in brackets is no port.
+    let (host, port) = match host.rsplit_once(':') {
+        Some((h, port)) if !port.contains(']') => {
+            (h, port.parse::<u16>().ok().filter(|p| *p != own))
+        }
+        _ => (host, None),
+    };
+    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+    (format!("{}{port}", host.trim_end_matches('.')), path)
+}
+
+/// The path as a server can read it: each `%XX` is its character, once; `\` is `/`; empty, `.` and `..`
+/// segments are left out. It begins and ends with `/`. Also whether there was a `..`.
+fn plain_path(path: &str) -> (String, bool) {
+    let mut rest = path.as_bytes();
+    let mut plain = Vec::with_capacity(rest.len());
+    while let Some((&first, tail)) = rest.split_first() {
+        let encoded = (first == b'%')
+            .then(|| tail.split_at_checked(2))
+            .flatten()
+            .filter(|(hex, _)| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|(hex, after)| {
+                let c = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+                Some((c, after))
+            });
+        let (byte, after) = encoded.unwrap_or((first, tail));
+        plain.push(if byte == b'\\' { b'/' } else { byte });
+        rest = after;
+    }
+    // Bytes that are no text become one mark, so two such paths can look alike: that only keeps more
+    // at home.
+    let plain = String::from_utf8_lossy(&plain);
+    let mut out = String::from("/");
+    let mut dot_dot = false;
+    for segment in plain.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => dot_dot = true,
+            s => {
+                out.push_str(s);
+                out.push('/');
+            }
+        }
+    }
+    (out, dot_dot)
 }
 
 /// The source a `cat-` list name stands for.
@@ -1737,5 +1921,48 @@ mod tests {
             ids.contains(&"chatgpt") && ids.contains(&"claude"),
             "{ids:?}"
         );
+    }
+
+    /// REQ: CLD-924 (ADR-1192 points 9 and 10) — a source without a decision is no catalog, and one with terms
+    /// of its own, or that we promised not to pass on, cannot be marked as going.
+    #[test]
+    fn cld_924_every_source_says_whether_its_text_may_go() {
+        let c = catalog();
+        assert_eq!(c.problems(), Vec::<String>::new());
+        let home: Vec<&str> = (c.sources.iter())
+            .filter(|s| s.cloud_text == CloudText::No)
+            .map(|s| s.id.as_str())
+            .collect();
+        for id in [
+            "bonappetit-porn",
+            "packettale-stalkerware",
+            "packettale-push-notifications",
+        ] {
+            assert!(home.contains(&id), "{id}");
+            let mut wrong = c.clone();
+            let s = wrong.sources.iter_mut().find(|s| s.id == id).unwrap();
+            s.cloud_text = CloudText::Yes;
+            assert_eq!(wrong.problems().len(), 1, "{id}");
+        }
+        let mut row = serde_json::to_value(&c.sources[0]).unwrap();
+        serde_json::from_value::<Source>(row.clone()).unwrap();
+        row.as_object_mut().unwrap().remove("cloud_text");
+        assert!(serde_json::from_value::<Source>(row).is_err(), "no default");
+    }
+
+    /// REQ: CLD-924 (ADR-1192 point 9) — a server reads every `%XX` of a path, so the form does too,
+    /// once: a source that is barred later can have a character other than a letter in its address.
+    #[test]
+    fn cld_924_an_address_is_the_same_with_any_character_as_percent_xx() {
+        let at = |path: &str| same_address(&format!("https://h.example/{path}"));
+        assert_eq!(
+            at("a%40b%2Bc%2c%28d%29%3De%3bf%21g%27h%24i%26j%20k/l.txt"),
+            at("a@b+c,(d)=e;f!g'h$i&j k/l.txt")
+        );
+        assert_eq!(at("list%C3%A9.txt"), at("list\u{e9}.txt"));
+        // Once, and not into a query or a fragment.
+        assert_ne!(at("%2541"), at("a"));
+        assert_ne!(at("a%3Fb"), at("a"));
+        assert_ne!(at("a%23b"), at("a"));
     }
 }

@@ -255,6 +255,7 @@ mod upstream_presets;
 mod vqlog;
 mod warm;
 mod watchdog;
+mod zone_apex;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

@@ -5956,9 +5956,12 @@ export interface paths {
          * @description The body has the fields of `[local]` that name devices: `device_domain` (a domain such as
          *     `home.arpa`; `local` is refused), `device_ttl` (seconds), `device_mdns` (names devices announce
          *     over mDNS, which needs `[clients] mdns`), `auto_ptr`, and `default_ttl`; and how companions find WrenDNS:
-         *     `companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share). A
-         *     field that is left out goes back to the file's value or the default, but these two stay as they are. `hosts_files` is set in
-         *     the file only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
+         *     `companion_discovery` (on by default) and `shared_name` (the name of the address that the nodes share); and
+         *     `home_domain_answer`: whether the domain itself answers with that address, or the nodes'. `null`
+         *     (automatic, the default): it answers unless the upstream servers give the domain another address; `true`: always;
+         *     `false`: never. A field that is left out goes back to the file's value or the default, but these three
+         *     stay as they are. `hosts_files` is set in the file only. The entry's `home_domain_status` says what
+         *     this node does now, and is read-only. Like `PUT /special-names/default`, the file's fields win (409 `set_by_file`).
          *     Names change within about 10 seconds on every node, with no restart.
          */
         put: operations["put_local"];
@@ -11764,8 +11767,8 @@ export interface components {
             name: string;
             /**
              * @description `public` (from a public address: it goes without a tick), `ticked` (an admin allowed it),
-             *     `private` (it stays home until an admin ticks it) or `unavailable` (this node holds no text of
-             *     it).
+             *     `private` (it stays home until an admin ticks it), `licence` (it may not be passed on, so it stays
+             *     home whoever ticks it) or `unavailable` (this node holds no text of it).
              */
             state: string;
         };
@@ -11786,8 +11789,8 @@ export interface components {
         /** @description What the cloud is not told, counted. It never says the name or address itself. */
         CloudSyncOmitted: {
             /**
-             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_unavailable` or
-             *     `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
+             * @description `address_match`, `private_address`, `internal_name`, `list_not_shared`, `list_licence`,
+             *     `list_unavailable` or `client_name_rule` (that list goes, and the cloud ignores its rules for a device's name).
              */
             code: string;
             /** Format: int32 */
@@ -11879,7 +11882,8 @@ export interface components {
             served?: components["schemas"]["CloudSyncVersion"] | null;
             /**
              * @description `not_offered` (it is on, and the cloud does not offer it: nothing is sent), `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
-             *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+             *     `checking`, `waiting_members`, `in_use`, `lists_not_taken` (it uses a list, and the cloud takes none
+             *     for this account: it is not sent), `stale` (the cloud holds a later copy, as after a
              *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
              */
             state: string;
@@ -11923,6 +11927,11 @@ export interface components {
             lists: components["schemas"]["CloudSyncList"][];
             /** @description A configuration file sets the ticked lists, and wins. */
             listsByFile: boolean;
+            /**
+             * @description REQ: CLD-924 — `false`: the cloud that this node is connected to does not take filter lists for this
+             *     account, so no copy that uses one is sent. Absent while the node is not connected.
+             */
+            listsTaken?: boolean | null;
             /**
              * @description `false`: the cloud that this node is connected to does not offer the policy sync, so nothing is sent
              *     and it cannot be turned on. Absent while the node is not connected.
