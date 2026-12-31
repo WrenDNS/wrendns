@@ -594,7 +594,8 @@ async fn cld_912_revocation_manifest_over_https_rolls_back_content_drops_timesta
         },
         RevokedKey {
             id: "ent-1".into(),
-            compromised_after: T0 + 100,
+            // After the statement was signed, so it keeps the billing grace.
+            compromised_after: T0 + 101,
         },
     ];
     let signed_m2 = keys.sign_manifest(m2, true); // signed by backup root-b!
@@ -911,17 +912,22 @@ fn api_906_entitlement_ingest_evaluate_grace_and_companion_bundle_round_trip() {
     // Re-bind back to TENANT_A/CLUSTER_A (note tenant switch cleared previous entitlements).
     svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 30)
         .unwrap();
-    assert!(matches!(
-        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_B, &bundled, T0 + 30),
-        Err(PlatformError::ClusterNotEntitled { .. })
-    ));
-    // Re-ingest for CLUSTER_A, then test rollback (same seq=1) & change assertion refusal.
-    svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 30)
+    // REQ: CLD-912 (ADR-1249 point 17): kept, with a state of its own and no licence.
+    svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_B, &bundled, T0 + 30)
         .unwrap();
-    assert!(matches!(
+    assert_eq!(
+        svc.evaluate_entitlement(true, "wrenhub", T0 + 30).0,
+        EntitlementStatus::OtherClusters
+    );
+    // Re-ingest for CLUSTER_A, then the very same envelope again (ADR-1249: no fault, nothing
+    // changes) & change assertion refusal.
+    let first = svc
+        .ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 30)
+        .unwrap();
+    assert_eq!(
         svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundled, T0 + 31),
-        Err(PlatformError::EntitlementRollback { .. })
-    ));
+        Ok(first)
+    );
     let change_assertion =
         br#"{"authenticatorData":"abc","clientDataJSON":"def","payload":"e30="}"#;
     assert!(matches!(
@@ -1000,8 +1006,10 @@ fn api_906_entitlement_ingest_evaluate_grace_and_companion_bundle_round_trip() {
     let (_, without) = svc.evaluate_entitlement(true, "wrenhub", paid_end + 1);
     let without: serde_json::Value = serde_json::from_slice(&without.unwrap()).unwrap();
     assert!(without.get("timestamp").is_none());
-    svc.ingest_timestamp_json(&serde_json::to_vec(&ts_after).unwrap(), paid_end + 120)
+    svc.ingest_tenant_timestamp_json(&serde_json::to_vec(&ts_after).unwrap(), paid_end + 120)
         .unwrap();
+    // REQ: CLD-912 (ADR-1249 point 13): the tenant's timestamp counts for licences only.
+    assert!(svc.clock_lower_bound() < Some(paid_end));
     let (billing_grace, _) = svc.evaluate_entitlement(true, "wrenhub", paid_end + DAY);
     assert_eq!(
         billing_grace,
@@ -1169,4 +1177,323 @@ async fn cld_912_clu_004_background_hourly_loop_fetches_and_shuts_down_cleanly()
         .await
         .expect("background loop should exit on stop")
         .expect("background loop should not panic");
+}
+
+#[test]
+fn cld_912_api_906_what_counts_again_is_still_bounded_after_a_restart() {
+    let keys = TestKeys::generate();
+    let manifest = |seq: u64, issued: u64, revoked: Vec<RevokedKey>| {
+        let mut m = keys.default_manifest(seq, issued, T0 + 365 * DAY);
+        m.revoked = revoked;
+        serde_json::to_vec(&keys.sign_manifest(m, false)).unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("state.db");
+    let service = || {
+        let svc = PlatformService::with_roots(
+            Some(keys.roots()),
+            "https://platform.wrendns.test/platform/v1/",
+        )
+        .unwrap();
+        svc.attach_store(Arc::new(State::open(&db_path).unwrap()), T0 + 40 * DAY)
+            .unwrap();
+        svc
+    };
+    let svc = service();
+    svc.ingest_manifest_json(&manifest(1, T0, Vec::new()), T0 + 10)
+        .unwrap();
+    for (sequence, key, pair, issued) in [
+        (1, "ent-1", &keys.entitlement_p256, T0 + 20),
+        (2, "ent-2", &keys.entitlement_p256_next, T0 + 20 * DAY),
+    ] {
+        let statement = EntitlementStatement {
+            id: format!("ent-wrenhub-{sequence}"),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: "wrenhub".into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after: T0 + 200 * DAY,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence,
+        };
+        let (bundle, _) = make_entitlement_bundle(
+            key,
+            pair,
+            &statement,
+            issued,
+            T0 + 300 * DAY,
+            "entitlement:wrenhub",
+        );
+        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundle, issued + 10)
+            .unwrap();
+    }
+    let seen = T0 + 30 * DAY;
+    let revoked = vec![RevokedKey {
+        id: "ent-2".into(),
+        compromised_after: T0 + 10 * DAY,
+    }];
+    svc.ingest_manifest_json(&manifest(2, seen, revoked), seen)
+        .unwrap();
+
+    let ended = EntitlementStatus::Ended {
+        reason: EndedReason::KeyRevoked,
+    };
+    assert_eq!(
+        svc.evaluate_entitlement(true, "wrenhub", seen + 7 * DAY).0,
+        ended
+    );
+    drop(svc);
+    let restarted = service();
+    assert_eq!(
+        restarted
+            .stored_entitlement("wrenhub")
+            .map(|e| e.statement.sequence),
+        Some(1)
+    );
+    assert_eq!(
+        restarted
+            .evaluate_entitlement(true, "wrenhub", seen + 7 * DAY)
+            .0,
+        ended
+    );
+}
+
+/// Two statements of one product, the later of which ends the licence early.
+#[test]
+#[allow(clippy::too_many_lines)] // one stored state, damaged in each way
+fn cld_912_an_unreadable_later_statement_never_lets_the_one_before_count() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("state.db");
+    let open = || Arc::new(State::open(&db_path).unwrap());
+    let service = |store: Arc<State>| {
+        let svc = PlatformService::with_roots(
+            Some(keys.roots()),
+            "https://platform.wrendns.test/platform/v1/",
+        )
+        .unwrap();
+        svc.attach_store(store, T0 + 40 * DAY).unwrap();
+        svc
+    };
+    let bundle = |sequence: u64, not_after: u64| {
+        let statement = EntitlementStatement {
+            id: format!("ent-wrenhub-{sequence}"),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: "wrenhub".into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence,
+        };
+        make_entitlement_bundle(
+            "ent-1",
+            &keys.entitlement_p256,
+            &statement,
+            T0 + sequence,
+            T0 + 300 * DAY,
+            "entitlement:wrenhub",
+        )
+        .0
+    };
+    let other_product = || {
+        let statement = EntitlementStatement {
+            id: "ent-wrencinema-1".into(),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: "wrencinema".into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after: T0 + 200 * DAY,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence: 1,
+        };
+        make_entitlement_bundle(
+            "ent-1",
+            &keys.entitlement_p256,
+            &statement,
+            T0 + 3,
+            T0 + 300 * DAY,
+            "entitlement:wrencinema",
+        )
+        .0
+    };
+    let svc = service(open());
+    let manifest = keys.sign_manifest(keys.default_manifest(1, T0, T0 + 365 * DAY), false);
+    svc.ingest_manifest_json(&serde_json::to_vec(&manifest).unwrap(), T0 + 10)
+        .unwrap();
+    for (sequence, not_after) in [(1, T0 + 200 * DAY), (2, T0 + 10 * DAY)] {
+        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundle(sequence, not_after), T0 + 20)
+            .unwrap();
+    }
+    drop(svc);
+    let stored = open().meta_get("platform.entitlements").unwrap().unwrap();
+    // Restarts from a copy of the stored state in which the payload of one entry is damaged.
+    let damaged = |entry: usize, payload: &str| {
+        let mut doc: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        doc["entries"][entry]["raw_payload_b64"] = json!(payload);
+        let store = open();
+        store
+            .meta_set("platform.entitlements", Some(&doc.to_string()))
+            .unwrap();
+        service(store)
+    };
+    let sequence = |svc: &PlatformService| {
+        svc.stored_entitlement("wrenhub")
+            .map(|e| e.statement.sequence)
+    };
+    // Unreadable, or refused: sequence 1 does not count in the place of sequence 2.
+    for payload in ["not base64!", "e30="] {
+        let svc = damaged(1, payload);
+        assert_eq!(sequence(&svc), None, "{payload}");
+        assert_eq!(
+            svc.evaluate_entitlement(true, "wrenhub", T0 + 40 * DAY).0,
+            EntitlementStatus::NotLicensed
+        );
+        // The next set brings the statement again.
+        svc.ingest_entitlement_envelope(
+            TENANT_A,
+            CLUSTER_A,
+            &bundle(2, T0 + 10 * DAY),
+            T0 + 40 * DAY,
+        )
+        .unwrap();
+        assert_eq!(sequence(&svc), Some(2));
+    }
+    // A damaged earlier one takes nothing away.
+    assert_eq!(sequence(&damaged(0, "not base64!")), Some(2));
+
+    // A second product beside it. A stored entry whose stream was changed matches no restored
+    // product, so no statement of this state is kept.
+    let store = open();
+    store
+        .meta_set("platform.entitlements", Some(&stored))
+        .unwrap();
+    let svc = service(store);
+    svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &other_product(), T0 + 40 * DAY)
+        .unwrap();
+    drop(svc);
+    let both = open().meta_get("platform.entitlements").unwrap().unwrap();
+    for entry in [0, 1] {
+        let mut doc: serde_json::Value = serde_json::from_str(&both).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        let changed = entries
+            .iter_mut()
+            .filter(|e| e["signed"]["envelope"]["stream"] == "entitlement:wrenhub")
+            .nth(entry)
+            .unwrap();
+        changed["signed"]["envelope"]["stream"] = json!("entitlement:changed");
+        let store = open();
+        store
+            .meta_set("platform.entitlements", Some(&doc.to_string()))
+            .unwrap();
+        let svc = service(store);
+        assert_eq!(sequence(&svc), None, "entry {entry}");
+        assert!(
+            svc.stored_entitlement("wrencinema").is_none(),
+            "entry {entry}"
+        );
+    }
+}
+
+/// The stream of a refused entry may itself be the damaged part: here it names a product whose
+/// entries are restored after it.
+#[test]
+fn cld_912_a_changed_stream_of_a_later_product_keeps_no_statement() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("state.db");
+    let open = || Arc::new(State::open(&db_path).unwrap());
+    let service = |store: Arc<State>| {
+        let svc = PlatformService::with_roots(
+            Some(keys.roots()),
+            "https://platform.wrendns.test/platform/v1/",
+        )
+        .unwrap();
+        svc.attach_store(store, T0 + 40 * DAY).unwrap();
+        svc
+    };
+    let svc = service(open());
+    let manifest = keys.sign_manifest(keys.default_manifest(1, T0, T0 + 365 * DAY), false);
+    svc.ingest_manifest_json(&serde_json::to_vec(&manifest).unwrap(), T0 + 10)
+        .unwrap();
+    for (product, sequence, not_after) in [
+        ("wrencinema", 1, T0 + 200 * DAY),
+        ("wrencinema", 2, T0 + 10 * DAY),
+        ("wrenhub", 1, T0 + 200 * DAY),
+    ] {
+        let statement = EntitlementStatement {
+            id: format!("ent-{product}-{sequence}"),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: product.into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence,
+        };
+        let bundle = make_entitlement_bundle(
+            "ent-1",
+            &keys.entitlement_p256,
+            &statement,
+            T0 + sequence,
+            T0 + 300 * DAY,
+            &format!("entitlement:{product}"),
+        )
+        .0;
+        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundle, T0 + 20)
+            .unwrap();
+    }
+    drop(svc);
+    let stored = open().meta_get("platform.entitlements").unwrap().unwrap();
+    // Restarts with the second entry, `wrencinema`'s later statement, changed.
+    let damaged = |stream: Option<&str>, payload: Option<&str>| {
+        let mut doc: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        let entry = &mut doc["entries"][1];
+        assert_eq!(
+            entry["signed"]["envelope"]["stream"],
+            "entitlement:wrencinema"
+        );
+        if let Some(stream) = stream {
+            entry["signed"]["envelope"]["stream"] = json!(stream);
+        }
+        if let Some(payload) = payload {
+            entry["raw_payload_b64"] = json!(payload);
+        }
+        let store = open();
+        store
+            .meta_set("platform.entitlements", Some(&doc.to_string()))
+            .unwrap();
+        service(store)
+    };
+    let held = |svc: &PlatformService, product: &str| {
+        svc.stored_entitlement(product)
+            .map(|e| e.statement.sequence)
+    };
+    for payload in [None, Some("not base64!"), Some("e30=")] {
+        let svc = damaged(Some("entitlement:wrenhub"), payload);
+        assert_eq!(held(&svc, "wrencinema"), None, "{payload:?}");
+        assert_eq!(held(&svc, "wrenhub"), None, "{payload:?}");
+    }
+    // With its own stream and a good signature the entry is placed: the other product stays.
+    for payload in ["not base64!", "e30="] {
+        let svc = damaged(None, Some(payload));
+        assert_eq!(held(&svc, "wrencinema"), None, "{payload}");
+        assert_eq!(held(&svc, "wrenhub"), Some(1), "{payload}");
+    }
 }

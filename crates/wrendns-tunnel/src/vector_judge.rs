@@ -6,6 +6,10 @@
 //! (`spec/vectors/tunnel/README.md`). Test code only: the lease verdict here is the broker's
 //! (§5), which this crate does not implement, written from §5's table.
 
+use crate::entitlement::{
+    EntitlementObject, EntitlementRequest, EntitlementSet, TimestampObject,
+    check_entitlement_frame, check_frame_len,
+};
 use prost::Message as _;
 use serde_json::{Value, json};
 
@@ -296,6 +300,10 @@ pub(crate) fn body_from_fields(frame: &str, f: &Value) -> Body {
                 .collect(),
             seq: u(f, "seq"),
         }),
+        "EntitlementRequest" => Body::EntitlementRequest(EntitlementRequest {
+            request_id: h(f, "request_id"),
+        }),
+        "EntitlementSet" => Body::EntitlementSet(entitlement_set(f)),
         "NodeNamesResult" => Body::NodeNamesResult(NodeNamesResult {
             request_id: h(f, "request_id"),
             result: s(f, "result"),
@@ -309,6 +317,34 @@ pub(crate) fn body_from_fields(frame: &str, f: &Value) -> Body {
             recorded_seq: u(f, "recorded_seq"),
         }),
         other => cloud_body(other, f),
+    }
+}
+
+// REQ: CLD-912 — the objects stand in the vectors as the text that was signed, so that a reader
+// sees what each one says.
+fn entitlement_set(f: &Value) -> EntitlementSet {
+    let text = |o: &Value, k: &str| s(o, k).into_bytes();
+    EntitlementSet {
+        request_id: h(f, "request_id"),
+        status: s(f, "status"),
+        retry_after_s: u32f(f, "retry_after_s"),
+        statements: array(f, "statements")
+            .iter()
+            .map(|o| EntitlementObject {
+                envelope: text(o, "envelope"),
+                key_id: s(o, "key_id"),
+                signature: h(o, "signature"),
+                payload: text(o, "payload"),
+            })
+            .collect(),
+        timestamp: f
+            .get("timestamp")
+            .filter(|t| !t.is_null())
+            .map(|t| TimestampObject {
+                statement: text(t, "statement"),
+                key_id: s(t, "key_id"),
+                signature: h(t, "signature"),
+            }),
     }
 }
 
@@ -448,6 +484,8 @@ fn countersign(f: &Value, k: &str) -> Option<Countersign> {
 pub(crate) fn payload_of(body: &Body, appended: &[u8]) -> Vec<u8> {
     let (tag, mut inner) = match body {
         Body::NodeHello(m) => (1u64, m.encode_to_vec()),
+        Body::EntitlementRequest(m) => (80, m.encode_to_vec()),
+        Body::EntitlementSet(m) => (81, m.encode_to_vec()),
         Body::BrokerHello(m) => (2, m.encode_to_vec()),
         Body::Heartbeat(m) => (3, m.encode_to_vec()),
         Body::HeartbeatAck(m) => (4, m.encode_to_vec()),
@@ -529,6 +567,9 @@ pub(crate) fn judge_frame(direction: &str, frame_name: &str, framed: &[u8], ctx:
     let Some(body) = f.body else {
         return "ignored_counted".into();
     };
+    if check_frame_len(&body, framed.len().saturating_sub(4)).is_err() {
+        return "close:protocol_error".into();
+    }
     let to_broker = direction == "up";
     match (body.dir(), to_broker) {
         (Dir::Down, true) | (Dir::Up, false) => return "close:protocol_error".into(),
@@ -546,7 +587,11 @@ pub(crate) fn judge_frame(direction: &str, frame_name: &str, framed: &[u8], ctx:
         Body::BlobOffer(m) => fault(check_blob_offer(&m)),
         Body::BlobDone(m) => fault(check_blob_done(&m)),
         // T36.5's group: every fault of a field is `Close{protocol_error}` (Appendix A).
-        other => fault(check_identity_frame(&other).and_then(|()| check_cloud_frame(&other))),
+        other => fault(
+            check_identity_frame(&other)
+                .and_then(|()| check_cloud_frame(&other))
+                .and_then(|()| check_entitlement_frame(&other)),
+        ),
     }
 }
 

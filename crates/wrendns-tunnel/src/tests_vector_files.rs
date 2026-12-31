@@ -125,11 +125,31 @@ fn cld_901_vector_files_read_back() {
                         "{id}: the step"
                     );
                 }
+                // REQ: CLD-912 — a frame near 256 KiB is built, not written out.
+                _ if v.get("payload_zero_fill").is_some() => check_filled(v),
                 _ => check_frame(v),
             }
         }
     }
     assert!(total >= 150, "{total} vectors");
+}
+
+fn check_filled(v: &Value) {
+    let mut payload = unhx(str_of(v, "payload_prefix_hex"));
+    let fill = v["payload_zero_fill"].as_u64().expect("payload_zero_fill");
+    payload.resize(payload.len() + usize::try_from(fill).expect("fill"), 0);
+    let bytes = framed(u32::try_from(payload.len()).expect("len"), &payload);
+    assert_eq!(
+        judge_frame(
+            str_of(v, "direction"),
+            str_of(v, "frame"),
+            &bytes,
+            &Ctx::from_json(&Value::Null)
+        ),
+        str_of(v, "expect"),
+        "{}",
+        str_of(v, "id")
+    );
 }
 
 fn check_proxy(v: &Value) {
@@ -246,6 +266,8 @@ fn cld_901_vector_files_cover_every_frame_type() {
         "Close",
         "BlobOffer",
         "BlobDone",
+        "EntitlementRequest",
+        "EntitlementSet",
         "CertRequest",
         "CertChain",
         "DeviceKeyRegistered",

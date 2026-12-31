@@ -681,6 +681,7 @@ const fn entitlement_status_str(status: &EntitlementStatus) -> &'static str {
         EntitlementStatus::RevokedBillingGrace { .. } => "revoked_billing_grace",
         EntitlementStatus::NeedsCloudLink => "needs_cloud_link",
         EntitlementStatus::NotLicensed => "not_licensed",
+        EntitlementStatus::OtherClusters => "other_clusters",
         EntitlementStatus::Ended { .. } => "ended",
     }
 }
@@ -707,6 +708,13 @@ pub(crate) fn entitlement_refusal_problem(
             ),
         )
         .hint("Verify your subscription for this product in WrenDNS Cloud and wait for the platform entitlement sync."),
+        EntitlementStatus::OtherClusters => Problem::new(
+            Code::CompanionNotLicensed,
+            format!(
+                "the WrenDNS Cloud entitlement for companion `{companion_id}` (product `{product}`) is for other clusters"
+            ),
+        )
+        .hint("Add this cluster to the product's licence in WrenDNS Cloud."),
         EntitlementStatus::Ended { reason } => {
             let why = match reason {
                 EndedReason::BillingGraceExpired => "billing grace period has expired",

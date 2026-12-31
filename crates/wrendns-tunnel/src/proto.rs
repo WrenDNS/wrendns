@@ -14,7 +14,7 @@ use prost::Message;
 pub struct TunnelFrame {
     #[prost(
         oneof = "tunnel_frame::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 32, 33, 36, 37, 38, 52, 53, 72, 73, 74, 75, 76, 77"
+        tags = "1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 32, 33, 36, 37, 38, 52, 53, 72, 73, 74, 75, 76, 77, 80, 81"
     )]
     pub body: Option<tunnel_frame::Body>,
 }
@@ -99,6 +99,11 @@ pub mod tunnel_frame {
         CloudSyncOff(CloudSyncOff),
         #[prost(message, tag = "77")]
         CloudSyncOffResult(CloudSyncOffResult),
+        // REQ: CLD-912 (§6.9, ADR-1249), the feature group entitlement-v1.
+        #[prost(message, tag = "80")]
+        EntitlementRequest(crate::entitlement::EntitlementRequest),
+        #[prost(message, tag = "81")]
+        EntitlementSet(crate::entitlement::EntitlementSet),
     }
 }
 
@@ -984,7 +989,8 @@ impl Body {
             | Body::ListBlobResult(_)
             | Body::ClusterKey(_)
             | Body::AcceptedStatement(_)
-            | Body::CloudSyncOff(_) => Dir::Up,
+            | Body::CloudSyncOff(_)
+            | Body::EntitlementRequest(_) => Dir::Up,
             Body::BrokerHello(_)
             | Body::HeartbeatAck(_)
             | Body::CloudCert(_)
@@ -997,7 +1003,8 @@ impl Body {
             | Body::ListBlobRequest(_)
             | Body::ClusterKeyResult(_)
             | Body::CloudViewStatus(_)
-            | Body::CloudSyncOffResult(_) => Dir::Down,
+            | Body::CloudSyncOffResult(_)
+            | Body::EntitlementSet(_) => Dir::Down,
             Body::Close(_) | Body::BlobOffer(_) | Body::BlobDone(_) => Dir::Both,
         }
     }

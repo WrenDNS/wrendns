@@ -2027,6 +2027,7 @@ dependencies = [
  "wrendns-dhcp",
  "wrendns-filter",
  "wrendns-observation",
+ "wrendns-platform",
  "wrendns-proto",
  "wrendns-snmp",
  "wrendns-store",
@@ -2067,6 +2068,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "wrendns-platform"
+version = "1.2.0"
+dependencies = [
+ "base64",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

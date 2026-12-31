@@ -550,6 +550,7 @@
         "timestamp": "accepted"
       },
       "expect": {
+        "days_left": 28,
         "state": "fetch_needed",
         "statement": "accepted",
         "timestamp": "accepted"
@@ -629,12 +630,13 @@
         "timestamp": "accepted"
       },
       "expect": {
-        "state": "fetch_needed",
+        "days_left": 0,
+        "state": "ended",
         "statement": "accepted",
         "timestamp": "accepted"
       },
       "name": "fetch_needed_offline_grace_ended",
-      "note": "A newer sequence, never fetched: for a companion the offline grace ends all the same.",
+      "note": "A newer sequence, never fetched: the offline grace ends all the same.",
       "now": 1805270400,
       "received": 1800000120
     },
@@ -1622,6 +1624,3048 @@
   },
   "format": "wrendns.companion.entitlement-vectors/1",
   "product": "example-product",
+  "rule_cases": [
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "1zPLEOC6pLEHMikTHMns3mqpLZ/xW77D5kl3X2gRuBXsBFtcTAE6qXhnl3uyq9GSeY9v/M9XIjn1813c/TagIQ==",
+          "statement": {
+            "expires": 1800086460,
+            "issued": 1800000060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 20,
+        "sequence": 1,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1800000060
+      },
+      "name": "p256_paid",
+      "note": "ECDSA P-256, within the paid period.",
+      "now": 1800864000,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "EeNctoCuUv466sc9ojjIO5qt3BGp7RPKYCNBBPK2SRP2EiNhJyf5XKZHdsz5T3MDuywYdB/UrK9bZv/oQLdFwA==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "sequence": 1,
+        "state": "billing_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "name": "p256_billing_grace",
+      "note": "A timestamp issued after not_after names the same sequence: there is no renewal.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "t7BFtS9zvYdAJztcTw3fM06h8yRZfBkpmFmKvHRxoNNBHBaghOo2d7N17+S0Fn5R8xnAE64TgrO39DcT7AE9tg==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 2,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "companion_expect": {
+        "days_left": 28,
+        "sequence": 1,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "expect": {
+        "days_left": 28,
+        "sequence": 1,
+        "state": "fetch_needed",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "name": "p256_fetch_needed",
+      "note": "The timestamp names a newer sequence: fetch again. No billing grace starts.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "AtfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        }
+      },
+      "expect": {
+        "state": "not_licensed",
+        "statement": "invalid_signature",
+        "timestamp": "absent"
+      },
+      "name": "p256_refused_statement_signature",
+      "note": "The statement's signature was changed.",
+      "now": 1800864000,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "AeNctoCuUv466sc9ojjIO5qt3BGp7RPKYCNBBPK2SRP2EiNhJyf5XKZHdsz5T3MDuywYdB/UrK9bZv/oQLdFwA==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 28,
+        "sequence": 1,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "invalid_signature"
+      },
+      "name": "p256_refused_timestamp_signature",
+      "note": "The timestamp's signature was changed: the same as no timestamp.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "MEUCIQD202MdNJFJ8HaE9hTJCJrtEICq/THeuKY0vXatnk7ycwIgaZ1q9mAFSM12ZS90R42LKWDQ1hHElcyT9ZeHV/9N5is="
+        }
+      },
+      "expect": {
+        "state": "not_licensed",
+        "statement": "invalid_signature_encoding",
+        "timestamp": "absent"
+      },
+      "name": "p256_refused_der_statement_signature",
+      "note": "The statement's signature is a good one in DER, not the 64 bytes r and s: refused.",
+      "now": 1800864000,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "MEQCIEzxmn1VR4W/XQ08c/LRKZCiqHpAN2Y9Fcln+HxKZhcAAiAgL3pCTFdRGu26CcUtsnTRm8w4s1klfvrneAIQ7k4wMA==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 28,
+        "sequence": 1,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "invalid_signature_encoding"
+      },
+      "name": "p256_refused_der_timestamp_signature",
+      "note": "The timestamp's signature is in DER: refused, the same as no timestamp.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "lxeFSmfsnpAI8yyoM5CAq5b4gA0NmouuV7siK61+zng4sAMo5Zw8IL8NQdVoQjYKo5MeyLEmjw6c3cyzxLvTzw==",
+          "statement": {
+            "expires": 1802851200,
+            "issued": 1802764800,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "key_revoked"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1802419200,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1802764800,
+              "id": "test-p256-timestamp"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "X/DZzbNoxNKbEPlt9H46Z8+RvXWIiP465cPMiQbPr04v+L1+Q0hXuc4y+JuLN6Bx/e1yKg8fNwrGmoFIbSTmBA=="
+      },
+      "name": "manifest_time_taken_without_the_revoked_timestamp",
+      "note": "The new manifest ends before the signed time of the held timestamp, and revokes its key: it is judged without that timestamp and taken.",
+      "now": 1802160000,
+      "received": 1800000120,
+      "revocation_seen": 1802160000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "lxeFSmfsnpAI8yyoM5CAq5b4gA0NmouuV7siK61+zng4sAMo5Zw8IL8NQdVoQjYKo5MeyLEmjw6c3cyzxLvTzw==",
+          "statement": {
+            "expires": 1802851200,
+            "issued": 1802764800,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "later_manifest": "manifest_expired_on_arrival",
+        "sequence": 1,
+        "state": "billing_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802764800
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1802073600,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1802764800,
+              "id": "test-p256-timestamp"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "kboppVQ66Z8dEw6ftXcp/hv5h0iv+tOzRs5h5LhqY1Nc0ZmKLjTxmBbqqCacuVjY6xu2QjsFUG0YrvfnS+1EBA=="
+      },
+      "name": "manifest_expired_by_that_time_refused",
+      "note": "The same, but the new manifest has ended by the clock too: refused, and the timestamp stays.",
+      "now": 1802160000,
+      "received": 1800000120,
+      "revocation_seen": 1802160000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "mgUXx8S2ZMENQ9C0Z1kD+W779GBtISK042nxLjLAYjB6hbjlKkUK6QGMNv2Xqu5RYBZn/jzANhr3nTw//PerFg==",
+          "statement": {
+            "expires": 1802682000,
+            "issued": 1802595600,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "sequence": 1,
+        "state": "billing_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "held_timestamp": {
+        "key_id": "test-p256-timestamp",
+        "signature": "EeNctoCuUv466sc9ojjIO5qt3BGp7RPKYCNBBPK2SRP2EiNhJyf5XKZHdsz5T3MDuywYdB/UrK9bZv/oQLdFwA==",
+        "statement": {
+          "expires": 1802678460,
+          "issued": 1802592060,
+          "manifest_seq": 1,
+          "streams": {
+            "entitlement:test-stream-7f3a": 1,
+            "entitlement:test-stream-c210": 9
+          }
+        }
+      },
+      "name": "later_timestamp_without_the_entry_does_not_replace",
+      "note": "The later timestamp has no entry for the stream: the held one stays.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "190e7d850d4dc40d82dd3c266842c1766827937f5d0a421ea78c642f15b92bd2",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "EuHUDicBK1mTtfzgS8dQEezq03JTg+vrRGCMTduHau2GWJmn06UJqD6St81Bm26+VJKcLraewIqD6DYPRQMWrg=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "+sKdnJ6I7bK/bkZlFPgUIwOo5Ywy0m10fZ29+CIT3jJzTodk0VOd1yu/EVR4cXbXlAKBQflDeQANM1LSxxNO3A==",
+          "statement": {
+            "expires": 1802682000,
+            "issued": 1802595600,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "sequence": 2,
+        "state": "billing_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "held_timestamp": {
+        "key_id": "test-p256-timestamp",
+        "signature": "t7BFtS9zvYdAJztcTw3fM06h8yRZfBkpmFmKvHRxoNNBHBaghOo2d7N17+S0Fn5R8xnAE64TgrO39DcT7AE9tg==",
+        "statement": {
+          "expires": 1802678460,
+          "issued": 1802592060,
+          "manifest_seq": 1,
+          "streams": {
+            "entitlement:test-stream-7f3a": 2,
+            "entitlement:test-stream-c210": 9
+          }
+        }
+      },
+      "name": "later_timestamp_with_a_smaller_number_does_not_replace",
+      "note": "The later timestamp has a smaller number for the stream: the held one stays.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "EeNctoCuUv466sc9ojjIO5qt3BGp7RPKYCNBBPK2SRP2EiNhJyf5XKZHdsz5T3MDuywYdB/UrK9bZv/oQLdFwA==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "sequence": 1,
+        "state": "billing_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "held_timestamp": {
+        "key_id": "test-p256-timestamp",
+        "signature": "1zPLEOC6pLEHMikTHMns3mqpLZ/xW77D5kl3X2gRuBXsBFtcTAE6qXhnl3uyq9GSeY9v/M9XIjn1813c/TagIQ==",
+        "statement": {
+          "expires": 1800086460,
+          "issued": 1800000060,
+          "manifest_seq": 1,
+          "streams": {
+            "entitlement:test-stream-7f3a": 1,
+            "entitlement:test-stream-c210": 9
+          }
+        }
+      },
+      "name": "later_timestamp_with_the_same_number_replaces",
+      "note": "The later timestamp has the same number: it replaces the held one, and proves that there is no renewal.",
+      "now": 1802764800,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800777600,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "09c7975f68fc65f0b9483d9e17269cf43afc94bcb2079eaff5f67aad9edd287e",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "7D4Ym2sxBIiKBjE4zyGKdQaOc/IEw9Go4OW8DuYzrAN9xMEpx9tiTEH+Mg0btJlR7mADRWw3so8LgR52tcgVkQ=="
+        }
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement-2",
+            "signature": "fu9qL93dKTsF0IIKhqhK56eXZ60/qbj/FN3ddHmbmqQxyptQ7X/3s8TWHAODGdkFnuOnZ8B0dKTPdaKzpxCirA=="
+          }
+        }
+      ],
+      "expect": {
+        "days_left": 5,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "revoked_signed_at_compromised_after",
+      "note": "Signed at compromised_after: dropped at once, and the one before counts again.",
+      "now": 1801036800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "09c7975f68fc65f0b9483d9e17269cf43afc94bcb2079eaff5f67aad9edd287e",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "JwQUFiNkR5R23Yz/wXrztvGV9Wa8xvX2AlIUW26/HH4KolW4XwlUVomWiWa5cIg76BjPgzFMoaEcxbYFnnSU9Q=="
+        }
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement-2",
+            "signature": "fu9qL93dKTsF0IIKhqhK56eXZ60/qbj/FN3ddHmbmqQxyptQ7X/3s8TWHAODGdkFnuOnZ8B0dKTPdaKzpxCirA=="
+          }
+        }
+      ],
+      "expect": {
+        "days_left": 5,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "revoked_signed_after_compromised_after",
+      "note": "Signed after compromised_after: dropped at once, and the one before counts again.",
+      "now": 1801036800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800777600,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "09c7975f68fc65f0b9483d9e17269cf43afc94bcb2079eaff5f67aad9edd287e",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "7D4Ym2sxBIiKBjE4zyGKdQaOc/IEw9Go4OW8DuYzrAN9xMEpx9tiTEH+Mg0btJlR7mADRWw3so8LgR52tcgVkQ=="
+        }
+      },
+      "expect": {
+        "later_manifest": "accepted",
+        "state": "not_licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "revoked_signed_at_compromised_after_none_before",
+      "note": "Signed at compromised_after with none before: not licensed.",
+      "now": 1801036800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "09c7975f68fc65f0b9483d9e17269cf43afc94bcb2079eaff5f67aad9edd287e",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "JwQUFiNkR5R23Yz/wXrztvGV9Wa8xvX2AlIUW26/HH4KolW4XwlUVomWiWa5cIg76BjPgzFMoaEcxbYFnnSU9Q=="
+        }
+      },
+      "expect": {
+        "later_manifest": "accepted",
+        "state": "not_licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "revoked_signed_after_compromised_after_none_before",
+      "note": "Signed after compromised_after with none before: not licensed.",
+      "now": 1801036800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "09c7975f68fc65f0b9483d9e17269cf43afc94bcb2079eaff5f67aad9edd287e",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "JwQUFiNkR5R23Yz/wXrztvGV9Wa8xvX2AlIUW26/HH4KolW4XwlUVomWiWa5cIg76BjPgzFMoaEcxbYFnnSU9Q=="
+        }
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement-2",
+            "signature": "fu9qL93dKTsF0IIKhqhK56eXZ60/qbj/FN3ddHmbmqQxyptQ7X/3s8TWHAODGdkFnuOnZ8B0dKTPdaKzpxCirA=="
+          }
+        }
+      ],
+      "expect": {
+        "days_left": 78,
+        "later_manifest": "accepted",
+        "next": "accepted",
+        "sequence": 3,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "next_sequence_after_the_drop_is_taken",
+      "next": {
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0zIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA3Nzc2MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjozLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800864060,
+            "scope": "entitlement",
+            "seq": 3,
+            "sha256": "096629c4eca2070c79d3270f554b078a0928b6b42c5842ba9939bb2fffc1fd16",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement-2",
+          "signature": "Hhv3gGgdUTjgSlmPsFm4jejnOrwgsU9VfLDh7eOvarewvtBex83+LTqXSjBRdHsYo2BW0OUsnpwbKA6HsvIkXw=="
+        }
+      },
+      "note": "After the drop, a statement of a good key with the next sequence is taken. It alone counts, without the bound.",
+      "now": 1801036800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "revoked_billing_grace",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "revoked_signed_earlier_keeps_the_billing_grace",
+      "note": "Signed before compromised_after: the billing grace from the day the revocation is seen.",
+      "now": 1801036800,
+      "received": 1800000120,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 1,
+            "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "t7BFtS9zvYdAJztcTw3fM06h8yRZfBkpmFmKvHRxoNNBHBaghOo2d7N17+S0Fn5R8xnAE64TgrO39DcT7AE9tg==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 2,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "expect": {
+        "days_left": 5,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "revoked_billing_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "revoked_signed_earlier_with_a_newer_sequence_named",
+      "note": "The same, while a timestamp names a newer sequence: the billing grace all the same.",
+      "now": 1802764800,
+      "received": 1800000120,
+      "revocation_seen": 1802678400
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAxNzI4MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "bedca3b24e868435d5230bfb38cc0aef39dfabd978c1df36edadb3446ca45b09",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "x+tXm6cFe4VLbwFGvkeSqH1zODR3frSPpCv39RT1V2IgZNyFi+Ku27KsSurSB03NcWwXX6auTXc80TumbNLc+A=="
+        }
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA3Nzc2MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "fc3adf45d4c9d22c54707f898153982f160a35609e2f5ddd62f3003f8e409cb9",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement-2",
+            "signature": "M6QEe/Sb+DF3zcVmIcJ8HXLs9RagZppDu/porOa4j1CK3EGjmYDMUq7Qj0nTKoaOgSfv4z1MxCkPl6tRxfAJ3Q=="
+          }
+        }
+      ],
+      "expect": {
+        "days_left": 1,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "counts_again_for_the_billing_grace",
+      "note": "The earlier statement has a later not_after than the dropped one: a licence for the billing grace after the revocation was first seen.",
+      "now": 1801382400,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAxNzI4MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "bedca3b24e868435d5230bfb38cc0aef39dfabd978c1df36edadb3446ca45b09",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "x+tXm6cFe4VLbwFGvkeSqH1zODR3frSPpCv39RT1V2IgZNyFi+Ku27KsSurSB03NcWwXX6auTXc80TumbNLc+A=="
+        }
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA3Nzc2MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "fc3adf45d4c9d22c54707f898153982f160a35609e2f5ddd62f3003f8e409cb9",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement-2",
+            "signature": "M6QEe/Sb+DF3zcVmIcJ8HXLs9RagZppDu/porOa4j1CK3EGjmYDMUq7Qj0nTKoaOgSfv4z1MxCkPl6tRxfAJ3Q=="
+          }
+        }
+      ],
+      "expect": {
+        "days_left": 0,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "ended",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "counts_again_and_no_longer",
+      "note": "The same, when that grace is over, long before the earlier statement's not_after.",
+      "now": 1801468800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "09c7975f68fc65f0b9483d9e17269cf43afc94bcb2079eaff5f67aad9edd287e",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "JwQUFiNkR5R23Yz/wXrztvGV9Wa8xvX2AlIUW26/HH4KolW4XwlUVomWiWa5cIg76BjPgzFMoaEcxbYFnnSU9Q=="
+        },
+        "timestamp": {
+          "key_id": "test-p256-timestamp",
+          "signature": "EeNctoCuUv466sc9ojjIO5qt3BGp7RPKYCNBBPK2SRP2EiNhJyf5XKZHdsz5T3MDuywYdB/UrK9bZv/oQLdFwA==",
+          "statement": {
+            "expires": 1802678460,
+            "issued": 1802592060,
+            "manifest_seq": 1,
+            "streams": {
+              "entitlement:test-stream-7f3a": 1,
+              "entitlement:test-stream-c210": 9
+            }
+          }
+        }
+      },
+      "companion_expect": {
+        "days_left": 6,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "offline_grace",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement-2",
+            "signature": "fu9qL93dKTsF0IIKhqhK56eXZ60/qbj/FN3ddHmbmqQxyptQ7X/3s8TWHAODGdkFnuOnZ8B0dKTPdaKzpxCirA=="
+          }
+        }
+      ],
+      "expect": {
+        "days_left": 6,
+        "later_manifest": "accepted",
+        "sequence": 1,
+        "state": "fetch_needed",
+        "statement": "accepted",
+        "timestamp": "accepted",
+        "timestamp_issued": 1802592060
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "counts_again_older_timestamp_means_fetch_again",
+      "note": "The held timestamp is from before the revocation and names the earlier statement: fetch again, and not no renewal.",
+      "now": 1802764800,
+      "received": 1800784800,
+      "revocation_seen": 1802678400
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS01IiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjo1LCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 5,
+            "sha256": "b74474e26010a3f8ee563ae6a5207bb6aa171a1bf7ad47da17fba64ddbf69f6f",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "AkCaDRkWJ+2bMe3XI3ii46HwKQYplgQAPHejTvfCoedp7a9T5+FJWZmCmCcVfzgpywyyqPo2okQYmVN80TDHbQ=="
+        }
+      },
+      "expect": {
+        "days_left": 18,
+        "later_manifest": "accepted",
+        "next": "accepted",
+        "sequence": 3,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "new_lower_sequence_issued_after_compromised_after_is_taken",
+      "next": {
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0zIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjozLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800864060,
+            "scope": "entitlement",
+            "seq": 3,
+            "sha256": "7dddaf696f19074a9f41893f38d3c8ea3abea80a2796c42e77caba7038fab21f",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement-2",
+          "signature": "fX36C1aLWMrheBcTd7gxfIhI1v2Kh1dvS74Uxcu3IdO9UIefGZWruGfGxObIO8SN4bsMb/7m4AckvAes01aHCg=="
+        }
+      },
+      "note": "A statement of a good key with a lower sequence than the revoked key's one, issued after compromised_after, is taken.",
+      "now": 1801036800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS01IiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODA1MTg0MDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjo1LCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800781200,
+            "scope": "entitlement",
+            "seq": 5,
+            "sha256": "b74474e26010a3f8ee563ae6a5207bb6aa171a1bf7ad47da17fba64ddbf69f6f",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "AkCaDRkWJ+2bMe3XI3ii46HwKQYplgQAPHejTvfCoedp7a9T5+FJWZmCmCcVfzgpywyyqPo2okQYmVN80TDHbQ=="
+        }
+      },
+      "expect": {
+        "later_manifest": "accepted",
+        "next": "entitlement_rollback",
+        "state": "not_licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "later_manifest": {
+        "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+        "manifest": {
+          "expires": 1831536000,
+          "issued": 1800086400,
+          "keys": [
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-entitlement-2",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+              "scopes": [
+                "entitlement"
+              ]
+            },
+            {
+              "alg": "ecdsa_p256",
+              "id": "test-p256-timestamp",
+              "not_after": 1831536000,
+              "not_before": 1800000000,
+              "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+              "scopes": [
+                "timestamp"
+              ]
+            }
+          ],
+          "revoked": [
+            {
+              "compromised_after": 1800777600,
+              "id": "test-p256-entitlement"
+            }
+          ],
+          "seq": 2
+        },
+        "signature": "3kthgTbmVT0YPd374FrLvZst2O1O0XT1pHX1RDMokRECBUeM61DuDhrWCvbmRqo7UvziUzXbWSaktvYAVcZ5BQ=="
+      },
+      "name": "new_statement_older_by_both_is_refused",
+      "next": {
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0zIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjozLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800691200,
+            "scope": "entitlement",
+            "seq": 3,
+            "sha256": "7dddaf696f19074a9f41893f38d3c8ea3abea80a2796c42e77caba7038fab21f",
+            "size": 221,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement-2",
+          "signature": "MufC3RVG8P1CvJsokE8cdzkaXHvM4yklUDWE/8V0dSGKn/LfXffPfA+Hubs2/KhbHA6iISA4/TO41L27Q2cR6w=="
+        }
+      },
+      "note": "A lower sequence, issued before compromised_after: older by both, refused.",
+      "now": 1801036800,
+      "received": 1800784800,
+      "revocation_seen": 1800864000
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImNsdXN0ZXJzIjpbImNsdXN0ZXItdGVzdC0yIl0sImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 2,
+            "sha256": "3f7cec3c31678d76b328f6cfb71bc8b93fd7679204095ad39936e8f7718c9de5",
+            "size": 251,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "koBK3s1q6/MkQEjlvV0tVvZGMFmv9+ubRcZ1Kw3sYzliphY9xBDIBSs9PSe1woF+hQ+vY+7yelUnRoC37mW+0Q=="
+        }
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement",
+            "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+          }
+        }
+      ],
+      "expect": {
+        "sequence": 2,
+        "state": "other_clusters",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "name": "other_clusters_takes_the_place",
+      "note": "A newer statement whose clusters does not list this cluster replaces the held one and gives no licence.",
+      "now": 1800864000,
+      "received": 1800000120
+    },
+    {
+      "answer": {
+        "manifest": {
+          "key_id": "34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e",
+          "manifest": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "keys": [
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BEYtuhrk/BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj+Cpd6v0MT3eE=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-entitlement-2",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+                "scopes": [
+                  "entitlement"
+                ]
+              },
+              {
+                "alg": "ecdsa_p256",
+                "id": "test-p256-timestamp",
+                "not_after": 1831536000,
+                "not_before": 1800000000,
+                "public": "BCRkoviBPgBymbnAvu+cjW2NF0cLMrugMpwUXwz8YLaD+DGjUgWGjbmE2nKKag4RKeiUDotzV5jmU2Da2pNFdkU=",
+                "scopes": [
+                  "timestamp"
+                ]
+              }
+            ],
+            "revoked": [],
+            "seq": 1
+          },
+          "signature": "nBCloC8XeUHPVYkHBBZxt6B2PCAT4wFjJoO8PE8GfpU2fVIsu76+jUdrNkXP9js3czwop0AIYvJKVekdFgBOCw=="
+        },
+        "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImNsdXN0ZXJzIjpbImNsdXN0ZXItdGVzdC0xIl0sImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0zIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjozLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+        "signed": {
+          "envelope": {
+            "expires": 1831536000,
+            "issued": 1800000000,
+            "scope": "entitlement",
+            "seq": 3,
+            "sha256": "beeaa9976741378431d3ded871b1557a87833631eb176503cbd317ae6cd683f1",
+            "size": 251,
+            "stream": "entitlement:test-stream-7f3a",
+            "tenant": "tenant-test-1"
+          },
+          "key_id": "test-p256-entitlement",
+          "signature": "Hs1uAc9wl3jwK3A7e08yl6fSxXCvLI/8pPS1Fowf4Fzc2QLNo037tYKx4Lvdvoh8wd9Jz3mL8VD/VpkRSz4O9g=="
+        }
+      },
+      "earlier": [
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0xIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoxLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 1,
+              "sha256": "ab355045bb3a0c912ddf971a859ab6affa53f61e5c34417d6bc66ed053c61658",
+              "size": 221,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement",
+            "signature": "ntfFMC+TuTdGd0heXP9BAMlPtMO3z8K9hg6+HM/DHE0ytAfYApfeL9CS2UjQ8ikLb38LAMvJ7Kh6FI6jN7F9MA=="
+          }
+        },
+        {
+          "payload": "eyJiaWxsaW5nX2dyYWNlX2RheXMiOjcsImNsdXN0ZXJzIjpbImNsdXN0ZXItdGVzdC0yIl0sImVkaXRpb24iOiJleGFtcGxlIiwiZmVhdHVyZXMiOltdLCJpZCI6InNhbXBsZS0yIiwibGltaXRzIjp7fSwibm90X2FmdGVyIjoxODAyNTkyMDAwLCJvZmZsaW5lX2dyYWNlX2RheXMiOjMwLCJwcm9kdWN0IjoiZXhhbXBsZS1wcm9kdWN0Iiwic2NvcGUiOiJlbnRpdGxlbWVudCIsInNlcXVlbmNlIjoyLCJ0ZW5hbnQiOiJ0ZW5hbnQtdGVzdC0xIn0=",
+          "signed": {
+            "envelope": {
+              "expires": 1831536000,
+              "issued": 1800000000,
+              "scope": "entitlement",
+              "seq": 2,
+              "sha256": "3f7cec3c31678d76b328f6cfb71bc8b93fd7679204095ad39936e8f7718c9de5",
+              "size": 251,
+              "stream": "entitlement:test-stream-7f3a",
+              "tenant": "tenant-test-1"
+            },
+            "key_id": "test-p256-entitlement",
+            "signature": "koBK3s1q6/MkQEjlvV0tVvZGMFmv9+ubRcZ1Kw3sYzliphY9xBDIBSs9PSe1woF+hQ+vY+7yelUnRoC37mW+0Q=="
+          }
+        }
+      ],
+      "expect": {
+        "days_left": 20,
+        "sequence": 3,
+        "state": "licensed",
+        "statement": "accepted",
+        "timestamp": "absent"
+      },
+      "name": "listed_again_gives_the_licence_back",
+      "note": "A newer statement that lists the cluster again gives the licence back.",
+      "now": 1800864000,
+      "received": 1800000120
+    }
+  ],
+  "running_time": [
+    {
+      "clock": 1800000000,
+      "count": 432000,
+      "expect": {
+        "count": 259200,
+        "now": 1803024000,
+        "now_before": 1803024000
+      },
+      "name": "later_signed_time_with_something_left",
+      "note": "A later signed time: what is left of the count is carried over, so time does not go back.",
+      "signed_time": 1802592000,
+      "then": {
+        "dropped": false,
+        "signed_time": 1802764800
+      }
+    },
+    {
+      "clock": 1800000000,
+      "count": 86400,
+      "expect": {
+        "count": 0,
+        "now": 1802851200,
+        "now_before": 1802678400
+      },
+      "name": "later_signed_time_with_nothing_left",
+      "note": "A later signed time that is past the count: the count is 0.",
+      "signed_time": 1802592000,
+      "then": {
+        "dropped": false,
+        "signed_time": 1802851200
+      }
+    },
+    {
+      "clock": 1800000000,
+      "count": 172800,
+      "expect": {
+        "count": 172800,
+        "now": 1803110400,
+        "now_before": 1803628800
+      },
+      "name": "dropped_signed_time",
+      "note": "The object that gave the signed time is dropped: the count stays and is added to the latest signed time that is left.",
+      "signed_time": 1803456000,
+      "then": {
+        "dropped": true,
+        "signed_time": 1802937600
+      }
+    }
+  ],
   "tenant": "tenant-test-1",
   "test_only_root_keys": {
     "TEST-ONLY-root-a": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
