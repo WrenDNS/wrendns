@@ -623,6 +623,12 @@
           }
         }
       },
+      "companion_expect": {
+        "days_left": 0,
+        "state": "ended",
+        "statement": "accepted",
+        "timestamp": "accepted"
+      },
       "expect": {
         "days_left": 0,
         "state": "ended",

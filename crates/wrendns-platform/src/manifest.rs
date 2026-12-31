@@ -273,7 +273,6 @@ impl ManifestHealth {
     }
 }
 
-/// Stateful verifier and store for the node's highest-sequence platform [`KeyManifest`].
 /// A held signed object as far as the clock goes: its signing key and its signed time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedTime<'a> {
@@ -291,6 +290,7 @@ impl KeyManifest {
     }
 }
 
+/// Stateful verifier and store for the node's highest-sequence platform [`KeyManifest`].
 #[derive(Debug, Clone)]
 pub struct ManifestStore {
     roots: RootKeys,

@@ -2,10 +2,11 @@
 //! REQ: API-906 (ADR-1121 point 17, `docs/design/companion-plugins.md` §8.18) — licensed
 //! companion entitlement verifier built on the ADR-1062 platform channel.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::entitlement_set::MAX_SET_STATEMENTS;
 use crate::envelope::{
     ContentEnvelope, SignedEnvelope, TenantExpectation, verify_envelope, verify_envelope_json,
 };
@@ -93,8 +94,9 @@ pub enum EntitlementStatus {
         features: Vec<String>,
         limits: BTreeMap<String, u64>,
     },
-    /// The tenant's timestamp names a newer sequence, or is too old to say that there is none:
-    /// fetch again. No billing grace starts, and it ends with the offline grace.
+    /// Past `not_after`: the tenant's timestamp names a newer sequence, or is too old to say that
+    /// there is none: fetch again. No billing grace starts, and it ends with the offline grace.
+    /// Inside the paid period the state stays `Licensed`; see [`EntitlementStore::fetch_again`].
     FetchNeeded {
         held_seq: u64,
         available_seq: u64,
@@ -417,6 +419,35 @@ impl EntitlementStore {
         }
     }
 
+    /// REQ: CLD-912 (ADR-1249 point 12) — for local state of which a later statement of `stream`
+    /// could not be read or was refused: keeps none of that product's statements until a set
+    /// brings one. The one before it must not count in its place, because the later one may have
+    /// ended the licence early. What a revocation left stays.
+    pub fn forget_statements(&mut self, stream: &str) {
+        for record in self.products.values_mut() {
+            if record
+                .history
+                .last()
+                .is_some_and(|e| e.signed.envelope.stream == stream)
+            {
+                record.history.clear();
+            }
+        }
+    }
+
+    /// Bounds the timestamps' streams: of those that no held statement has, only the latest stay,
+    /// up to [`MAX_SET_STATEMENTS`] streams in all.
+    pub(crate) fn trim_timestamps(&mut self) {
+        let held: BTreeSet<&str> = self
+            .products
+            .values()
+            .flat_map(|r| r.history.iter())
+            .map(|e| e.signed.envelope.stream.as_str())
+            .collect();
+        self.timestamps
+            .trim(MAX_SET_STATEMENTS, |stream| held.contains(stream));
+    }
+
     /// The tenant's timestamps that are held.
     pub const fn timestamps(&self) -> &TenantTimestamps {
         &self.timestamps
@@ -480,7 +511,9 @@ impl EntitlementStore {
         if self.link.is_none() {
             return Err(PlatformError::ClusterNotLinked);
         }
-        self.timestamps.apply_json(raw_json, manifest_store, now)
+        self.timestamps.apply_json(raw_json, manifest_store, now)?;
+        self.trim_timestamps();
+        Ok(())
     }
 
     /// Restores a tenant's timestamp from local state, expired or not.
@@ -492,7 +525,9 @@ impl EntitlementStore {
         if self.link.is_none() {
             return Err(PlatformError::ClusterNotLinked);
         }
-        self.timestamps.restore(signed, manifest_store)
+        self.timestamps.restore(signed, manifest_store)?;
+        self.trim_timestamps();
+        Ok(())
     }
 
     /// The signing key and `issued` of every held statement, for the clock.
@@ -854,6 +889,36 @@ impl EntitlementStore {
         status.with_days_left(days_left.min(remaining_days_ceil(eval_now, end)))
     }
 
+    /// REQ: CLD-912 (`spec/14` §6.9 "Why it may stand alone") — whether the answer for `product`
+    /// is "fetch again": the held timestamp of its stream names a newer sequence than that of the
+    /// statement that counts, or it is too old to prove anything for one that counts again. When
+    /// the timestamp was issued does not matter, and nor does the paid period: the state inside it
+    /// stays [`EntitlementStatus::Licensed`], and this says that a set is due.
+    pub fn fetch_again(&self, product: &str) -> bool {
+        self.products.get(product).is_some_and(|record| {
+            record.history.last().is_some_and(|entry| {
+                self.sequence_to_fetch(entry, record.limits.counts_again_since)
+                    .is_some()
+            })
+        })
+    }
+
+    /// The sequence that the held timestamp of the statement's stream names, when that means
+    /// "fetch again".
+    fn sequence_to_fetch(
+        &self,
+        entry: &StoredEntitlement,
+        counts_again_since: Option<u64>,
+    ) -> Option<u64> {
+        let stream = &entry.signed.envelope.stream;
+        let ts = self.timestamps.for_stream(stream)?;
+        let &named = ts.statement.streams.get(stream)?;
+        let held = entry.statement.sequence;
+        // After an earlier statement counts again, only a later timestamp proves anything.
+        let too_old = counts_again_since.is_some_and(|since| ts.statement.issued <= since);
+        (named > held || (too_old && named == held)).then_some(named)
+    }
+
     fn judge(
         &self,
         entry: &StoredEntitlement,
@@ -900,33 +965,29 @@ impl EntitlementStore {
 
         // 3. Past `not_after`: the tenant's timestamp for this stream (§8.18).
         let stream = &entry.signed.envelope.stream;
-        if let Some(ts) = self.timestamps.for_stream(stream)
-            && ts.statement.issued > stmt.not_after
-            && let Some(&ts_seq) = ts.statement.streams.get(stream)
-        {
-            // After an earlier statement counts again, only a later timestamp proves anything.
-            let too_old = counts_again_since.is_some_and(|since| ts.statement.issued <= since);
-            if ts_seq > stmt.sequence || (too_old && ts_seq == stmt.sequence) {
-                // "Fetch again": no billing grace, and it ends with the offline grace.
-                if eval_now < offline_end {
-                    return EntitlementStatus::FetchNeeded {
-                        held_seq: stmt.sequence,
-                        available_seq: ts_seq,
-                        days_left: remaining_days_ceil(eval_now, offline_end),
-                    };
-                }
-            } else if ts_seq == stmt.sequence {
-                // Proven cloud reachability after `not_after` with no renewal -> billing grace.
-                let end = grace_end(stmt.not_after, stmt.effective_billing_grace_days());
-                if eval_now < end {
-                    return EntitlementStatus::BillingGrace {
-                        days_left: remaining_days_ceil(eval_now, end),
-                    };
-                }
-                return EntitlementStatus::Ended {
-                    reason: EndedReason::BillingGraceExpired,
+        if let Some(available_seq) = self.sequence_to_fetch(entry, counts_again_since) {
+            // "Fetch again": no billing grace, and it ends with the offline grace.
+            if eval_now < offline_end {
+                return EntitlementStatus::FetchNeeded {
+                    held_seq: stmt.sequence,
+                    available_seq,
+                    days_left: remaining_days_ceil(eval_now, offline_end),
                 };
             }
+        } else if let Some(ts) = self.timestamps.for_stream(stream)
+            && ts.statement.issued > stmt.not_after
+            && ts.statement.streams.get(stream) == Some(&stmt.sequence)
+        {
+            // Proven cloud reachability after `not_after` with no renewal -> billing grace.
+            let end = grace_end(stmt.not_after, stmt.effective_billing_grace_days());
+            if eval_now < end {
+                return EntitlementStatus::BillingGrace {
+                    days_left: remaining_days_ceil(eval_now, end),
+                };
+            }
+            return EntitlementStatus::Ended {
+                reason: EndedReason::BillingGraceExpired,
+            };
         }
 
         // 4. No timestamp that proves there is no renewal -> offline grace.

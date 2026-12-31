@@ -3,6 +3,7 @@
 //! clock floor.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -424,18 +425,19 @@ fn require_tenant_streams(stmt: &TimestampStatement) -> Result<(), PlatformError
 /// one that names it. Apart from the public timestamp, so it never raises `platform_stale`.
 #[derive(Debug, Clone, Default)]
 pub struct TenantTimestamps {
-    by_stream: BTreeMap<String, SignedTimestamp>,
+    /// The streams of one timestamp share its one copy.
+    by_stream: BTreeMap<String, Arc<SignedTimestamp>>,
 }
 
 impl TenantTimestamps {
     /// The timestamp that the node uses for `stream`.
     pub fn for_stream(&self, stream: &str) -> Option<&SignedTimestamp> {
-        self.by_stream.get(stream)
+        self.by_stream.get(stream).map(Arc::as_ref)
     }
 
     /// Every held timestamp once, in the order of its `issued`.
     pub fn held(&self) -> Vec<&SignedTimestamp> {
-        let mut all: Vec<&SignedTimestamp> = self.by_stream.values().collect();
+        let mut all: Vec<&SignedTimestamp> = self.by_stream.values().map(Arc::as_ref).collect();
         all.sort_by_key(|ts| ts.statement.issued);
         all.dedup_by_key(|ts| ts.statement.issued);
         all
@@ -523,14 +525,34 @@ impl TenantTimestamps {
     /// Takes `signed` for each stream where it has no smaller number than the held one and is not
     /// older.
     fn adopt(&mut self, signed: &SignedTimestamp) {
+        let shared = Arc::new(signed.clone());
         for (stream, &seq) in &signed.statement.streams {
             let keep = self.by_stream.get(stream).is_some_and(|held| {
                 held.statement.issued > signed.statement.issued
                     || held.statement.streams.get(stream).is_some_and(|&h| h > seq)
             });
             if !keep {
-                self.by_stream.insert(stream.clone(), signed.clone());
+                self.by_stream.insert(stream.clone(), Arc::clone(&shared));
             }
+        }
+    }
+
+    /// Keeps at most `max` streams where it can: of the streams that `used` does not name, the
+    /// ones with the oldest timestamp go first. A named stream always stays.
+    pub(crate) fn trim(&mut self, max: usize, used: impl Fn(&str) -> bool) {
+        let over = self.by_stream.len().saturating_sub(max);
+        if over == 0 {
+            return;
+        }
+        let mut unused: Vec<(u64, String)> = self
+            .by_stream
+            .iter()
+            .filter(|(stream, _)| !used(stream))
+            .map(|(stream, ts)| (ts.statement.issued, stream.clone()))
+            .collect();
+        unused.sort_unstable();
+        for (_, stream) in unused.into_iter().take(over) {
+            self.by_stream.remove(&stream);
         }
     }
 

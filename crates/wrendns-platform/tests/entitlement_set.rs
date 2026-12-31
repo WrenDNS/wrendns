@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 use wrendns_platform::crypto::{encode_base64, sha256_hex};
 use wrendns_platform::{
     CONTENT_DOMAIN, ContentEnvelope, EndedReason, EntitlementStatus, EntitlementStore,
-    KeyAlgorithm, KeyManifest, MANIFEST_DOMAIN, ManifestKey, ManifestStore, PlatformError,
-    PlatformScope, RevokedKey, RootKeys, SetOutcome, SetStatement, SetTimestamp, SignedEnvelope,
-    SignedManifest, SignedTimestamp, StatementOutcome, TIMESTAMP_DOMAIN, TimestampOutcome,
-    TimestampStatement, TimestampStore, canonical_json, canonical_json_of, domain_input, take_set,
+    KeyAlgorithm, KeyManifest, MANIFEST_DOMAIN, MAX_SET_STATEMENTS, ManifestKey, ManifestStore,
+    PlatformError, PlatformScope, RevokedKey, RootKeys, SetOutcome, SetStatement, SetTimestamp,
+    SignedEnvelope, SignedManifest, SignedTimestamp, StatementOutcome, TIMESTAMP_DOMAIN,
+    TimestampOutcome, TimestampStatement, TimestampStore, canonical_json, canonical_json_of,
+    domain_input, take_set,
 };
 
 const T0: u64 = 1_800_000_000;
@@ -671,6 +672,79 @@ fn cld_912_a_refused_renewal_gives_fetch_again_and_the_offline_grace() {
         held.status("p", after),
         EntitlementStatus::BillingGrace { days_left: 7 }
     );
+}
+
+#[test]
+fn cld_912_fetch_again_does_not_depend_on_when_the_timestamp_was_issued() {
+    let mut node = Node::new();
+    node.take(&[good("p", 4)], Some(&stamp(NOW, &[("p", 4)])), NOW);
+    assert!(!node.store.fetch_again("p"));
+    // A renewal is usually signed inside the paid period, and so is the timestamp that names it.
+    let mut renewal = seal(draft("p", 5, PAID_END + 365 * DAY));
+    renewal.signature[0] ^= 1;
+    let out = node.take(&[renewal], Some(&stamp(NOW + 1, &[("p", 5)])), NOW + 1);
+    assert_eq!(out.statements, [refused("invalid_signature")]);
+    assert_eq!(out.timestamp, Some(TimestampOutcome::Taken));
+    // The licence runs on as it was, and the store says that a set is due.
+    assert!(matches!(
+        node.status("p", NOW + 1),
+        EntitlementStatus::Licensed { .. }
+    ));
+    assert!(node.store.fetch_again("p"));
+    assert_eq!(
+        node.status("p", PAID_END + 8 * DAY),
+        EntitlementStatus::FetchNeeded {
+            held_seq: 4,
+            available_seq: 5,
+            days_left: 22
+        }
+    );
+    assert_eq!(
+        node.status("p", PAID_END + 30 * DAY),
+        EntitlementStatus::Ended {
+            reason: EndedReason::OfflineGraceExpired
+        }
+    );
+    // The renewal ends it.
+    node.take(&[seal(draft("p", 5, PAID_END + 365 * DAY))], None, NOW + 2);
+    assert!(!node.store.fetch_again("p"));
+    assert!(!node.store.fetch_again("unknown"));
+}
+
+#[test]
+fn cld_912_the_streams_that_timestamps_add_are_bounded() {
+    let mut node = Node::new();
+    node.take(&[good("p", 1)], Some(&stamp(NOW, &[("p", 1)])), NOW);
+    let mut names = Vec::new();
+    for round in 0..5_u64 {
+        let new: Vec<String> = (0..70).map(|i| format!("s{round}-{i}")).collect();
+        let entries: Vec<(&str, u64)> = new.iter().map(|n| (n.as_str(), 1)).collect();
+        let out = node.take(&[], Some(&stamp(NOW + 1 + round, &entries)), NOW + 10);
+        assert_eq!(out.timestamp, Some(TimestampOutcome::Taken));
+        names.extend(new);
+    }
+    let kept = |name: &str| node.store.timestamps().for_stream(&stream(name)).is_some();
+    // The stream of the held statement stays, and the latest of the others up to the bound.
+    assert!(kept("p"));
+    let others: Vec<_> = names.iter().filter(|n| kept(n)).collect();
+    assert_eq!(others.len(), MAX_SET_STATEMENTS - 1);
+    assert!(others.iter().all(|n| n.starts_with("s4-")), "{others:?}");
+    assert_eq!(node.store.timestamps().held().len(), 2);
+}
+
+#[test]
+fn cld_912_a_timestamp_that_is_kept_for_no_stream_changes_nothing() {
+    let mut node = Node::new();
+    node.take(&[good("p", 5)], Some(&stamp(NOW, &[("p", 5)])), NOW);
+    // It passes its checks and names a smaller number for the only stream.
+    let lower = stamp(NOW + 1, &[("p", 4)]);
+    for _ in 0..2 {
+        let out = node.take(&[], Some(&lower), NOW + 2);
+        assert_eq!(out.timestamp, Some(TimestampOutcome::Unchanged));
+    }
+    let held = node.store.timestamps().held();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].statement.issued, NOW);
 }
 
 #[test]

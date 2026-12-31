@@ -12,6 +12,7 @@
 //!   are raised only once root keys are configured and either platform state has been loaded or
 //!   the cluster is linked to WrenDNS Cloud.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -433,30 +434,44 @@ impl PlatformService {
                         (persisted.tenant_id, persisted.cluster_id)
                     {
                         st.entitlements.set_link(tenant_id, cluster_id);
+                        // The streams whose latest stored statement could not be restored.
+                        let mut unread = BTreeSet::new();
                         for entry in persisted.entries {
+                            let stream = entry.signed.envelope.stream.clone();
                             match base64::engine::general_purpose::STANDARD
                                 .decode(&entry.raw_payload_b64)
                             {
                                 Ok(raw_payload) => {
-                                    if let Err(err) = st.entitlements.restore_stored(
+                                    match st.entitlements.restore_stored(
                                         entry.signed,
                                         raw_payload,
                                         entry.revoked_at,
                                         &manifest_snapshot,
                                         eval_now,
                                     ) {
-                                        warn!(
-                                            reason = err.reason_code(),
-                                            "platform: refused persisted entitlement on startup: {err}"
-                                        );
+                                        Ok(()) => {
+                                            unread.remove(&stream);
+                                        }
+                                        Err(err) => {
+                                            warn!(
+                                                reason = err.reason_code(),
+                                                "platform: refused persisted entitlement on startup: {err}"
+                                            );
+                                            unread.insert(stream);
+                                        }
                                     }
                                 }
                                 Err(err) => {
                                     warn!(
                                         "platform: ignored persisted entitlement with invalid base64: {err}"
                                     );
+                                    unread.insert(stream);
                                 }
                             }
+                        }
+                        // REQ: CLD-912 — the one before never counts in its place.
+                        for stream in &unread {
+                            st.entitlements.forget_statements(stream);
                         }
                         for (product, limits) in persisted.limits {
                             st.entitlements.restore_limits(&product, limits);

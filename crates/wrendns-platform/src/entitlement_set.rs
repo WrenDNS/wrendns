@@ -64,7 +64,8 @@ pub enum StatementOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimestampOutcome {
     Taken,
-    /// The very same statement is held: nothing changed.
+    /// Nothing changed and it is no fault: the very same statement is held, or it is kept for no
+    /// stream.
     Unchanged,
     Refused {
         reason: &'static str,
@@ -374,5 +375,10 @@ fn take_timestamp(
     store
         .timestamps_mut()
         .apply_new(&signed, object.statement, manifest_store, now)?;
-    Ok(TimestampOutcome::Taken)
+    store.trim_timestamps();
+    Ok(if store.timestamps().holds(&signed.statement) {
+        TimestampOutcome::Taken
+    } else {
+        TimestampOutcome::Unchanged
+    })
 }

@@ -316,12 +316,15 @@ fn cases() -> Vec<Value> {
             expect("accepted", "accepted", "offline_grace", Some(28)),
         ),
     ];
-    // A companion has no state of its own for "fetch again".
+    // A companion has no state of its own for "fetch again". Past the offline grace the two agree,
+    // and the sample keeps the field for a reader that asks for it by name.
     for case in &mut cases {
         if case["name"] == "fetch_needed" {
             let mut expected = case["expect"].clone();
             expected["state"] = json!("offline_grace");
             case["companion_expect"] = expected;
+        } else if case["name"] == "fetch_needed_offline_grace_ended" {
+            case["companion_expect"] = case["expect"].clone();
         }
     }
 
@@ -1922,7 +1925,7 @@ fn api_906_entitlement_vectors_of_before_are_byte_for_byte_the_same() {
     let before = &text[..text.find(END).unwrap()];
     assert_eq!(
         sha256_hex(before.as_bytes()),
-        "4bae29c66f41ebddf9c17bd2ee758d27a00e8ac367011bed4fdf9c48f4385468"
+        "85871cb54b1e7a7ee7ad6f0a512c37983aa4c3bb9371db03c6f676470b2c5abe"
     );
     assert_eq!(list("cases").len(), 21);
     let warning = file["_warning"].as_str().unwrap();

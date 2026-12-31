@@ -1261,3 +1261,90 @@ fn cld_912_api_906_what_counts_again_is_still_bounded_after_a_restart() {
         ended
     );
 }
+
+/// Two statements of one product, the later of which ends the licence early.
+#[test]
+fn cld_912_an_unreadable_later_statement_never_lets_the_one_before_count() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("state.db");
+    let open = || Arc::new(State::open(&db_path).unwrap());
+    let service = |store: Arc<State>| {
+        let svc = PlatformService::with_roots(
+            Some(keys.roots()),
+            "https://platform.wrendns.test/platform/v1/",
+        )
+        .unwrap();
+        svc.attach_store(store, T0 + 40 * DAY).unwrap();
+        svc
+    };
+    let bundle = |sequence: u64, not_after: u64| {
+        let statement = EntitlementStatement {
+            id: format!("ent-wrenhub-{sequence}"),
+            scope: PlatformScope::Entitlement,
+            tenant: TENANT_A.into(),
+            clusters: None,
+            product: "wrenhub".into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence,
+        };
+        make_entitlement_bundle(
+            "ent-1",
+            &keys.entitlement_p256,
+            &statement,
+            T0 + sequence,
+            T0 + 300 * DAY,
+            "entitlement:wrenhub",
+        )
+        .0
+    };
+    let svc = service(open());
+    let manifest = keys.sign_manifest(keys.default_manifest(1, T0, T0 + 365 * DAY), false);
+    svc.ingest_manifest_json(&serde_json::to_vec(&manifest).unwrap(), T0 + 10)
+        .unwrap();
+    for (sequence, not_after) in [(1, T0 + 200 * DAY), (2, T0 + 10 * DAY)] {
+        svc.ingest_entitlement_envelope(TENANT_A, CLUSTER_A, &bundle(sequence, not_after), T0 + 20)
+            .unwrap();
+    }
+    drop(svc);
+    let stored = open().meta_get("platform.entitlements").unwrap().unwrap();
+    // Restarts from a copy of the stored state in which the payload of one entry is damaged.
+    let damaged = |entry: usize, payload: &str| {
+        let mut doc: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        doc["entries"][entry]["raw_payload_b64"] = json!(payload);
+        let store = open();
+        store
+            .meta_set("platform.entitlements", Some(&doc.to_string()))
+            .unwrap();
+        service(store)
+    };
+    let sequence = |svc: &PlatformService| {
+        svc.stored_entitlement("wrenhub")
+            .map(|e| e.statement.sequence)
+    };
+    // Unreadable, or refused: sequence 1 does not count in the place of sequence 2.
+    for payload in ["not base64!", "e30="] {
+        let svc = damaged(1, payload);
+        assert_eq!(sequence(&svc), None, "{payload}");
+        assert_eq!(
+            svc.evaluate_entitlement(true, "wrenhub", T0 + 40 * DAY).0,
+            EntitlementStatus::NotLicensed
+        );
+        // The next set brings the statement again.
+        svc.ingest_entitlement_envelope(
+            TENANT_A,
+            CLUSTER_A,
+            &bundle(2, T0 + 10 * DAY),
+            T0 + 40 * DAY,
+        )
+        .unwrap();
+        assert_eq!(sequence(&svc), Some(2));
+    }
+    // A damaged earlier one takes nothing away.
+    assert_eq!(sequence(&damaged(0, "not base64!")), Some(2));
+}
