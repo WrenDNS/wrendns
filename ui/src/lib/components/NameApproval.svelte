@@ -5,7 +5,8 @@
   // comes from the companion is shown as text. The codes of open requests are never shown here.
   import { onDestroy, tick } from 'svelte';
   import { api, type PasswordKept, type S } from '../api';
-  import { minutes, READS, type LinkDraft } from '../companion-names';
+  import { blockedText, minutes, READS, type LinkDraft } from '../companion-names';
+  import CertConsent from './CertConsent.svelte';
   import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
@@ -26,7 +27,7 @@
     /** Runs a change: keeps its error, and asks for a new sign-in when the last one is too old. */
     act: (f: () => Promise<unknown>) => Promise<void>;
     onChanged: (w: S['NameGrantWindow']) => void;
-    onApproved: (g: S['NameGrantInfo'], link: LinkDraft | null) => void;
+    onApproved: (g: S['NameGrantInfo'], link: LinkDraft | null, checkByName: boolean) => void;
   } = $props();
 
   const words = $derived(uiData.companionNames);
@@ -53,6 +54,10 @@
   let asLink = $state(false);
   let findable = $state(true);
   let elsewhere = $state(false);
+  // REQ: API-918 - the certificate box, ticked at first (owner decision), and the consent when the cluster has none.
+  let certificate = $state(true);
+  let provider = $state('');
+  let agreed = $state(false);
   let heading = $state<HTMLElement>();
 
   /** A change of the window, whose answer is the window. */
@@ -74,7 +79,9 @@
       label = p.label;
       // Both are ticked at first (owner decision, 2026-12-30). A read that this page can't name isn't given.
       reads = READS.map((r) => r.id).filter((r) => p.reads?.includes(r));
-      replace = sameApp = asLink = elsewhere = false;
+      replace = sameApp = asLink = elsewhere = agreed = false;
+      certificate = true;
+      provider = '';
       findable = true; // ticked at first (owner decision, 2026-12-30)
       code = '';
       await tick();
@@ -90,17 +97,39 @@
     });
 
   const blocked = $derived(!!pv?.obstacles?.length);
+  const offer = $derived(pv?.certificate ?? null);
+  const gives = $derived(!!offer && !offer.blocked && certificate);
+  const consent = $derived(gives && !offer?.setUp);
+  const incomplete = $derived(consent && !(provider && agreed));
   const approve = () =>
     act(async () => {
       const p = pv;
       if (!p) return;
+      const cert = gives;
+      // REQ: API-918 - the consent is saved first: without the entry nothing is ordered.
+      if (consent) await api.putCertificate('_companions', { provider, agree_terms: agreed, enabled: true, staging: false });
       const g = await api.approveNames(
-        { code: used, label: p.label, replace, sameApp, findable: findable && !p.noServices, ...(p.reads?.length ? { reads } : {}), ...(p.callsFrom ? { separateAddress: elsewhere } : {}) },
+        {
+          code: used,
+          label: p.label,
+          replace,
+          sameApp,
+          findable: findable && !p.noServices,
+          ...(p.reads?.length ? { reads } : {}),
+          ...(p.callsFrom ? { separateAddress: elsewhere } : {}),
+          // Only this gives the right: a call without the field gives none.
+          ...(cert ? { certificate: { allowed: true } } : {}),
+        },
         keep,
       );
-      const link = asLink && !p.companion ? { id: p.id, label: p.displayName, upstream: `https://${p.names[0]}`, address: p.address } : null;
+      // The entry has the companion's port when it said where it serves HTTPS.
+      const port = p.certificate?.port;
+      const link =
+        asLink && !p.companion
+          ? { id: p.id, label: p.displayName, upstream: `https://${p.names[0]}${port && port !== 443 ? `:${port}` : ''}`, address: p.address, ...(cert ? { port } : {}) }
+          : null;
       pv = null;
-      onApproved(g, link);
+      onApproved(g, link, cert && p.companion && sameApp);
     });
 
   const facts = $derived<[string, string, boolean, string?][]>(
@@ -158,7 +187,7 @@
       : []),
     ...(pv?.companion ? [] : [{ id: 'as-link', title: 'Also add it to the menu as a link.', text: words.link, on: asLink, set: (on: boolean) => (asLink = on) }]),
   ]);
-  const ready = $derived(!changed && !blocked && boxes.every((b) => b.on || !b.need));
+  const ready = $derived(!changed && !blocked && !incomplete && boxes.every((b) => b.on || !b.need));
 </script>
 
 <div class="notice" data-testid="names-window">
@@ -290,6 +319,28 @@
       {/each}
       <HelpButton id="companion-names-reads" />
     </fieldset>
+
+    {#if offer}
+      <div class="boxes small" data-testid="names-certificate-box">
+        <label>
+          <input type="checkbox" checked={gives} disabled={!!offer.blocked} onchange={(e) => (certificate = e.currentTarget.checked)} data-testid="names-certificate" />
+          <span>
+            <strong>Give it a certificate that browsers trust.</strong>
+            <span class="muted">{words.cert?.box}{#if offer.name} For <code>{offer.name}</code>.{/if} This name will be public for ever, in the certificate logs.</span>
+          </span>
+        </label>
+        <HelpButton id="companion-certificates" />
+        {#if offer.blocked}
+          <p class="notice warn small" data-testid="names-certificate-blocked">
+            {blockedText(offer, words.cert)}
+            {#if offer.blocked === 'no_provider'}<a href="#/settings?tab=dns-providers">Add one under Settings, DNS providers</a>.{/if}
+          </p>
+        {:else if consent}
+          <CertConsent providers={offer.providers ?? []} bind:provider bind:agreed />
+          {#if incomplete}<p role="status" data-testid="names-certificate-next">Choose the provider and agree to the terms, or untick the box.</p>{/if}
+        {/if}
+      </div>
+    {/if}
 
     <ErrorNote {error} />
     <div class="row mt2">

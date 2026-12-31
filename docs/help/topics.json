@@ -3474,6 +3474,15 @@
       "docs": "companions"
     },
     {
+      "id": "companion-certificates",
+      "title": "Certificates for companions",
+      "term": "Companion certificate",
+      "summary": "An approved companion can get a certificate that browsers trust. WrenDNS orders it from Let's Encrypt for the companion's name, proves the domain through one of your DNS providers, and renews it by itself. The companion keeps its private key.",
+      "when": "A companion's web page warns about its certificate, or an app on a TV can't connect to it.",
+      "example": "Approve a companion with the box ticked: films.home.example.net then has a trusted certificate. You need a domain that you own as your home's domain.",
+      "caution": "The name is public for ever, in the certificate logs. Open the companion by its name: the certificate isn't valid for the address. After a restore you give the right again. Revoke is for a certificate whose key somebody may have; many phones and TVs don't check for revocation."
+    },
+    {
       "id": "companion-names-reads",
       "title": "What a companion may read",
       "term": "Reads of a name grant",

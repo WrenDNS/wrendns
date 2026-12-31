@@ -4,8 +4,9 @@
 //!
 //! It is strict where a real one is (RFC 8555, RFC 9773): every request is signed with the account's
 //! key over its own URL, a nonce is good once, the proof has to be in the zone when the client says
-//! it is, and the request for the certificate names exactly what was ordered. What it finds wrong is
-//! refused and kept in [`FakeCa::faults`]. It signs through an intermediate, from two roots: one that
+//! it is, and the request for the certificate names exactly what was ordered. Only the account that a
+//! certificate was ordered with may name it as replaced, and only that one or one that has proved
+//! every name of it may revoke it. What it finds wrong is refused and kept in [`FakeCa::faults`]. It signs through an intermediate, from two roots: one that
 //! the test calls public, and one for the staging service that nothing trusts.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -36,41 +37,50 @@ const DAY: i64 = 86_400;
 /// What a test can change of the authority's answers.
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // independent switches, one for each fault
-pub(super) struct Knobs {
+pub(crate) struct Knobs {
     /// The authority's clock (Unix seconds); 0 is the real one.
-    pub(super) now: i64,
+    pub(crate) now: i64,
     /// The next orders are refused with this (status, ACME error type, words).
-    pub(super) refuse: VecDeque<(u16, &'static str, String)>,
+    pub(crate) refuse: VecDeque<(u16, &'static str, String)>,
     /// The next nonces it gives are already used.
-    pub(super) stale_nonces: usize,
+    pub(crate) stale_nonces: usize,
     /// How often an order says `processing` before the certificate is there.
-    pub(super) processing: usize,
+    pub(crate) processing: usize,
     /// The renewal window it suggests; none: it has no renewal information.
-    pub(super) window: Option<(i64, i64)>,
+    pub(crate) window: Option<(i64, i64)>,
     /// It signs for another key, for one name less, or with an end in the past.
-    pub(super) other_key: bool,
-    pub(super) fewer_names: bool,
-    pub(super) ended: bool,
+    pub(crate) other_key: bool,
+    pub(crate) fewer_names: bool,
+    pub(crate) ended: bool,
     /// It signs from the root that nothing trusts, whatever was asked.
-    pub(super) untrusted: bool,
+    pub(crate) untrusted: bool,
     /// Its certificates start at the moment they are signed, not an hour before.
-    pub(super) no_backdate: bool,
+    pub(crate) no_backdate: bool,
+    /// How many days its certificates live; 0 is 90.
+    pub(crate) days: i64,
     /// How many orders were asked for, refused ones included.
-    pub(super) asked: usize,
+    pub(crate) asked: usize,
     /// How often it was told that a proof is ready.
-    pub(super) told: usize,
+    pub(crate) told: usize,
     /// The zone's name servers don't show the proof (the authority would see the same).
-    pub(super) hidden: bool,
+    pub(crate) hidden: bool,
     /// Names whose proof is a CNAME: where it leads.
-    pub(super) cname: HashMap<String, String>,
+    pub(crate) cname: HashMap<String, String>,
     /// The place it names for the end of an order, instead of its own.
-    pub(super) finalize_at: Option<String>,
+    pub(crate) finalize_at: Option<String>,
     /// Asks for a proof of this name instead of the first one ordered.
-    pub(super) asks_about: Option<String>,
+    pub(crate) asks_about: Option<String>,
+    /// An order takes over a proof that the account gave before, as Let's Encrypt does for a while.
+    pub(crate) reuse: bool,
+    /// It signs, and its answer to the request is lost.
+    pub(crate) lost_answer: bool,
+    /// The chain can't be downloaded.
+    pub(crate) no_chain: bool,
 }
 
 #[derive(Debug, Clone)]
 struct Authz {
+    account: usize,
     domain: String,
     wildcard: bool,
     token: String,
@@ -80,6 +90,7 @@ struct Authz {
 
 #[derive(Debug, Clone)]
 struct Order {
+    account: usize,
     public: bool,
     names: Vec<String>,
     replaces: Option<String>,
@@ -87,6 +98,16 @@ struct Order {
     status: &'static str,
     chain: String,
     left: usize,
+}
+
+/// A certificate it signed.
+#[derive(Debug)]
+struct Issued {
+    account: usize,
+    leaf: Vec<u8>,
+    /// Its name in renewal information (RFC 9773).
+    id: String,
+    names: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -98,6 +119,11 @@ struct Inner {
     accounts: Vec<Vec<u8>>,
     authz: Vec<Authz>,
     orders: Vec<Order>,
+    issued: Vec<Issued>,
+    /// The requests for a certificate as they came (DER).
+    requests: Vec<Vec<u8>>,
+    /// What was revoked: the certificate, the reason and the account that asked.
+    revoked: Vec<(Vec<u8>, u64, usize)>,
     faults: Vec<String>,
 }
 
@@ -108,7 +134,7 @@ struct Signer {
 }
 
 /// The authority.
-pub(super) struct FakeCa {
+pub(crate) struct FakeCa {
     addr: SocketAddr,
     zone: Arc<FakeProvider>,
     public: Signer,
@@ -148,7 +174,7 @@ fn of(provider: &str) -> Option<Arc<FakeCa>> {
 }
 
 /// Starts an authority for the entries that prove through `provider` (a `fake…` one for `zone`).
-pub(super) async fn start(provider: &str, zone: &str) -> Arc<FakeCa> {
+pub(crate) async fn start(provider: &str, zone: &str) -> Arc<FakeCa> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -168,7 +194,7 @@ pub(super) async fn start(provider: &str, zone: &str) -> Arc<FakeCa> {
 }
 
 /// Also serves the entries that name `provider` (a delegated one).
-pub(super) fn also(provider: &str, ca: &Arc<FakeCa>) {
+pub(crate) fn also(provider: &str, ca: &Arc<FakeCa>) {
     lock(&CAS).insert(provider.to_owned(), Arc::clone(ca));
 }
 
@@ -178,6 +204,7 @@ pub(super) fn for_entry(e: &CertificateConfig) -> Ca {
         return super::nowhere();
     };
     Ca {
+        staging: e.staging,
         directory: ca.url(if e.staging {
             "staging/dir"
         } else {
@@ -188,7 +215,7 @@ pub(super) fn for_entry(e: &CertificateConfig) -> Ca {
 }
 
 /// What the zone's name servers show, for a fake provider.
-pub(super) fn shown(place: &Challenge, values: &[String]) -> Option<Result<(), String>> {
+pub(crate) fn shown(place: &Challenge, values: &[String]) -> Option<Result<(), String>> {
     if !fake::is_fake_name(&place.provider) {
         return None;
     }
@@ -215,6 +242,14 @@ struct Signed {
 
 type Refusal = (StatusCode, &'static str, String);
 
+fn down(why: &str) -> Refusal {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "serverInternal",
+        why.into(),
+    )
+}
+
 fn malformed(why: impl Into<String>) -> Refusal {
     (StatusCode::BAD_REQUEST, "malformed", why.into())
 }
@@ -228,29 +263,85 @@ impl FakeCa {
         lock(&self.inner)
     }
 
-    pub(super) fn set(&self, f: impl FnOnce(&mut Knobs)) {
+    pub(crate) fn set(&self, f: impl FnOnce(&mut Knobs)) {
         f(&mut self.knobs().knobs);
     }
 
     /// Everything a request got wrong.
-    pub(super) fn faults(&self) -> Vec<String> {
+    pub(crate) fn faults(&self) -> Vec<String> {
         self.knobs().faults.clone()
     }
 
-    pub(super) fn accounts(&self) -> usize {
+    pub(crate) fn accounts(&self) -> usize {
         self.knobs().accounts.len()
     }
 
     /// The orders it accepted: the names of each, and what it replaces.
-    pub(super) fn orders(&self) -> Vec<(Vec<String>, Option<String>)> {
+    pub(crate) fn orders(&self) -> Vec<(Vec<String>, Option<String>)> {
         let g = self.knobs();
         (g.orders.iter())
             .map(|o| (o.names.clone(), o.replaces.clone()))
             .collect()
     }
 
+    /// Every certificate it signed (DER), in order.
+    pub(crate) fn signed(&self) -> Vec<Vec<u8>> {
+        self.knobs().issued.iter().map(|i| i.leaf.clone()).collect()
+    }
+
+    /// Every request for a certificate it signed (DER), as it came.
+    pub(crate) fn requests(&self) -> Vec<Vec<u8>> {
+        self.knobs().requests.clone()
+    }
+
+    /// Finishes the orders that still say `processing`.
+    pub(crate) fn finish(&self) {
+        for o in &mut self.knobs().orders {
+            o.left = 0;
+        }
+    }
+
+    /// What was revoked: each certificate and its reason.
+    pub(crate) fn revoked(&self) -> Vec<(Vec<u8>, u64)> {
+        let g = self.knobs();
+        g.revoked.iter().map(|r| (r.0.clone(), r.1)).collect()
+    }
+
+    /// REQ: API-918 - RFC 8555 section 7.6: the account that ordered it, or one that has proved
+    /// every name of it.
+    fn revoke(&self, account: usize, p: &Value) -> Result<(), Refusal> {
+        let leaf = B64
+            .decode(p["certificate"].as_str().unwrap_or_default())
+            .map_err(|e| malformed(e.to_string()))?;
+        let mut g = self.knobs();
+        let Some(found) = g.issued.iter().find(|i| i.leaf == leaf) else {
+            return Err(malformed("not a certificate of this authority"));
+        };
+        let proved = |name: &String| {
+            g.authz.iter().any(|a| {
+                a.account == account
+                    && a.status == "valid"
+                    && a.wildcard == name.starts_with("*.")
+                    && a.domain == name.trim_start_matches("*.")
+            })
+        };
+        if found.account != account && !found.names.iter().all(proved) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "unauthorized",
+                "this account did not order it and has not proved its names".into(),
+            ));
+        }
+        if g.revoked.iter().any(|r| r.0 == leaf) {
+            return Err((StatusCode::BAD_REQUEST, "alreadyRevoked", "revoked".into()));
+        }
+        let reason = p["reason"].as_u64().unwrap_or_default();
+        g.revoked.push((leaf, reason, account));
+        Ok(())
+    }
+
     /// The root that the test calls public.
-    pub(super) fn roots(&self) -> Arc<RootCertStore> {
+    pub(crate) fn roots(&self) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
         roots.add(self.public.root.clone()).unwrap();
         Arc::new(roots)
@@ -347,7 +438,7 @@ impl FakeCa {
         (status, vec![("location", at)], json!({ "status": "valid" }))
     }
 
-    fn new_order(&self, public: bool, p: &Value) -> Result<usize, Refusal> {
+    fn new_order(&self, account: usize, public: bool, p: &Value) -> Result<usize, Refusal> {
         let mut g = self.knobs();
         g.knobs.asked += 1;
         if let Some((s, t, d)) = g.knobs.refuse.pop_front() {
@@ -363,12 +454,34 @@ impl FakeCa {
         if names.is_empty() {
             return Err(malformed("no identifiers"));
         }
+        if let Some(old) = p["replaces"].as_str()
+            && g.issued.iter().any(|i| i.id == old && i.account != account)
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "unauthorized",
+                "another account ordered the certificate that this one replaces".into(),
+            ));
+        }
         let mut authz = Vec::new();
         for n in &names {
             let n = g.knobs.asks_about.take().unwrap_or_else(|| n.clone());
+            let proved = |a: &Authz| {
+                a.account == account
+                    && a.status == "valid"
+                    && a.wildcard == n.starts_with("*.")
+                    && a.domain == n.trim_start_matches("*.")
+            };
+            if g.knobs.reuse
+                && let Some(at) = g.authz.iter().position(proved)
+            {
+                authz.push(at);
+                continue;
+            }
             let token = format!("token-{}-{}", g.orders.len(), g.authz.len());
             authz.push(g.authz.len());
             g.authz.push(Authz {
+                account,
                 wildcard: n.starts_with("*."),
                 domain: n.trim_start_matches("*.").to_owned(),
                 token,
@@ -378,6 +491,7 @@ impl FakeCa {
         }
         let left = g.knobs.processing;
         g.orders.push(Order {
+            account,
             public,
             names,
             replaces: p["replaces"].as_str().map(str::to_owned),
@@ -500,9 +614,9 @@ impl FakeCa {
         let der = B64
             .decode(p["csr"].as_str().unwrap_or_default())
             .map_err(|e| malformed(e.to_string()))?;
-        let mut csr =
-            CertificateSigningRequestParams::from_der(&CertificateSigningRequestDer::from(der))
-                .map_err(|e| (StatusCode::BAD_REQUEST, "badCSR", e.to_string()))?;
+        let sent = CertificateSigningRequestDer::from(der.clone());
+        let mut csr = CertificateSigningRequestParams::from_der(&sent)
+            .map_err(|e| (StatusCode::BAD_REQUEST, "badCSR", e.to_string()))?;
         let mut asked: Vec<String> = (csr.params.subject_alt_names.iter())
             .map(|s| match s {
                 SanType::DnsName(n) => n.to_string(),
@@ -525,7 +639,8 @@ impl FakeCa {
         let at = |s: i64| time::OffsetDateTime::from_unix_timestamp(s).unwrap();
         let back = if g.knobs.no_backdate { 0 } else { 3600 };
         csr.params.not_before = at(now - back - if g.knobs.ended { 90 * DAY } else { 0 });
-        csr.params.not_after = at(now - 3600 + if g.knobs.ended { 0 } else { 90 * DAY });
+        let days = if g.knobs.days == 0 { 90 } else { g.knobs.days };
+        csr.params.not_after = at(now - 3600 + if g.knobs.ended { 0 } else { days * DAY });
         csr.params.use_authority_key_identifier_extension = true;
         let s = if public && !g.knobs.untrusted {
             &self.public
@@ -539,7 +654,18 @@ impl FakeCa {
             csr.signed_by(&s.middle)
         }
         .unwrap();
-        g.orders[n].chain = format!("{}{}", cert.pem(), s.middle_pem);
+        let id = instant_acme::CertificateIdentifier::try_from(cert.der()).unwrap();
+        let id = serde_json::to_value(&id).unwrap();
+        let chain = format!("{}{}", cert.pem(), s.middle_pem);
+        let issued = Issued {
+            account: g.orders[n].account,
+            leaf: cert.der().to_vec(),
+            id: id.as_str().unwrap().to_owned(),
+            names: g.orders[n].names.clone(),
+        };
+        g.issued.push(issued);
+        g.requests.push(der);
+        g.orders[n].chain = chain;
         g.orders[n].status = "processing";
         Ok(())
     }
@@ -552,6 +678,7 @@ impl FakeCa {
                 "newNonce": self.url("nonce"),
                 "newAccount": self.url("account"),
                 "newOrder": self.url(&format!("{head}/order")),
+                "revokeCert": self.url("revoke"),
             });
             if self.knobs().knobs.window.is_some() {
                 v["renewalInfo"] = json!(self.url("ari"));
@@ -580,11 +707,15 @@ impl FakeCa {
             let (status, at, v) = self.account(s.key);
             return Ok((status, axum::response::AppendHeaders(at), axum::Json(v)).into_response());
         }
-        if s.account.is_none() {
+        let Some(account) = s.account else {
             return Err(malformed("signed without an account"));
+        };
+        if path == "revoke" {
+            self.revoke(account, &s.payload)?;
+            return Ok(StatusCode::OK.into_response());
         }
         if tail == "order" {
-            let n = self.new_order(head == "public", &s.payload)?;
+            let n = self.new_order(account, head == "public", &s.payload)?;
             return Ok((
                 StatusCode::CREATED,
                 [("location", self.url(&format!("order/{n}")))],
@@ -599,9 +730,15 @@ impl FakeCa {
             "chall" => self.prove(n, &s.key),
             "finalize" => {
                 self.finalize(n, &s.payload)?;
+                if self.knobs().knobs.lost_answer {
+                    return Err(down("the answer is lost"));
+                }
                 self.order(n)
             }
             "cert" => {
+                if self.knobs().knobs.no_chain {
+                    return Err(down("no chain now"));
+                }
                 let pem = self.knobs().orders[n].chain.clone();
                 return Ok(pem.into_response());
             }

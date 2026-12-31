@@ -41,6 +41,28 @@
       "devices": "It sends the address of a TV or phone and gets that device's name, MAC and CMDB ID. It never gets a list of your devices.",
       "home_assistant": "It gets the name and address of your Home Assistant. It gets no other integration and no password."
     },
+    "cert": {
+      "box": "WrenDNS orders it from Let's Encrypt and renews it. The companion keeps its private key.",
+      "setUp": "Companions have no certificates yet in this cluster. Choose the DNS provider that proves the domain is yours, and agree to the terms. That is done once.",
+      "private": "Certificates that browsers trust need a domain that you own.",
+      "noProvider": "Add a DNS provider for your home's domain first.",
+      "upgrade": "Upgrade every node of the cluster first.",
+      "newKey": "Allow it if you made the companion new, or asked it for a new key. If you don't know why, refuse it: somebody may have copied its approval key. The certificate in use goes on meanwhile.",
+      "takeAway": "WrenDNS stops renewing it. The names stay. The companion keeps the certificate it has until it ends.",
+      "revoke": "Many phones and TVs don't check for revoked certificates. A removed companion goes on showing it until its own admin changes it.",
+      "revokeNow": "Every certificate for the name is revoked.",
+      "revokeNewKey": "The companion makes a new key by itself.",
+      "held": "No companion keeps its right to a certificate: give it again on its page.",
+      "restored": "This also is your yes to use the Let's Encrypt account again after the restore.",
+      "notFetched": "The companion didn't fetch the renewed certificate. Check that it runs and can reach WrenDNS.",
+      "findings": "It has findings above. Look at them before you give it a certificate.",
+      "waitsCert": "Its certificate isn't in use yet. WrenDNS shows the entry as available when it is.",
+      "byName": "The old pin stays beside the check by name, and one of them has to fit. So nothing breaks before the certificate is there.",
+      "otherAddress": "The menu entry has another address than the approved name, so it can't be checked by that name.",
+      "pinsFull": "The entry has two pins already, so there is no place for the check by name. Remove one under Edit first.",
+      "file": "If this is refused because the entry is in a configuration file, add it there:",
+      "fromApprovalPort": "Check the address, then review and confirm the entry, or close the form if you don't want it. Until the certificate is in use, the entry waits for it."
+    },
     "states": {
       "on_hold": "It came back with a backup. Its names are answered, and it can't change them until you confirm it.",
       "unused": "It hasn't set its names yet. It does so with its next call.",

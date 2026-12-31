@@ -272,6 +272,10 @@ features! {
     /// REQ: CLD-903, CLU-010 (T36.10d, ADR-1232) - the `[[certificate]]` table and its forwarded actions: an
     /// older member refuses the unknown table and does not know the actions.
     Certificates: "certificates", "certificates";
+    /// REQ: API-918, CLU-010 - the `_companions` entry of `[[certificate]]`, the three signed calls and
+    /// the admin's revocation: an older member refuses the entry, and with it the shared
+    /// configuration, and does not know the calls.
+    CompanionCertificates: "companion_certificates", "certificates for companions";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -465,6 +469,7 @@ mod tests {
                 "companion_discovery".to_owned(),
                 "companion_separate_address".to_owned(),
                 "certificates".to_owned(),
+                "companion_certificates".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -886,6 +891,26 @@ mod tests {
         assert_eq!(
             r.to_string(),
             "node pi-b runs version 1.7.0, which does not know the DoH keys and DoT labels of roaming devices; upgrade it first"
+        );
+    }
+
+    // REQ: CLU-010, API-918 - a member that knows certificates but not the companions' holds back the
+    // entry `_companions`.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_companion_certificates() {
+        let old = feats(&[Feature::Certificates, Feature::CompanionNames]);
+        let all = own_features();
+        let r = check(
+            [
+                ("pi-a", "1.3.0", all.as_slice()),
+                ("pi-b", "1.2.0", old.as_slice()),
+            ],
+            Feature::CompanionCertificates,
+        )
+        .unwrap_err();
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.2.0, which does not know certificates for companions; upgrade it first"
         );
     }
 

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{Change, DnsProvider, Fut, ProviderError, RecordSet, RecordType, Scope};
+use super::{Change, DnsProvider, Fut, ProviderError, RecordSet, RecordType, Scope, Steps};
 
 /// One call the fake received.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,7 @@ struct Inner {
     scope: Option<Scope>,
     failures: VecDeque<ProviderError>,
     write_failures: VecDeque<ProviderError>,
+    lost_answers: VecDeque<ProviderError>,
     latency: Duration,
     calls: Vec<Call>,
     changes: u64,
@@ -79,6 +80,11 @@ impl FakeProvider {
     /// The next write (`ensure` or `delete`) fails with `e`; reads are served.
     pub(crate) fn fail_next_write(&self, e: ProviderError) {
         lock(&self.inner).write_failures.push_back(e);
+    }
+
+    /// The next `ensure` changes the zone and then answers `e`: the answer was lost.
+    pub(crate) fn lose_next_answer(&self, e: ProviderError) {
+        lock(&self.inner).lost_answers.push_back(e);
     }
 
     #[allow(
@@ -147,6 +153,7 @@ impl FakeProvider {
             record_sets: None,
             broader_than_needed: true,
             notes: vec!["This is the test provider: nothing is sent anywhere.".to_owned()],
+            txt_only: false,
         }
     }
 }
@@ -166,6 +173,12 @@ impl DnsProvider for FakeProvider {
         })
     }
 
+    fn steps(&self, record: &str) -> Steps {
+        Steps::sentence(format!(
+            "The test provider needs a right to write TXT at `{record}`."
+        ))
+    }
+
     fn list(&self) -> Fut<'_, Vec<RecordSet>> {
         Box::pin(async move {
             self.enter("list", None).await?;
@@ -180,7 +193,9 @@ impl DnsProvider for FakeProvider {
             g.changes += 1;
             let id = format!("fake-{}", g.changes);
             g.zone.insert((set.name.clone(), set.rtype), set.clone());
-            Ok(Change { id: Some(id) })
+            g.lost_answers
+                .pop_front()
+                .map_or(Ok(Change { id: Some(id) }), Err)
         })
     }
 

@@ -20,12 +20,14 @@ use wrendns_config::name_grant::{self, MAX_GRANTS};
 use wrendns_config::{CompanionConfig, CompanionRecord, Config};
 
 use super::calls::{TakenBy, end};
+use super::certificate::{self, Certificate, Place, View};
 use super::desk::{Outcome, Request, Wrong, rfc3339};
 use super::rules::{self, Around, Asker};
 use super::separate::{self, Pair};
 use super::store::Row;
 use super::{
-    Change, auth_of, commit, decides_here, full, info, no_grant, on_state, shown_records, stored,
+    Change, auth_of, certificate_ops, commit, decides_here, full, info, no_grant, on_state,
+    shown_records, stored,
 };
 use crate::companions::{HostsIndex, ZoneIndex};
 use crate::http::Sources;
@@ -116,6 +118,7 @@ pub(crate) async fn run(
         }
         AdminOp::Patch(id, p) => patch(src, id, p, by).await,
         AdminOp::Address(id, a) => decide_address(src, id, a, by).await,
+        AdminOp::Certificate(id, action) => certificate_ops::act(src, id, action, by).await,
         AdminOp::Confirm(c) => confirm(src, c, by).await,
         AdminOp::Remove(id) => {
             let _turn = desk.turn.lock().await;
@@ -279,6 +282,7 @@ async fn preview(
     // What is known of the device goes by the address; its MAC says more only when the router or the DHCP
     // server gives it this address.
     let bound = around.tables.bound(Some(&r.source), mac);
+    let host = name_grant::names(id, &label, &zone).into_iter().next();
     Ok(NameGrantPreview {
         request_id: r.id.clone(),
         id: id.to_owned(),
@@ -303,6 +307,9 @@ async fn preview(
         existing_records: found.existing,
         obstacles: found.obstacles,
         reads: r.ask.reads.clone(),
+        // REQ: API-918 - no box for a companion that doesn't ask.
+        certificate: (r.ask.certificate)
+            .map(|c| certificate::offer(src, host.map(|n| n.to_ascii_lowercase()), c.port)),
         expires: rfc3339(r.expires),
     })
 }
@@ -346,7 +353,7 @@ async fn unreadable(src: &Sources) -> Result<Vec<String>, Problem> {
     .await
 }
 
-async fn row_of(src: &Sources, id: &str) -> Result<Row, Problem> {
+pub(super) async fn row_of(src: &Sources, id: &str) -> Result<Row, Problem> {
     let named = id.to_owned();
     on_state(&auth_of(src)?, move |s| super::stored_row(s, &named))
         .await?
@@ -395,6 +402,7 @@ fn new_row(
         reads: Vec::new(),
         findable: false,
         pair: None,
+        certificate: None,
     }
 }
 
@@ -451,6 +459,7 @@ async fn put_new(
     .await
 }
 
+#[allow(clippy::too_many_lines)] // every confirmation of the design, then the one write
 async fn approve(
     src: &Arc<Sources>,
     a: NameGrantApprove,
@@ -473,6 +482,16 @@ async fn approve(
         .hint("Compare both addresses, and confirm it (`separateAddress`)."));
     }
     let reads = reads_of(&a.reads, &p.reads, "the companion didn't ask for it")?;
+    // REQ: API-918 (section 1) - only the call's own word gives the right, and an approval never loses it
+    // without a word.
+    let certificate = if a.certificate.is_some_and(|c| c.allowed) {
+        let offer = p.certificate.as_ref().ok_or_else(|| {
+            Problem::invalid("the companion didn't ask for a certificate").field("certificate")
+        })?;
+        Some(certificate::takeable(offer)?)
+    } else {
+        None
+    };
     if p.replaces && !a.replace {
         return Err(Problem::new(
             Code::Conflict,
@@ -512,6 +531,17 @@ async fn approve(
         row.ask_first = true;
         row.lease_mac = tables.mac_of(r.source);
     }
+    if let Some(ask) = r.ask.certificate {
+        match &certificate {
+            // The address of the request that the code was for is a confirmed one.
+            Some(name) => {
+                let place = Place::of(&row, r.source);
+                certificate::give(&mut row, name, ask.port, &[place], &rules::Tables::of(src));
+            }
+            None => row.certificate = Some(Certificate::asked(ask.port)),
+        }
+    }
+    let given = certificate.map(|_| row.clone());
     put_new(src, &id, row, old, &by.actor.name).await?;
     // The reservation stands. Now the entry gives up its record, so that only one sets the address.
     if p.managed_record_ends
@@ -541,8 +571,12 @@ async fn approve(
             "managedRecordEnds": p.managed_record_ends,
             "reads": reads,
             "findable": a.findable,
+            "certificate": given.is_some(),
         }),
     );
+    if let Some(row) = &given {
+        certificate_ops::record_right(src, &by.actor, &id, row)?;
+    }
     shown(src, &id).await
 }
 
@@ -556,21 +590,13 @@ async fn give_up_managed(src: &Arc<Sources>, id: &str, by: &str) -> Result<(), P
         .await
 }
 
-async fn shown(src: &Arc<Sources>, id: &str) -> Result<AdminReply, Problem> {
+pub(super) async fn shown(src: &Arc<Sources>, id: &str) -> Result<AdminReply, Problem> {
     let row = row_of(src, id).await?;
     Ok(AdminReply::Grant(Box::new(one(src, id, &row))))
 }
 
-fn one(src: &Sources, id: &str, row: &Row) -> NameGrantInfo {
-    let live = src.name_grants.all_live().remove(id);
-    let shown = info(
-        id,
-        row,
-        live.as_ref(),
-        &src.config.load(),
-        wrendns_verdict::unix_now(),
-    );
-    named(src, shown)
+fn signed(now: u64) -> i64 {
+    i64::try_from(now).unwrap_or(i64::MAX)
 }
 
 /// REQ: API-917 (ADR-1243) - names the device that a waiting pair calls from.
@@ -587,7 +613,20 @@ fn named(src: &Sources, mut g: NameGrantInfo) -> NameGrantInfo {
     g
 }
 
-async fn put_row(src: &Arc<Sources>, id: &str, row: Row, by: &str) -> Result<(), Problem> {
+fn one(src: &Sources, id: &str, row: &Row) -> NameGrantInfo {
+    let live = src.name_grants.all_live().remove(id);
+    let now = wrendns_verdict::unix_now();
+    let mut i = info(id, row, live.as_ref(), &src.config.load(), now);
+    i.certificate = certificate::info(&View::of(src), id, row, signed(now));
+    named(src, i)
+}
+
+pub(super) async fn put_row(
+    src: &Arc<Sources>,
+    id: &str,
+    row: Row,
+    by: &str,
+) -> Result<(), Problem> {
     let change = Change {
         puts: vec![(id.to_owned(), row)],
         ..Change::default()
@@ -621,13 +660,19 @@ async fn patch(
         row.reads = reads_of(given, &known, "there is no such read")?;
         separate::keep_mark(&before, &mut row);
     }
+    // REQ: API-918 - nothing of the change is made when the right can't be given.
+    let right = match p.certificate {
+        Some(c) => certificate_ops::allow(src, &id, &mut row, c.allowed)?,
+        None => false,
+    };
     if row != before {
         let (from, to) = (known_reads(&before.reads), known_reads(&row.reads));
         let more = Row {
             reads: before.reads.clone(),
+            certificate: before.certificate.clone(),
             ..row.clone()
         } != before;
-        put_row(src, &id, row, &by.actor.name).await?;
+        put_row(src, &id, row.clone(), &by.actor.name).await?;
         let auth = auth_of(src)?;
         if from != to {
             auth.record(
@@ -636,6 +681,9 @@ async fn patch(
                 &id,
                 &json!({ "from": from, "to": to }),
             );
+        }
+        if right {
+            certificate_ops::record_right(src, &by.actor, &id, &row)?;
         }
         if more {
             auth.record(
@@ -711,6 +759,13 @@ async fn decide_address(
         };
         row.stopped = None;
         row.updated = now;
+        // REQ: API-918 (section 5) - what an administrator accepted is confirmed for the certificate too.
+        if let Some(mut c) = row.certificate.take() {
+            if c.allowed {
+                c.confirm_places_of(&row, &around.tables);
+            }
+            row.certificate = Some(c);
+        }
     }
     if a.accept && w.pair.is_some() {
         put_heard(src, &id, row, &by.actor.name, now).await?;
@@ -967,6 +1022,7 @@ pub(crate) fn shown_list(
     now: u64,
 ) -> NameGrantList {
     let why = blocked(src, cfg);
+    let view = View::of(src);
     NameGrantList {
         blocked: why.as_ref().map(|(w, _)| (*w).to_owned()),
         blocked_detail: why.map(|(_, p)| p.detail),
@@ -975,7 +1031,11 @@ pub(crate) fn shown_list(
         discovery: Some(super::beacon::shown(src)),
         grants: held
             .iter()
-            .map(|(id, r)| named(src, info(id, r, live.get(id), cfg, now)))
+            .map(|(id, r)| {
+                let mut i = info(id, r, live.get(id), cfg, now);
+                i.certificate = certificate::info(&view, id, r, signed(now));
+                named(src, i)
+            })
             .collect(),
         unreadable: Vec::new(),
         max: u32::try_from(MAX_GRANTS).unwrap_or(u32::MAX),

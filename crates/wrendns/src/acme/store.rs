@@ -142,17 +142,32 @@ pub(super) fn facts(chain: &str, roots: &Arc<RootCertStore>, now: i64) -> Option
     })
 }
 
-/// Judges a chain that the authority gave for `names` and `key`.
+/// The certificate itself (DER) of a chain. It is read alone: a signed certificate is noted also
+/// when the rest of the chain is broken or too long and [`judge`] refuses it.
+pub(super) fn leaf_of(chain: &str) -> Option<Vec<u8>> {
+    let first = CertificateDer::pem_slice_iter(chain.as_bytes()).next()?;
+    first.ok().map(|d| d.to_vec())
+}
+
+/// REQ: API-918 - from when and until when the certificate `leaf` (DER) is valid.
+pub(super) fn dates_of(leaf: &[u8]) -> Option<(i64, i64)> {
+    let (_, cert) = X509Certificate::from_der(leaf).ok()?;
+    let v = cert.validity();
+    Some((v.not_before.timestamp(), v.not_after.timestamp()))
+}
+
+/// Judges a chain that the authority gave for `names` and the public key `spki`
+/// (`SubjectPublicKeyInfo`, DER): a key of this node's, or a companion's (API-918).
 pub(super) fn judge(
     chain: &str,
-    key: &KeyPair,
+    spki: &[u8],
     names: &[String],
     now: i64,
     staging: bool,
     roots: &Arc<RootCertStore>,
 ) -> Result<Facts, String> {
     let f = facts(chain, roots, now).ok_or("the answer is not a certificate chain")?;
-    if !fits(&f.leaf, key) {
+    if !fits(&f.leaf, spki) {
         return Err("the certificate is for another key".into());
     }
     if f.names != names {
@@ -167,10 +182,9 @@ pub(super) fn judge(
     Ok(f)
 }
 
-/// Whether the certificate `leaf` is for `key`.
-fn fits(leaf: &[u8], key: &KeyPair) -> bool {
-    X509Certificate::from_der(leaf)
-        .is_ok_and(|(_, c)| c.public_key().raw == key.subject_public_key_info())
+/// Whether the certificate `leaf` is for the public key `spki`.
+fn fits(leaf: &[u8], spki: &[u8]) -> bool {
+    X509Certificate::from_der(leaf).is_ok_and(|(_, c)| c.public_key().raw == spki)
 }
 
 /// Why the certificate `leaf` can't be served for the entry `name`, if it can't.
@@ -389,10 +403,9 @@ pub(super) fn install(src: &Sources, now: i64) {
         let live = serving(&name);
         if ready().get(&name).is_none_or(|r| r.of != of) {
             // Half a renewal has arrived: the other half follows.
-            let Some(leaf) = ders(&chain)
-                .map(|d| d[0].to_vec())
-                .filter(|l| KeyPair::from_pem(&key).is_ok_and(|k| fits(l, &k)))
-            else {
+            let Some(leaf) = leaf_of(&chain).filter(|l| {
+                KeyPair::from_pem(&key).is_ok_and(|k| fits(l, &k.subject_public_key_info()))
+            }) else {
                 continue;
             };
             let bad = unfit(&name, &leaf, now)
@@ -435,4 +448,18 @@ pub(super) fn install(src: &Sources, now: i64) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// Stores an account key, as the secrets of the cluster bring it to a new primary.
+#[cfg(test)]
+pub(crate) async fn put_for_test(src: &Arc<Sources>, pem: Zeroizing<String>) {
+    put(src, ACCOUNT.to_owned(), pem).await.unwrap();
+}
+
+/// Takes the account key away: a node that was restored has none.
+#[cfg(test)]
+pub(crate) async fn drop_account_for_test(src: &Arc<Sources>) {
+    write(src, ACCOUNT.to_owned(), SecretOp::Delete { force: true })
+        .await
+        .unwrap();
 }

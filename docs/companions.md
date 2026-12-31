@@ -61,7 +61,7 @@ Use `record = "own"` if another system already manages the companion's DNS name.
 
 ## 3. Companion certificates
 
-Companions use the same naming and certificate approach as WrenDNS itself: each companion holds its own browser-trusted TLS certificate for its hostname (for example, issued via ACME DNS-01 with a DNS credential scoped to its single challenge record).
+Each companion holds its own browser-trusted TLS certificate for its hostname and its private key. It can get the certificate itself (for example by ACME DNS-01 with a DNS credential scoped to its single challenge record), or, when it has names of its own, [WrenDNS can get it for it](#7d-a-certificate-for-a-companion).
 
 - **`tls_pin = "webpki"` (default):** validates the companion's certificate against standard WebPKI roots.
 - **`tls_pin = "spki_sha256:<base64url>"`:** pins a specific leaf or CA SubjectPublicKeyInfo SHA-256 digest (for private PKI).
@@ -200,7 +200,7 @@ An app with an address of its own, such as a container on a macvlan network, can
 1. Click **Approve a companion**. For 10 minutes WrenDNS takes requests; at any other time it takes none. **Only from this device** takes them from one address, for example when the page says **Full**.
 2. The companion shows a code such as `K7QD-9MXA`, with its address and MAC. **Read the code in the companion's own log** (`docker logs <name>`). Its web page is often plain HTTP, and somebody on your network could change what it shows.
 3. Type the code. Small letters and spaces are fine, and the hyphen can be left out. WrenDNS shows the companion's name, address, MAC and the exact DNS names. Compare the address and the MAC with the ones beside the code: WrenDNS cannot check who the companion is. "Stated by the companion" means that your router doesn't confirm the MAC.
-4. Change the name if you like, and look at the boxes: what the companion may read, whether it [can be found on the network](#7d-how-a-companion-finds-wrendns), and whether it also gets an entry in the menu. That entry is a change of its own, which you review and confirm afterwards.
+4. Change the name if you like, and look at the boxes: what the companion may read, whether it [can be found on the network](#7e-how-a-companion-finds-wrendns), and whether it also gets an entry in the menu. That entry is a change of its own, which you review and confirm afterwards.
 5. Click **Approve**. The companion sets its names within seconds. Then click **Close**, or wait until the time is over.
 
 On a node that isn't the primary WrenDNS asks for your password. It asks once and keeps it only while the page is open.
@@ -242,7 +242,24 @@ With these a companion needs no API token any more. Revoke the old one in **Sett
 - Without a primary the last names stay as they are, and nothing changes until it is back.
 - A paired companion doesn't need a code: give its entry the scope `names:own`.
 
-## 7D. How a companion finds WrenDNS
+## 7D. A certificate for a companion
+
+A companion with names of its own can have a certificate that browsers and TV apps trust, from Let's Encrypt, for `<name>.<your domain>`. WrenDNS orders and renews it. The private key stays on the companion.
+
+**What you need first:**
+
+1. **A domain that you own** as the home's domain. With `lan`, `home.arpa` and the like there are no certificates.
+2. A **DNS provider** in WrenDNS that may write TXT records for the name. The recommended way is a public zone of its own for the home's domain, so that the credential can't touch your mail and web: see [running, Certificates for companions](running.md#certificates-for-companions), which also has the other ways, CAA and what an outage does.
+3. A companion that can use a certificate.
+
+**Giving it.** The approval shows the box **Give it a certificate that browsers trust**, ticked: the name will be public for ever, in the certificate logs. The first time, choose the DNS provider and agree to Let's Encrypt's terms there. A companion that you approved before this needs no new code: once it asks, tick the box on its page. From then on it runs by itself.
+
+- **Open the companion by its name.** The certificate isn't valid for its IP address.
+- **Its menu entry** is then checked by name. For an entry that exists, **Check it by its name** adds that beside the old pin, so nothing breaks before the certificate is there.
+- **A companion that has its own certificate** keeps it unless you choose WrenDNS in the companion's settings.
+- **Ending it.** Unticking the box and confirming with **Take it away** stops the renewal; the certificate stays valid until its end unless you revoke it. **Revoke** revokes every certificate of the name.
+
+## 7E. How a companion finds WrenDNS
 
 A new companion can find WrenDNS with nothing typed. When the home's domain is set (`[local] device_domain`) and the node has HTTPS of its own (`[api] tls`), WrenDNS answers with its own address:
 
@@ -272,6 +289,7 @@ Companions are then sent to that name. Without one they are told of each node th
 **It is a hint, not a proof.** Anybody in your network could answer such a question. The code of the approval covers the key of the node's certificate, so a false WrenDNS leads to a code that doesn't match.
 
 **The certificate.** A wildcard certificate for your domain covers `companion.<your domain>`. For another one, **Locations → Certificates** offers to add the name. Without it a companion follows the service record to the shared name.
+
 
 ## 8. Disabling, removing, and troubleshooting
 

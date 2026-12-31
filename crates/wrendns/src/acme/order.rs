@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: CLD-903, CLD-919 (T36.10d; ADR-1082, ADR-1085, ADR-1232) - one order at the certificate authority:
-//! the account, the order, the proof by DNS-01, the request with a fresh key, and the chain.
+//! the account, the order, the proof by DNS-01, the request, and the chain; and the revocation of a
+//! certificate.
 //!
 //! - **The transport** is the node's own HTTPS client: the public roots, a time limit and a size
 //!   limit for each answer, no redirect. The authority's answers say where the next request goes: to
@@ -11,6 +12,12 @@
 //!   no more writes for now, the order waits ([`PACE`]) and goes on.
 //! - **Only the issuer** ([`super::issuer`]) writes a proof, tells the authority to look, sends the
 //!   request and takes a proof away: a node that lost its lease on the way stops where it is.
+//! - **The request** is for a key made here, or is a companion's own (API-918): that one is sent
+//!   unchanged, and no key is made. An order can also stop once the names are proved ([`Finish`]).
+//! - **The caller's say** ([`Guard`]): it is asked before the proof is announced and again
+//!   immediately before the request is sent, and it gets the chain as soon as the authority gave it.
+//!   Once the request is out, a failure does not mean that nothing was signed: the caller is told the
+//!   order's address first, and can read it later ([`late_chain`]).
 //! - **Nothing here stores or installs anything:** the caller judges the chain first.
 
 use std::collections::BTreeMap;
@@ -24,7 +31,8 @@ use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use instant_acme::{
     Account, AuthorizationStatus, BodyWrapper, BytesResponse, CertificateIdentifier, ChallengeType,
-    Error, HttpClient, Identifier, Key, NewOrder, OrderStatus, RetryPolicy,
+    Error, HttpClient, Identifier, Key, NewOrder, OrderStatus, RetryPolicy, RevocationReason,
+    RevocationRequest,
 };
 use rcgen::{CertificateParams, DistinguishedName, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -32,9 +40,10 @@ use wrendns_config::certificate::Challenge;
 use wrendns_filter::fetch::{Client, Resolve};
 use wrendns_proto::rtype;
 
+use super::csr::Csr;
 use crate::authoritative::{ServerReport, is_public};
 use crate::dns_provider::engine::{EngineError, Outcome, Who, engine};
-use crate::dns_provider::{RecordSet, RecordType};
+use crate::dns_provider::{ProviderErrorKind, RecordSet, RecordType};
 use crate::http::Sources;
 
 /// The longest one call to the authority may take, and the most of its answer that is read.
@@ -183,8 +192,133 @@ pub(super) async fn renewal_window(account: &Account, leaf: &[u8]) -> Option<(i6
     Some((w.start.unix_timestamp(), w.end.unix_timestamp()))
 }
 
+/// REQ: API-918 - why a certificate is revoked (RFC 5280 section 5.3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Why {
+    /// Somebody else may have the key.
+    KeyCompromise,
+    /// A certificate for a newer key took its place.
+    Superseded,
+    /// It is not wanted any more.
+    Cessation,
+}
+
+/// A certificate that the authority did not revoke.
+#[derive(Debug)]
+pub(super) enum Unrevoked {
+    /// This account may not: it did not order it and has not proved the names
+    /// ([`Finish::ProofOnly`]).
+    NotAllowed(Fault),
+    Failed(Fault),
+}
+
+/// Revokes the certificate `leaf` (DER) with the account that asks. One that is revoked already is
+/// done. Only the issuer asks.
+pub(super) async fn revoke(
+    src: &Sources,
+    account: &Account,
+    leaf: &[u8],
+    why: Why,
+) -> Result<(), Unrevoked> {
+    super::issuer(src).map_err(Unrevoked::Failed)?;
+    let certificate = CertificateDer::from(leaf.to_vec());
+    let reason = match why {
+        Why::KeyCompromise => RevocationReason::KeyCompromise,
+        Why::Superseded => RevocationReason::Superseded,
+        Why::Cessation => RevocationReason::CessationOfOperation,
+    };
+    let asked = account
+        .revoke(&RevocationRequest {
+            certificate: &certificate,
+            reason: Some(reason),
+        })
+        .await;
+    match asked {
+        Ok(()) => Ok(()),
+        Err(e) if is_problem(&e, &["alreadyRevoked"]) => Ok(()),
+        Err(e) if is_problem(&e, &["unauthorized"]) => Err(Unrevoked::NotAllowed(words(&e))),
+        Err(e) => Err(Unrevoked::Failed(words(&e))),
+    }
+}
+
+/// Whether the authority's answer is one of the ACME errors `types`.
+fn is_problem(e: &Error, types: &[&str]) -> bool {
+    matches!(e, Error::Api(p) if p.r#type.as_deref().is_some_and(|t| {
+        types.contains(&t.trim_start_matches("urn:ietf:params:acme:error:"))
+    }))
+}
+
 /// A proof to write: the record and every value it needs (a wildcard and its base share one).
 type Proofs = BTreeMap<String, (Challenge, Vec<String>)>;
+
+/// REQ: API-918 - what follows the proof.
+#[derive(Clone, Copy)]
+pub(super) enum Finish<'a> {
+    /// A new key and a request for it, both made here.
+    NewKey,
+    /// A companion's request, sent unchanged. The order's names are exactly its name.
+    Theirs(&'a Csr),
+    /// Nothing: the account is to have proved the names, as a revocation by another account needs.
+    ProofOnly,
+}
+
+/// Where an order asks its caller whether it may go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    /// Before each write of a proof.
+    Write,
+    /// Before the authority is told to look at a proof.
+    Announce,
+    /// Immediately before the request is sent: after it, the authority signs.
+    Send,
+}
+
+/// REQ: API-918, CLD-903 - the caller's say in a running order, which takes minutes. Only an issuer
+/// orders at all ([`super::issuer`]), which is looked at besides this.
+pub(super) trait Guard: Send + Sync {
+    /// Whether what is ordered is still wanted, or why not.
+    fn check(&self, step: Step) -> Result<(), Fault>;
+
+    /// The request goes out now, for the order at the address `order`. From here on the certificate
+    /// may be signed, also when [`Order::run`] then fails and [`Guard::signed`] was never called:
+    /// [`late_chain`] reads it. When the caller can't keep the address, the request isn't sent: a
+    /// certificate that nobody knows of could never be revoked.
+    fn sent(&self, order: &str) -> Result<(), Fault>;
+
+    /// The authority signed: its chain, before anything else is done, the proof's clean-up included.
+    fn signed(&self, chain: &str);
+}
+
+/// REQ: API-918 - what became of an order whose request was sent.
+#[derive(Debug)]
+pub(super) enum Late {
+    /// It was signed: the chain (PEM).
+    Signed(String),
+    /// The authority is still at it: ask again later.
+    Pending,
+    /// The request did not arrive or was not taken: nothing was signed.
+    Nothing,
+}
+
+/// Reads the order at `order` ([`Guard::sent`]) with the account that made it.
+pub(super) async fn late_chain(account: &Account, order: &str) -> Result<Late, Fault> {
+    let mut order = (account.order(order.to_owned()).await).map_err(|e| words(&e))?;
+    match order.state().status {
+        OrderStatus::Valid | OrderStatus::Processing => {}
+        _ => return Ok(Late::Nothing),
+    }
+    let chain = order.certificate().await.map_err(|e| words(&e))?;
+    Ok(chain.map_or(Late::Pending, Late::Signed))
+}
+
+/// The certificate an order replaces.
+#[derive(Clone, Copy)]
+pub(super) struct Old<'a> {
+    pub(super) leaf: &'a [u8],
+    /// The account that ordered it, when that was noted: with another one it is not named, because
+    /// the authority would refuse the order.
+    pub(super) by: Option<&'a str>,
+}
 
 /// What an order needs from the node.
 pub(super) struct Order<'a> {
@@ -192,16 +326,22 @@ pub(super) struct Order<'a> {
     pub(super) account: &'a Account,
     pub(super) names: &'a [String],
     /// The certificate this one replaces: the authority does not count such an order.
-    pub(super) replaces: Option<&'a [u8]>,
+    pub(super) replaces: Option<Old<'a>>,
+    pub(super) finish: Finish<'a>,
+    pub(super) guard: &'a dyn Guard,
     pub(super) who: Who,
     /// Where the proof of a domain goes.
     pub(super) place: &'a (dyn Fn(&str) -> Option<Challenge> + Send + Sync),
 }
 
-/// A chain as the authority gave it (PEM), and the key it is for.
-pub(super) struct Got {
-    pub(super) chain: String,
-    pub(super) key: KeyPair,
+/// What an order gave; the chain (PEM) as the authority has it.
+pub(super) enum Got {
+    /// With the key that was made for it.
+    Own { chain: String, key: Box<KeyPair> },
+    /// For the key of the request that was given.
+    Theirs { chain: String },
+    /// The names are proved, and nothing was asked for.
+    Proved,
 }
 
 impl Order<'_> {
@@ -211,8 +351,15 @@ impl Order<'_> {
         &self,
         again: &mut (dyn FnMut() -> Result<(), Fault> + Send),
     ) -> Result<Got, Fault> {
+        if let Finish::Theirs(csr) = self.finish
+            && self.names != [csr.name()]
+        {
+            return Err("the request is for another name than the order".into());
+        }
         let ids: Vec<Identifier> = self.names.iter().cloned().map(Identifier::Dns).collect();
-        let old = self.replaces.map(|l| CertificateDer::from(l.to_vec()));
+        let old = (self.replaces)
+            .filter(|o| o.by.is_none_or(|by| by == self.account.id()))
+            .map(|o| CertificateDer::from(o.leaf.to_vec()));
         let mut new = NewOrder::new(&ids);
         if let Some(id) = old
             .as_ref()
@@ -239,7 +386,7 @@ impl Order<'_> {
         let r = self.prove_and_sign(&mut order, &proofs, &mut written).await;
         let end = tokio::time::Instant::now() + PACE;
         for ch in &written {
-            self.remove(ch, end).await;
+            remove(self.src, &self.who, ch, end).await;
         }
         r
     }
@@ -298,7 +445,7 @@ impl Order<'_> {
                 continue;
             }
             // Writing and waiting took minutes: another node may order by now.
-            super::issuer(self.src)?;
+            self.may(Step::Announce)?;
             let mut c = a
                 .challenge(ChallengeType::Dns01)
                 .ok_or("Let's Encrypt offered no proof by DNS")?;
@@ -306,13 +453,47 @@ impl Order<'_> {
         }
         let patience = RetryPolicy::new()
             .initial_delay(Duration::from_secs(if cfg!(test) { 0 } else { 2 }))
-            .timeout(JUDGE);
+            .timeout(if cfg!(test) { CALL / 10 } else { JUDGE });
         match order.poll_ready(&patience).await {
             Ok(OrderStatus::Ready) => {}
             Ok(_) => return Err(self.refusal(order).await),
             Err(e) => return Err(words(&e)),
         }
-        super::issuer(self.src)?;
+        let (csr, key) = match self.finish {
+            Finish::ProofOnly => return Ok(Got::Proved),
+            Finish::Theirs(csr) => (csr.der().to_vec(), None),
+            Finish::NewKey => {
+                let (csr, key) = self.new_request()?;
+                (csr, Some(key))
+            }
+        };
+        // REQ: API-918 - the last look: after the request the authority signs.
+        self.may(Step::Send)?;
+        self.guard.sent(order.url())?;
+        order.finalize_csr(&csr).await.map_err(|e| words(&e))?;
+        let chain = order
+            .poll_certificate(&patience)
+            .await
+            .map_err(|e| words(&e))?;
+        self.guard.signed(&chain);
+        Ok(match key {
+            Some(key) => Got::Own {
+                chain,
+                key: Box::new(key),
+            },
+            None => Got::Theirs { chain },
+        })
+    }
+
+    /// Whether the order goes on at `step`. The caller is asked first: a node that orders no more is no
+    /// failure of the order, and the caller has to know that.
+    fn may(&self, step: Step) -> Result<(), Fault> {
+        self.guard.check(step)?;
+        super::issuer(self.src)
+    }
+
+    /// A new key, and the request for it.
+    fn new_request(&self) -> Result<(Vec<u8>, KeyPair), Fault> {
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
             .map_err(|_| "the certificate's key could not be made")?;
         let mut params = CertificateParams::new(self.names.to_vec())
@@ -321,12 +502,7 @@ impl Order<'_> {
         let csr = params
             .serialize_request(&key)
             .map_err(|e| format!("the request could not be made: {e}"))?;
-        order.finalize_csr(csr.der()).await.map_err(|e| words(&e))?;
-        let chain = order
-            .poll_certificate(&patience)
-            .await
-            .map_err(|e| words(&e))?;
-        Ok(Got { chain, key })
+        Ok((csr.der().to_vec(), key))
     }
 
     /// Why the authority did not accept the proof.
@@ -343,35 +519,6 @@ impl Order<'_> {
         "Let's Encrypt did not accept the proof".to_owned()
     }
 
-    /// `call`, made again when the engine says to come back later, as long as that is before `end`.
-    async fn paced<F>(
-        &self,
-        end: tokio::time::Instant,
-        mut call: impl FnMut() -> F + Send,
-    ) -> Result<Outcome, EngineError>
-    where
-        F: Future<Output = Result<Outcome, EngineError>> + Send,
-    {
-        loop {
-            let r = call().await;
-            let Err(EngineError::Limited { retry_after, .. } | EngineError::Backoff(retry_after)) =
-                &r
-            else {
-                return r;
-            };
-            // A little more: the engine counts by its own clock.
-            let wait = *retry_after + Duration::from_millis(500);
-            if tokio::time::Instant::now() + wait > end {
-                return r;
-            }
-            tracing::debug!(
-                seconds = wait.as_secs(),
-                "a certificate's proof waits for the DNS provider's limit"
-            );
-            rest(wait).await;
-        }
-    }
-
     async fn write(
         &self,
         place: &Challenge,
@@ -386,14 +533,24 @@ impl Order<'_> {
             ttl: TTL,
             values,
         };
-        let (cfg, h, auth) = self.provider(place)?;
-        let r = self
-            .paced(end, || async {
-                // Looked at again after each wait: only the node that orders writes.
-                super::issuer(self.src).map_err(EngineError::Refused)?;
-                engine().ensure(&auth, &cfg, &h, &self.who, &want).await
-            })
-            .await;
+        let (cfg, h, auth) = provider(self.src, place)?;
+        let ensure = || async {
+            // Looked at again after each wait: only the node that orders writes.
+            self.may(Step::Write).map_err(EngineError::Refused)?;
+            engine().ensure(&auth, &cfg, &h, &self.who, &want).await
+        };
+        let mut r = paced(end, ensure).await;
+        // REQ: API-918 - the write may have been made though its answer was lost, and the ledger then still
+        // has the trial's value: the same value again brings it up to date, so that the proof can be
+        // taken away. Only a companion's order has a trial before it.
+        if !matches!(self.finish, Finish::NewKey)
+            && matches!(&r, Err(EngineError::Provider(e)) if matches!(
+                e.kind,
+                ProviderErrorKind::Unavailable | ProviderErrorKind::Timeout
+            ))
+        {
+            r = paced(end, ensure).await;
+        }
         match r {
             Ok(Outcome::DryRun(_)) => Err(format!(
                 "the DNS provider `{}` is in dry run, so the proof was not written: test it first (Settings, DNS providers)",
@@ -402,58 +559,6 @@ impl Order<'_> {
             Ok(_) => Ok(()),
             Err(e) => Err(told(&e)),
         }
-    }
-
-    /// Takes a proof away. A failure is in the provider's own health and audit entry; the next order
-    /// for the name replaces what stayed. A node that no longer orders leaves it: the authority gives
-    /// one account the same order again, so the new issuer's proof can be this very value, and its
-    /// clean-up takes it away.
-    async fn remove(&self, place: &Challenge, end: tokio::time::Instant) {
-        let Ok((cfg, h, auth)) = self.provider(place) else {
-            return;
-        };
-        for wait in [0, 5, 60] {
-            tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { wait })).await;
-            let r = self
-                .paced(end, || async {
-                    super::issuer(self.src).map_err(EngineError::Refused)?;
-                    engine()
-                        .delete(&auth, &cfg, &h, &self.who, &place.record, RecordType::Txt)
-                        .await
-                })
-                .await;
-            match r {
-                Ok(_) => return,
-                Err(e) => {
-                    tracing::warn!(record = %place.record, "a certificate's proof could not be taken away: {e}");
-                    // The limit frees no place in time, or this node orders no more: asking again
-                    // would not help.
-                    if matches!(e, EngineError::Limited { .. } | EngineError::Backoff(_))
-                        || super::issuer(self.src).is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::type_complexity)] // the three things every call of the engine needs
-    fn provider(
-        &self,
-        place: &Challenge,
-    ) -> Result<
-        (
-            wrendns_config::DnsProviderConfig,
-            crate::dns_provider::registry::Handle,
-            Arc<wrendns_api::auth::Auth>,
-        ),
-        Fault,
-    > {
-        let cfg = crate::dns_provider_ops::find(self.src, &place.provider).map_err(|p| p.detail)?;
-        let h = crate::dns_provider_ops::handle(self.src, &cfg).map_err(|p| p.detail)?;
-        let auth = self.src.auth.get().cloned().ok_or("the node is starting")?;
-        Ok((cfg, h, auth))
     }
 
     /// Waits until every name server of the zone shows `values`.
@@ -494,6 +599,96 @@ impl Order<'_> {
     }
 }
 
+/// `call`, made again when the engine says to come back later, as long as that is before `end`.
+async fn paced<F>(
+    end: tokio::time::Instant,
+    mut call: impl FnMut() -> F + Send,
+) -> Result<Outcome, EngineError>
+where
+    F: Future<Output = Result<Outcome, EngineError>> + Send,
+{
+    loop {
+        let r = call().await;
+        let Err(EngineError::Limited { retry_after, .. } | EngineError::Backoff(retry_after)) = &r
+        else {
+            return r;
+        };
+        // A little more: the engine counts by its own clock.
+        let wait = *retry_after + Duration::from_millis(500);
+        if tokio::time::Instant::now() + wait > end {
+            return r;
+        }
+        tracing::debug!(
+            seconds = wait.as_secs(),
+            "a certificate's proof waits for the DNS provider's limit"
+        );
+        rest(wait).await;
+    }
+}
+
+/// Takes a proof away. A failure is in the provider's own health and audit entry; the next order
+/// for the name replaces what stayed. A node that no longer orders leaves it: the authority gives
+/// one account the same order again, so the new issuer's proof can be this very value, and its
+/// clean-up takes it away.
+async fn remove(
+    src: &Arc<Sources>,
+    who: &Who,
+    place: &Challenge,
+    end: tokio::time::Instant,
+) -> bool {
+    let Ok((cfg, h, auth)) = provider(src, place) else {
+        return false;
+    };
+    for wait in [0, 5, 60] {
+        tokio::time::sleep(Duration::from_secs(if cfg!(test) { 0 } else { wait })).await;
+        let r = paced(end, || async {
+            super::issuer(src).map_err(EngineError::Refused)?;
+            engine()
+                .delete(&auth, &cfg, &h, who, &place.record, RecordType::Txt)
+                .await
+        })
+        .await;
+        match r {
+            Ok(_) => return true,
+            Err(e) => {
+                tracing::warn!(record = %place.record, "a certificate's proof could not be taken away: {e}");
+                // The limit frees no place in time, or this node orders no more: asking again
+                // would not help.
+                if matches!(e, EngineError::Limited { .. } | EngineError::Backoff(_))
+                    || super::issuer(src).is_err()
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// REQ: API-918 - takes a trial's value away when no proof took its place; a record that is gone costs no
+/// write. `true` when nothing of ours is there any more.
+pub(super) async fn take_away(src: &Arc<Sources>, who: &Who, place: &Challenge) -> bool {
+    remove(src, who, place, tokio::time::Instant::now() + PACE).await
+}
+
+#[allow(clippy::type_complexity)] // the three things every call of the engine needs
+fn provider(
+    src: &Sources,
+    place: &Challenge,
+) -> Result<
+    (
+        wrendns_config::DnsProviderConfig,
+        crate::dns_provider::registry::Handle,
+        Arc<wrendns_api::auth::Auth>,
+    ),
+    Fault,
+> {
+    let cfg = crate::dns_provider_ops::find(src, &place.provider).map_err(|p| p.detail)?;
+    let h = crate::dns_provider_ops::handle(src, &cfg).map_err(|p| p.detail)?;
+    let auth = src.auth.get().cloned().ok_or("the node is starting")?;
+    Ok((cfg, h, auth))
+}
+
 /// Waits for the DNS provider's limit. In a test the engine's clock moves instead.
 async fn rest(wait: Duration) {
     #[cfg(test)]
@@ -508,9 +703,7 @@ async fn rest(wait: Duration) {
 /// Whether the authority refused the certificate that an order says it replaces (RFC 9773 section 5):
 /// it was replaced already, or its identifier is not one the authority can read.
 fn refuses_the_old(e: &Error) -> bool {
-    matches!(e, Error::Api(p) if p.r#type.as_deref().is_some_and(|t| {
-        ["alreadyReplaced", "malformed"].contains(&t.trim_start_matches("urn:ietf:params:acme:error:"))
-    }))
+    is_problem(e, &["alreadyReplaced", "malformed"])
 }
 
 /// Whether every name server shows every value: a server counts when one of its addresses does and

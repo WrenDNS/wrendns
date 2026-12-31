@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 use wrendns_api::auth::identity_forward::{
     ForwardError, ForwardedAnswer, ForwardedCall, IdentityForwarder, IdentityRoute, serve_forwarded,
 };
-use wrendns_cluster::gate::Feature;
+use wrendns_cluster::gate::{self, Feature};
 use wrendns_cluster::net::{CallError, Cluster, IDENTITY_DEADLINE, is_rpc_busy};
 use zeroize::Zeroizing;
 
@@ -104,6 +104,19 @@ impl IdentityForwarder for ClusterForwarder {
                 Some(Feature::CompanionTokens)
             }
             IdentityRoute::SignInProvider => Some(Feature::ProviderChanges),
+            // REQ: API-918, CLU-010 - only the primary has to know these routes, so that one old
+            // replica never stops an urgent revocation.
+            IdentityRoute::CompanionCertificate => {
+                let primary = self.cluster.reachable_primary();
+                let knows = self.cluster.members().iter().any(|m| {
+                    Some(&m.node_id) == primary.as_ref()
+                        && gate::knows(&m.features, Feature::CompanionCertificates)
+                });
+                if !knows {
+                    return false;
+                }
+                Some(Feature::CompanionNames)
+            }
             IdentityRoute::NameGrant | IdentityRoute::CompanionNameKey => {
                 Some(Feature::CompanionNames)
             }

@@ -20,6 +20,7 @@ fn asking(nonce: [u8; 32]) -> NameGrantAsk {
         mac: None,
         commit: proof::text(&proof::commit(&nonce)),
         reads: Vec::new(),
+        certificate: None,
     }
 }
 

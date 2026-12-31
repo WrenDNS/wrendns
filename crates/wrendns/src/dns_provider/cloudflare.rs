@@ -22,7 +22,7 @@ use wrendns_config::DnsProviderConfig;
 use super::http_json::{self, Reply};
 use super::{
     Change, DnsProvider, Fut, ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope,
-    name_in_zone,
+    Steps, name_in_zone,
 };
 use crate::secrets::value::SecretValue;
 
@@ -503,6 +503,7 @@ impl Cloudflare {
             record_sets: None,
             broader_than_needed: many,
             notes,
+            txt_only: false,
         })
     }
 }
@@ -552,6 +553,13 @@ impl DnsProvider for Cloudflare {
 
     fn scope(&self) -> Fut<'_, Scope> {
         Box::pin(self.do_scope())
+    }
+
+    fn steps(&self, _record: &str) -> Steps {
+        Steps::sentence(format!(
+            "The API token needs *Zone, DNS, Edit* for `{}`.",
+            self.zone
+        ))
     }
 
     fn list(&self) -> Fut<'_, Vec<RecordSet>> {
