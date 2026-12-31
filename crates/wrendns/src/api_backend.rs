@@ -4269,7 +4269,7 @@ impl Backend for ApiBackend {
         op: wrendns_api::CertificateOp,
     ) -> BoxFuture<Result<serde_json::Value, Problem>> {
         let src = Arc::clone(&self.src);
-        Box::pin(async move { crate::acme::ops::run(&src, &op) })
+        Box::pin(async move { crate::acme::ops::run(&src, &op).await })
     }
     fn public_names(&self) -> wrendns_api::model::PublicNameList {
         crate::dynamic_dns::settings::list_names(&self.src)

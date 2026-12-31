@@ -190,10 +190,6 @@ pub(crate) struct TestReport {
 
 /// REQ: API-918, CLD-919 (ADR-1241) - what a trial write found: the lines of the design's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "the companion certificate worker reads it (ADR-1241 track 4)"
-)]
 pub(crate) enum TrialKind {
     /// The record was written: the order can go on.
     Ready,
@@ -215,10 +211,6 @@ pub(crate) enum TrialKind {
 
 /// Which health reason a trial write's result raises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "the companion certificate worker reads it (ADR-1241 track 4)"
-)]
 pub(crate) enum TrialHealth {
     /// `companion_certificate_dns`, with the trial's text.
     Companion,
@@ -239,10 +231,6 @@ pub(crate) struct Trial {
     retry_after: Duration,
 }
 
-#[allow(
-    dead_code,
-    reason = "the companion certificate worker calls these (ADR-1241 track 4)"
-)]
 impl Trial {
     fn of(kind: TrialKind, text: impl Into<String>) -> Self {
         Self {
@@ -617,10 +605,6 @@ impl Engine {
     /// queued trial wrote nothing; after `Unanswered` or `Other` the value may be there, and the
     /// next trial replaces it or `delete` takes it away. Only the certificate worker calls it, in
     /// the order's own turn.
-    #[allow(
-        dead_code,
-        reason = "the companion certificate worker calls it (ADR-1241 track 4)"
-    )]
     pub(crate) async fn probe(
         &self,
         ctx: &Arc<Auth>,

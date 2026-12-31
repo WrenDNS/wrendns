@@ -9,6 +9,7 @@
 //! - [`calls`] and [`admin`]: what a companion and an administrator do, on the primary only.
 //! - [`reads`]: the two narrow reads that an administrator may give a companion.
 //! - [`cluster`]: how another node passes a companion's call on.
+//! - [`certificate`], [`certificate_ops`] and [`issued`]: a companion's certificate (API-918).
 //! - [`upkeep`]: silence, a lost address, and the end of a grant.
 //!
 //! None of this is on the path of a DNS query: the answers come from the local records that the
@@ -16,8 +17,11 @@
 
 pub(crate) mod admin;
 pub(crate) mod calls;
+pub(crate) mod certificate;
+pub(crate) mod certificate_ops;
 pub(crate) mod cluster;
 pub(crate) mod desk;
+pub(crate) mod issued;
 pub(crate) mod reads;
 pub(crate) mod rules;
 pub(crate) mod separate;
@@ -202,6 +206,52 @@ async fn commit(src: &Arc<Sources>, change: Change, by: &str) -> Result<(), Prob
     ))
 }
 
+/// REQ: API-918 - changes the grant `id` for the certificate worker, under the grants' lock.
+pub(crate) async fn change_certificate(
+    src: &Arc<Sources>,
+    id: &str,
+    f: impl FnOnce(&mut Row),
+) -> Result<(), Problem> {
+    let _turn = src.name_grants.turn.lock().await;
+    let named = id.to_owned();
+    let row = on_state(&auth_of(src)?, move |s| stored_row(s, &named)).await?;
+    let Some(before) = row else { return Ok(()) };
+    let mut row = before.clone();
+    f(&mut row);
+    if row == before {
+        return Ok(());
+    }
+    put_by_worker(src, id, row).await
+}
+
+/// REQ: API-918 - stores a new chain in the grant's `row`. The caller holds the grants' lock and read the
+/// row under it.
+pub(crate) async fn store_chain(
+    src: &Arc<Sources>,
+    id: &str,
+    mut row: Row,
+    chain: certificate::Chain,
+) -> Result<(), Problem> {
+    let Some(c) = &mut row.certificate else {
+        return Err(Problem::internal("the companion has no right any more"));
+    };
+    if c.chain.as_ref().is_some_and(|k| k.leaf == chain.leaf) {
+        return Ok(());
+    }
+    c.chain = Some(chain);
+    (c.fetched, c.fetched_confirmed) = (None, None);
+    c.before = None;
+    put_by_worker(src, id, row).await
+}
+
+async fn put_by_worker(src: &Arc<Sources>, id: &str, row: Row) -> Result<(), Problem> {
+    let change = Change {
+        puts: vec![(id.to_owned(), row)],
+        ..Change::default()
+    };
+    commit(src, change, "wrendns (certificates of companions)").await
+}
+
 /// The companion as the audit log names it.
 fn companion_actor(id: &str, source: IpAddr) -> Actor {
     Actor {
@@ -249,12 +299,6 @@ fn fingerprint(key: &str) -> String {
             let _ = write!(s, "{b:02x}");
             s
         })
-}
-
-/// REQ: API-918 - the answer of every part about a companion's certificate that this build doesn't
-/// handle yet. Nothing is changed.
-pub(crate) fn certificates_not_built() -> Problem {
-    Problem::unavailable("certificates for companions aren't handled by this node yet")
 }
 
 /// One grant as an administrator sees it. `live`: what the primary heard; `None` on another node.
@@ -315,7 +359,7 @@ fn info(id: &str, r: &Row, live: Option<&Live>, cfg: &Config, now: u64) -> NameG
             .collect(),
         companion: cfg.companion.iter().any(|c| c.id.as_str() == id),
         reads: known_reads(&r.reads),
-        // REQ: API-918 - nothing to show while no companion can have a certificate.
+        // REQ: API-918 - the caller adds it: it needs more than the row.
         certificate: None,
     }
 }

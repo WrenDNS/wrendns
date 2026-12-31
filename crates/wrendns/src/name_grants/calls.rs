@@ -20,7 +20,10 @@ use super::reads;
 use super::rules::{self, Around, Asker, OnInterface};
 use super::separate::{self, Pair};
 use super::store::{self, Heard, NextKey, Row, Set, Stopped, Waiting};
-use super::{Change, auth_of, commit, companion_actor, decides_here, on_state, shown_records};
+use super::{
+    Change, auth_of, certificate, certificate_ops, commit, companion_actor, decides_here, on_state,
+    shown_records,
+};
 use crate::companions::{HostsIndex, ZoneIndex};
 use crate::http::Sources;
 
@@ -124,10 +127,15 @@ pub(crate) async fn run(
         CompanionOp::SignOff { id, call } => sign_off(src, &id, &call, source).await,
         CompanionOp::GiveUp { id, call } => give_up(src, &id, &call, source).await,
         CompanionOp::NewKey { id, call } => new_key(src, &id, &call, source).await,
-        // REQ: API-918 - the node doesn't handle these yet: a companion keeps what it has.
-        CompanionOp::PutCertificate { .. }
-        | CompanionOp::Certificate { .. }
-        | CompanionOp::DropCertificate { .. } => Err(super::certificates_not_built()),
+        CompanionOp::PutCertificate { id, call } => {
+            certificate_ops::put(src, &id, &call, source).await
+        }
+        CompanionOp::Certificate { id, call } => {
+            certificate_ops::get(src, &id, &call, source).await
+        }
+        CompanionOp::DropCertificate { id, call } => {
+            certificate_ops::drop_it(src, &id, &call, source).await
+        }
         CompanionOp::Devices { id, call } => reads::devices(src, &by, &id, &call, source).await,
         CompanionOp::HomeAssistant { id, call } => {
             reads::home_assistant(src, &id, &call, source).await
@@ -172,6 +180,13 @@ fn check_ask(ask: &NameGrantAsk) -> Result<(), Problem> {
     }
     if proof::octets::<32>(&ask.commit).is_none() {
         return bad("commit", "32 octets in base64url");
+    }
+    // REQ: API-918
+    if ask.certificate.is_some_and(|c| c.port == 0) {
+        return bad(
+            "certificate",
+            "the port where it serves HTTPS, from 1 to 65535",
+        );
     }
     Ok(())
 }
@@ -451,14 +466,15 @@ pub(super) fn on_hold() -> Problem {
     .retry_after(60)
 }
 
-fn answer(
-    src: &Sources,
+async fn answer(
+    src: &Arc<Sources>,
     id: &str,
     r: &Row,
+    source: IpAddr,
     state: &str,
     unconfirmed: Vec<String>,
-) -> CompanionReply {
-    CompanionReply::Answer(NameGrantAnswer {
+) -> Result<CompanionReply, Problem> {
+    Ok(CompanionReply::Answer(NameGrantAnswer {
         state: state.to_owned(),
         names: names_of(src, id, r),
         records: r.answered().map(shown_records),
@@ -466,9 +482,9 @@ fn answer(
         new_key_wanted: r.want_key,
         members: src.name_grants.told_members(),
         reads: known_reads(&r.reads),
-        // REQ: API-918 - no grant has the right yet.
-        certificate: None,
-    })
+        // REQ: API-918 - so the companion learns of every change without a poll of its own.
+        certificate: certificate::brief(src, id, r, certificate::Place::of(r, source)).await?,
+    }))
 }
 
 /// The set that the companion sent, with every address that it names.
@@ -613,7 +629,7 @@ async fn set_records(
         if dirty {
             save(src, id, row.clone(), Vec::new()).await?;
         }
-        return Ok(answer(src, id, row, "active", unconfirmed));
+        return answer(src, id, row, source, "active", unconfirmed).await;
     }
     if row.on_hold {
         return Err(on_hold());
@@ -628,7 +644,7 @@ async fn set_records(
         if dirty {
             save(src, id, row.clone(), Vec::new()).await?;
         }
-        return Ok(answer(src, id, row, "waiting_for_admin", unconfirmed));
+        return answer(src, id, row, source, "waiting_for_admin", unconfirmed).await;
     }
     src.name_grants
         .live(id, Heard::default, |l| l.may_change(now))?;
@@ -697,7 +713,7 @@ async fn set_records(
             at: now,
             pair,
         });
-        let text = answer(src, id, &next, "waiting_for_admin", unconfirmed);
+        let text = answer(src, id, &next, source, "waiting_for_admin", unconfirmed).await?;
         save(src, id, next, Vec::new()).await?;
         auth.record(
             &actor,
@@ -745,7 +761,7 @@ async fn set_records(
     next.stopped = None;
     next.waiting = None;
     next.updated = now;
-    let text = answer(src, id, &next, "active", unconfirmed);
+    let text = answer(src, id, &next, source, "active", unconfirmed).await?;
     save(src, id, next, take.clone()).await?;
     auth.record(
         &actor,
@@ -787,7 +803,7 @@ async fn sign_off(
         return Err(p);
     }
     if row.set.is_none() && row.stopped == Some(Stopped::SignedOff) && !dirty {
-        return Ok(answer(src, id, &row, "signed_off", Vec::new()));
+        return answer(src, id, &row, source, "signed_off", Vec::new()).await;
     }
     let before = row.set.take();
     row.stopped = Some(Stopped::SignedOff);
@@ -797,7 +813,7 @@ async fn sign_off(
     if before.is_some() {
         row.updated = wrendns_verdict::unix_now();
     }
-    let text = answer(src, id, &row, "signed_off", Vec::new());
+    let text = answer(src, id, &row, source, "signed_off", Vec::new()).await?;
     save(src, id, row, Vec::new()).await?;
     auth_of(src)?.record(
         &companion_actor(id, source),
@@ -837,7 +853,7 @@ async fn give_up(
         &json!({ "why": "given up by the companion" }),
     );
     row.set = None;
-    Ok(answer(src, id, &row, "ended", Vec::new()))
+    answer(src, id, &row, source, "ended", Vec::new()).await
 }
 
 /// Ends the grant `id`: its records, the reservation and what was heard of it go in one step.
@@ -919,7 +935,7 @@ async fn new_key(
     } else {
         "signed_off"
     };
-    let text = answer(src, id, &row, state, Vec::new());
+    let text = answer(src, id, &row, source, state, Vec::new()).await?;
     save(src, id, row, Vec::new()).await?;
     auth_of(src)?.record(
         &companion_actor(id, source),

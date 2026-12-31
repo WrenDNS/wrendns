@@ -37,45 +37,45 @@ const DAY: i64 = 86_400;
 /// What a test can change of the authority's answers.
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // independent switches, one for each fault
-pub(super) struct Knobs {
+pub(crate) struct Knobs {
     /// The authority's clock (Unix seconds); 0 is the real one.
-    pub(super) now: i64,
+    pub(crate) now: i64,
     /// The next orders are refused with this (status, ACME error type, words).
-    pub(super) refuse: VecDeque<(u16, &'static str, String)>,
+    pub(crate) refuse: VecDeque<(u16, &'static str, String)>,
     /// The next nonces it gives are already used.
-    pub(super) stale_nonces: usize,
+    pub(crate) stale_nonces: usize,
     /// How often an order says `processing` before the certificate is there.
-    pub(super) processing: usize,
+    pub(crate) processing: usize,
     /// The renewal window it suggests; none: it has no renewal information.
-    pub(super) window: Option<(i64, i64)>,
+    pub(crate) window: Option<(i64, i64)>,
     /// It signs for another key, for one name less, or with an end in the past.
-    pub(super) other_key: bool,
-    pub(super) fewer_names: bool,
-    pub(super) ended: bool,
+    pub(crate) other_key: bool,
+    pub(crate) fewer_names: bool,
+    pub(crate) ended: bool,
     /// It signs from the root that nothing trusts, whatever was asked.
-    pub(super) untrusted: bool,
+    pub(crate) untrusted: bool,
     /// Its certificates start at the moment they are signed, not an hour before.
-    pub(super) no_backdate: bool,
+    pub(crate) no_backdate: bool,
     /// How many days its certificates live; 0 is 90.
-    pub(super) days: i64,
+    pub(crate) days: i64,
     /// How many orders were asked for, refused ones included.
-    pub(super) asked: usize,
+    pub(crate) asked: usize,
     /// How often it was told that a proof is ready.
-    pub(super) told: usize,
+    pub(crate) told: usize,
     /// The zone's name servers don't show the proof (the authority would see the same).
-    pub(super) hidden: bool,
+    pub(crate) hidden: bool,
     /// Names whose proof is a CNAME: where it leads.
-    pub(super) cname: HashMap<String, String>,
+    pub(crate) cname: HashMap<String, String>,
     /// The place it names for the end of an order, instead of its own.
-    pub(super) finalize_at: Option<String>,
+    pub(crate) finalize_at: Option<String>,
     /// Asks for a proof of this name instead of the first one ordered.
-    pub(super) asks_about: Option<String>,
+    pub(crate) asks_about: Option<String>,
     /// An order takes over a proof that the account gave before, as Let's Encrypt does for a while.
-    pub(super) reuse: bool,
+    pub(crate) reuse: bool,
     /// It signs, and its answer to the request is lost.
-    pub(super) lost_answer: bool,
+    pub(crate) lost_answer: bool,
     /// The chain can't be downloaded.
-    pub(super) no_chain: bool,
+    pub(crate) no_chain: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -134,7 +134,7 @@ struct Signer {
 }
 
 /// The authority.
-pub(super) struct FakeCa {
+pub(crate) struct FakeCa {
     addr: SocketAddr,
     zone: Arc<FakeProvider>,
     public: Signer,
@@ -174,7 +174,7 @@ fn of(provider: &str) -> Option<Arc<FakeCa>> {
 }
 
 /// Starts an authority for the entries that prove through `provider` (a `fake…` one for `zone`).
-pub(super) async fn start(provider: &str, zone: &str) -> Arc<FakeCa> {
+pub(crate) async fn start(provider: &str, zone: &str) -> Arc<FakeCa> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -194,7 +194,7 @@ pub(super) async fn start(provider: &str, zone: &str) -> Arc<FakeCa> {
 }
 
 /// Also serves the entries that name `provider` (a delegated one).
-pub(super) fn also(provider: &str, ca: &Arc<FakeCa>) {
+pub(crate) fn also(provider: &str, ca: &Arc<FakeCa>) {
     lock(&CAS).insert(provider.to_owned(), Arc::clone(ca));
 }
 
@@ -204,6 +204,7 @@ pub(super) fn for_entry(e: &CertificateConfig) -> Ca {
         return super::nowhere();
     };
     Ca {
+        staging: e.staging,
         directory: ca.url(if e.staging {
             "staging/dir"
         } else {
@@ -214,7 +215,7 @@ pub(super) fn for_entry(e: &CertificateConfig) -> Ca {
 }
 
 /// What the zone's name servers show, for a fake provider.
-pub(super) fn shown(place: &Challenge, values: &[String]) -> Option<Result<(), String>> {
+pub(crate) fn shown(place: &Challenge, values: &[String]) -> Option<Result<(), String>> {
     if !fake::is_fake_name(&place.provider) {
         return None;
     }
@@ -262,21 +263,21 @@ impl FakeCa {
         lock(&self.inner)
     }
 
-    pub(super) fn set(&self, f: impl FnOnce(&mut Knobs)) {
+    pub(crate) fn set(&self, f: impl FnOnce(&mut Knobs)) {
         f(&mut self.knobs().knobs);
     }
 
     /// Everything a request got wrong.
-    pub(super) fn faults(&self) -> Vec<String> {
+    pub(crate) fn faults(&self) -> Vec<String> {
         self.knobs().faults.clone()
     }
 
-    pub(super) fn accounts(&self) -> usize {
+    pub(crate) fn accounts(&self) -> usize {
         self.knobs().accounts.len()
     }
 
     /// The orders it accepted: the names of each, and what it replaces.
-    pub(super) fn orders(&self) -> Vec<(Vec<String>, Option<String>)> {
+    pub(crate) fn orders(&self) -> Vec<(Vec<String>, Option<String>)> {
         let g = self.knobs();
         (g.orders.iter())
             .map(|o| (o.names.clone(), o.replaces.clone()))
@@ -284,24 +285,24 @@ impl FakeCa {
     }
 
     /// Every certificate it signed (DER), in order.
-    pub(super) fn signed(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn signed(&self) -> Vec<Vec<u8>> {
         self.knobs().issued.iter().map(|i| i.leaf.clone()).collect()
     }
 
     /// Every request for a certificate it signed (DER), as it came.
-    pub(super) fn requests(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn requests(&self) -> Vec<Vec<u8>> {
         self.knobs().requests.clone()
     }
 
     /// Finishes the orders that still say `processing`.
-    pub(super) fn finish(&self) {
+    pub(crate) fn finish(&self) {
         for o in &mut self.knobs().orders {
             o.left = 0;
         }
     }
 
     /// What was revoked: each certificate and its reason.
-    pub(super) fn revoked(&self) -> Vec<(Vec<u8>, u64)> {
+    pub(crate) fn revoked(&self) -> Vec<(Vec<u8>, u64)> {
         let g = self.knobs();
         g.revoked.iter().map(|r| (r.0.clone(), r.1)).collect()
     }
@@ -340,7 +341,7 @@ impl FakeCa {
     }
 
     /// The root that the test calls public.
-    pub(super) fn roots(&self) -> Arc<RootCertStore> {
+    pub(crate) fn roots(&self) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
         roots.add(self.public.root.clone()).unwrap();
         Arc::new(roots)

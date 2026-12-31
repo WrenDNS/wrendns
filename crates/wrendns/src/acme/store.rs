@@ -149,6 +149,13 @@ pub(super) fn leaf_of(chain: &str) -> Option<Vec<u8>> {
     first.ok().map(|d| d.to_vec())
 }
 
+/// REQ: API-918 - from when and until when the certificate `leaf` (DER) is valid.
+pub(super) fn dates_of(leaf: &[u8]) -> Option<(i64, i64)> {
+    let (_, cert) = X509Certificate::from_der(leaf).ok()?;
+    let v = cert.validity();
+    Some((v.not_before.timestamp(), v.not_after.timestamp()))
+}
+
 /// Judges a chain that the authority gave for `names` and the public key `spki`
 /// (`SubjectPublicKeyInfo`, DER): a key of this node's, or a companion's (API-918).
 pub(super) fn judge(
@@ -441,4 +448,18 @@ pub(super) fn install(src: &Sources, now: i64) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// Stores an account key, as the secrets of the cluster bring it to a new primary.
+#[cfg(test)]
+pub(crate) async fn put_for_test(src: &Arc<Sources>, pem: Zeroizing<String>) {
+    put(src, ACCOUNT.to_owned(), pem).await.unwrap();
+}
+
+/// Takes the account key away: a node that was restored has none.
+#[cfg(test)]
+pub(crate) async fn drop_account_for_test(src: &Arc<Sources>) {
+    write(src, ACCOUNT.to_owned(), SecretOp::Delete { force: true })
+        .await
+        .unwrap();
 }

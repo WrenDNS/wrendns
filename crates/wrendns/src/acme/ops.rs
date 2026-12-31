@@ -16,7 +16,12 @@ use super::{Worker, ca, due, issuer, lock, store, unix_now, worker};
 use crate::http::Sources;
 
 /// Runs one action on this node (the primary, or a standalone node).
-pub(crate) fn run(src: &Arc<Sources>, op: &CertificateOp) -> Result<Value, Problem> {
+pub(crate) async fn run(src: &Arc<Sources>, op: &CertificateOp) -> Result<Value, Problem> {
+    if let CertificateAction::Revoke { name, dry_run } = &op.action {
+        let done =
+            crate::name_grants::certificate_ops::revoke(src, name, *dry_run, &actor(op)).await?;
+        return serde_json::to_value(done).map_err(|e| Problem::internal(e.to_string()));
+    }
     run_on(worker(), src, op, unix_now())
 }
 
@@ -32,6 +37,11 @@ pub(super) fn run_on(
             for e in &mut list.items {
                 e.state = state(w, src, &e.name, now);
             }
+            if list.companions.is_some() {
+                list.companions = crate::name_grants::certificate::listed(src, now)
+                    .map_err(Problem::internal)
+                    .map(Some)?;
+            }
             serde_json::to_value(list)
         }
         CertificateAction::Renew { name, dry_run } => {
@@ -40,9 +50,8 @@ pub(super) fn run_on(
         CertificateAction::ClearCount { name, dry_run } => {
             serde_json::to_value(clear_count(w, src, op, name, *dry_run)?)
         }
-        // REQ: API-918 - nothing is in `issued` before the grants are built, so nothing is revoked yet.
         CertificateAction::Revoke { .. } => {
-            return Err(crate::name_grants::certificates_not_built());
+            return Err(Problem::internal("a revocation has a way of its own"));
         }
     };
     v.map_err(|e| Problem::internal(e.to_string()))
@@ -190,21 +199,25 @@ fn renew(
     })
 }
 
+/// The admin who asked, for the audit log.
+fn actor(op: &CertificateOp) -> wrendns_api::auth::Actor {
+    wrendns_api::auth::Actor {
+        name: op.by.clone(),
+        kind: if op.by.contains(" via ") {
+            "cluster"
+        } else {
+            "session"
+        },
+        remote: op.remote.clone(),
+        reason: op.reason.clone(),
+        relay: None,
+    }
+}
+
 /// Writes the audit entry of an admin's action.
 fn record(src: &Sources, op: &CertificateOp, what: &str, name: &str, detail: &Value) {
     if let Some(a) = src.auth.get() {
-        let actor = wrendns_api::auth::Actor {
-            name: op.by.clone(),
-            kind: if op.by.contains(" via ") {
-                "cluster"
-            } else {
-                "session"
-            },
-            remote: op.remote.clone(),
-            reason: op.reason.clone(),
-            relay: None,
-        };
-        a.record(&actor, what, name, detail);
+        a.record(&actor(op), what, name, detail);
     }
 }
 
