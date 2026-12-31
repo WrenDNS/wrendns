@@ -2314,7 +2314,7 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
         Some(serde_json::from_slice(&signed_ts).unwrap())
     );
 
-    // === Phase D: Expired past offline grace -> refused (`companion_not_licensed`) ===
+    // === Phase D: Expired past offline grace -> no ticket; the statement is still handed over ===
     let past_offline_grace = paid_end + 30 * ENT_DAY + 1;
     let exp_ticket =
         crate::companion_keys::ticket_precheck_at(&src, "wrenhub", Role::Admin, past_offline_grace)
@@ -2326,12 +2326,14 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
             .code,
         Code::CompanionNotLicensed
     );
-    assert_eq!(
+    // REQ: CLD-912 (ADR-1249 point 17) — `200` with the statement and `ended_…`.
+    let ended =
         crate::companion_keys::build_self_entitlement_at(&src, "wrenhub", past_offline_grace)
-            .unwrap_err()
-            .code,
-        Code::CompanionNotLicensed
-    );
+            .unwrap();
+    assert_eq!(ended.status, "ended_offline_grace");
+    assert_eq!(ended.days_left, Some(0));
+    assert_eq!(ended.statement.sequence, 1);
+    assert_eq!(ended.cluster.as_deref(), Some(ENT_CLUSTER));
 
     // Within offline grace still permits access and reports `offline_grace`.
     let in_offline_grace = paid_end + ENT_DAY;
@@ -2341,7 +2343,73 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
     assert_eq!(grace_ans.status, "offline_grace");
     assert_eq!(grace_ans.days_left, Some(29));
 
-    // === Phase E: Revoked by manifest -> refused after billing grace (`companion_not_licensed`) ===
+    // === Phase E: a newer statement for other clusters takes the place of the held one ===
+    let other = EntitlementStatement {
+        id: "ent-wrenhub-2".into(),
+        clusters: Some(vec!["99aabbccddeeff00".into()]),
+        sequence: 2,
+        ..stmt.clone()
+    };
+    platform
+        .ingest_entitlement_envelope(
+            ENT_TENANT,
+            ENT_CLUSTER,
+            &keys.sign_entitlement(&other, now - 9, paid_end + 30 * ENT_DAY),
+            now,
+        )
+        .unwrap();
+    let elsewhere =
+        crate::companion_keys::build_self_entitlement_at(&src, "wrenhub", now + 1).unwrap();
+    assert_eq!(elsewhere.status, "other_clusters");
+    assert_eq!(elsewhere.days_left, None);
+    assert_eq!(elsewhere.statement.sequence, 2);
+    assert_eq!(elsewhere.cluster.as_deref(), Some(ENT_CLUSTER));
+    assert_eq!(
+        crate::companion_keys::ticket_precheck_at(&src, "wrenhub", Role::Admin, now + 1)
+            .unwrap_err()
+            .code,
+        Code::CompanionNotLicensed
+    );
+
+    // A newer statement that ends the licence early reaches the companion too.
+    let early = EntitlementStatement {
+        id: "ent-wrenhub-3".into(),
+        sequence: 3,
+        not_after: now - 40 * ENT_DAY,
+        ..stmt.clone()
+    };
+    platform
+        .ingest_entitlement_envelope(
+            ENT_TENANT,
+            ENT_CLUSTER,
+            &keys.sign_entitlement(&early, now - 8, paid_end + 30 * ENT_DAY),
+            now,
+        )
+        .unwrap();
+    let cut = crate::companion_keys::build_self_entitlement_at(&src, "wrenhub", now + 1).unwrap();
+    assert_eq!(cut.status, "ended_offline_grace");
+    assert_eq!(cut.statement.sequence, 3);
+    assert_eq!(
+        crate::companion_keys::ticket_precheck_at(&src, "wrenhub", Role::Admin, now + 1)
+            .unwrap_err()
+            .code,
+        Code::CompanionNotLicensed
+    );
+
+    // === Phase F: Revoked by manifest -> no ticket after the billing grace ===
+    let back = EntitlementStatement {
+        id: "ent-wrenhub-4".into(),
+        sequence: 4,
+        ..stmt.clone()
+    };
+    platform
+        .ingest_entitlement_envelope(
+            ENT_TENANT,
+            ENT_CLUSTER,
+            &keys.sign_entitlement(&back, now - 7, paid_end + 30 * ENT_DAY),
+            now,
+        )
+        .unwrap();
     let manifest2 = keys.sign_manifest(
         2,
         now - 30,
@@ -2354,20 +2422,25 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
     );
     platform.ingest_manifest_json(&manifest2, now).unwrap();
     let after_revoke_grace = now + 7 * ENT_DAY + 1;
-    let rev_err =
+    let revoked =
         crate::companion_keys::build_self_entitlement_at(&src, "wrenhub", after_revoke_grace)
-            .unwrap_err();
-    assert_eq!(rev_err.code, Code::CompanionNotLicensed);
-    assert!(
-        rev_err.detail.contains("revoked"),
-        "expected revocation reason in detail: {}",
-        rev_err.detail
-    );
+            .unwrap();
+    assert_eq!(revoked.status, "ended_key_revoked");
+    assert_eq!(revoked.statement.sequence, 4);
     assert_eq!(
         crate::companion_keys::ticket_precheck_at(&src, "wrenhub", Role::Admin, after_revoke_grace)
             .unwrap_err()
             .code,
         Code::CompanionNotLicensed
+    );
+
+    // The licence's days left is a metric of its companion.
+    let mut metrics = wrendns_telemetry::prom::PromWriter::new();
+    crate::companion_keys::render_entitlement_metrics(&src, &mut metrics);
+    let metrics = metrics.finish();
+    assert!(
+        metrics.contains("wrendns_companion_entitlement_days_left{companion=\"wrenhub\"}"),
+        "{metrics}"
     );
 }
 

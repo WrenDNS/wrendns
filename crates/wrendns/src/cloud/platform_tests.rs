@@ -38,11 +38,17 @@ use wrendns_platform::{
     CONTENT_DOMAIN, ContentEnvelope, EndedReason, EntitlementStatement, EntitlementStatus,
     KeyAlgorithm, KeyManifest, MANIFEST_DOMAIN, MAX_TIMESTAMP_LIFETIME_SECS, ManifestKey,
     PlatformError, PlatformScope, RevokedKey, RootKeys, SignedEnvelope, SignedManifest,
-    SignedTimestamp, TIMESTAMP_DOMAIN, TimestampStatement, canonical_json_of, domain_input,
+    SignedTimestamp, StatementOutcome, TIMESTAMP_DOMAIN, TimestampStatement, canonical_json_of,
+    domain_input,
 };
 use wrendns_store::state::State;
+use wrendns_tunnel::entitlement::{EntitlementObject, EntitlementSet, TimestampObject};
 
-use super::platform::{ManifestIngestOutcome, PlatformService, TimestampIngestOutcome};
+use super::binding::{BindingFile, CloudState, LinkBinding, UnlinkMarker, UnlinkReason};
+use super::identity::{Identity, NodeKind};
+use super::platform::{
+    ArrivedSet, ManifestIngestOutcome, PlatformService, SetReport, TimestampIngestOutcome,
+};
 
 const PLATFORM_HOST: &str = "platform.wrendns.test";
 const TENANT_A: &str = "0123456789abcdef0123456789abcdef";
@@ -236,11 +242,13 @@ struct MockReply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    delay: Duration,
 }
 
 impl MockReply {
     fn ok_json(body: Vec<u8>) -> Self {
         Self {
+            delay: Duration::ZERO,
             status: 200,
             headers: vec![("content-type".into(), "application/json".into())],
             body,
@@ -249,6 +257,7 @@ impl MockReply {
 
     fn status_only(status: u16) -> Self {
         Self {
+            delay: Duration::ZERO,
             status,
             headers: Vec::new(),
             body: Vec::new(),
@@ -257,6 +266,7 @@ impl MockReply {
 
     fn redirect(location: &str) -> Self {
         Self {
+            delay: Duration::ZERO,
             status: 302,
             headers: vec![("location".into(), location.to_owned())],
             body: Vec::new(),
@@ -337,6 +347,7 @@ impl MockPlatformServer {
                                     _ => MockReply::status_only(404),
                                 }
                             };
+                            tokio::time::sleep(reply.delay).await;
                             let mut rb = http::Response::builder().status(reply.status);
                             for (k, v) in reply.headers {
                                 rb = rb.header(k, v);
@@ -1496,4 +1507,773 @@ fn cld_912_a_changed_stream_of_a_later_product_keeps_no_statement() {
         assert_eq!(held(&svc, "wrencinema"), None, "{payload}");
         assert_eq!(held(&svc, "wrenhub"), Some(1), "{payload}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// T36.38: the node's store for the sets.
+// ---------------------------------------------------------------------------------------------
+
+/// The time at which the sets of these tests are taken.
+const TAKEN: u64 = T0 + 21 * DAY;
+
+fn stream_of(product: &str) -> String {
+    format!("entitlement:{product}")
+}
+
+/// A product's statement as the cloud puts it into a set.
+struct Draft<'a> {
+    product: &'a str,
+    sequence: u64,
+    not_after: u64,
+    key_id: &'a str,
+    tenant: &'a str,
+    clusters: Option<Vec<String>>,
+}
+
+fn draft(product: &str, sequence: u64, not_after: u64) -> Draft<'_> {
+    Draft {
+        product,
+        sequence,
+        not_after,
+        key_id: "ent-1",
+        tenant: TENANT_A,
+        clusters: None,
+    }
+}
+
+impl TestKeys {
+    fn raw_signature(key: &EcdsaKeyPair, domain: &str, bytes: &[u8]) -> Vec<u8> {
+        key.sign(&SystemRandom::new(), &domain_input(domain, bytes))
+            .unwrap()
+            .as_ref()
+            .to_vec()
+    }
+
+    fn object(&self, d: &Draft<'_>) -> EntitlementObject {
+        let payload = canonical_json_of(&EntitlementStatement {
+            id: format!("ent-{}-{}", d.product, d.sequence),
+            scope: PlatformScope::Entitlement,
+            tenant: d.tenant.into(),
+            clusters: d.clusters.clone(),
+            product: d.product.into(),
+            edition: "pro".into(),
+            features: Vec::new(),
+            limits: BTreeMap::new(),
+            not_after: d.not_after,
+            billing_grace_days: 7,
+            offline_grace_days: 30,
+            sequence: d.sequence,
+        })
+        .unwrap();
+        let envelope = canonical_json_of(&ContentEnvelope {
+            scope: PlatformScope::Entitlement,
+            tenant: d.tenant.into(),
+            stream: stream_of(d.product),
+            seq: d.sequence,
+            issued: T0 + d.sequence,
+            expires: T0 + 300 * DAY,
+            sha256: sha256_hex(&payload),
+            size: payload.len() as u64,
+        })
+        .unwrap();
+        let key = if d.key_id == "ent-2" {
+            &self.entitlement_p256_next
+        } else {
+            &self.entitlement_p256
+        };
+        EntitlementObject {
+            signature: Self::raw_signature(key, CONTENT_DOMAIN, &envelope),
+            envelope,
+            key_id: d.key_id.into(),
+            payload,
+        }
+    }
+
+    fn stamp(&self, issued: u64, streams: &[(&str, u64)]) -> TimestampObject {
+        let statement = canonical_json_of(&TimestampStatement {
+            manifest_seq: 1,
+            streams: streams.iter().map(|(p, s)| (stream_of(p), *s)).collect(),
+            issued,
+            expires: issued + MAX_TIMESTAMP_LIFETIME_SECS,
+        })
+        .unwrap();
+        TimestampObject {
+            signature: Self::raw_signature(&self.timestamp_p256, TIMESTAMP_DOMAIN, &statement),
+            statement,
+            key_id: "ts-1".into(),
+        }
+    }
+
+    fn set(&self, drafts: &[Draft<'_>], stamp: Option<(u64, &[(&str, u64)])>) -> EntitlementSet {
+        EntitlementSet {
+            request_id: Vec::new(),
+            status: "ok".into(),
+            retry_after_s: 0,
+            statements: drafts.iter().map(|d| self.object(d)).collect(),
+            timestamp: stamp.map(|(issued, streams)| self.stamp(issued, streams)),
+        }
+    }
+
+    /// The manifest of `default_manifest`, without the keys named in `without`.
+    fn manifest_without(&self, seq: u64, without: &[&str], revoked: &[(&str, u64)]) -> Vec<u8> {
+        let mut manifest = self.default_manifest(seq, T0, T0 + 365 * DAY);
+        manifest.keys.retain(|k| !without.contains(&k.id.as_str()));
+        manifest.revoked = revoked
+            .iter()
+            .map(|(id, after)| RevokedKey {
+                id: (*id).into(),
+                compromised_after: *after,
+            })
+            .collect();
+        serde_json::to_vec(&self.sign_manifest(manifest, false)).unwrap()
+    }
+}
+
+/// A node over the `state.db` in `dir`, linked, with manifest 1.
+fn linked_node(keys: &TestKeys, dir: &std::path::Path, without: &[&str]) -> Arc<PlatformService> {
+    let svc = node_over(keys, dir, "https://platform.wrendns.test/platform/v1/");
+    svc.ingest_manifest_json(&keys.manifest_without(1, without, &[]), T0 + 10)
+        .unwrap();
+    svc.sync_cluster_link(Some((TENANT_A, CLUSTER_A)));
+    svc
+}
+
+fn node_over(keys: &TestKeys, dir: &std::path::Path, base: &str) -> Arc<PlatformService> {
+    let svc = PlatformService::with_roots(Some(keys.roots()), base).unwrap();
+    svc.attach_store(Arc::new(State::open(&dir.join("state.db")).unwrap()), TAKEN)
+        .unwrap();
+    Arc::new(svc)
+}
+
+async fn take(svc: &PlatformService, set: EntitlementSet, now: u64) -> SetReport {
+    let link_generation = svc.link_generation();
+    svc.take_set(
+        ArrivedSet {
+            set,
+            link_generation,
+        },
+        now,
+    )
+    .await
+}
+
+fn audits(dir: &std::path::Path, action: &str) -> Vec<(String, Value)> {
+    State::open(&dir.join("state.db"))
+        .unwrap()
+        .audit_page(None, 500, Some(action), None)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|e| (e.target, serde_json::from_str(&e.detail).unwrap()))
+        .collect()
+}
+
+fn metrics_of(svc: &PlatformService) -> String {
+    let mut w = wrendns_telemetry::prom::PromWriter::new();
+    svc.render_metrics(true, &mut w);
+    w.finish()
+}
+
+fn state_of(svc: &PlatformService, product: &str, now: u64) -> EntitlementStatus {
+    svc.evaluate_entitlement(true, product, now).0
+}
+
+/// The sequence that the companion of `product` is given, and the `issued` of its timestamp.
+fn answer_of(svc: &PlatformService, product: &str) -> (Option<u64>, Option<u64>) {
+    let Some(bundle) = svc.evaluate_entitlement(true, product, TAKEN).1 else {
+        return (None, None);
+    };
+    let bundle: Value = serde_json::from_slice(&bundle).unwrap();
+    assert_eq!(bundle["cluster"], CLUSTER_A);
+    (
+        bundle["statement"]["sequence"].as_u64(),
+        bundle["timestamp"]["statement"]["issued"].as_u64(),
+    )
+}
+
+// REQ: CLD-912, API-906 — after a restart the node gives the same states, also after a drop and in
+// each grace, and reads the state that an earlier version stored.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one stored state with every case in it
+async fn cld_912_t36_38_a_restart_gives_the_same_states_and_reads_an_earlier_one() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    let paid = T0 + 100 * DAY;
+    let ended = T0 + 20 * DAY;
+    let first = keys.set(
+        &[
+            draft("licensed", 1, paid),
+            draft("billing", 1, ended),
+            draft("fetch", 1, ended),
+            draft("dropped", 1, paid),
+        ],
+        None,
+    );
+    take(&svc, first, TAKEN).await;
+    // `offline` is in no timestamp; `dropped` 2 is signed by the key that is revoked below.
+    let second = keys.set(
+        &[
+            draft("offline", 1, ended),
+            Draft {
+                key_id: "ent-2",
+                ..draft("dropped", 2, paid)
+            },
+        ],
+        Some((TAKEN, &[("licensed", 1), ("billing", 1), ("fetch", 2)])),
+    );
+    take(&svc, second, TAKEN).await;
+    svc.ingest_manifest_json(&keys.manifest_without(2, &[], &[("ent-2", T0)]), TAKEN + 10)
+        .unwrap();
+
+    let products = ["licensed", "billing", "fetch", "dropped", "offline"];
+    let answers = |svc: &PlatformService| {
+        products
+            .iter()
+            .map(|p| {
+                [TAKEN + 20, TAKEN + 8 * DAY, TAKEN + 40 * DAY]
+                    .map(|at| svc.evaluate_entitlement(true, p, at))
+            })
+            .collect::<Vec<_>>()
+    };
+    let states: Vec<&str> = products
+        .iter()
+        .map(|p| super::platform::entitlement_state_str(&state_of(&svc, p, TAKEN + 20)))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            "licensed",
+            "billing_grace",
+            "fetch_needed",
+            "licensed",
+            "offline_grace"
+        ]
+    );
+    // The earlier statement counts again, for no longer than the grace after the revocation.
+    assert_eq!(state_of(&svc, "dropped", TAKEN + 20).days_left(), Some(7));
+    let before = answers(&svc);
+    let audited = audits(dir.path(), "companion.entitlement_changed");
+    let last_set = format!("wrendns_cloud_entitlement_last_set_timestamp_seconds {TAKEN}");
+    assert!(metrics_of(&svc).contains(&last_set));
+    drop(svc);
+
+    let again = node_over(
+        &keys,
+        dir.path(),
+        "https://platform.wrendns.test/platform/v1/",
+    );
+    again.sync_cluster_link(Some((TENANT_A, CLUSTER_A)));
+    assert_eq!(answers(&again), before);
+    assert!(metrics_of(&again).contains(&last_set));
+    // Nothing is audited a second time.
+    again
+        .ingest_manifest_json(&keys.manifest_without(3, &[], &[("ent-2", T0)]), TAKEN + 20)
+        .unwrap();
+    assert_eq!(audits(dir.path(), "companion.entitlement_changed"), audited);
+    drop(again);
+
+    // What an earlier version wrote: a clock bound of its own, and none of the newer fields.
+    let store = State::open(&dir.path().join("state.db")).unwrap();
+    let read = |key: &str| -> Value {
+        serde_json::from_str(&store.meta_get(key).unwrap().unwrap()).unwrap()
+    };
+    let timestamp = json!({ "freshest": null, "clock_floor": T0 + 3_000 * DAY });
+    store
+        .meta_set("platform.timestamp", Some(&timestamp.to_string()))
+        .unwrap();
+    let mut entitlements = read("platform.entitlements");
+    for newer in ["limits", "timestamps", "retired", "last_set_unix", "noted"] {
+        entitlements.as_object_mut().unwrap().remove(newer);
+    }
+    store
+        .meta_set("platform.entitlements", Some(&entitlements.to_string()))
+        .unwrap();
+    drop(store);
+    let older = node_over(
+        &keys,
+        dir.path(),
+        "https://platform.wrendns.test/platform/v1/",
+    );
+    assert_eq!(
+        state_of(&older, "licensed", TAKEN + 20),
+        before[0][0].0,
+        "the stored clock bound is left out"
+    );
+}
+
+// REQ: CLD-912 (ADR-1249 point 21) — an entry that does not even have its shape keeps no restored
+// statement, and what a revocation left stays.
+#[tokio::test]
+async fn cld_912_t36_38_an_entry_of_another_shape_keeps_no_statement_and_the_limits() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    let paid = T0 + 100 * DAY;
+    let set = keys.set(&[draft("kept", 1, paid)], None);
+    take(&svc, set, TAKEN).await;
+    let set = keys.set(
+        &[Draft {
+            key_id: "ent-2",
+            ..draft("dropped", 5, paid)
+        }],
+        None,
+    );
+    take(&svc, set, TAKEN).await;
+    svc.ingest_manifest_json(
+        &keys.manifest_without(2, &[], &[("ent-2", T0 + 5)]),
+        TAKEN + 10,
+    )
+    .unwrap();
+    drop(svc);
+
+    let store = State::open(&dir.path().join("state.db")).unwrap();
+    let mut held: Value =
+        serde_json::from_str(&store.meta_get("platform.entitlements").unwrap().unwrap()).unwrap();
+    held["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "signed": 7 }));
+    store
+        .meta_set("platform.entitlements", Some(&held.to_string()))
+        .unwrap();
+    drop(store);
+
+    let again = node_over(
+        &keys,
+        dir.path(),
+        "https://platform.wrendns.test/platform/v1/",
+    );
+    assert_eq!(
+        state_of(&again, "kept", TAKEN + 20),
+        EntitlementStatus::NotLicensed
+    );
+    // What the revocation left stays: an older statement of another key is still refused.
+    let older = keys.set(&[draft("dropped", 4, paid)], None);
+    let SetReport::Taken(outcome) = take(&again, older, TAKEN + 30).await else {
+        panic!("taken");
+    };
+    assert!(
+        matches!(outcome.statements[0], StatementOutcome::Refused { .. }),
+        "{outcome:?}"
+    );
+}
+
+// REQ: CLD-912 — a set never leaves a new timestamp beside an old statement: while the manifest
+// is fetched for it, nothing of it is held.
+#[tokio::test]
+async fn cld_912_t36_38_a_set_is_taken_in_one_step_also_around_a_manifest_fetch() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let mut slow = MockReply::ok_json(keys.manifest_without(2, &[], &[]));
+    slow.delay = Duration::from_millis(400);
+    let srv = MockPlatformServer::start(MockRoutes {
+        manifest: slow,
+        timestamp: MockReply::status_only(404),
+    })
+    .await;
+    let svc = node_over(&keys, dir.path(), &srv.base_url);
+    svc.set_http_client(srv.http_client());
+    svc.ingest_manifest_json(&keys.manifest_without(1, &["ent-2"], &[]), T0 + 10)
+        .unwrap();
+    svc.sync_cluster_link(Some((TENANT_A, CLUSTER_A)));
+    let paid = T0 + 100 * DAY;
+    let first = keys.set(&[draft("one", 1, paid)], Some((TAKEN, &[("one", 1)])));
+    take(&svc, first, TAKEN).await;
+    assert_eq!(answer_of(&svc, "one"), (Some(1), Some(TAKEN)));
+    assert_eq!(
+        srv.hit_count(),
+        0,
+        "a set that needs nothing fetches nothing"
+    );
+
+    let renewal = keys.set(
+        &[Draft {
+            key_id: "ent-2",
+            ..draft("one", 2, paid)
+        }],
+        Some((TAKEN + 100, &[("one", 2)])),
+    );
+    let task = tokio::spawn({
+        let svc = Arc::clone(&svc);
+        async move { take(&svc, renewal, TAKEN + 100).await }
+    });
+    while srv.hit_count() == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(answer_of(&svc, "one"), (Some(1), Some(TAKEN)));
+    let SetReport::Taken(outcome) = task.await.unwrap() else {
+        panic!("taken");
+    };
+    assert!(!outcome.manifest_needed, "{outcome:?}");
+    assert_eq!(srv.hit_count(), 1);
+    assert_eq!(answer_of(&svc, "one"), (Some(2), Some(TAKEN + 100)));
+}
+
+// REQ: CLD-912 — an unknown key causes one fetch for the set; the set is taken when the manifest
+// has the key and changes nothing when not; sets cause at most 6 fetches in 60 minutes.
+#[tokio::test]
+async fn cld_912_t36_38_an_unknown_key_causes_one_fetch_and_at_most_six_an_hour() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let without = MockReply::ok_json(keys.manifest_without(1, &["ent-2"], &[]));
+    let srv = MockPlatformServer::start(MockRoutes {
+        manifest: without,
+        timestamp: MockReply::status_only(404),
+    })
+    .await;
+    let svc = node_over(&keys, dir.path(), &srv.base_url);
+    svc.set_http_client(srv.http_client());
+    svc.ingest_manifest_json(&keys.manifest_without(1, &["ent-2"], &[]), T0 + 10)
+        .unwrap();
+    svc.sync_cluster_link(Some((TENANT_A, CLUSTER_A)));
+    let unknown = keys.set(
+        &[Draft {
+            key_id: "ent-2",
+            ..draft("one", 1, T0 + 100 * DAY)
+        }],
+        None,
+    );
+    let SetReport::Taken(outcome) = take(&svc, unknown.clone(), TAKEN).await else {
+        panic!("taken");
+    };
+    assert!(outcome.manifest_needed);
+    assert_eq!(srv.hit_count(), 1);
+    assert_eq!(state_of(&svc, "one", TAKEN), EntitlementStatus::NotLicensed);
+
+    for at in 1..8 {
+        take(&svc, unknown.clone(), TAKEN + at).await;
+    }
+    assert_eq!(srv.hit_count(), 6, "no seventh fetch inside the hour");
+    srv.set_routes(MockRoutes {
+        manifest: MockReply::ok_json(keys.manifest_without(2, &[], &[])),
+        timestamp: MockReply::status_only(404),
+    });
+    take(&svc, unknown.clone(), TAKEN + 60).await;
+    assert_eq!(srv.hit_count(), 6);
+    take(&svc, unknown, TAKEN + HOUR).await;
+    assert_eq!(srv.hit_count(), 7);
+    assert_eq!(answer_of(&svc, "one").0, Some(1));
+}
+
+// REQ: CLD-912 — a set for another tenant, or from the link before, changes nothing; nor does one
+// whose status is not `ok`; unlinking and another tenant delete what was held.
+#[tokio::test]
+async fn cld_912_t36_38_a_set_of_another_link_or_tenant_changes_nothing() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    let paid = T0 + 100 * DAY;
+    let set = keys.set(&[draft("one", 1, paid)], Some((TAKEN, &[("one", 1)])));
+    let old_link = ArrivedSet {
+        set: set.clone(),
+        link_generation: svc.link_generation(),
+    };
+    // Unlinked and linked again to the same: still the link before.
+    svc.sync_cluster_link(None);
+    assert_eq!(take(&svc, set.clone(), TAKEN).await, SetReport::Dropped);
+    svc.sync_cluster_link(Some((TENANT_A, CLUSTER_A)));
+    assert_eq!(
+        svc.take_set(old_link.clone(), TAKEN).await,
+        SetReport::Dropped
+    );
+    assert_eq!(answer_of(&svc, "one"), (None, None));
+
+    let mut busy = set.clone();
+    busy.status = "rate_limited".into();
+    assert_eq!(take(&svc, busy, TAKEN).await, SetReport::NotOk);
+    assert_eq!(answer_of(&svc, "one"), (None, None));
+
+    // A set whose statements name another tenant.
+    let other = keys.set(
+        &[Draft {
+            tenant: TENANT_B,
+            ..draft("one", 1, paid)
+        }],
+        None,
+    );
+    take(&svc, other, TAKEN).await;
+    assert_eq!(answer_of(&svc, "one"), (None, None));
+
+    take(&svc, set, TAKEN).await;
+    assert_eq!(answer_of(&svc, "one"), (Some(1), Some(TAKEN)));
+    // Another tenant: everything of the one before is gone, also from `state.db`.
+    svc.sync_cluster_link(Some((TENANT_B, CLUSTER_A)));
+    assert_eq!(svc.take_set(old_link, TAKEN).await, SetReport::Dropped);
+    let held = State::open(&dir.path().join("state.db"))
+        .unwrap()
+        .meta_get("platform.entitlements")
+        .unwrap()
+        .unwrap();
+    assert!(!held.contains("signature"), "{held}");
+    assert!(!metrics_of(&svc).contains("last_set_timestamp"));
+}
+
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// REQ: CLD-912 — a refused object is logged once in 10 sets, without its contents, and counted.
+#[tokio::test]
+async fn cld_912_t36_38_a_refused_object_is_logged_once_without_its_contents() {
+    let keys = TestKeys::generate();
+    // The callsite cache is shared with the other tests: try again until the capture took.
+    for attempt in 0..5 {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = linked_node(&keys, dir.path(), &[]);
+        let out = Lines::default();
+        let writer = out.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let bad = keys.set(
+            &[Draft {
+                tenant: TENANT_B,
+                ..draft("secretproduct", 7, T0 + 100 * DAY)
+            }],
+            None,
+        );
+        {
+            let _guard = tracing::subscriber::set_default(sub);
+            tracing::callsite::rebuild_interest_cache();
+            for at in 0..10 {
+                take(&svc, bad.clone(), TAKEN + at).await;
+            }
+        }
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("of an entitlement set"))
+            .collect();
+        if lines.is_empty() && attempt < 4 {
+            continue;
+        }
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains("tenant_mismatch"), "{text}");
+        for content in ["secretproduct", TENANT_B, "ent-1"] {
+            assert!(!text.contains(content), "{text}");
+        }
+        let metrics = metrics_of(&svc);
+        assert!(
+            metrics
+                .contains("wrendns_cloud_entitlement_refused_total{reason=\"tenant_mismatch\"} 10"),
+            "{metrics}"
+        );
+        return;
+    }
+}
+
+// REQ: CLD-912, CLU-004 — a set is handed over without the state's lock, and the service's task
+// takes it; a waiting `ok` set is not replaced by one with another status.
+#[tokio::test(flavor = "multi_thread")]
+async fn cld_912_t36_38_the_tunnel_never_waits_and_the_services_task_takes_the_set() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    write_binding(dir.path(), false);
+    let arrived = ArrivedSet {
+        set: keys.set(&[draft("one", 1, T0 + 100 * DAY)], None),
+        link_generation: svc.link_generation(),
+    };
+    let mut busy = arrived.clone();
+    busy.set.status = "store_unavailable".into();
+    {
+        let _taking = svc.lock_state();
+        let (done, waits) = std::sync::mpsc::channel();
+        let other = Arc::clone(&svc);
+        std::thread::spawn(move || {
+            other.submit_set(arrived);
+            other.submit_set(busy);
+            done.send(()).unwrap();
+        });
+        waits
+            .recv_timeout(Duration::from_secs(5))
+            .expect("handing over a set waits for nothing");
+    }
+    let mut src = crate::http::tests::sources_in(dir.path());
+    src.platform = Arc::clone(&svc);
+    let mut cfg = (*src.config.load_full()).clone();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    src.config.store(Arc::new(cfg));
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let handle = Arc::clone(&svc).spawn_hourly_refresh(Arc::new(src), stop_rx);
+    let held = || svc.stored_entitlement("one").is_some();
+    for _ in 0..250 {
+        if held() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(held());
+    stop_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+/// A cloud binding on disk, linked or with the unlink marker.
+fn write_binding(dir: &std::path::Path, unlinked: bool) {
+    let identity = Identity::open(
+        dir,
+        NodeKind {
+            witness: false,
+            ephemeral: false,
+        },
+    )
+    .unwrap();
+    let file = BindingFile::new(
+        1,
+        1,
+        CloudState {
+            binding: LinkBinding {
+                tenant_id: TENANT_A.into(),
+                slug: "home-lab".into(),
+                suffix: "wrendns.net".into(),
+                tunnel_host: "tunnel.wrendns.net".into(),
+                issuer_url: "https://issuer.wrendns.net/".into(),
+            },
+            portal_base: None,
+            linked_at: T0,
+            linked_by: CLUSTER_A.into(),
+            needs_new_key: vec![],
+            removals: vec![],
+            names_seq: 0,
+            names_result: None,
+            unlink: unlinked.then_some(UnlinkMarker {
+                reason: UnlinkReason::Unlink,
+            }),
+            key_statements: Vec::new(),
+            cluster_key: None,
+            device_keys: None,
+            view: None,
+        },
+    );
+    identity.save_binding(&file).unwrap();
+}
+
+// REQ: CLD-912 — a node whose stored binding says unlinked keeps nothing of the tenant, also when
+// that was done while it was off.
+#[tokio::test]
+async fn cld_912_t36_38_an_unlink_on_disk_deletes_what_is_held() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    let set = keys.set(&[draft("one", 1, T0 + 100 * DAY)], None);
+    take(&svc, set, TAKEN).await;
+    write_binding(dir.path(), true);
+    let mut src = crate::http::tests::sources_in(dir.path());
+    src.platform = Arc::clone(&svc);
+    let mut cfg = (*src.config.load_full()).clone();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    src.config.store(Arc::new(cfg));
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let handle = Arc::clone(&svc).spawn_hourly_refresh(Arc::new(src), stop_rx);
+    for _ in 0..250 {
+        if svc.stored_entitlement("one").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(svc.stored_entitlement("one").is_none());
+    stop_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+// REQ: CLD-912 (ADR-1249 point 20) — after clearing one product the next set is taken as by a new
+// node, also with a sequence that started again, and the other products are as before. Each
+// change and the clearing are audited.
+#[tokio::test]
+async fn cld_912_t36_38_clearing_one_product_leaves_the_others_and_is_audited() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    let paid = T0 + 100 * DAY;
+    let set = keys.set(
+        &[draft("one", 10, paid), draft("two", 3, paid)],
+        Some((TAKEN, &[("one", 10), ("two", 3)])),
+    );
+    take(&svc, set.clone(), TAKEN).await;
+    // A set that changes nothing is not audited.
+    take(&svc, set.clone(), TAKEN + 1).await;
+    let changed = audits(dir.path(), "companion.entitlement_changed");
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    assert_eq!(
+        changed[0],
+        (
+            "one".to_owned(),
+            json!({ "product": "one", "sequence": 10, "not_after": paid,
+                    "from": "not_licensed", "to": "licensed" })
+        )
+    );
+    let two = svc.evaluate_entitlement(true, "two", TAKEN + 2);
+
+    assert!(!svc.clear_entitlement("none", "admin", "session", None, TAKEN + 2));
+    assert!(svc.clear_entitlement("one", "admin", "session", None, TAKEN + 2));
+    assert_eq!(
+        state_of(&svc, "one", TAKEN + 2),
+        EntitlementStatus::NotLicensed
+    );
+    assert_eq!(svc.evaluate_entitlement(true, "two", TAKEN + 2), two);
+    assert_eq!(
+        audits(dir.path(), "companion.entitlement_cleared"),
+        [("one".to_owned(), json!({ "product": "one" }))]
+    );
+    // The same set again, with the timestamp that `two` still holds: `one` gets both.
+    take(&svc, set, TAKEN + 3).await;
+    assert_eq!(answer_of(&svc, "one"), (Some(10), Some(TAKEN)));
+
+    // And a sequence that started again at the cloud.
+    assert!(svc.clear_entitlement("one", "admin", "session", None, TAKEN + 4));
+    let restarted = keys.set(
+        &[draft("one", 1, paid)],
+        Some((TAKEN + 5, &[("one", 1), ("two", 3)])),
+    );
+    take(&svc, restarted, TAKEN + 5).await;
+    assert_eq!(answer_of(&svc, "one"), (Some(1), Some(TAKEN + 5)));
+    assert!(!matches!(
+        state_of(&svc, "one", TAKEN + 5),
+        EntitlementStatus::FetchNeeded { .. }
+    ));
+}
+
+// REQ: CLD-912 — a statement whose licence ended more than 90 days ago is deleted; its sequence,
+// stream and key ID are kept, also over a restart.
+#[tokio::test]
+async fn cld_912_t36_38_a_long_ended_statement_is_deleted_and_its_sequence_kept() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let svc = linked_node(&keys, dir.path(), &[]);
+    let ended = T0 + 20 * DAY;
+    let set = keys.set(&[draft("one", 4, ended)], None);
+    take(&svc, set.clone(), TAKEN).await;
+    let empty = keys.set(&[], None);
+    // Its latest end is `not_after` plus the 30 days of the offline grace.
+    let gone = ended + (30 + 90) * DAY;
+    take(&svc, empty.clone(), gone).await;
+    assert!(svc.stored_entitlement("one").is_some());
+    take(&svc, empty, gone + 1).await;
+    assert!(svc.stored_entitlement("one").is_none());
+    drop(svc);
+    let again = node_over(
+        &keys,
+        dir.path(),
+        "https://platform.wrendns.test/platform/v1/",
+    );
+    again.sync_cluster_link(Some((TENANT_A, CLUSTER_A)));
+    take(&again, set, gone + 2).await;
+    assert!(
+        again.stored_entitlement("one").is_none(),
+        "the sequence is kept"
+    );
+    let renewed = keys.set(&[draft("one", 5, T0 + 250 * DAY)], None);
+    take(&again, renewed, gone + 3).await;
+    assert_eq!(answer_of(&again, "one").0, Some(5));
 }

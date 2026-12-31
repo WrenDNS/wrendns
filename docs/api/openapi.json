@@ -11242,7 +11242,7 @@
           "config"
         ],
         "summary": "REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's\ncloud-signed entitlement.",
-        "description": "Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)\nwith an active or in-grace platform entitlement, returns `200 OK` with the signed platform\nenvelope, base64 payload, parsed statement, evaluated status, and current root-signed key\nmanifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the\ncluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed\ncompanions (`product` unset).",
+        "description": "Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)\nwhose product the node holds a statement for, returns `200 OK` with the signed platform\nenvelope, base64 payload, parsed statement, evaluated status, the cluster's cloud ID and the\ncurrent root-signed key manifest, also when the statement gives no licence\n(`other_clusters`, `ended_…`). Returns `403 companion_needs_cloud_link` or\n`403 companion_not_licensed` when the cluster is unlinked or holds no statement, and\n`404 not_in_version_1` for unlicensed companions (`product` unset).",
         "operationId": "companion_self_entitlement",
         "responses": {
           "200": {
@@ -11266,7 +11266,7 @@
             }
           },
           "403": {
-            "description": "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`).",
+            "description": "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no statement held for the product (`companion_not_licensed`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -39977,6 +39977,13 @@
           "statement"
         ],
         "properties": {
+          "cluster": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This cluster's ID at the cloud, 16 lowercase hexadecimal characters, for the statement's\n`clusters` (ADR-1249 point 17). It is not signed: only the node knows it."
+          },
           "days_left": {
             "type": [
               "integer",
@@ -40004,7 +40011,7 @@
           },
           "status": {
             "type": "string",
-            "description": "Evaluated licence state: `\"licensed\"`, `\"fetch_needed\"`, `\"billing_grace\"`,\n`\"offline_grace\"`, or `\"revoked_billing_grace\"`."
+            "description": "Evaluated licence state: `\"licensed\"`, `\"fetch_needed\"`, `\"billing_grace\"`,\n`\"offline_grace\"` or `\"revoked_billing_grace\"`, and for a statement that gives no licence\n`\"other_clusters\"`, `\"ended_billing_grace\"`, `\"ended_offline_grace\"` or\n`\"ended_key_revoked\"`."
           },
           "timestamp": {
             "description": "REQ: API-906 (ADR-1244). The freshest cloud-signed timestamp statement that the node\nverified (`statement`, `key_id`, `signature`), when it holds one. Contract section 14 says\nhow a companion checks and uses it."

@@ -3862,11 +3862,12 @@ export interface paths {
          * REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's
          *     cloud-signed entitlement.
          * @description Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)
-         *     with an active or in-grace platform entitlement, returns `200 OK` with the signed platform
-         *     envelope, base64 payload, parsed statement, evaluated status, and current root-signed key
-         *     manifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the
-         *     cluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed
-         *     companions (`product` unset).
+         *     whose product the node holds a statement for, returns `200 OK` with the signed platform
+         *     envelope, base64 payload, parsed statement, evaluated status, the cluster's cloud ID and the
+         *     current root-signed key manifest, also when the statement gives no licence
+         *     (`other_clusters`, `ended_…`). Returns `403 companion_needs_cloud_link` or
+         *     `403 companion_not_licensed` when the cluster is unlinked or holds no statement, and
+         *     `404 not_in_version_1` for unlicensed companions (`product` unset).
          */
         get: operations["companion_self_entitlement"];
         put?: never;
@@ -13082,6 +13083,11 @@ export interface components {
          *     `docs/design/companion-plugins.md` §7.14.2, §7.14.13, §8.18).
          */
         CompanionEntitlementAnswer: {
+            /**
+             * @description This cluster's ID at the cloud, 16 lowercase hexadecimal characters, for the statement's
+             *     `clusters` (ADR-1249 point 17). It is not signed: only the node knows it.
+             */
+            cluster?: string | null;
             /** Format: int64 */
             days_left?: number | null;
             /** @description Currently held root-signed platform key manifest for offline verification by the companion. */
@@ -13098,7 +13104,9 @@ export interface components {
             statement: components["schemas"]["CompanionEntitlementStatement"];
             /**
              * @description Evaluated licence state: `"licensed"`, `"fetch_needed"`, `"billing_grace"`,
-             *     `"offline_grace"`, or `"revoked_billing_grace"`.
+             *     `"offline_grace"` or `"revoked_billing_grace"`, and for a statement that gives no licence
+             *     `"other_clusters"`, `"ended_billing_grace"`, `"ended_offline_grace"` or
+             *     `"ended_key_revoked"`.
              */
             status: string;
             /**
@@ -33043,7 +33051,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`). */
+            /** @description Companion token required, cluster not linked (`companion_needs_cloud_link`), or no statement held for the product (`companion_not_licensed`). */
             403: {
                 headers: {
                     [name: string]: unknown;

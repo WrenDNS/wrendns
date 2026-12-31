@@ -82,6 +82,7 @@ use super::identity::{
     CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, RenewalPhase, SystemClock,
     layout,
 };
+use super::platform::ArrivedSet;
 use super::renewal::{
     DEFAULT_RENEWAL_JITTER_SECS, RenewalAction, RenewalScheduler, build_self_bootstrap_renew,
 };
@@ -315,6 +316,8 @@ struct KeysTold {
 }
 
 struct ActiveRuntime {
+    /// REQ: CLD-912 — the link of the platform's entitlements that this tunnel belongs to.
+    link_generation: u64,
     tunnel: Tunnel,
     identity: Identity,
     binding: BindingFile,
@@ -905,7 +908,18 @@ impl CloudRuntime {
         let hooks = Arc::new(Mutex::new(initial_hooks));
         let cert_refused = Arc::new(CertRefusedCounts::default());
 
+        // REQ: CLD-912, API-906 — bind platform entitlements to this linked (tenant, cluster). A
+        // cluster that is being unlinked keeps none. The sets of this tunnel carry the link.
+        sources
+            .platform
+            .sync_cluster_link(binding.state.unlink.is_none().then_some((
+                binding.state.binding.tenant_id.as_str(),
+                hex_bytes(&cluster_id).as_str(),
+            )));
+        let link_generation = sources.platform.link_generation();
+
         let active = Arc::new(ActiveRuntime {
+            link_generation,
             #[cfg(test)]
             turns: Default::default(),
             tunnel,
@@ -928,12 +942,7 @@ impl CloudRuntime {
 
         *self.active.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
 
-        // REQ: CLD-912, API-906 — bind platform entitlements to this linked (tenant, cluster) and
-        // wake the background hourly refresh loop if offline root keys are configured.
-        sources.platform.sync_cluster_link(Some((
-            &active.binding.state.binding.tenant_id,
-            &hex_bytes(&cluster_id),
-        )));
+        // Wake the background hourly refresh loop if offline root keys are configured.
         sources.platform.trigger_refresh();
 
         let task = tokio::spawn(run_identity_hooks(
@@ -2042,10 +2051,23 @@ async fn handle_identity_event(
         IdentityEvent::ClusterKeyResult(res) => on_cluster_key_result(active, sources, res).await,
         IdentityEvent::DeviceKeyResult(res) => on_device_key_result(active, sources, res).await,
         IdentityEvent::CertChain(res) => on_cert_chain(active, res).await,
-        // REQ: CLD-912 — the node does not list `entitlement-v1` yet (T36.39), so none arrives.
-        IdentityEvent::EntitlementAnswer(_)
-        | IdentityEvent::EntitlementUnasked
-        | IdentityEvent::EntitlementTunnelClosed { .. } => {}
+        // REQ: CLD-912 (T36.38) — a set goes to the platform service's task, never taken on the
+        // tunnel's. The node does not list `entitlement-v1` yet (T36.39), so none arrives.
+        IdentityEvent::EntitlementAnswer(set) => {
+            sources.platform.submit_set(ArrivedSet {
+                set,
+                link_generation: active.link_generation,
+            });
+        }
+        IdentityEvent::EntitlementUnasked => {
+            if let Some(set) = active.tunnel.take_unasked_entitlements() {
+                sources.platform.submit_set(ArrivedSet {
+                    set,
+                    link_generation: active.link_generation,
+                });
+            }
+        }
+        IdentityEvent::EntitlementTunnelClosed { .. } => {}
         IdentityEvent::CloudViewStatus(res) => {
             on_view_status(active, sources, res).await;
             sync_view(active, sources).await;
