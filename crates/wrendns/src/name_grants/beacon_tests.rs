@@ -74,14 +74,9 @@ fn found(cfg: &Config, nodes: &[Node]) -> (LocalData, Found) {
 }
 
 fn found_knowing(cfg: &Config, nodes: &[Node], known: &Known) -> (LocalData, Found) {
-    found_seeing(
-        cfg,
-        nodes,
-        &Seen {
-            known,
-            members: &[],
-        },
-    )
+    // The nodes of these tests advertise the addresses that they are reached at.
+    let at: Vec<IpAddr> = nodes.iter().flat_map(|n| n.addresses.clone()).collect();
+    found_seeing(cfg, nodes, &Seen { known, nodes: &at })
 }
 
 fn found_seeing(cfg: &Config, nodes: &[Node], seen: &Seen<'_>) -> (LocalData, Found) {
@@ -416,7 +411,7 @@ fn api_919_a_published_name_wins() {
     };
     let seen = Seen {
         known: &Known::default(),
-        members: &[],
+        nodes: &[],
     };
     let f = work_out(&c, &home, &two(), Vec::new(), true, &seen);
     let name = "companion.home.example.net";
@@ -847,42 +842,94 @@ fn dns_911_another_address_is_left_alone_until_someone_says_always() {
     }
 }
 
-/// REQ: DNS-911 - the address of a member that is down is still WrenDNS's own: an upstream that gives it
-/// names no other server.
+/// REQ: DNS-911 - what a member advertises is WrenDNS's own, also while it is down: an upstream that gives
+/// it names no other server. What the URL of its API says isn't: that may be a proxy's.
 #[test]
-fn dns_911_a_member_that_is_down_is_no_other_server() {
+fn dns_911_the_nodes_own_addresses_are_the_advertised_ones() {
     let at = |a: &str| a.parse::<IpAddr>().unwrap();
-    let member = |a: &str| Member {
-        api_url: format!("https://{a}"),
-        ..Member::default()
+    let advertised = [
+        "https://10.20.0.11:8443".to_owned(),
+        "https://10.20.0.12:8443".to_owned(),
+        "https://pi-c.example.org:8443".to_owned(),
+        "https://198.51.100.12:8443".to_owned(),
+    ];
+    // Also every address of an interface of this node that is up.
+    let interface = |ip: &str, up: bool| wrendns_net::IfAddr {
+        iface: "eth0".into(),
+        ip: at(ip),
+        prefix: 24,
+        up,
     };
-    let all = [member("10.20.0.11"), member("10.20.0.12")];
-    let all = member_addresses(&all, |ip| near(ip, &[]));
-    assert_eq!(all, [at("10.20.0.11"), at("10.20.0.12")]);
-    let known = Known::new(APEX, vec![at("10.20.0.12")]);
-    // `b` is down: it is not among the nodes.
-    for (members_known, state) in [(all.as_slice(), "answers"), (&[], "other_server")] {
+    let here = [interface("10.20.0.7", true), interface("10.20.0.8", false)];
+    let own = node_addresses(&here, advertised.iter());
+    assert_eq!(own, ["10.20.0.7", "10.20.0.11", "10.20.0.12"].map(at));
+    // `b` is down: it is not among the nodes. 10.20.0.80 is a proxy in front of the nodes' API.
+    for (address, nodes, state) in [
+        ("10.20.0.12", own.as_slice(), "answers"),
+        ("10.20.0.12", &[], "other_server"),
+        ("10.20.0.80", own.as_slice(), "other_server"),
+    ] {
+        let known = Known::new(APEX, vec![at(address)]);
+        let c = with("shared_name = \"dns.home.example.net\"", VIP);
         let seen = Seen {
             known: &known,
-            members: members_known,
+            nodes,
         };
-        let (_, f) = found_seeing(&cfg(""), &members("b"), &seen);
-        assert_eq!(f.home.state, state, "{members_known:?}");
+        let (_, f) = found_seeing(&c, &members("b"), &seen);
+        assert_eq!(f.home.state, state, "{address} {nodes:?}");
     }
 }
 
-/// REQ: DNS-911 - a domain that no public zone can have, and one with a zone of the owner's, have no public
-/// site: they answer at once and nobody is asked. What the owner set is named.
+/// REQ: DNS-911 - a domain that no public zone can have is looked up too: a gateway can name a server at
+/// home there, which is left alone, and then nothing at the domain is answered from here.
 #[test]
-fn dns_911_where_no_public_address_can_be_nothing_is_waited_for() {
+fn dns_911_a_domain_that_no_public_zone_can_have_is_looked_up_too() {
+    for domain in ["home.lan", "home.arpa", "lan", "site.internal"] {
+        let private = |line: &str| {
+            let mut c = with(line, "");
+            c.local.device_domain = Some(domain.into());
+            c
+        };
+        let theirs = Known::new(domain, vec!["192.168.1.80".parse().unwrap()]);
+        for (known, state) in [
+            (Known::default(), "looking"),
+            (theirs.clone(), "other_server"),
+        ] {
+            let (_, f) = found_knowing(&private(""), &two(), &known);
+            assert_eq!((f.home.state, f.asks()), (state, Some(domain)), "{domain}");
+            for t in [
+                rtype::A,
+                rtype::AAAA,
+                rtype::HTTPS,
+                rtype::SOA,
+                rtype::NS,
+                rtype::MX,
+                rtype::TXT,
+            ] {
+                assert_eq!(ask(&f, domain, t, Some(HOME)), None, "{domain} {state} {t}");
+            }
+        }
+        let (_, f) = found(&private(""), &two());
+        assert_eq!(f.home.state, "answers", "{domain}");
+        assert!(
+            ask(&f, domain, rtype::SOA, Some(HOME)).is_some(),
+            "{domain}"
+        );
+        let (_, f) = found_knowing(&private("home_domain_answer = true"), &two(), &theirs);
+        assert_eq!(f.home.state, "answers", "{domain}");
+        assert_eq!(f.home.others.len(), 1, "{domain}");
+    }
+}
+
+/// REQ: DNS-911 - a domain with a zone of the owner's for all clients is never asked upstream: it answers at
+/// once. What else the owner set is named, and nobody is asked then either.
+#[test]
+fn dns_911_what_the_owner_has_is_not_looked_up() {
     let unknown = Known::default();
     let state = |c: &Config| {
         let (_, f) = found_knowing(c, &two(), &unknown);
         (f.home.state, f.asks().map(str::to_owned))
     };
-    let mut private = cfg("");
-    private.local.device_domain = Some("home.arpa".into());
-    assert_eq!(state(&private), ("answers", None));
     let zone = format!(
         "[[zone]]\nname = \"{APEX}\"\n[[zone.record]]\nname = \"x.{APEX}\"\ntype = \"A\"\nvalue = \"10.20.0.9\"\n"
     );

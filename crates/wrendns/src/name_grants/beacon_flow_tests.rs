@@ -707,13 +707,71 @@ async fn dns_911_automatic_answers_only_without_another_servers_address() {
     up.say(NO_NAME);
     a.answered().await;
     assert!(a.answers());
+}
 
-    // A domain that no public zone can have asks nobody and waits for nothing.
-    let asked = up.asked();
-    a.change(|c| c.local.device_domain = Some("home.arpa".into()))
+/// REQ: DNS-911 - a domain that no public zone can have is asked for too: while a gateway names a server at
+/// home there, every question for it goes on to the gateway.
+#[tokio::test]
+async fn dns_911_a_server_at_home_under_a_private_domain_is_left_alone() {
+    use wrendns_proto::rtype;
+    for domain in ["home.lan", "home.arpa"] {
+        let (a, up) = with_upstream(PRIVATE, "").await;
+        a.change(|c| c.local.device_domain = Some(domain.into()))
+            .await;
+        assert_eq!(a.card().0, "looking", "{domain}");
+        a.answered().await;
+        assert_eq!(
+            a.card(),
+            ("other_server", vec!["10.9.9.9".to_owned()]),
+            "{domain}"
+        );
+        // Passed on: nothing yet, or what the gateway said, which the cache may hold by now.
+        for t in [rtype::A, rtype::AAAA, rtype::SOA, rtype::NS, rtype::MX] {
+            let gateway = (t == rtype::A).then(|| vec![10, 9, 9, 9]);
+            let got = a.ask(domain, t, HERE).map(|(_, d)| d).unwrap_or_default();
+            assert!(
+                got.iter().eq(gateway.iter().take(got.len())),
+                "{domain} {t}: {got:?}"
+            );
+        }
+        up.say(NO_NAME);
+        a.answered().await;
+        assert_eq!(a.card().0, "answers", "{domain}");
+        let shared = Some((0, vec![vec![10, 20, 0, 53]]));
+        assert_eq!(a.ask(domain, rtype::A, HERE), shared, "{domain}");
+    }
+}
+
+/// REQ: DNS-911 - `[api] public_url` can name a proxy in front of the node, by name or by address: that
+/// address isn't WrenDNS's own, so another site behind the same proxy is left alone.
+#[tokio::test]
+async fn dns_911_a_proxy_in_the_public_url_is_no_address_of_the_nodes() {
+    const PROXY: &str = "10.9.9.9";
+    for url in ["https://proxy.home.example.net", "https://10.9.9.9"] {
+        let (a, _up) = with_upstream(PRIVATE, "").await;
+        a.change(|c| {
+            c.api.public_url = Some(wrendns_config::SafeString::from(url));
+            let mut record = c.record[0].clone();
+            record.name = "proxy.home.example.net".into();
+            record.value = PROXY.into();
+            c.record.push(record);
+        })
         .await;
-    a.answered().await;
-    assert_eq!((a.card().0, up.asked()), ("answers", asked));
+        a.answered().await;
+        assert!(!a.answers(), "{url}");
+        assert_eq!(a.card(), ("other_server", vec![PROXY.to_owned()]), "{url}");
+
+        // Without a shared address the proxy's is what WrenDNS answers itself, so nothing is taken.
+        a.change(|c| c.local.shared_name = None).await;
+        a.answered().await;
+        let answered = a.ask(APEX, wrendns_proto::rtype::A, HERE);
+        assert_eq!(
+            answered,
+            Some((0, vec![vec![10, 9, 9, 9]])),
+            "{url}: {:?}",
+            a.card()
+        );
+    }
 }
 
 /// REQ: DNS-911 - a public address and the setting not set: left alone, also for HTTPS; "always" answers,

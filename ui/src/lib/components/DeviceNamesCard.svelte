@@ -322,8 +322,7 @@
         At home, the domain (such as home.example.net) can answer with the address your nodes share, or with each
         node's address. Automatic: it does, unless your upstream servers give the domain another address: a public
         one, such as a public web site's, or one of another server at home. Always: also then. Never: not at all.
-        A record of your own for it wins. A domain that no public zone can have, such as home.arpa, is not looked
-        up.<HelpButton id="home-domain-answer" />
+        A record of your own for it wins.<HelpButton id="home-domain-answer" />
       </p>
       <label>
         TTL of device names (seconds)

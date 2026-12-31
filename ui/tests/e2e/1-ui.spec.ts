@@ -5470,7 +5470,8 @@ test('dns_023 turn on device names from the local DNS page', async () => {
 });
 
 // REQ: DNS-911 — the choice beside the domain: Automatic by default, Never and Always stored, and
-// back. Without a domain it answers nothing; a private domain answers with the node's addresses.
+// back. Without a domain it answers nothing. A private domain is looked up too: the node's own upstream
+// never answers, so Automatic waits and Always answers with the node's addresses.
 test('dns_911 the domain itself answers: a choice of three', async () => {
   // Four waits for the node's next round.
   test.setTimeout(120_000);
@@ -5487,7 +5488,7 @@ test('dns_911 the domain itself answers: a choice of three', async () => {
   for (const [choice, doing] of [
     ['Never', 'nothing from WrenDNS'],
     ['Always', /answers with |no node has an address/],
-    ['Automatic', /answers with |no node has an address/],
+    ['Automatic', 'waiting to hear whether another server answers for it'],
   ] as const) {
     await card.getByTestId('device-names-edit').click();
     const form = page.getByTestId('device-names-form');
@@ -5560,6 +5561,7 @@ test('dns_911 the card says what the domain itself does, and why', async () => {
   // The words beside the choice.
   await card.getByTestId('device-names-edit').click();
   await expect(page.getByTestId('device-names-form')).toContainText('or one of another server at home');
+  await expect(page.getByTestId('device-names-form')).not.toContainText('is not looked');
   await page.getByTestId('device-names-form').getByRole('button', { name: 'Cancel' }).click();
   await page.unroute(url);
 });

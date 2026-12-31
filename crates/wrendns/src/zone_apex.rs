@@ -122,17 +122,19 @@ impl Apex {
         self.owners
     }
 
-    /// REQ: DNS-911 - whether a client at home may be getting addresses for `domain` from the upstreams
-    /// now, which ones from here would take away: a name that the public DNS can have. A domain with a
-    /// zone of the owner's for all clients is never asked upstream.
-    pub(crate) fn may_be_public(&self, domain: &str) -> bool {
-        self.owners.is_none() && !self.zoned && !never_public(domain)
+    /// REQ: DNS-911 - whether the upstreams are asked for the domain: a client at home may be getting
+    /// addresses for it from them now, which ones from here would take away. Also one that no public
+    /// zone can have, where a gateway may name a server at home. Not one that the owner has: something
+    /// of theirs at the name, or a zone for all clients, which is never asked upstream.
+    pub(crate) fn may_be_asked(&self) -> bool {
+        self.owners.is_none() && !self.zoned
     }
 
-    /// REQ: DNS-911 - no address from here: the domain is answered as if the node didn't know of it.
-    /// Only for one that may be public, which has no SOA from here either.
+    /// REQ: DNS-911 - nothing from here: the domain is answered as if the node didn't know of it, its
+    /// SOA and name servers too.
     pub(crate) fn withhold(&mut self) {
         self.addresses.clear();
+        self.soa = None;
     }
 
     pub(crate) fn addresses(&self) -> &[IpAddr] {
