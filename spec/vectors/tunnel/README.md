@@ -38,6 +38,8 @@ One file per frame type (or per kind of input), each holding an array of vectors
 | `cloud_sync_off.json` | switching off: `CloudSyncOff` and `CloudSyncOffResult` (tags 76 and 77, section 6.4) |
 | `roaming_events.json` | the blob `roaming_events` (section 6.7): batches sealed to a fixed key, judged as objects |
 | `verdict.json` | policies as cloud views, queries, and the verdict of the cloud resolver for each (sections 6.4 and 14.10) |
+| `entitlement_request.json` | `EntitlementRequest` (tag 80, section 6.9) |
+| `entitlement_set.json` | `EntitlementSet` (tag 81, sections 6.9 and 14.12): the frame checks, and what each set gives a node ("The entitlement vectors" below) |
 | `framing.json` | the control-stream framing and its faults (section 14.3), F1, F2 |
 | `proxy_v2.json` | PROXY v2 headers V1 to V8 and their variants (section 14.1) |
 | `proxy_sanity.json` | the caller-address table of section 14.2 |
@@ -144,3 +146,42 @@ cargo test -p wrendns --bin wrendns verdict_vectors
 The generator (`crates/wrendns-tunnel/src/vector_files.rs`) states each vector's expected outcome by hand and fails if the crate's decoder disagrees, so a wrong expectation cannot be written to a file. `verdict.json` is made the same way in `crates/wrendns/src/cloud/verdict_vectors.rs`: each verdict is written by hand, and must be what a policy made from the view alone gives.
 
 `roaming_events.json` is sealed by the generator's own RFC 9180 code and opened by the node's, which is another implementation.
+
+## The entitlement vectors
+
+`entitlement_request.json` and `entitlement_set.json` have the members above, with `spec` naming the section of `spec/14` and `adr` `ADR-1249`. A vector's `expect` is what the **frame** does: `accept` or `close:protocol_error`. A frame that is accepted can still hold objects that the node refuses; that stands in `results`.
+
+**Test keys.** Every signing key is fixed and its private half is public, so a product must refuse them. The P-256 private scalar of a key is 32 bytes of one value: `test-entitlement` `31`, `test-timestamp` `32`, `test-entitlement-old` `33`, `test-timestamp-old` `34`, `test-entitlement-later` `36`. Each `signature` is r and s, 64 bytes, over the domain, one zero byte and the signed text, with the nonce of RFC 6979, so that a second run gives the same bytes. A verifier takes any valid signature. The key manifests are signed by a test root, which is Ed25519 as the platform's roots are: its seed is 32 bytes of `35`.
+
+**The top of `entitlement_set.json`** has, besides the members of every file:
+
+| Key | Meaning |
+|---|---|
+| `root_public_hex` | the raw public key of the test root |
+| `manifests` | the signed key manifests by name: `first`; `revoked`, which revokes `test-entitlement-old` and `test-timestamp-old` as compromised from 10 days before the vectors' time; and `later`, which alone names `test-entitlement-later`. The signature is over `wrendns-manifest-v1`, a zero byte and the canonical form (JCS) of `manifest` |
+
+**`fields`** of a set: `request_id` as hex (empty in an unasked set), `status`, `retry_after_s`, `statements` and `timestamp` (or `null`). `envelope`, `payload` and `statement` are the signed **texts**: the frame carries their UTF-8 bytes. `key_id` is a string and `signature` hex.
+
+**`node`** is what the node has when the set arrives. It is absent in the vectors that are about the frame alone.
+
+| Key | Meaning |
+|---|---|
+| `manifest` | the name of the node's manifest in `manifests` |
+| `tenant`, `cluster` | the linked tenant, and this cluster's ID at the cloud |
+| `now` | the node's time, Unix seconds |
+| `revocation_first_seen` | when the node first saw the revocation of `revoked`, or `null` |
+| `held` | `statements`, objects as in a set, the newest and earlier ones of each product, as they were before any revocation is applied; and `timestamps` |
+| `check` | `public_timestamp`: the set's timestamp is given to the check of the public timestamp, not of the tenant's one |
+
+**`results`** is what the node's rules give. A node judges it; the frame code does not.
+
+| Key | Meaning |
+|---|---|
+| `statements` | one result for each statement of the set, in order: `taken`; `kept_other_clusters` (check 5); `unchanged` (the very same envelope); or `refused:size` (check 1), `refused:form` (2), `refused:scope` (3), `refused:tenant` (4), `refused:sequence` (6, also another stream), `refused:signature`, `refused:expired`, `refused:unknown_key` (7). Empty when the status is not `ok` |
+| `timestamp` | `taken`, `unchanged`, `absent`, or `refused:size`, `refused:form`, `refused:stream`, `refused:signature`, `refused:expired` (its dates), `refused:rollback` (it goes back) |
+| `manifest_needed` | the node fetches the manifest and checks the set again (section 6.9, "When the node does not know a key") |
+| `licences` | for each product after the set: `has_licence`; `ends_at`, the time at which the licence ends if nothing more arrives, or `null` when there never was one to end; and `state`: `licensed`, `fetch_needed` ("fetch again"), `billing_grace`, `offline_grace`, `revoked_billing_grace`, `other_clusters`, `ended` or `not_licensed`. A vector has no `state` where the specification names none: a statement that counts again after a drop, with no timestamp. At or before `not_after` a licence is `licensed`, also when the timestamp names a newer statement (contract section 14.3): `fetch_needed` comes after it. The one exception is a statement that counts again with a timestamp from before the revocation (`spec/14` section 14.12) |
+
+The words of `results` are those of these files: the specification fixes the checks and the outcomes, not these strings.
+
+**Frames near 256 KiB** are not written out. They have `payload_prefix_hex` and `payload_zero_fill`: the payload is the prefix followed by that many zero bytes, and the frame is its length in 4 bytes and the payload. The zeros are the value of an unknown field, so the length is the only thing that can be wrong.

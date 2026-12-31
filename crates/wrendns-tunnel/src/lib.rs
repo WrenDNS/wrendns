@@ -64,6 +64,7 @@ pub mod backoff;
 pub mod client;
 pub mod cloud;
 pub mod conn;
+pub mod entitlement;
 pub mod frame;
 pub mod hosted;
 mod pipe_body;
@@ -90,6 +91,8 @@ mod tests_blob;
 mod tests_close;
 #[cfg(test)]
 mod tests_cloud;
+#[cfg(test)]
+mod tests_entitlement;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]

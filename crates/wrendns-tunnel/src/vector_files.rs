@@ -20,8 +20,11 @@
 //! scalars of spec/14 §14.7. They are secrets of nothing.
 
 pub(crate) mod cloud;
+pub(crate) mod entitlement;
+mod entitlement_check;
 pub(crate) mod hosted;
 mod identity;
+mod p256_det;
 pub(crate) mod roaming_tests;
 
 use std::path::PathBuf;
@@ -2018,6 +2021,7 @@ pub(crate) fn all_files() -> Vec<(&'static str, Value)> {
     files.extend(cloud::files());
     files.extend(hosted::files());
     files.extend(roaming_tests::files());
+    files.extend(entitlement::files());
     files
 }
 
