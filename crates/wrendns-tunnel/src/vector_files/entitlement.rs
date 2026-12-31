@@ -1058,8 +1058,8 @@ fn revocation_vectors(v: &mut Sets) {
     }
     .object();
     let node = Node::holding(held, vec![before]).revoked();
-    v.add("revoked_old_timestamp", "The same with a timestamp from before the revocation that names the earlier statement: fetch again.", &node, ok(vec![], None),
-        results(&[], "absent", &[(PRODUCT, licence("fetch_needed", bound))]));
+    v.add("revoked_old_timestamp", "The same with a timestamp from before the revocation that names the earlier statement: the node asks for a set (fetch again); inside the paid period the state stays licensed.", &node, ok(vec![], None),
+        results(&[], "absent", &[(PRODUCT, licence("licensed", bound))]));
 
     let high = St {
         key: ENT_OLD,

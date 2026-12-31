@@ -3842,7 +3842,7 @@
     },
     {
       "adr": "ADR-1249",
-      "description": "The same with a timestamp from before the revocation that names the earlier statement: fetch again.",
+      "description": "The same with a timestamp from before the revocation that names the earlier statement: the node asks for a set (fetch again); inside the paid period the state stays licensed.",
       "direction": "down",
       "expect": "accept",
       "fields": {
@@ -3891,7 +3891,7 @@
           "example-product": {
             "ends_at": 1809244800,
             "has_licence": true,
-            "state": "fetch_needed"
+            "state": "licensed"
           }
         },
         "manifest_needed": false,

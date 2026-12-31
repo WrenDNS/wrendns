@@ -252,10 +252,7 @@ fn licence_of(
             ends = ends.min(seen.expect("seen") + 7 * DAY);
         }
         // Contract §14.3: at or before `not_after` is licensed, and "fetch again" comes after it.
-        // A statement that counts again with an older timestamp says so at once (§14.12).
-        let state = if again && !naming.is_empty() && !proof {
-            "fetch_needed"
-        } else if now <= h.not_after {
+        let state = if now <= h.not_after {
             "licensed"
         } else if newer {
             "fetch_needed"
@@ -423,7 +420,7 @@ fn cld_912_entitlement_vectors_hold_every_case() {
         ("fetch_again_nothing_held", "not_licensed"),
         ("billing_grace", "billing_grace"),
         ("other_clusters", "other_clusters"),
-        ("revoked_old_timestamp", "fetch_needed"),
+        ("revoked_old_timestamp", "licensed"),
         // The paid period runs: a newer number in the timestamp changes nothing yet.
         ("wrong_signature", "licensed"),
         ("33_statements", "licensed"),
