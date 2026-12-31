@@ -9401,4 +9401,6 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 3. Contract section 14 says how a companion verifies and uses it, and what it does after a restart.
 4. The node's own decision between the graces does not change.
 5. (Proposed) For a companion the offline grace is also the outer bound while a timestamp names a newer sequence than it holds.
-6. Signed samples, made with test keys from fixed seeds, are in `docs/companions/vectors/entitlement-vectors.json`; a test checks them against the node's code.
+6. Signed samples, made with test keys from fixed seeds, are in `docs/companions/vectors/entitlement-vectors.json`; a test checks them against the node's code, and where point 5 makes a companion differ, against a small form of the contract's rule.
+7. (Proposed) An entitlement stream in the timestamp statement belongs to one tenant and one product, and its name does not tell who the tenant is: a companion is given the whole statement. Whether the cloud publishes one timestamp for everyone or one per tenant is open (design section 8.18, need 10). With a shared stream, another customer's renewal would keep a lapsed licence open.
+8. (Proposed) A companion SHOULD count its running time since its latest signed time, so that a clock held back does not stop time. It still does not store the highest clock reading. The node does not count running time.
