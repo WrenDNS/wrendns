@@ -124,6 +124,8 @@ pub enum PlatformError {
     TimestampLifetimeExceeded { lifetime_secs: u64, max_secs: u64 },
     #[error("timestamp statement is already expired on arrival (expires={expires}, now={now})")]
     TimestampExpiredOnArrival { expires: u64, now: u64 },
+    #[error("an entitlement's stream does not begin with `entitlement:`: `{stream}`")]
+    EntitlementStreamKind { stream: String },
     #[error("timestamp names the stream `{stream}`, which its kind does not name")]
     TimestampStreamKind { stream: String },
     #[error(
@@ -217,6 +219,7 @@ impl PlatformError {
             Self::TimestampRollback { .. } => "timestamp_rollback",
             Self::ClusterNotLinked => "companion_needs_cloud_link",
             Self::TimestampStreamKind { .. } => "timestamp_stream_kind",
+            Self::EntitlementStreamKind { .. } => "entitlement_stream_kind",
             Self::EntitlementStatementMismatch(_) => "entitlement_statement_mismatch",
             Self::EntitlementRollback { .. } => "entitlement_rollback",
             Self::InvalidEntitlementField(_) => "invalid_entitlement_field",

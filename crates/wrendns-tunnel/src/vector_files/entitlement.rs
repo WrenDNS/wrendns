@@ -637,6 +637,17 @@ fn statement_vectors(v: &mut Sets) {
         features: vec!["f".repeat(4_200)],
         ..st.clone()
     };
+    let other_kind = St {
+        product: "third-product",
+        stream: format!("lists:{}", "c".repeat(32)),
+        ..st.clone()
+    };
+    refused(
+        "stream_prefix",
+        "Check 3: a stream that does not begin with \"entitlement:\".",
+        other_kind.object(),
+        "refused:scope",
+    );
     refused(
         "payload_too_long",
         "Check 1: a payload over 4 KiB.",

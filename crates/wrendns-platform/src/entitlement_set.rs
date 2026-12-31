@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::crypto::{ct_eq_32, decode_sha256_hex, encode_base64, sha256};
+use crate::entitlement::check_stream_kind;
 use crate::entitlement::{EntitlementStatement, EntitlementStore};
 use crate::envelope::{ContentEnvelope, SignedEnvelope, validate_stream_name};
 use crate::error::PlatformError;
@@ -240,6 +241,7 @@ fn take_statement(
             });
         }
     }
+    check_stream_kind(&envelope.stream)?;
     // 4. The linked tenant, in both. `*` is no tenant ID.
     let linked = tenant.ok_or(PlatformError::ClusterNotLinked)?;
     for named in [envelope.tenant.as_str(), statement.tenant.as_str()] {

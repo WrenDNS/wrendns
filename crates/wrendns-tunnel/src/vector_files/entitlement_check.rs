@@ -120,7 +120,10 @@ fn statement(o: &Value, m: &Value, node: &Value, mine: &[Held]) -> Result<Held, 
     if text(&e, "sha256") != sha || num(&e, "size") != text(o, "payload").len() as u64 {
         return Err("refused:form");
     }
-    if e["scope"] != "entitlement" || p["scope"] != "entitlement" {
+    if e["scope"] != "entitlement"
+        || p["scope"] != "entitlement"
+        || !text(&e, "stream").starts_with("entitlement:")
+    {
         return Err("refused:scope");
     }
     if e["tenant"] != node["tenant"] || p["tenant"] != node["tenant"] {
@@ -384,7 +387,7 @@ fn cld_912_entitlement_vector_results_follow_from_the_rules() {
             assert_eq!(&got, want, "{id}: {product}");
         }
     }
-    assert_eq!(judged, 56, "{judged} sets");
+    assert_eq!(judged, 57, "{judged} sets");
 }
 
 // REQ: CLD-912 (§14.12) — every case that the specification names, each with its outcome.

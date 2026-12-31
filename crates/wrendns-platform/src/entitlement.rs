@@ -13,7 +13,7 @@ use crate::envelope::{
 use crate::error::PlatformError;
 use crate::jcs::parse_strict_ijson;
 use crate::manifest::{ManifestStore, PlatformScope, SignedTime};
-use crate::timestamp::{SignedTimestamp, TenantTimestamps, TimestampStore};
+use crate::timestamp::{SignedTimestamp, TENANT_STREAM_PREFIX, TenantTimestamps, TimestampStore};
 
 /// Node hard upper bound on billing grace (7 days; `ADR-1121` point 17, Q6).
 pub const MAX_BILLING_GRACE_DAYS: u32 = 7;
@@ -428,15 +428,22 @@ impl EntitlementStore {
             if record
                 .history
                 .last()
-                .is_some_and(|e| e.signed.envelope.stream == stream)
-            {
+                .is_some_and(|held| held.signed.envelope.stream == entry.0)
+                && entry.1.as_deref().is_none_or(|product| product == name)
+        };
+        let unplaced = unread.iter().any(|entry| {
+            !self
+                .products
+                .iter()
+                .any(|(name, record)| matches(name, record, entry))
+        });
+        for (name, record) in &mut self.products {
+            if unplaced || unread.iter().any(|entry| matches(name, record, entry)) {
                 record.history.clear();
             }
         }
     }
 
-    /// Bounds the timestamps' streams: of those that no held statement has, only the latest stay,
-    /// up to [`MAX_SET_STATEMENTS`] streams in all.
     pub(crate) fn trim_timestamps(&mut self) {
         let held: BTreeSet<&str> = self
             .products
@@ -593,6 +600,7 @@ impl EntitlementStore {
         }
         if env.tenant == "*" {
             return Err(PlatformError::EntitlementForbidsWildcardTenant);
+        check_stream_kind(&env.stream)?;
         }
         if env.tenant != link.tenant {
             return Err(PlatformError::TenantMismatch {
@@ -723,6 +731,7 @@ impl EntitlementStore {
 
         let value = parse_strict_ijson(payload)?;
         let statement: EntitlementStatement = serde_json::from_value(value)
+        check_stream_kind(&signed.envelope.stream)?;
             .map_err(|e| PlatformError::InvalidEntitlementField(e.to_string()))?;
 
         if statement.id.is_empty() {
@@ -1006,6 +1015,17 @@ impl EntitlementStore {
 /// Keeps the statement that counts and [`MAX_EARLIER_STATEMENTS`] before it.
 fn trim(history: &mut Vec<StoredEntitlement>) {
     let over = history.len().saturating_sub(MAX_EARLIER_STATEMENTS + 1);
+/// REQ: CLD-912 (§6.9 check 3) — a statement's stream is of the tenant's kind.
+pub(crate) fn check_stream_kind(stream: &str) -> Result<(), PlatformError> {
+    if stream.starts_with(TENANT_STREAM_PREFIX) {
+        Ok(())
+    } else {
+        Err(PlatformError::EntitlementStreamKind {
+            stream: stream.to_owned(),
+        })
+    }
+}
+
     history.drain(..over);
 }
 
