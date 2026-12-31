@@ -43,7 +43,7 @@
   <ul>
     <li><b>The gate.</b> The <code>image</code> workflow builds every platform, then <a href="https://github.com/WrenDNS/wrendns/blob/main/deploy/image/size.py"><code>deploy/image/size.py</code></a> adds up the <i>compressed</i> layer sizes per platform and fails over 27 MiB. Compressed is what a Pi downloads, so how well something compresses matters: the same bytes stored twice cost twice.</li>
     <li><b>Where the bytes are.</b> About 97% of the image is the one static binary. Its largest parts are the DNS and TLS code, SQLite, and the embedded web UI.</li>
-    <li><b>Where we are.</b> About 10.6 to 11.1 MiB per architecture on the shipped build (the <a href="performance.html">Performance</a> page has the table). The cuts below were made when the limit was 15 MiB and the image was 14.84, 14.16, and 14.82 MiB. The size gate in the <code>image</code> run prints the real numbers for your commit.</li>
+    <li><b>Where we are.</b> 26.8 MiB for amd64, 25.4 for arm64 and 26.2 for arm/v7 in December 2026, so there is little room left (the <a href="performance.html">Performance</a> page has the table). The cuts below were made when the limit was 15 MiB and the image was 14.84, 14.16, and 14.82 MiB. The size gate in the <code>image</code> run prints the real numbers for your commit.</li>
     <li><b>Measure it like CI does.</b> Build the image with BuildKit and OCI output as the <a href="https://github.com/WrenDNS/wrendns/blob/main/.github/workflows/image.yml"><code>image</code> workflow</a> does, then run <code>python3 deploy/image/size.py --oci image.tar</code>. A debug build says nothing: the release profile uses fat LTO, one codegen unit, and abort on panic.</li>
   </ul>
 </section>

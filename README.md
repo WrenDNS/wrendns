@@ -372,20 +372,23 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md): GitHub private vulner
 
 Performance is a feature, and every claim comes from the reproducible harness in [`bench/`](bench/README.md). The release gates ([`spec/00`](spec/00-overview.md), section 5):
 
-| Gate | Target |
-|---|---|
-| Cache-hit throughput, 4-core x86-64 / Raspberry Pi 4 | at least 150k / 25k queries a second |
-| Added latency for a cached or blocked answer (p99, at half load) | at most 250 µs |
-| Compressed container image | under 27 MiB per architecture (ADR-1233) |
-| Memory, idle with no lists | at most 32 MiB (ADR-1031) |
-| Memory with 1M blocked names, 100k cache entries and telemetry | at most 128 MiB (ADR-1031) |
-| List recompile, 2M names on a Pi 4 | at most 8 s, with p99 latency at most 10% worse during it |
-| Cold start to serving | at most 500 ms |
-| Query-log search, 30 days and 50M rows on a Pi 4 | at most 2 s |
-| Configuration reaching every node | at most 5 s (p95) |
-| DNS while the primary is down | 100%: every replica keeps answering |
+| Gate | Target | Measured |
+|---|---|---|
+| Cache-hit throughput, 4-core x86-64 | at least 150k queries a second | 181k (CI, December 2026) |
+| Cache-hit throughput, Raspberry Pi 4 | at least 25k queries a second | not measured yet |
+| Added latency for a cached or blocked answer (p99, at half load) | at most 250 µs | within 50 µs (October 2026) |
+| Compressed container image (ADR-1233) | at most 27 MiB per architecture | 26.8 MiB amd64, 25.4 arm64, 26.2 arm/v7 (December 2026) |
+| Memory, idle with no lists (ADR-1031) | at most 32 MiB | 23 MiB, 30 s after start; 44 MiB for a moment during start (December 2026) |
+| Memory with 1M blocked names, 100k cache entries and telemetry (ADR-1031) | at most 128 MiB | 60 MiB (October 2026); 35 MiB with an empty cache (December 2026) |
+| List recompile, 2M names on a Pi 4 | at most 8 s, with p99 latency at most 10% worse during it | new rules answer after 4.7 s (October 2026) |
+| Cold start to serving, 1M names | at most 500 ms | 153 ms (December 2026) |
+| Query-log search, 30 days and 50M rows on a Pi 4 | at most 2 s | under 2 s (October 2026) |
+| Configuration reaching every node | at most 5 s (p95) | 1.7 s (p95 of 56 changes on a 3-node home cluster, December 2026) |
+| DNS while the primary is down | 100%: every replica keeps answering | 100% (CI, every build of `main`) |
 
-The image gate and the memory gates are hard: CI fails a change that crosses them. Measurements are in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
+In daily use, a Raspberry Pi 4 with 4 million blocking rules uses about 150 MiB.
+
+The image gate is hard: CI fails a change that crosses it. How each figure was measured is in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
 
 ## Documentation
 
