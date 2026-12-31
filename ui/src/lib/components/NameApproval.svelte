@@ -52,6 +52,7 @@
   let replace = $state(false);
   let sameApp = $state(false);
   let asLink = $state(false);
+  let findable = $state(true);
   let elsewhere = $state(false);
   // REQ: API-918 - the certificate box, ticked at first (owner decision), and the consent when the cluster has none.
   let certificate = $state(true);
@@ -81,6 +82,7 @@
       replace = sameApp = asLink = elsewhere = agreed = false;
       certificate = true;
       provider = '';
+      findable = true; // ticked at first (owner decision, 2026-12-30)
       code = '';
       await tick();
       heading?.focus();
@@ -112,6 +114,7 @@
           label: p.label,
           replace,
           sameApp,
+          findable: findable && !p.noServices,
           ...(p.reads?.length ? { reads } : {}),
           ...(p.callsFrom ? { separateAddress: elsewhere } : {}),
           // Only this gives the right: a call without the field gives none.
@@ -178,6 +181,10 @@
       on: reads.includes(r.id),
       set: (on: boolean) => (reads = on ? [...reads, r.id] : reads.filter((x) => x !== r.id)),
     })),
+    // REQ: API-919 — without a service name there is nothing to find.
+    ...(pv && !pv.noServices
+      ? [{ id: 'findable', title: 'Can be found on the network.', text: words.findable, on: findable, set: (on: boolean) => (findable = on) }]
+      : []),
     ...(pv?.companion ? [] : [{ id: 'as-link', title: 'Also add it to the menu as a link.', text: words.link, on: asLink, set: (on: boolean) => (asLink = on) }]),
   ]);
   const ready = $derived(!changed && !blocked && !incomplete && boxes.every((b) => b.on || !b.need));

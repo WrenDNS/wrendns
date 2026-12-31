@@ -10,6 +10,7 @@
   import { poll } from '../poll';
   import { session } from '../session.svelte';
   import { uiData } from '../ui-data.svelte';
+  import CompanionDiscovery from './CompanionDiscovery.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import GrantCertificate from './GrantCertificate.svelte';
   import HelpButton from './HelpButton.svelte';
@@ -100,6 +101,10 @@
         on: now.includes(r.id),
         set: (on: boolean) => ({ reads: on ? [...now, r.id] : now.filter((x) => x !== r.id) }),
       })),
+      // Without service names there is nothing to find. One that is on can still be turned off.
+      ...(g.names.length > 1 || g.findable
+        ? [{ id: 'findable', label: 'Can be found on the network', on: !!g.findable, set: (findable: boolean) => ({ findable }) }]
+        : []),
       { id: 'ask-first', label: 'Ask me first when its address changes', on: g.askFirst, set: (askFirst) => ({ askFirst }) },
     ];
   };
@@ -236,6 +241,8 @@
       {#if removing === id}{@render askRemove(id, id)}{/if}
     </div>
   {/each}
+
+  {#if list?.discovery}<CompanionDiscovery discovery={list.discovery} />{/if}
 
   {#if !list}
     {#if !loadError}<p class="muted small">Reading the companions…</p>{/if}

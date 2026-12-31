@@ -414,6 +414,23 @@ fn device_names(cfg: &Config, r: &mut Report<'_>) {
     if l.device_mdns && !cfg.clients.mdns {
         r.warn("local.device_mdns: no effect without [clients] mdns = true");
     }
+    // REQ: API-919 (ADR-1242) - a name that this node can put into an SRV record.
+    if let Some(n) = &l.shared_name {
+        let n = n.trim_end_matches('.');
+        if !n.contains('.') || !host_name_ok(n, 253) || n.parse::<std::net::IpAddr>().is_ok() {
+            r.err(
+                "local.shared_name",
+                "a full name such as dns.home.example.net, not an address",
+            );
+        } else if crate::name_grant::zone(cfg)
+            .is_some_and(|z| n.eq_ignore_ascii_case(&crate::name_grant::companion_name(&z)))
+        {
+            r.err(
+                "local.shared_name",
+                "this is the name that leads companions to the shared name; give another one",
+            );
+        }
+    }
 }
 
 /// Letters, digits, and hyphens in labels of 1 to 63 bytes, at most `max` bytes in all.

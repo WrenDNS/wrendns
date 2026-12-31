@@ -45,10 +45,10 @@ type St = State<(Shared, Arc<Auth>)>;
 // ---- the companion's calls
 
 /// What arrived, for the checks that every call goes through.
-struct Arrived<'a> {
-    auth: &'a Auth,
-    ext: &'a Extensions,
-    headers: &'a HeaderMap,
+pub(super) struct Arrived<'a> {
+    pub(super) auth: &'a Auth,
+    pub(super) ext: &'a Extensions,
+    pub(super) headers: &'a HeaderMap,
 }
 
 /// REQ: API-917 (section 3) - a companion registers the address that it calls from, and no other.
@@ -82,17 +82,17 @@ fn read<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Problem> {
 
 impl Arrived<'_> {
     /// The address of the companion, when the call came straight from it over this node's own HTTPS.
-    fn source(&self) -> Result<IpAddr, Problem> {
+    pub(super) fn source(&self) -> Result<IpAddr, Problem> {
         if is_relayed(self.ext) {
             return Err(Problem::new(
                 Code::RemoteNotAllowed,
-                "a companion sets its names from the home's network only",
+                "companions are answered in the home's network only",
             ));
         }
         if self.ext.get::<TlsConnection>().is_none() {
             return Err(Problem::new(
                 Code::InsecureTransport,
-                "a companion sets its names over this node's own HTTPS only",
+                "companions are answered over this node's own HTTPS only",
             ));
         }
         let peer = self

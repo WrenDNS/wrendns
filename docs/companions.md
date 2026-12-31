@@ -200,7 +200,7 @@ An app with an address of its own, such as a container on a macvlan network, can
 1. Click **Approve a companion**. For 10 minutes WrenDNS takes requests; at any other time it takes none. **Only from this device** takes them from one address, for example when the page says **Full**.
 2. The companion shows a code such as `K7QD-9MXA`, with its address and MAC. **Read the code in the companion's own log** (`docker logs <name>`). Its web page is often plain HTTP, and somebody on your network could change what it shows.
 3. Type the code. Small letters and spaces are fine, and the hyphen can be left out. WrenDNS shows the companion's name, address, MAC and the exact DNS names. Compare the address and the MAC with the ones beside the code: WrenDNS cannot check who the companion is. "Stated by the companion" means that your router doesn't confirm the MAC.
-4. Change the name if you like, and look at the boxes: what the companion may read, and whether it also gets an entry in the menu. That entry is a change of its own, which you review and confirm afterwards.
+4. Change the name if you like, and look at the boxes: what the companion may read, whether it [can be found on the network](#7e-how-a-companion-finds-wrendns), and whether it also gets an entry in the menu. That entry is a change of its own, which you review and confirm afterwards.
 5. Click **Approve**. The companion sets its names within seconds. Then click **Close**, or wait until the time is over.
 
 On a node that isn't the primary WrenDNS asks for your password. It asks once and keeps it only while the page is open.
@@ -258,6 +258,38 @@ A companion with names of its own can have a certificate that browsers and TV ap
 - **Its menu entry** is then checked by name. For an entry that exists, **Check it by its name** adds that beside the old pin, so nothing breaks before the certificate is there.
 - **A companion that has its own certificate** keeps it unless you choose WrenDNS in the companion's settings.
 - **Ending it.** Unticking the box and confirming with **Take it away** stops the renewal; the certificate stays valid until its end unless you revoke it. **Revoke** revokes every certificate of the name.
+
+## 7E. How a companion finds WrenDNS
+
+A new companion can find WrenDNS with nothing typed. When the home's domain is set (`[local] device_domain`) and the node has HTTPS of its own (`[api] tls`), WrenDNS answers with its own address:
+
+- `companion.<your domain>`, for example `companion.home.example.net`;
+- the service record `_wrendns._tcp.<your domain>`, with the name and the port;
+- `https://companion.<your domain>/.well-known/wrendns`, which also lists the companions that can be found.
+
+It works through a router that forwards your domain to WrenDNS, and out of a container behind Docker's bridge. You make no record. **Settings → Companions → How companions find WrenDNS** shows the state, where companions are sent, and what is in the list.
+
+**The shared name.** When your nodes share an address (keepalived, a load balancer), type the name of that address, such as `dns.home.example.net`, or set it in the file:
+
+```toml
+[local]
+device_domain = "home.example.net"
+shared_name = "dns.home.example.net"   # needs a record of its own
+companion_discovery = true             # false: nothing of this is answered
+```
+
+Companions are then sent to that name. Without one they are told of each node that this node knows and that is up, and `companion.<your domain>` has all their addresses.
+
+**Your own record wins.** A local record, a hosts-file line or a zone's record with one of these names is answered instead, and the page says so. A name that you publish with one of these names wins too. A wildcard record such as `*.home.example.net` doesn't: devices at home get WrenDNS's answer, and everybody else, or everybody while WrenDNS has none, still gets the wildcard's. The page says so. A wildcard in a zone of WrenDNS wins. No device and no companion gets the name `companion`: a device that was called so before the update is no longer answered by that name.
+
+**Can be found on the network.** This box, ticked in the approval, puts a companion's service into the lists: its name, host and port. Untick it, or change it later under **What it may do**, and the companion keeps its DNS names but isn't listed. A companion that was approved before this existed isn't listed until you tick it, and one that came back with a backup not until you confirm it.
+
+**Who gets an answer.** Only devices in your home's networks: private addresses, and the home's own IPv6. That includes a guest network or a children's network when its devices use WrenDNS, so they see the list too. The node itself (`127.0.0.1`) isn't let in, because a forwarder on it would hide who asks. Nobody gets one from outside, over the remote connection or through a proxy, and nothing is published in a public zone. WrenDNS goes by the address that a call comes from: if you forward a port from the internet to a node and the forwarder hides that address, callers from outside look like devices at home. Don't forward the web UI's port.
+
+**It is a hint, not a proof.** Anybody in your network could answer such a question. The code of the approval covers the key of the node's certificate, so a false WrenDNS leads to a code that doesn't match.
+
+**The certificate.** A wildcard certificate for your domain covers `companion.<your domain>`. For another one, **Locations → Certificates** offers to add the name. Without it a companion follows the service record to the shared name.
+
 
 ## 8. Disabling, removing, and troubleshooting
 

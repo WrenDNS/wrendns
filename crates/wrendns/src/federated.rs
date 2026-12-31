@@ -5092,6 +5092,10 @@ impl Backend for Federated {
         self.local.companion_delete_all_blocks(companion_id)
     }
     // REQ: API-917 (ADR-1237) - the names that companions set themselves.
+    // REQ: API-919 - each node tells what it knows itself.
+    fn companion_discovery(&self, source: std::net::IpAddr) -> Result<Arc<str>, Problem> {
+        self.local.companion_discovery(source)
+    }
     fn name_grant_notices(&self, now: u64) -> Vec<(String, String)> {
         self.local.name_grant_notices(now)
     }

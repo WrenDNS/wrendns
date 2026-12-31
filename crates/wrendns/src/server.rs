@@ -1835,6 +1835,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         listeners: ListenerHandle::new(listener_tx),
         name_grants: crate::name_grants::desk::Desk::default(),
         name_door: crate::name_grants::cluster::Door::default(),
+        discovery_askers: crate::name_grants::beacon::Askers::default(),
         config_writes: tokio::sync::Mutex::new(()),
         probes: Arc::default(),
         network_dns: Arc::default(),
@@ -2088,6 +2089,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     tokio::spawn(crate::device_dns::run(
         Arc::clone(&pipeline),
         cfg.clients.mdns,
+        http_stopped.clone(),
+    ));
+    // REQ: API-919 — the names by which companions find WrenDNS, off the query path.
+    tokio::spawn(crate::name_grants::beacon::run(
+        Arc::clone(&sources),
         http_stopped.clone(),
     ));
     // REQ: CLD-927 (ADR-1180 point 8) — the names of the node's DNS site at home, off the query path.
@@ -2478,6 +2484,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_network_alert_rules(cluster, current, new),
         crate::upgrade_gate::enforce_cmdb_companion(cluster, current, new),
         crate::upgrade_gate::enforce_companion_names_rule(cluster, current, new),
+        crate::upgrade_gate::enforce_companion_discovery(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)

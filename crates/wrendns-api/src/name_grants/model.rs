@@ -503,6 +503,9 @@ pub struct NameGrantList {
     /// and no call changes them: remove each, and approve the companion again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<String>,
+    /// How companions find WrenDNS, as the node that answers this does it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<super::discovery::NameGrantDiscovery>,
     /// The most grants of a cluster.
     pub max: u32,
     /// This node isn't the primary: approving asks for the administrator's password here.
@@ -558,6 +561,7 @@ pub struct NameGrantMatch {
 /// `POST /api/v1/name-grants/approve`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // independent answers of the administrator
 pub struct NameGrantApprove {
     #[schema(example = "K7QD-9MXA")]
     pub code: String,
@@ -573,6 +577,10 @@ pub struct NameGrantApprove {
     /// The reads that the administrator gives, of those in the preview. Left out: none.
     #[serde(default)]
     pub reads: Vec<String>,
+    /// *Can be found on the network*: its service is in the lists that apps of the home read without a
+    /// sign-in. Left out: no.
+    #[serde(default)]
+    pub findable: bool,
     /// REQ: API-918 - the right to a certificate. Left out: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<NameGrantCertificateAllow>,
@@ -720,6 +728,8 @@ pub struct NameGrantPatch {
     pub seen: Option<bool>,
     /// Everything that the companion may read from now on: `devices`, `home_assistant`, or none.
     pub reads: Option<Vec<String>>,
+    /// *Can be found on the network*: whether its service is in the lists.
+    pub findable: Option<bool>,
     /// REQ: API-918 - give or take the right to a certificate. Giving it is refused while there is a
     /// finding that wasn't seen, unless `seen` is `true` in the same call.
     pub certificate: Option<NameGrantCertificateAllow>,
@@ -844,6 +854,9 @@ pub struct NameGrantInfo {
     /// What it may read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// *Can be found on the network*: its service is in the lists.
+    #[serde(default)]
+    pub findable: bool,
     /// REQ: API-918 - there when the companion can use a certificate or has the right to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<NameGrantCertificateInfo>,
