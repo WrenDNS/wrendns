@@ -80,7 +80,9 @@ pub(crate) fn sources(cfg: &Config, running: &[ManifestList]) -> HashMap<String,
 /// The stored text of `name`, when it came from `from`.
 fn stored(store: &Store, dir: &Path, name: &str, from: &str) -> Option<Source> {
     let meta = store.load_meta(name);
-    let hash = meta.content_hash.filter(|_| meta.source == from)?;
+    // Not `meta.source`: a download that failed from a new address leaves the old text there.
+    let came = meta.content_source.as_deref() == Some(from);
+    let hash = meta.content_hash.filter(|_| came)?;
     let key = (dir.to_path_buf(), name.to_owned());
     let known = {
         let k = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -183,8 +185,8 @@ mod tests {
             m.content_hash = Some(wrendns_filter::fetch::content_hash(text.as_bytes()));
             m.info = Some(SourceInfo::of(text.as_bytes()));
             m.source = format!("https://lists.example.org/{}.txt", &name[..1]);
+            m.content_source = Some(m.source.clone());
             m.bytes = text.len() as u64;
-            m.source = format!("https://lists.example.org/{}.txt", &name[..1]);
             store.save_meta(name, &m).unwrap();
         };
         let load = |t: &str| -> Config {
@@ -285,6 +287,7 @@ mod tests {
         store.save_source("ads", text).unwrap();
         let meta = wrendns_filter::fetch::ListMeta {
             source: from(&typed),
+            content_source: Some(from(&typed)),
             content_hash: Some(wrendns_filter::fetch::content_hash(text)),
             info: Some(info.clone()),
             bytes: 17,
@@ -314,6 +317,7 @@ mod tests {
             store.save_source("ads", text).unwrap();
             let mut m = store.load_meta("ads");
             m.source = ListSpec::from_config(c)[0].source.key();
+            m.content_source = Some(m.source.clone());
             m.content_hash = Some(wrendns_filter::fetch::content_hash(text));
             m.info = Some(SourceInfo::of(text));
             m.bytes = text.len() as u64;

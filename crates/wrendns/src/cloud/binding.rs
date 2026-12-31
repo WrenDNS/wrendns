@@ -308,8 +308,9 @@ pub(crate) struct ViewMark {
     /// `view_sha256`: SHA-256 of the signed bytes.
     pub sha256: String,
     /// REQ: CLD-924 — how many lists it names. Such a view goes only to a cloud that takes their texts.
+    /// `None`: not counted, as in what the build before stored; it goes to such a cloud only.
     #[serde(default)]
-    pub lists: usize,
+    pub lists: Option<usize>,
 }
 
 /// REQ: CLD-922 (spec/14 §6.4) — the cloud's latest word on the newest view.

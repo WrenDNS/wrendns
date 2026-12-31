@@ -151,28 +151,37 @@ impl Tunnel {
     }
 
     /// REQ: CLD-924 (`spec/14` §6.5) — offers an open file by reference. `sha256` and `size` are of the
-    /// bytes in the file, as they travel. It is read as the broker fetches it.
+    /// bytes in the file, as they travel. It is read as the broker fetches it, one stream at a time, and
+    /// `again` is asked before it goes a second time. `tunnel` is the number of the tunnel that it was
+    /// asked for on.
     ///
     /// # Errors
-    /// No tunnel, 16 offers outstanding, the same object offered already, or a full queue.
+    /// That tunnel is not the live one, 16 offers outstanding, the same object offered already, or a
+    /// full queue.
     #[allow(clippy::result_unit_err)]
     pub fn offer_file(
         &self,
+        tunnel: u64,
         kind: &str,
         file: std::fs::File,
         sha256: [u8; 32],
         size: u64,
+        again: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<(), ()> {
-        let c = (self.shared.current.lock().ok())
-            .and_then(|g| g.clone())
-            .ok_or(())?;
-        streams::offer_file(&c, kind, file, sha256, size)
+        let c = self.numbered(tunnel).ok_or(())?;
+        streams::offer_file(&c, kind, file, sha256, size, Arc::new(again))
     }
 
-    /// REQ: CLD-924 (`spec/14` §6.5) — answers a `ListBlobRequest` on the live tunnel. An answer is of no use
-    /// on another one: the cloud asks again there.
-    pub fn answer_list(&self, r: crate::cloud::ListBlobResult) -> bool {
+    /// The live connection, when it is the tunnel with this number.
+    fn numbered(&self, tunnel: u64) -> Option<Arc<Conn>> {
         let c = self.shared.current.lock().ok().and_then(|g| g.clone());
+        c.filter(|c| c.number.load(Ordering::Acquire) == tunnel)
+    }
+
+    /// REQ: CLD-924 (`spec/14` §6.5) — answers a `ListBlobRequest` on the tunnel with the number that asked,
+    /// if it is still the live one. An answer is of no use on another one: the cloud asks again there.
+    pub fn answer_list(&self, tunnel: u64, r: crate::cloud::ListBlobResult) -> bool {
+        let c = self.numbered(tunnel);
         c.is_some_and(|c| c.try_queue(proto::frame(proto::Body::ListBlobResult(r))))
     }
 
@@ -186,8 +195,7 @@ impl Tunnel {
         if let Ok(mut b) = c.blob.lock() {
             for o in b.outbound.values_mut() {
                 if matches!(o.body, crate::conn::OutBody::File(..)) {
-                    o.ended = true;
-                    o.withdrawn.send_replace(true);
+                    o.over();
                 }
             }
         }
@@ -1021,7 +1029,9 @@ impl Ctl {
         if let Ok(mut b) = self.conn.blob.lock() {
             let keep = t.blob_free.saturating_sub(Duration::from_secs(30));
             for o in b.outbound.values_mut() {
-                if now >= o.sent + keep {
+                if now >= o.sent + t.blob_free {
+                    o.over();
+                } else if now >= o.sent + keep {
                     o.ended = true;
                 }
             }
@@ -1276,7 +1286,8 @@ impl Ctl {
                             .iter()
                             .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
                     {
-                        sh.emit_identity(IdentityEvent::ListBlobRequest(r));
+                        let tunnel = conn.number.load(Ordering::Acquire);
+                        sh.emit_identity(IdentityEvent::ListBlobRequest(r, tunnel));
                     }
                     // REQ: CLD-923 (§6.6) — the answer to a set of device keys or to a revocation.
                     proto::Body::DeviceKeyResult(r)
@@ -1414,6 +1425,8 @@ impl Ctl {
         sh.status.set_error("");
         // Before the state: whoever sees it up sees its number.
         Metrics::bump(&sh.status.metrics.tunnels);
+        let number = sh.status.metrics.tunnels.load(Ordering::Relaxed);
+        conn.number.store(number, Ordering::Release);
         sh.status.metrics.acks.store(0, Ordering::Relaxed);
         sh.status.set_state(State::Up);
         sh.status

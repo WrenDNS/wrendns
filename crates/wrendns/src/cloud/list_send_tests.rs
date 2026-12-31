@@ -4,22 +4,30 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test assertions
 
+use std::future::Future;
 use std::io::Read as _;
+use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use wrendns_config::Config;
 use wrendns_filter::compile::{CompileOptions, ListData, ListInput, compile};
-use wrendns_filter::fetch::{ListMeta, ListSpec, SourceInfo, Store, content_hash};
+use wrendns_filter::fetch::{
+    Client, FetchSettings, Fetcher, ListMeta, ListSpec, Outcome, Resolve, SourceInfo, Store,
+    content_hash,
+};
 use wrendns_tunnel::cloud::{CLOUD_VIEW_V1, LIST_KIND, ListBlobRequest, ListBlobResult};
 use wrendns_tunnel::fake_broker::server::{BrokerConn, Control};
 use wrendns_tunnel::proto::{BlobDone, BlobOffer, Body, frame};
 
 use super::cluster_ops_tests::{Look, NodeHarness, recv_matching, silent};
-use super::list_send::{DAY_BYTES, Limits, SAME_SECS, open_as};
+use super::list_send::{DAY_BYTES, LATER_SECS, Limits, REREAD_SECS, SAME_SECS, open_as};
 use super::runtime::hex_bytes;
 use super::sync_ops::status;
+use super::view_send::forget_list_count;
 use super::view_send_tests::{Got, Home, look, publish, quiet};
-use super::view_source::unhex;
+use super::view_source::{sources, unhex};
 
 const ON: &str = "[cloud.sync]\nenabled = true\n[[list]]\nname = \"ads\"\n\
                   url = \"https://lists.example.org/a.txt\"\n";
@@ -35,8 +43,10 @@ fn set(p: &NodeHarness, text: &str) {
 fn fetched(p: &NodeHarness, text: &[u8]) {
     let store = Store::open(p.dir.path()).unwrap();
     store.save_source("ads", text).unwrap();
+    let from = ListSpec::from_config(&p.src.config.load())[0].source.key();
     let meta = ListMeta {
-        source: ListSpec::from_config(&p.src.config.load())[0].source.key(),
+        source: from.clone(),
+        content_source: Some(from),
         content_hash: Some(content_hash(text)),
         info: Some(SourceInfo::of(text)),
         bytes: text.len() as u64,
@@ -182,6 +192,7 @@ async fn cld_924_a_text_that_is_not_the_one_of_the_view_never_goes() {
         ask(&mut ctrl, &g, &want, h.now).await.result,
         "list_changed"
     );
+    h.clock.advance(REREAD_SECS);
     // The right text with something behind the frame.
     store.save_source("ads", &text).unwrap();
     let mut more = std::fs::read(&file).unwrap();
@@ -191,11 +202,14 @@ async fn cld_924_a_text_that_is_not_the_one_of_the_view_never_goes() {
         ask(&mut ctrl, &g, &want, h.now).await.result,
         "list_changed"
     );
+    h.clock.advance(REREAD_SECS);
     std::fs::write(&file, b"no frame").unwrap();
+    let r = ask(&mut ctrl, &g, &want, h.now).await;
     assert_eq!(
-        ask(&mut ctrl, &g, &want, h.now).await.result,
-        "list_unavailable"
+        (r.result.as_str(), r.retry_after_s),
+        ("list_unavailable", LATER_SECS)
     );
+    h.clock.advance(REREAD_SECS);
 
     // A refresh that is finished: the view that follows names the new text.
     fetched(&h.p, &b"||new.example^\n".repeat(50));
@@ -227,6 +241,10 @@ fn cld_924_the_bounds_of_a_day_and_of_one_text() {
     assert_eq!(l.room(&[9; 32], part, NOW + 86_400), Ok(()));
     l.note([9; 32], 1, NOW + 9_999_999);
     assert_eq!(l.room(&[9; 32], 1, NOW + 86_400), Ok(()));
+    // A further stream of an offer counts, and only when there is room for it.
+    let mut l = Limits::default();
+    assert!(l.again(DAY_BYTES - 1, NOW) && !l.again(2, NOW) && l.again(1, NOW));
+    assert!(l.room(&[9; 32], 1, NOW).is_err());
 }
 
 // AC 2 and 5: a promoted member that never fetched the list names it by the snapshot that it took over,
@@ -240,10 +258,12 @@ async fn cld_924_a_promoted_member_names_the_text_and_sends_it_once_it_has_it() 
     let other = tempfile::tempdir().unwrap();
     let store = Store::open(other.path()).unwrap();
     store.save_source("ads", &text).unwrap();
+    let from = ListSpec::from_config(&h.p.src.config.load())[0]
+        .source
+        .key();
     let meta = ListMeta {
-        source: ListSpec::from_config(&h.p.src.config.load())[0]
-            .source
-            .key(),
+        source: from.clone(),
+        content_source: Some(from),
         content_hash: Some(content_hash(&text)),
         ..ListMeta::default()
     };
@@ -274,9 +294,11 @@ async fn cld_924_a_promoted_member_names_the_text_and_sends_it_once_it_has_it() 
     let g = h.view(&mut conn, &mut ctrl).await;
     let want = sha(&text);
     assert_eq!(g.view.lists[0].source_sha256, want);
+    // The cloud asks again: the same view names the text once it is here.
+    let r = ask(&mut ctrl, &g, &want, h.now).await;
     assert_eq!(
-        ask(&mut ctrl, &g, &want, h.now).await.result,
-        "list_unavailable"
+        (r.result.as_str(), r.retry_after_s),
+        ("list_unavailable", LATER_SECS)
     );
 
     fetched(&h.p, &text);
@@ -417,6 +439,20 @@ async fn cld_924_a_sync_switched_off_while_the_file_is_read_sends_nothing() {
     h.end();
 }
 
+// §6.5: the list itself is switched off while its file is read: the last look sees it.
+#[tokio::test]
+async fn cld_924_a_list_switched_off_while_the_file_is_read_sends_nothing() {
+    let (h, _conn, mut ctrl, g, want) = named().await;
+    let (read, go) = h.p.src.cloud.hold_next_list();
+    request(&mut ctrl, &g, &want).await;
+    read.await.unwrap();
+    set(&h.p, &format!("{ON}enabled = false\n"));
+    go.send(()).unwrap();
+    assert_eq!(answered(&mut ctrl, h.now).await.result, "list_changed");
+    assert!(no_list(&h, &mut ctrl).await);
+    h.end();
+}
+
 // §9: the node unlinks while a list's file is read: nothing goes, although the tunnel still stands.
 #[tokio::test]
 async fn cld_924_an_unlink_while_the_file_is_read_sends_nothing() {
@@ -474,4 +510,200 @@ async fn cld_924_an_offer_that_stands_is_taken_back_when_the_sync_or_the_link_en
         );
         h.end();
     }
+}
+
+// §6.5 "Bounds": a request that ends without an offer costs one read at most in a minute, and none when the
+// day's bound has no room for the file.
+#[tokio::test]
+async fn cld_924_a_text_that_did_not_go_is_not_read_again_at_once() {
+    let (h, _conn, mut ctrl, g, want) = named().await;
+    let text = b"||ads.example^\n".repeat(50);
+    let store = Store::open(h.p.dir.path()).unwrap();
+    store.save_source("ads", b"||new.example^\n").unwrap();
+    assert_eq!(
+        ask(&mut ctrl, &g, &want, h.now).await.result,
+        "list_changed"
+    );
+    // The right file is back: it is not opened to see that.
+    store.save_source("ads", &text).unwrap();
+    assert_eq!(
+        ask(&mut ctrl, &g, &want, h.now).await.result,
+        "list_changed"
+    );
+    h.clock.advance(REREAD_SECS);
+    h.p.src.cloud.sent_today(DAY_BYTES, h.now + REREAD_SECS);
+    // A file that is no frame would be `list_unavailable`, if it were read.
+    std::fs::write(h.p.dir.path().join("lists/ads.src.zst"), b"no frame").unwrap();
+    let r = ask(&mut ctrl, &g, &want, h.now).await;
+    assert_eq!((r.result.as_str(), r.retry_after_s), ("list_limit", 86_400));
+    h.end();
+}
+
+// §6.4 "Switching off", §6.5: an offer that stands is taken back when the list loses its tick, is switched
+// off or removed, or gets another address, while the sync stays on. Another change leaves it.
+#[tokio::test]
+async fn cld_924_an_offer_is_taken_back_when_its_list_may_not_go_any_more() {
+    let typed = "[[list]]\nname = \"ads\"\nrules = [\"||secret.example^\"]\n";
+    let list: Config = toml::from_str(typed).unwrap();
+    let tick = super::view::source_digest(&list.list[0]);
+    let ticked = format!(
+        "[cloud.sync]\nenabled = true\nlists = [{{ name = \"ads\", source = \"{tick}\" }}]\n{typed}"
+    );
+    let cases = [
+        (ON, format!("{ON}enabled = false\n"), true),
+        (ON, "[cloud.sync]\nenabled = true\n".to_owned(), true),
+        (ON, ON.replace("a.txt", "b.txt"), true),
+        (
+            ticked.as_str(),
+            format!("[cloud.sync]\nenabled = true\n{typed}"),
+            true,
+        ),
+        (
+            ON,
+            format!("{ON}[[list]]\nname = \"more\"\nrules = [\"||more.example^\"]\n"),
+            false,
+        ),
+    ];
+    for (before, after, taken) in cases {
+        let mut h = Home::new().await;
+        set(&h.p, before);
+        let text = b"||secret.example^".to_vec();
+        fetched(&h.p, &text);
+        publish(&h.p, 1);
+        let (mut conn, mut ctrl) = h.up().await;
+        look(&h.p);
+        let g = h.view(&mut conn, &mut ctrl).await;
+        let r = ask(&mut ctrl, &g, &sha(&text), h.now).await;
+        assert_eq!(r.result, "list_offered", "{after}");
+        let o = recv_matching(&mut ctrl, h.now, "ok", |b| match b {
+            Body::BlobOffer(o) if o.kind == LIST_KIND => Some(o),
+            _ => None,
+        })
+        .await;
+        set(&h.p, &after);
+        look(&h.p);
+        let (status, _, _) = conn.blob_get(&hex_bytes(&o.sha256)).await;
+        assert_eq!(status.as_u16(), if taken { 404 } else { 200 }, "{after}");
+        h.end();
+    }
+}
+
+/// An answer comes only after what was read from the broker before it was taken in.
+async fn read_so_far(ctrl: &mut Control, now: u64) {
+    ctrl.send(&frame(Body::BlobOffer(BlobOffer {
+        kind: "nothing".into(),
+        sha256: vec![9; 32],
+        size: 1,
+    })))
+    .await;
+    recv_matching(ctrl, now, "ok", |b| match b {
+        Body::BlobDone(d) => Some(d),
+        _ => None,
+    })
+    .await;
+}
+
+// ADR-1192 point 8: a request that waited while the tunnel changed is not answered on the new one, where
+// nobody asked and the text's ten minutes would be used up.
+#[tokio::test]
+async fn cld_924_a_request_that_waited_over_a_new_tunnel_is_not_answered_there() {
+    let (mut h, conn, mut ctrl, g, want) = named().await;
+    let (read, go) = h.p.src.cloud.hold_next_list();
+    request(&mut ctrl, &g, &want).await;
+    read.await.unwrap();
+    request(&mut ctrl, &g, &want).await;
+    read_so_far(&mut ctrl, h.now).await;
+    drop((conn, ctrl));
+    let (_conn, mut ctrl) = h.up().await;
+    go.send(()).unwrap();
+    assert!(no_list(&h, &mut ctrl).await);
+    h.end();
+}
+
+// ADR-1192 point 8: a view that the build before stored says nothing of its lists. They are counted from it:
+// with a list it stays here for a cloud that takes none, without one it goes.
+#[tokio::test]
+async fn cld_924_a_stored_view_without_a_count_of_its_lists_is_counted() {
+    let mut h = Home::new().await;
+    set(&h.p, "[cloud.sync]\nenabled = true\n");
+    publish(&h.p, 1);
+    let (mut conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
+    look(&h.p);
+    assert_eq!(h.view(&mut conn, &mut ctrl).await.view.lists, []);
+    let cluster = h.p.src.cluster.clone().unwrap();
+    forget_list_count(&h.p.src, &cluster);
+    drop((conn, ctrl));
+    // Long enough that the view may go again.
+    h.clock.advance(60);
+    let (mut conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
+    assert_eq!(h.view(&mut conn, &mut ctrl).await.view.lists, []);
+
+    set(&h.p, ON);
+    fetched(&h.p, b"||ads.example^");
+    publish(&h.p, 2);
+    h.clock.advance(60);
+    look(&h.p);
+    assert!(quiet(&h, &mut ctrl).await);
+    forget_list_count(&h.p.src, &cluster);
+    drop((conn, ctrl));
+    h.clock.advance(60);
+    let (_conn, mut ctrl) = h.up_with(&[CLOUD_VIEW_V1]).await;
+    look(&h.p);
+    assert!(quiet(&h, &mut ctrl).await);
+    h.end();
+}
+
+/// A resolver that finds no name.
+struct NoName;
+
+impl Resolve for NoName {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+        Box::pin(async { Err("no such name".to_owned()) })
+    }
+}
+
+// ADR-1192 point 2 (AC 3): typed rules stay home. The list gets a public address, which goes without a tick,
+// and the first download from it fails: the typed text is still what is stored, and it is named to
+// nobody and does not go.
+#[tokio::test]
+async fn cld_924_the_old_text_does_not_go_when_the_new_address_cannot_be_fetched() {
+    let mut h = Home::new().await;
+    let typed = "[cloud.sync]\nenabled = true\n[[list]]\nname = \"ads\"\n\
+                 rules = [\"||secret.example^\"]\n";
+    let fetcher = Fetcher::new(
+        Store::open(h.p.dir.path()).unwrap(),
+        Client::new(Arc::new(NoName), &[]).unwrap(),
+        FetchSettings {
+            concurrency: 1,
+            timeout: Duration::from_secs(5),
+            retries: 0,
+            backoff: Duration::from_millis(10),
+            settle: Duration::from_secs(1),
+            max_invalid_percent: 50,
+            max_shrink_percent: 50,
+        },
+    );
+    let spec = |p: &NodeHarness| ListSpec::from_config(&p.src.config.load())[0].clone();
+    set(&h.p, typed);
+    assert_eq!(fetcher.refresh_one(&spec(&h.p)).await, Outcome::Updated);
+    let secret = sha(b"||secret.example^\n");
+    assert!(sources(&h.p.src.config.load(), &[]).contains_key("ads"));
+
+    set(&h.p, ON);
+    let failed = fetcher.refresh_one(&spec(&h.p)).await;
+    assert!(matches!(failed, Outcome::Failed(_)), "{failed:?}");
+    assert!(sources(&h.p.src.config.load(), &[]).is_empty());
+
+    publish(&h.p, 1);
+    let (mut conn, mut ctrl) = h.up().await;
+    look(&h.p);
+    let g = h.view(&mut conn, &mut ctrl).await;
+    assert_eq!(g.view.lists, []);
+    let r = ask(&mut ctrl, &g, &secret, h.now).await;
+    assert_eq!(r.result, "list_unknown");
+    assert!(no_list(&h, &mut ctrl).await);
+    h.end();
 }

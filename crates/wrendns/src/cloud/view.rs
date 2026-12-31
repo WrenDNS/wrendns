@@ -243,6 +243,32 @@ pub(crate) struct Built {
     pub(crate) kept: BTreeMap<String, &'static str>,
 }
 
+/// REQ: CLD-924 — whether the view of `cfg` names `list`, when the node holds the text `sha256` of it.
+/// It reads no file.
+pub(crate) fn names(cfg: &Config, list: &str, sha256: [u8; 32]) -> bool {
+    let source = Source {
+        sha256,
+        size: 0,
+        client_rules: false,
+    };
+    let owner = Owner {
+        tenant_id: Vec::new(),
+        cluster_id: Vec::new(),
+    };
+    let inputs = Inputs {
+        owner: &owner,
+        order: (0, 0, 0),
+        now: 0,
+        node_version: "",
+        timezone: "",
+        privacy_level: 0,
+        sources: &HashMap::from([(list.to_owned(), source)]),
+        from_api: &HashSet::new(),
+    };
+    let view = build(cfg, &inputs).view;
+    view.lists.iter().any(|l| l.name == list)
+}
+
 /// The view of `cfg`, ready to be signed, with everything that it leaves out counted.
 pub(crate) fn build(cfg: &Config, inp: &Inputs<'_>) -> Built {
     let known = categories::expand_lists(cfg)

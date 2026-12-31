@@ -616,14 +616,15 @@ fn cld_924_the_snapshot_names_each_source_for_a_member_without_the_text() {
     let store = crate::fetch::Store::open(tmp.path()).unwrap();
     let text = "||ads.example^\n";
     store.save_source("a", text.as_bytes()).unwrap();
-    let meta = crate::fetch::ListMeta {
+    let mut meta = crate::fetch::ListMeta {
         source: "https://x/".into(),
+        content_source: Some("https://x/".into()),
         content_hash: Some(crate::fetch::content_hash(text.as_bytes())),
         ..crate::fetch::ListMeta::default()
     };
     store.save_meta("a", &meta).unwrap();
     let mut l = input("a", ListKind::Block, text);
-    l.data = ListData::Stored(store);
+    l.data = ListData::Stored(store.clone());
     l.size = text.len() as u64;
     let out = tmp.path().join("1");
     let m = compile(vec![l], &out, &CompileOptions::default())
@@ -640,4 +641,20 @@ fn cld_924_the_snapshot_names_each_source_for_a_member_without_the_text() {
     assert!(l.remove("source").is_some());
     let old: Manifest = serde_json::from_value(old).unwrap();
     assert_eq!(old.lists[0].source, None);
+
+    // After a download that failed from a new address, the text is still of where it came from; and
+    // metadata that does not say where it came from names it to nobody.
+    let of = |meta: &crate::fetch::ListMeta, out: &str| {
+        store.save_meta("a", meta).unwrap();
+        let mut l = input("a", ListKind::Block, text);
+        l.data = ListData::Stored(store.clone());
+        let out = tmp.path().join(out);
+        let m = compile(vec![l], &out, &CompileOptions::default()).unwrap();
+        m.manifest.lists[0].source.clone().map(|s| s.from)
+    };
+    meta.source = "https://new/".into();
+    let from = Some(crate::fetch::content_hash(b"https://x/"));
+    assert_eq!(of(&meta, "2"), from);
+    meta.content_source = None;
+    assert_eq!(of(&meta, "3"), None);
 }

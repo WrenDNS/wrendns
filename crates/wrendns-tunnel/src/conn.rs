@@ -467,8 +467,9 @@ pub enum IdentityEvent {
     CertChain(crate::hosted::CertChain),
     CloudViewStatus(crate::cloud::CloudViewStatus),
     CloudSyncOffResult(crate::cloud::CloudSyncOffResult),
-    /// REQ: CLD-924 (§6.5) — the cloud asks for a list's text; [`crate::client::Tunnel::answer_list`].
-    ListBlobRequest(crate::cloud::ListBlobRequest),
+    /// REQ: CLD-924 (§6.5) — the cloud asks for a list's text; [`crate::client::Tunnel::answer_list`]. The
+    /// number is that of the tunnel that asked: the answer goes on no other.
+    ListBlobRequest(crate::cloud::ListBlobRequest, u64),
     RenewCertReceived {
         request_id: Vec<u8>,
         node_id: Vec<u8>,
@@ -595,8 +596,41 @@ pub(crate) struct OutOffer {
     pub sent: Instant,
     pub streams: u32,
     pub ended: bool,
-    /// REQ: CLD-924 — `true` once the node took the offer back: a stream that runs is reset.
+    /// REQ: CLD-924 — `true` once an offer of a file is over: a stream that runs is reset.
     pub withdrawn: tokio::sync::watch::Sender<bool>,
+    /// Of an offered file only.
+    pub file: Option<FileUse>,
+}
+
+/// REQ: CLD-924 — how an offered file is being fetched.
+pub(crate) struct FileUse {
+    /// A stream of it runs: one at a time.
+    pub running: Arc<AtomicBool>,
+    /// A stream of it has started: a further one asks `again`.
+    pub served: bool,
+    /// Whether the file may go once more; the offerer counts it then.
+    pub again: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for FileUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileUse")
+            .field("running", &self.running)
+            .field("served", &self.served)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutOffer {
+    /// The offer is over, however it ended: taken back, answered by a `BlobDone`, or run out. No new
+    /// stream is served, and one of a file that still runs is reset, so that nothing runs on that
+    /// could not be taken back.
+    pub(crate) fn over(&mut self) {
+        self.ended = true;
+        if matches!(self.body, OutBody::File(..)) {
+            self.withdrawn.send_replace(true);
+        }
+    }
 }
 
 /// The shared parts of a tunnel, for its lifetime.
@@ -639,6 +673,8 @@ pub(crate) struct Conn {
     pub dial_renew: Option<crate::proto::CloudCertRenew>,
     /// The `identity_gen` value this connection was dialled with.
     pub dial_identity_gen: u64,
+    /// The tunnel's number, once its hellos are complete; 0 before.
+    pub number: AtomicU64,
     /// Streams the service has been called for, in order (the node's boundary counts these).
     pub accepted: AtomicU64,
     /// Streams above this are refused with `REFUSED_STREAM` (§9); `u64::MAX` until a `Close`.
@@ -674,6 +710,7 @@ impl Conn {
             sh,
             dial_renew,
             dial_identity_gen,
+            number: AtomicU64::new(0),
             accepted: AtomicU64::new(0),
             boundary: AtomicU64::new(u64::MAX),
             hello_done: AtomicBool::new(false),

@@ -5,7 +5,8 @@
 //!
 //! Before a file is offered it is read once, a block at a time: for its own hash, and to see that it
 //! holds the text that the view names. So a list whose file was replaced in between, or put there by
-//! somebody else, never goes under the hash of another one.
+//! somebody else, never goes under the hash of another one. A text that was read and did not go is not
+//! read again for a minute, however often it is asked for.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -15,15 +16,16 @@ use std::sync::Arc;
 
 use ring::digest::{Context, SHA256};
 use wrendns_cluster::net::Cluster;
+use wrendns_config::Config;
 use wrendns_filter::fetch::{ListSpec, Store};
 use wrendns_tunnel::cloud::{ListBlobRequest, MAX_LIST_BYTES};
 
-use super::view_send;
+use super::{view, view_send};
 use crate::http::Sources;
 
 pub(crate) const OFFERED: &str = "list_offered";
 const UNKNOWN: &str = "list_unknown";
-const CHANGED: &str = "list_changed";
+pub(crate) const CHANGED: &str = "list_changed";
 pub(crate) const UNAVAILABLE: &str = "list_unavailable";
 const LIMIT: &str = "list_limit";
 pub(crate) const SYNC_OFF: &str = "sync_off";
@@ -35,6 +37,10 @@ const DAY_SECS: u64 = 86_400;
 pub(crate) const DAY_BYTES: u64 = 512 << 20;
 /// How soon to ask again while another list is on its way.
 const BUSY_SECS: u32 = 60;
+/// How soon to ask again for a text that this node does not hold.
+pub(crate) const LATER_SECS: u32 = 600;
+/// For how long the answer about a text that was read and did not go stands, without another read.
+pub(crate) const REREAD_SECS: u64 = 60;
 /// The largest window of a frame that the cloud takes: 8 MiB.
 const WINDOW_LOG: u32 = 23;
 
@@ -45,8 +51,10 @@ pub(crate) struct Limits {
     last: HashMap<[u8; 32], u64>,
     /// When, and how many bytes.
     sent: VecDeque<(u64, u64)>,
-    /// The object that was offered last, by its own hash.
-    pub(crate) offered: Option<[u8; 32]>,
+    /// By the text's hash: when it was read and did not go, and the code then.
+    unread: HashMap<[u8; 32], (u64, &'static str)>,
+    /// The list's text that was offered last.
+    pub(crate) offered: Option<Offered>,
     /// The node unlinks or stops its tunnel: no text goes from now on.
     pub(crate) stopped: bool,
 }
@@ -54,14 +62,16 @@ pub(crate) struct Limits {
 impl Limits {
     /// Whether `bytes` of the text `sha` may go at `now`, or in how many seconds.
     pub(crate) fn room(&mut self, sha: &[u8; 32], bytes: u64, now: u64) -> Result<(), u32> {
-        // A time that is still to come is from a clock that was wrong.
-        let recent = |at: u64, span: u64| now.checked_sub(at).is_some_and(|d| d < span);
-        self.last.retain(|_, at| recent(*at, SAME_SECS));
-        self.sent.retain(|(at, _)| recent(*at, DAY_SECS));
-        let left = |at: u64, span: u64| u32::try_from((at + span).saturating_sub(now)).unwrap_or(1);
+        self.last.retain(|_, at| recent(*at, now, SAME_SECS));
         if let Some(at) = self.last.get(sha) {
-            return Err(left(*at, SAME_SECS).max(1));
+            return Err(left(*at, now, SAME_SECS));
         }
+        self.day(bytes, now)
+    }
+
+    /// The day's bound alone.
+    fn day(&mut self, bytes: u64, now: u64) -> Result<(), u32> {
+        self.sent.retain(|(at, _)| recent(*at, now, DAY_SECS));
         let mut total: u64 = self.sent.iter().map(|(_, n)| n).sum::<u64>() + bytes;
         for (at, n) in &self.sent {
             if total <= DAY_BYTES {
@@ -69,7 +79,7 @@ impl Limits {
             }
             total -= n;
             if total <= DAY_BYTES {
-                return Err(left(*at, DAY_SECS).max(1));
+                return Err(left(*at, now, DAY_SECS));
             }
         }
         if total <= DAY_BYTES {
@@ -83,6 +93,64 @@ impl Limits {
         self.last.insert(sha, now);
         self.sent.push_back((now, bytes));
     }
+
+    /// A further stream of an offer: its bytes count again, when the day's bound has room for them.
+    pub(crate) fn again(&mut self, bytes: u64, now: u64) -> bool {
+        let room = self.day(bytes, now).is_ok();
+        if room {
+            self.sent.push_back((now, bytes));
+        }
+        room
+    }
+
+    /// The code that the last read of this text ended with, while it stands.
+    fn unread(&mut self, sha: &[u8; 32], now: u64) -> Option<&'static str> {
+        self.unread
+            .retain(|_, (at, _)| recent(*at, now, REREAD_SECS));
+        self.unread.get(sha).map(|(_, code)| *code)
+    }
+}
+
+/// Whether `at` is less than `span` before `now`. A time that is still to come is from a clock that was
+/// wrong.
+fn recent(at: u64, now: u64, span: u64) -> bool {
+    now.checked_sub(at).is_some_and(|d| d < span)
+}
+
+/// The seconds until `span` after `at`, at least one.
+fn left(at: u64, now: u64, span: u64) -> u32 {
+    u32::try_from((at + span).saturating_sub(now))
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// When to ask again after `code`: a new view follows a change, but the same one can name a text that
+/// is not here yet (§6.5 "After a failover").
+fn later(code: &str) -> u32 {
+    if code == UNAVAILABLE { LATER_SECS } else { 0 }
+}
+
+/// The list's text that was offered: enough to see whether the configuration still lets it go.
+#[derive(Debug, Clone)]
+pub(crate) struct Offered {
+    /// By its own hash, as it travels.
+    pub(crate) object: [u8; 32],
+    /// The hash of the text, as the view names it.
+    pub(crate) text: [u8; 32],
+    pub(crate) list: String,
+    /// Where the list came from then.
+    pub(crate) from: String,
+}
+
+/// Whether `cfg` still lets the text of `of` go: the list has the source that it had, and the view of
+/// `cfg` names it. A tick that was removed, a list that was switched off, removed, barred or is used by
+/// no group any more, does not.
+pub(crate) fn still_goes(cfg: &Config, of: &Offered) -> bool {
+    let lists = ListSpec::from_config(&wrendns_config::categories::expand_lists(cfg));
+    lists
+        .iter()
+        .any(|l| l.name == of.list && l.source.key() == of.from)
+        && view::names(cfg, &of.list, of.text)
 }
 
 /// An open file that holds the text that was asked for.
@@ -99,7 +167,8 @@ pub(crate) struct Offer {
 /// The answer to one request.
 #[derive(Debug)]
 pub(crate) enum Answer {
-    Offer(Offer),
+    /// The open file, the list's name and where it comes from.
+    Offer(Offer, String, String),
     /// The code, and after how many seconds to ask again (0: with the next view).
     No(&'static str, u32),
 }
@@ -203,28 +272,40 @@ pub(crate) fn answer(
     if let Err(wait) = room(0) {
         return Ok(Answer::No(LIMIT, wait));
     }
+    let lock = || {
+        limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(code) = lock().unread(&text, now) {
+        return Ok(Answer::No(code, later(code)));
+    }
     let store = Store::open(Path::new(cfg.node.data_dir.as_str())).map_err(|e| e.to_string())?;
     // A promoted member names the text by its snapshot, and has none until it fetched the list.
-    let Ok(file) = store.open_stored(&list.name) else {
-        return Ok(Answer::No(UNAVAILABLE, 0));
+    let held = store.open_stored(&list.name);
+    let Ok((file, bytes)) = held.and_then(|f| f.metadata().map(|m| (f, m.len()))) else {
+        return Ok(Answer::No(UNAVAILABLE, LATER_SECS));
     };
-    let offer = match open_as(file, &text, list.size) {
-        Ok(Some(o)) => o,
-        Ok(None) => {
-            // The newest text, when it is the list's own, is a change; anything else is not here.
-            let own = ListSpec::from_config(&wrendns_config::categories::expand_lists(&cfg))
-                .iter()
-                .any(|l| l.name == list.name && l.source.key() == store.load_meta(&l.name).source);
-            return Ok(Answer::No(if own { CHANGED } else { UNAVAILABLE }, 0));
-        }
-        Err(e) => {
-            tracing::warn!(list = %list.name, "cloud: the stored list cannot be read: {e}");
-            return Ok(Answer::No(UNAVAILABLE, 0));
-        }
-    };
-    if let Err(wait) = room(offer.size) {
+    // The day's bound, before the file is read: it goes as it is.
+    if let Err(wait) = room(bytes) {
         return Ok(Answer::No(LIMIT, wait));
     }
-    // It counts when it is offered: the caller looks once more before that.
-    Ok(Answer::Offer(offer))
+    let from = ListSpec::from_config(&wrendns_config::categories::expand_lists(&cfg))
+        .into_iter()
+        .find(|l| l.name == list.name)
+        .map(|l| l.source.key())
+        .unwrap_or_default();
+    let why = match open_as(file, &text, list.size) {
+        // It counts when it is offered: the caller looks once more before that.
+        Ok(Some(o)) => return Ok(Answer::Offer(o, list.name.clone(), from)),
+        // The newest text, when it is the list's own, is a change; anything else is not here.
+        Ok(None) if store.load_meta(&list.name).content_source.as_ref() == Some(&from) => CHANGED,
+        Ok(None) => UNAVAILABLE,
+        Err(e) => {
+            tracing::warn!(list = %list.name, "cloud: the stored list cannot be read: {e}");
+            UNAVAILABLE
+        }
+    };
+    lock().unread.insert(text, (now, why));
+    Ok(Answer::No(why, later(why)))
 }

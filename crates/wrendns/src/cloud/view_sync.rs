@@ -260,7 +260,7 @@ pub(crate) fn heard(v: &ViewState, s: &Said) -> Option<ViewState> {
                     created: 0,
                     digest: UNKNOWN.to_owned(),
                     sha256: s.sha256.clone(),
-                    lists: 0,
+                    lists: None,
                 };
                 let known = v.served.as_ref().filter(|m| m.sha256 == s.sha256);
                 next.served = Some(own.or(known).cloned().unwrap_or_else(named));
@@ -332,7 +332,7 @@ pub(crate) fn in_the_cloud(v: Option<&ViewState>) -> bool {
 /// REQ: CLD-924 (ADR-1192 point 8) — whether the newest view may go to this cloud: always when it names no
 /// list, and otherwise only when the cloud takes list texts from this tenant (`texts`).
 pub(crate) fn taken(v: &ViewState, texts: bool) -> bool {
-    texts || v.newest.as_ref().is_none_or(|m| m.lists == 0)
+    texts || v.newest.as_ref().is_none_or(|m| m.lists == Some(0))
 }
 
 /// The health reason of a [`state_word`].

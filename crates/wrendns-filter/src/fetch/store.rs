@@ -4,9 +4,11 @@
 //! (`spec/05` §3.4 step 1). Writes go to a temp file and are renamed into place, so a crash
 //! never leaves a half-written source next to metadata that claims it's complete.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,8 +20,14 @@ pub(crate) const ZSTD_LEVEL: i32 = 3;
 #[serde(default)]
 pub struct ListMeta {
     /// The URL, path, or `inline` the stored content came from. A different source means
-    /// the stored copy and validators no longer apply.
+    /// the stored copy and validators no longer apply. A download that fails from a new source sets it
+    /// too, and keeps the old content: [`Self::content_source`] says where that came from.
     pub source: String,
+    /// REQ: CLD-924 (ADR-1192 point 2) — where the stored content came from. Set only when a download,
+    /// a file or typed rules gave this very content, never by a failed or held one. Absent in what an
+    /// older build stored: the content is then named to nobody until it is confirmed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_source: Option<String>,
     /// HTTP validators for conditional GETs, echoed back verbatim.
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -61,6 +69,12 @@ impl ListMeta {
 
 /// How [`ListMeta::source`] starts for inline rules (followed by the rules' hash).
 pub(crate) const INLINE_SOURCE_PREFIX: &str = "inline:";
+
+/// What [`Store::source_info`] read, by the file and the text's hash. Metadata of an older build keeps
+/// none: it is read once in a run, not at every compile. A text with a given hash is always known by
+/// the same.
+static READ: LazyLock<Mutex<HashMap<(PathBuf, String), SourceInfo>>> =
+    LazyLock::new(Mutex::default);
 
 /// The `lists/` directory.
 #[derive(Debug, Clone)]
@@ -106,6 +120,7 @@ impl Store {
         if meta.has_content() && !self.src_path(name).is_file() {
             return ListMeta {
                 content_hash: None,
+                content_source: None,
                 info: None,
                 etag: None,
                 last_modified: None,
@@ -150,6 +165,11 @@ impl Store {
         {
             return Some(info);
         }
+        let key = (self.src_path(name), content_hash.to_owned());
+        let known = || READ.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(info) = known().get(&key) {
+            return Some(info.clone());
+        }
         let mut text = zstd::stream::read::Decoder::new(self.open_stored(name).ok()?).ok()?;
         let mut sums = Sums::default();
         let mut block = vec![0; 64 * 1024];
@@ -161,7 +181,10 @@ impl Store {
             sums.update(block.get(..n)?);
         }
         let (blake, info) = sums.finish();
-        (blake == content_hash).then_some(info)
+        (blake == content_hash).then(|| {
+            known().insert(key, info.clone());
+            info
+        })
     }
 
     /// Deletes stored files for lists no longer configured. Returns the names removed.
@@ -387,6 +410,19 @@ mod tests {
         store.save_meta("a", &meta).unwrap();
         assert_eq!(store.source_info("a", &blake), Some(info));
         assert_eq!(store.source_info("none", &blake), None);
+    }
+
+    // REQ: CLD-924 — a text of which nothing was kept is read once in a run: not again at every compile.
+    #[test]
+    fn cld_924_a_text_without_what_was_kept_is_read_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let raw = b"||ads.example^\n".repeat(100);
+        store.save_source("a", &raw).unwrap();
+        let (blake, info) = (content_hash(&raw), SourceInfo::of(&raw));
+        assert_eq!(store.source_info("a", &blake), Some(info.clone()));
+        fs::remove_file(store.src_path("a")).unwrap();
+        assert_eq!(store.source_info("a", &blake), Some(info));
     }
 
     // REQ: CLD-924 — a rule for a device is found wherever a piece of the text ends, and not in a comment.

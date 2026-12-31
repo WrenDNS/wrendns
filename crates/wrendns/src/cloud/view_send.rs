@@ -159,6 +159,20 @@ pub(crate) fn prepare(
             all_have: false,
         }));
     }
+    // REQ: CLD-924 — a view of the build before did not count its lists: counted from the view itself,
+    // while it can be made again. Until then it goes only to a cloud that takes lists.
+    if v.newest.as_ref().is_some_and(|m| m.lists.is_none())
+        && let Some(made) = newest(src, cluster, &v)?
+    {
+        let count = made.lists.len();
+        let m = meta("cloud.sync_view", serde_json::json!({ "lists": count }));
+        let stored = store(src, cluster, &m, |cur| {
+            let mut next = cur?.clone();
+            next.newest.as_mut()?.lists = Some(count);
+            Some(next)
+        })?;
+        v = stored.ok_or("the cloud view was not stored")?;
+    }
     let Some(version) = published(cluster, &cfg) else {
         // The newest view stays what it is until this configuration has a version.
         let all_have = has_newest(cluster, &v);
@@ -178,7 +192,7 @@ pub(crate) fn prepare(
             created: now,
             digest,
             sha256: Fingerprint::of_spki(&view_bytes(&made)).to_hex(),
-            lists: made.lists.len(),
+            lists: Some(made.lists.len()),
         };
         let m = meta(
             "cloud.sync_view",
@@ -197,6 +211,18 @@ pub(crate) fn prepare(
     }
     let all_have = has_newest(cluster, &v);
     Ok(Some(Now { view: v, all_have }))
+}
+
+/// Tests: the newest view's mark as the build before stored it, without a count of its lists.
+#[cfg(test)]
+pub(crate) fn forget_list_count(src: &Sources, cluster: &Arc<Cluster>) {
+    let m = meta("cloud.sync_view", serde_json::json!({}));
+    store(src, cluster, &m, |cur| {
+        let mut next = cur?.clone();
+        next.newest.as_mut()?.lists = None;
+        Some(next)
+    })
+    .unwrap();
 }
 
 fn has_newest(cluster: &Cluster, v: &ViewState) -> bool {

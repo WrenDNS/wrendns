@@ -629,12 +629,16 @@ fn build(
             source_hash: l.source_hash.clone(),
             source: match &l.data {
                 ListData::Stored(s) => {
-                    let from = s.load_meta(&l.name).source;
-                    let info = s.source_info(&l.name, &l.source_hash);
-                    info.map(|info| snapshot::ManifestSource {
-                        info,
-                        bytes: l.size,
-                        from: crate::fetch::content_hash(from.as_bytes()),
+                    // Where this very text came from: nothing when the metadata is of another one.
+                    let meta = s.load_meta(&l.name);
+                    let of_it = meta.content_hash.as_deref() == Some(l.source_hash.as_str());
+                    meta.content_source.filter(|_| of_it).and_then(|from| {
+                        let info = s.source_info(&l.name, &l.source_hash)?;
+                        Some(snapshot::ManifestSource {
+                            info,
+                            bytes: l.size,
+                            from: crate::fetch::content_hash(from.as_bytes()),
+                        })
                     })
                 }
                 // Not from the store, so nobody can ask for it.

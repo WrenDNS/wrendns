@@ -326,7 +326,7 @@ struct ActiveRuntime {
     signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
     hooks: Arc<Mutex<HookState>>,
     /// REQ: CLD-924 — which list texts went lately.
-    lists: Mutex<list_send::Limits>,
+    lists: Arc<Mutex<list_send::Limits>>,
     /// Tests: what the next list's text waits for, between the reading of its file and its offer.
     #[cfg(test)]
     hold_list: Mutex<Option<ListHold>>,
@@ -380,6 +380,12 @@ pub(crate) struct CloudRuntime {
 type ListHold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 impl ActiveRuntime {
+    /// REQ: CLD-924 — whether `cfg` still lets the text that was offered last go.
+    fn offer_goes(&self, cfg: &Config) -> bool {
+        let l = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        (l.offered.as_ref()).is_none_or(|of| list_send::still_goes(cfg, of))
+    }
+
     /// REQ: CLD-924 (spec/14 §6.4 "Switching off", §9) — the sync was switched off, or, with `for_good`, the
     /// node unlinks or stops its tunnel: a list's text that is on its way goes no further.
     fn take_lists_back(&self, for_good: bool) {
@@ -924,7 +930,7 @@ impl CloudRuntime {
         let cert_refused = Arc::new(CertRefusedCounts::default());
 
         let active = Arc::new(ActiveRuntime {
-            lists: Mutex::default(),
+            lists: Arc::default(),
             #[cfg(test)]
             hold_list: Mutex::default(),
             #[cfg(test)]
@@ -990,10 +996,18 @@ impl CloudRuntime {
             .tunnel
             .set_own_name(validate_node_name(&crate::http::node_name(cfg)));
         // REQ: CLD-924 — at once, not with the hook's next look.
-        if !cfg.cloud.sync.enabled {
+        if !cfg.cloud.sync.enabled || !active.offer_goes(cfg) {
             active.take_lists_back(false);
         }
         active.changed.notify_one();
+    }
+
+    /// Tests: counts `bytes` as gone today.
+    #[cfg(test)]
+    pub(crate) fn sent_today(&self, bytes: u64, now: u64) {
+        if let Some(a) = self.active() {
+            a.lists.lock().unwrap().note([0; 32], bytes, now);
+        }
     }
 
     /// Tests: holds the next list's text once its file is read; the first says that it is, the second
@@ -2087,7 +2101,9 @@ async fn handle_identity_event(
             sync_view(active, sources).await;
         }
         IdentityEvent::CloudSyncOffResult(res) => on_sync_off_result(active, sources, res).await,
-        IdentityEvent::ListBlobRequest(req) => on_list_request(active, sources, req).await,
+        IdentityEvent::ListBlobRequest(req, tunnel) => {
+            on_list_request(active, sources, req, tunnel).await;
+        }
         IdentityEvent::CloudCert(cert) => on_cloud_cert(active, cert).await,
         IdentityEvent::RenewCertReceived {
             certificate_chain, ..
@@ -2601,16 +2617,21 @@ async fn on_list_request(
     active: &Arc<ActiveRuntime>,
     sources: &Arc<Sources>,
     req: ListBlobRequest,
+    tunnel: u64,
 ) {
     let Some(cluster) = sources.cluster.clone() else {
         return;
     };
     let now = active.clock.now_unix();
     let snap = active.tunnel.status.snapshot();
+    // It waited while the tunnel changed: nobody waits for its answer, and nothing is read for it.
+    if snap.tunnel != tunnel {
+        return;
+    }
     let texts = snap.broker_features.iter().any(|f| f == LIST_TEXT_V1);
     let busy = {
         let l = active.lists.lock().unwrap_or_else(PoisonError::into_inner);
-        l.offered.is_some_and(|sha| active.tunnel.offering(&sha))
+        (l.offered.as_ref()).is_some_and(|of| active.tunnel.offering(&of.object))
     };
     let (src, a, r) = (Arc::clone(sources), Arc::clone(active), req.clone());
     let made = tokio::task::spawn_blocking(move || {
@@ -2630,18 +2651,19 @@ async fn on_list_request(
         Err(_) => return,
     };
     let say = |result: &str, retry_after_s| {
-        active.tunnel.answer_list(ListBlobResult {
+        let result = ListBlobResult {
             request_id: req.request_id.clone(),
             source_sha256: req.source_sha256.clone(),
             result: result.to_owned(),
             retry_after_s,
-        })
+        };
+        active.tunnel.answer_list(tunnel, result)
     };
     match answer {
         list_send::Answer::No(code, after) => {
             say(code, after);
         }
-        list_send::Answer::Offer(o) => {
+        list_send::Answer::Offer(o, list, from) => {
             #[cfg(test)]
             {
                 let hold = active.hold_list.lock().unwrap().take();
@@ -2654,23 +2676,39 @@ async fn on_list_request(
             // a while, and what switched the sync off or ended the link in between had nothing to take
             // back then. The lock is the one of the taking back, so that runs before this or after it.
             let mut l = active.lists.lock().unwrap_or_else(PoisonError::into_inner);
-            if l.stopped || !sources.config.load().cloud.sync.enabled {
+            let cfg = sources.config.load_full();
+            if l.stopped || !cfg.cloud.sync.enabled {
                 say(list_send::SYNC_OFF, 0);
                 return;
             }
-            // On another tunnel nobody asked, and its cloud may not take lists from this account.
-            if active.tunnel.status.snapshot().tunnel != snap.tunnel || !say(list_send::OFFERED, 0)
-            {
+            let of = list_send::Offered {
+                object: o.sha256,
+                text: o.text,
+                list,
+                from,
+            };
+            // The list's own settings can have moved too: a new view follows.
+            if !list_send::still_goes(&cfg, &of) {
+                say(list_send::CHANGED, 0);
                 return;
             }
-            let (sha, size) = (o.sha256, o.size);
-            if active
+            // Nothing goes on a tunnel that is not the one that asked, whose cloud may not take lists
+            // from this account: the answer and the offer are of that tunnel or of none.
+            if active.tunnel.status.snapshot().state != State::Up || !say(list_send::OFFERED, 0) {
+                return;
+            }
+            let size = o.size;
+            let (limits, clock) = (Arc::clone(&active.lists), Arc::clone(&active.clock));
+            let again = move || {
+                let mut l = limits.lock().unwrap_or_else(PoisonError::into_inner);
+                l.again(size, clock.now_unix())
+            };
+            let sent = active
                 .tunnel
-                .offer_file(LIST_KIND, o.file, sha, size)
-                .is_ok()
-            {
-                l.offered = Some(sha);
-                l.note(o.text, size, now);
+                .offer_file(tunnel, LIST_KIND, o.file, of.object, size, again);
+            if sent.is_ok() {
+                l.note(of.text, size, now);
+                l.offered = Some(of);
             }
         }
     }

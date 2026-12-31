@@ -671,17 +671,15 @@ pub fn is_category_list(name: &str) -> bool {
 /// name, or by an address of the source or of the repository that it is made from. Of any other list
 /// this build does not know the licence.
 pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
-    let url = l.url.as_ref().map(|u| u.trim().to_ascii_lowercase());
+    let url = l.url.as_ref().map(|u| same_address(u));
     let at = |s: &Source| {
         url.as_deref().is_some_and(|u| {
-            let repo = s.upstream_repo.as_ref().map(|r| {
-                format!(
-                    "https://raw.githubusercontent.com/{}/",
-                    r.to_ascii_lowercase()
-                )
-            });
-            let prefix = s.url_prefix.as_ref().map(|p| p.to_ascii_lowercase());
-            u == s.url.to_ascii_lowercase()
+            let repo = s
+                .upstream_repo
+                .as_ref()
+                .map(|r| same_address(&format!("https://raw.githubusercontent.com/{r}/")));
+            let prefix = s.url_prefix.as_ref().map(|p| same_address(p));
+            u == same_address(&s.url)
                 || [repo, prefix]
                     .iter()
                     .flatten()
@@ -692,6 +690,20 @@ pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
     (catalog().sources.iter())
         .filter(|s| s.cloud_text == CloudText::No)
         .find(|s| named.is_some_and(|n| n.id == s.id) || at(s))
+}
+
+/// One form for the spellings of an address, to see that two are the same one: in lower case, without
+/// the scheme, the user information, the scheme's own port, a dot after the host, a query or a
+/// fragment. Only for [`stays_home`]: it takes more for the same than a download would.
+fn same_address(url: &str) -> String {
+    let url = url.trim().to_ascii_lowercase();
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let port = if scheme == "http" { ":80" } else { ":443" };
+    let host = host.strip_suffix(port).unwrap_or(host);
+    format!("{}{path}", host.trim_end_matches('.'))
 }
 
 /// The source a `cat-` list name stands for.

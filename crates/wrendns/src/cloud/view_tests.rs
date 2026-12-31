@@ -523,6 +523,24 @@ fn cld_924_a_list_that_may_not_be_passed_on_stays_home_with_a_tick_too() {
         "https://raw.githubusercontent.com/{repo}/master/x"
     )));
     assert!(!barred("https://lists.example.org/a.txt"));
+    // The same address in another spelling.
+    let (host, path) = porn.url["https://".len()..].split_once('/').unwrap();
+    for spelled in [
+        format!("https://{host}:443/{path}"),
+        format!("https://{host}./{path}"),
+        format!("https://{host}.:443/{path}"),
+        format!("https://someone@{host}/{path}"),
+        format!("HTTPS://{}/{path}", host.to_uppercase()),
+        format!("http://{host}:80/{path}"),
+        format!("{}?v=2", porn.url),
+        format!("{}#top", porn.url),
+    ] {
+        assert!(barred(&spelled), "{spelled}");
+    }
+    assert!(
+        !barred(&format!("https://{host}:8443/{path}")),
+        "another server"
+    );
 
     let mut c = Case::new(&format!(
         "[[list]]\nname = \"mine\"\nurl = \"{}\"\n[[list]]\nname = \"ads\"\nurl = \"https://lists.example.org/ads.txt\"\n",
