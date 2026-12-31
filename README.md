@@ -388,7 +388,7 @@ Performance is a feature, and every claim comes from the reproducible harness in
 
 In daily use, a Raspberry Pi 4 with 4 million blocking rules uses about 150 MiB.
 
-The image gate and the memory gates with DHCP on (idle, and with 16,384 leases) are hard: CI fails a change that crosses them. How each figure was measured is in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
+The image gate is hard, and so are the memory gates that CI checks with DHCP on (idle: 16 MiB of own data and 48 MiB in all for its larger test build; 128 MiB with 16,384 leases): CI fails a change that crosses them. How each figure was measured is in [`docs/v1-gate.md`](docs/v1-gate.md) and on the site's [performance page](https://www.wrendns.com/performance.html).
 
 ## Documentation
 
