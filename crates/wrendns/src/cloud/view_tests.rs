@@ -665,8 +665,23 @@ fn cld_924_a_dot_dot_takes_no_address_out_of_a_barred_source() {
     ] {
         assert!(barred(url), "{url}");
     }
+    // Both kinds in one address, in every order.
+    let pd = "Bon-Appetit/porn-domains";
+    for url in [
+        format!("https://raw.githubusercontent.com/x/../{pd}/main/%2e%2e/%2e%2e/block.txt"),
+        format!("https://raw.githubusercontent.com/x/../{pd}/main/%2e%2e/%2e%2e/%2e%2e/block.txt"),
+        format!("https://raw.githubusercontent.com/x/../{pd}/main/.%2e/.%2e/block.txt"),
+        "https://raw.githubusercontent.com/Bon-Appetit/x/../porn-domains/main/%2e%2e/%2e%2e/block.txt".into(),
+        format!("https://raw.githubusercontent.com/x%2fy/../{pd}/main/%2e%2e/%2e%2e/block.txt"),
+        format!("https://raw.github.com/x/../{pd}/main/%2e%2e/%2e%2e/block.txt"),
+        "https://raw.githubusercontent.com/x/../AssoEchap/stalkerware-indicators/master/%2e%2e/%2e%2e/generated/hosts".into(),
+        format!("https://cdn.jsdelivr.net/x/../gh/{pd}@main/%2e%2e/%2e%2e/%2e%2e/block.txt"),
+    ] {
+        assert!(barred(&url), "{url}");
+    }
     // A public list of another repository goes, also with a `..` in its address.
     for url in [
+        "https://raw.githubusercontent.com/x/../hagezi/dns-blocklists/main/%2e%2e/adblock/pro.txt",
         "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
         "https://raw.github.com/hagezi/dns-blocklists/main/adblock/pro.txt",
         "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/ultimate.txt",

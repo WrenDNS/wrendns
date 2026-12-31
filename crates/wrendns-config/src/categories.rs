@@ -682,7 +682,7 @@ const REPO_HOSTS: [&str; 10] = [
     "testingcf.jsdelivr.net/gh",
 ];
 
-/// True when `url`, in one of the forms of [`address_forms`], is of the repository `repo` (`owner/name`): after
+/// True when `url`, in the form of [`same_address`], is of the repository `repo` (`owner/name`): after
 /// its name comes a folder, `.git`, or the `@` before a version on the CDN.
 fn in_repo(url: &str, repo: &str) -> bool {
     REPO_HOSTS.iter().any(|host| {
@@ -696,18 +696,32 @@ fn in_repo(url: &str, repo: &str) -> bool {
 /// name, or by an address of the source or of the repository that it is made from. Of any other list
 /// this build does not know the licence.
 pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
-    let forms = l.url.as_ref().map(|u| address_forms(u));
+    let read = l.url.as_ref().map(|u| read_address(u));
     let at = |s: &Source| {
-        forms.iter().flatten().any(|u| {
-            let prefix = s.url_prefix.as_deref();
-            // The repository that the source names, or that its files are under.
-            let repo = s.upstream_repo.as_deref().or_else(|| {
-                (prefix?.strip_prefix("https://raw.githubusercontent.com/"))?.strip_suffix('/')
+        let Some((u, dot_dot)) = &read else {
+            return false;
+        };
+        let prefix = s.url_prefix.as_deref();
+        // The repository that the source names, or that its files are under.
+        let repo = s.upstream_repo.as_deref().or_else(|| {
+            (prefix?.strip_prefix("https://raw.githubusercontent.com/"))?.strip_suffix('/')
+        });
+        if *dot_dot {
+            let repos = repo.iter().flat_map(|r| {
+                REPO_HOSTS
+                    .iter()
+                    .map(move |host| format!("https://{host}/{r}"))
             });
+            std::iter::once(s.url.as_str())
+                .chain(prefix)
+                .map(str::to_owned)
+                .chain(repos)
+                .any(|barred| in_order(u, &same_address(&barred)))
+        } else {
             *u == same_address(&s.url)
                 || prefix.is_some_and(|p| u.starts_with(&same_address(p)))
                 || repo.is_some_and(|r| in_repo(u, r))
-        })
+        }
     };
     let named = source_of_list(l.name.as_str());
     (catalog().sources.iter())
@@ -722,22 +736,30 @@ pub fn stays_home(l: &crate::FilterList) -> Option<&'static Source> {
 /// with other letters than ASCII, or with `%`, needs no form: the download refuses it. Only for
 /// [`stays_home`]: it takes more for the same than a server would.
 fn same_address(url: &str) -> String {
-    let (host, path) = host_and_path(url);
-    format!("{host}{}", plain_path(path, DotDot::Resolves)).to_ascii_lowercase()
+    read_address(url).0
 }
 
-/// REQ: CLD-924 — the forms that the address of a list is compared in, so that a `..` never takes it out
-/// of a barred folder or repository: [`same_address`], where a `..` takes away the segment before it; the
-/// same where it takes away nothing; and the last one again after the `..` that the download resolves
-/// before it asks. One form that matches is enough.
-fn address_forms(url: &str) -> [String; 3] {
+/// [`same_address`], and whether the path has a `..`, however it is written.
+fn read_address(url: &str) -> (String, bool) {
     let (host, path) = host_and_path(url);
-    [
-        plain_path(path, DotDot::Resolves),
-        plain_path(path, DotDot::LeftOut),
-        plain_path(&as_sent(path), DotDot::LeftOut),
-    ]
-    .map(|path| format!("{host}{path}").to_ascii_lowercase())
+    let (path, dot_dot) = plain_path(path);
+    (format!("{host}{path}").to_ascii_lowercase(), dot_dot)
+}
+
+/// REQ: CLD-924 — for an address with a `..`: a server takes parts of a path away and adds none, so it
+/// can be `barred` when it has the same host and the segments of that path come in their order in it,
+/// with any others between them. A segment may go on with `.git`, or with `@` and a version. Both are
+/// in the form of [`same_address`].
+fn in_order(url: &str, barred: &str) -> bool {
+    let mut have = url.split_terminator('/');
+    let mut want = barred.split_terminator('/');
+    have.next() == want.next()
+        && want.all(|w| {
+            have.any(|h| {
+                h.strip_prefix(w)
+                    .is_some_and(|more| more.is_empty() || more == ".git" || more.starts_with('@'))
+            })
+        })
 }
 
 /// The host of an address, with a port of its own, and its path as written.
@@ -763,32 +785,9 @@ fn host_and_path(url: &str) -> (String, &str) {
     (format!("{}{port}", host.trim_end_matches('.')), path)
 }
 
-/// The path as the download sends it: its URL parser resolves each segment that is `.` or `..`, also with a
-/// dot written as `%2e`.
-fn as_sent(path: &str) -> String {
-    let mut kept = Vec::new();
-    for segment in path.split(['/', '\\']) {
-        match segment.to_ascii_lowercase().as_str() {
-            "." | "%2e" => {}
-            ".." | ".%2e" | "%2e." | "%2e%2e" => {
-                kept.pop();
-            }
-            _ => kept.push(segment),
-        }
-    }
-    kept.join("/")
-}
-
-/// What a `..` segment does in a form of a path.
-#[derive(Clone, Copy)]
-enum DotDot {
-    Resolves,
-    LeftOut,
-}
-
-/// The path as a server can read it: each `%XX` is its character, once; `\` is `/`; empty and `.`
-/// segments are left out, and a `..` as `dots` says. It begins and ends with `/`.
-fn plain_path(path: &str, dots: DotDot) -> String {
+/// The path as a server can read it: each `%XX` is its character, once; `\` is `/`; empty, `.` and `..`
+/// segments are left out. It begins and ends with `/`. Also whether there was a `..`.
+fn plain_path(path: &str) -> (String, bool) {
     let mut rest = path.as_bytes();
     let mut plain = Vec::with_capacity(rest.len());
     while let Some((&first, tail)) = rest.split_first() {
@@ -807,24 +806,19 @@ fn plain_path(path: &str, dots: DotDot) -> String {
     // Bytes that are no text become one mark, so two such paths can look alike: that only keeps more
     // at home.
     let plain = String::from_utf8_lossy(&plain);
-    let mut kept = Vec::new();
+    let mut out = String::from("/");
+    let mut dot_dot = false;
     for segment in plain.split('/') {
         match segment {
             "" | "." => {}
-            ".." => {
-                if matches!(dots, DotDot::Resolves) {
-                    kept.pop();
-                }
+            ".." => dot_dot = true,
+            s => {
+                out.push_str(s);
+                out.push('/');
             }
-            s => kept.push(s),
         }
     }
-    let mut out = String::from("/");
-    for s in kept {
-        out.push_str(s);
-        out.push('/');
-    }
-    out
+    (out, dot_dot)
 }
 
 /// The source a `cat-` list name stands for.
