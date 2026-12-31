@@ -505,8 +505,9 @@ test('api_918 the words for a certificate, its sentence and the check by name', 
     word({ waitingKey: { key: 'k', address: '192.0.2.9', at: iso(5) } }),
     word({ state: 'request_needed' }),
     word({ beingRevoked: true }),
+    word({ state: 'waiting', reason: 'admin' }),
     word({ allowed: false, state: 'off' }),
-  ]).toEqual(['not fetched yet', 'being ordered', 'waits: DNS permission or provider', 'the last order failed', 'waits for you', 'waits for the companion', 'being revoked', 'off']);
+  ]).toEqual(['not fetched yet', 'being ordered', 'waits: DNS permission or provider', 'the last order failed', 'waits for you', 'waits for the companion', 'being revoked', 'waiting', 'off']);
   const ours = { private: 'no domain', noProvider: 'no provider', upgrade: 'upgrade first' };
   const why = (over: Json) => blockedText(offer(over) as never, ours);
   expect([why({ blocked: 'domain_not_public' }), why({ blocked: 'no_provider' }), why({ blocked: 'upgrade_required' }), why({ blocked: 'no_provider', blockedDetail: 'said' })]).toEqual([

@@ -77,6 +77,8 @@ export function certificateWord(c: Certificate): { word: string; tone: '' | 'ok'
   if (c.state === 'ordering') return w('being ordered');
   if (c.state === 'request_needed') return w('waits for the companion');
   if (c.state === 'revoked') return w('revoked', 'warn');
+  // Without a key to allow or refuse (returned above) nothing waits for the administrator: a key was refused, or the names aren't answered.
+  if (c.reason === 'admin') return w('waiting', 'warn');
   return w(WAITS[c.reason ?? ''] ?? 'waiting', c.reason === 'queued' ? '' : 'warn');
 }
 
