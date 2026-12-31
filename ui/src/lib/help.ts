@@ -60,5 +60,5 @@ export function topic(all: Map<string, Topic> | undefined, id: string): Topic | 
 
 /** Where a topic's full documentation lives. */
 export function docsUrl(t: Topic): string | undefined {
-  return t.docs ? `https://github.com/nbacheller/wrendns/blob/main/docs/running.md#${t.docs}` : undefined;
+  return t.docs ? `https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#${t.docs}` : undefined;
 }

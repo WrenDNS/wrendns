@@ -1,6 +1,6 @@
 # Running WrenDNS
 
-> **Status:** stable releases are listed on the [releases page](https://github.com/nbacheller/wrendns/releases). This page describes `main`; each release's notes say what it contains. Releases before 1.0 can still change configuration keys and APIs, and their notes call out every such change. What stands between 0.x and 1.0 is tracked in [`docs/v1-gate.md`](v1-gate.md).
+> **Status:** stable releases are listed on the [releases page](https://github.com/WrenDNS/wrendns/releases). This page describes `main`; each release's notes say what it contains. Releases before 1.0 can still change configuration keys and APIs, and their notes call out every such change. What stands between 0.x and 1.0 is tracked in [`docs/v1-gate.md`](v1-gate.md).
 
 ## Start
 ```sh
@@ -63,8 +63,8 @@ Two ways, both with real client addresses (host networking) and port 53 without 
 **Docker Compose (recommended):** `deploy/compose/` has `compose.yaml` and a starter `wrendns.toml` (encrypted upstreams, one balanced blocklist, a 7-day query log).
 ```sh
 mkdir wrendns && cd wrendns
-curl -fsSLO https://raw.githubusercontent.com/nbacheller/wrendns/main/deploy/compose/compose.yaml
-curl -fsSLO https://raw.githubusercontent.com/nbacheller/wrendns/main/deploy/compose/wrendns.toml
+curl -fsSLO https://raw.githubusercontent.com/WrenDNS/wrendns/main/deploy/compose/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/WrenDNS/wrendns/main/deploy/compose/wrendns.toml
 docker compose up -d
 docker compose exec wrendns wrendns auth setup-token     # then open https://<pi>:8053/ (accept the self-signed cert)
 ```
@@ -72,7 +72,7 @@ The container uses the host network, a read-only root filesystem, and only `NET_
 
 **Native (systemd):** `deploy/systemd/install.sh` downloads the static binary for your CPU, checks the release signature (minisign) and its SHA-256, creates a `wrendns` system user, installs a sandboxed systemd unit (`ProtectSystem=strict`, only `CAP_NET_BIND_SERVICE`, `MemoryMax=256M`) and the starter config (an existing `/etc/wrendns/wrendns.toml` is kept; on fresh installs it also creates `/var/lib/wrendns/secrets.key` owned by `wrendns`, mode `0600`, and enables self-signed HTTPS on port 8053 in the starter config), then starts the service and waits until it's ready.
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/nbacheller/wrendns/main/deploy/systemd/install.sh
+curl -fsSLO https://raw.githubusercontent.com/WrenDNS/wrendns/main/deploy/systemd/install.sh
 less install.sh                     # read before running as root
 sudo sh install.sh                  # the latest release; --edge: builds from main
 sudo -u wrendns wrendns auth setup-token -c /etc/wrendns/wrendns.toml

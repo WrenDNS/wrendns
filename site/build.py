@@ -230,10 +230,10 @@ def add_social_tags(name, page):
 # raw files (install.sh, the compose bundle) answer 404, so the site shows them as plain text instead of links.
 # Setting "repoPublic": true at launch brings every link back; nothing else changes.
 REPO_PENDING = "Source and downloads open at launch"
-_REPO_URL = r'(?:https://github\.com/nbacheller/wrendns(?=["/#?])[^"]*|https://raw\.githubusercontent\.com/nbacheller/wrendns/[^"]*)'
+_REPO_URL = r'(?:https://github\.com/WrenDNS/wrendns(?=["/#?])[^"]*|https://raw\.githubusercontent\.com/WrenDNS/wrendns/[^"]*)'
 _REPO_LINK = re.compile(r'<a\b([^>]*)\bhref="' + _REPO_URL + r'"[^>]*>(.*?)</a>', re.S)
-_REPO_DOWNLOAD = re.compile(r'https://(?:raw\.githubusercontent\.com/nbacheller/wrendns/|github\.com/nbacheller/wrendns/releases/latest/download/)')
-_REPO_PRE = re.compile(r'(<pre\b[^>]*>(?:(?!</pre>).)*?https://(?:raw\.githubusercontent\.com|github\.com)/nbacheller/wrendns'
+_REPO_DOWNLOAD = re.compile(r'https://(?:raw\.githubusercontent\.com/WrenDNS/wrendns/|github\.com/WrenDNS/wrendns/releases/latest/download/)')
+_REPO_PRE = re.compile(r'(<pre\b[^>]*>(?:(?!</pre>).)*?https://(?:raw\.githubusercontent\.com|github\.com)/WrenDNS/wrendns'
                        r'(?:(?!</pre>).)*?</pre>)', re.S)
 
 
@@ -418,7 +418,7 @@ def build_stamp():
 
 
 def req_link(r):
-    return '<a class="req" href="https://github.com/nbacheller/wrendns/blob/main/spec/01-requirements.md">{}</a>'.format(
+    return '<a class="req" href="https://github.com/WrenDNS/wrendns/blob/main/spec/01-requirements.md">{}</a>'.format(
         html.escape(r)
     )
 
@@ -781,7 +781,7 @@ def render_bench(page):
     out = ['<div class="card bench">']
     out.append(
         "<p><b>{cpu}</b> ({cores} threads, {arch}, Linux {kernel}) · {workers} DNS workers · {date} · "
-        'commit <a href="https://github.com/nbacheller/wrendns/commit/{full}">{rev}</a> · '
+        'commit <a href="https://github.com/WrenDNS/wrendns/commit/{full}">{rev}</a> · '
         '<a href="{raw}">raw results (JSON)</a></p>'.format(
             cpu=html.escape(host["cpu"]), cores=host["cores"], arch=host["arch"],
             kernel=html.escape(host["kernel"].split("-")[0]), workers=srv["workers"],
@@ -1093,7 +1093,7 @@ def render_glossary(page):
     out = []
     for t in sorted(data["topics"], key=lambda t: t["title"].lower()):
         docs = (
-            ' <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#{}">Docs</a>'.format(t["docs"])
+            ' <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/running.md#{}">Docs</a>'.format(t["docs"])
             if t.get("docs") else ""
         )
         path = ' <span class="pill supported">{}</span>'.format(FLOW_TEXT[t["diagram"]]) if t.get("diagram") else ""
@@ -1116,8 +1116,8 @@ def render_glossary(page):
 # REQ: DOC-004, DOC-006 (T6.10) — the "For nerds" page: an interactive architecture view built
 # from site/data/architecture.json and checked against the repo, so it can't drift. Arrows,
 # "used by", line counts and dependency users come from the code, not from the JSON.
-GH = "https://github.com/nbacheller/wrendns/blob/main/"
-GH_TREE = "https://github.com/nbacheller/wrendns/tree/main/"
+GH = "https://github.com/WrenDNS/wrendns/blob/main/"
+GH_TREE = "https://github.com/WrenDNS/wrendns/tree/main/"
 
 
 def cargo_deps(path):

@@ -6,7 +6,7 @@ WrenDNS answers every DNS question on a network and holds credentials for router
 
 Please report privately, never in a public issue, discussion or pull request.
 
-1. **GitHub private vulnerability reporting (preferred):** [open a private report](https://github.com/nbacheller/wrendns/security/advisories/new). Only the maintainer sees it, and the fix, the advisory and the credit are worked out there with you.
+1. **GitHub private vulnerability reporting (preferred):** [open a private report](https://github.com/WrenDNS/wrendns/security/advisories/new). Only the maintainer sees it, and the fix, the advisory and the credit are worked out there with you.
 2. **Email:** [support@wrendns.com](mailto:support@wrendns.com) with **SECURITY** at the start of the subject.
 
 Include what you can: the version (`wrendns --version`), how WrenDNS runs (native, container, Helm), the steps or a proof of concept, and what an attacker gains. A [support package](https://www.wrendns.com/support) made at the `strict` level is safe to attach: it replaces addresses and names and removes secrets. Don't send real credentials or someone else's data.

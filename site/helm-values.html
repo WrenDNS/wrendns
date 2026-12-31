@@ -21,7 +21,7 @@
     <li>The whole file, with its comments, for the version you install:
 <pre><code>helm show values oci://ghcr.io/wrendns/charts/wrendns > values.yaml
 # or one version: --version X.Y.Z (builds from main: --devel, or --version X.Y.Z-edge.N)</code></pre></li>
-    <li>The file on GitHub: <a href="https://github.com/nbacheller/wrendns/blob/main/deploy/helm/wrendns/values.yaml"><code>deploy/helm/wrendns/values.yaml</code></a>.</li>
+    <li>The file on GitHub: <a href="https://github.com/WrenDNS/wrendns/blob/main/deploy/helm/wrendns/values.yaml"><code>deploy/helm/wrendns/values.yaml</code></a>.</li>
     <li>Keep only what you change in your own file and install with <code>-f my-values.yaml</code>. The chart checks values against its schema, so a mistyped value fails the install with the key's path.</li>
     <li>WrenDNS's own settings go in <code>config:</code> as TOML; every key is in the <a href="config.html">configuration reference</a>.</li>
   </ul>

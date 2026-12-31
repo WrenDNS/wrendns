@@ -71,7 +71,7 @@ jobs:
           BRANCH: cla-signatures
           FILE: signatures/cla.json
           SENTENCE: I have read the CLA Document and I hereby sign the CLA
-          DOC: https://github.com/nbacheller/wrendns/blob/main/CONTRIBUTING.md#contributor-licence-agreement
+          DOC: https://github.com/WrenDNS/wrendns/blob/main/CONTRIBUTING.md#contributor-licence-agreement
         run: |
           set -euo pipefail
           case "$PR" in ''|*[!0-9]*) echo "no pull request number"; exit 1;; esac

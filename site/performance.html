@@ -18,12 +18,12 @@
   <h1>Performance</h1>
   <p class="lede">Numbers from the project's own benchmark harness (<code>make bench-full</code>), on loopback, with the raw results one click away.</p>
 <!-- @bench -->
-  <p class="muted">How to read this: <b>peak</b> is the most queries per second the server answered with no loss while <code>dnsperf</code> pushed as hard as it could on the same machine; latency at peak is mostly queueing in the load generator. The <b>at 25 / 50 / 75% load</b> rows replay a fixed rate below that peak: that's what devices on a home network experience. <code>cache-hot</code> asks 10,000 names repeatedly (answers from the cache), <code>blocked</code> asks names on the blocklists (answered by the filter, about 2.7 million names loaded), and <code>miss-heavy</code> sends unique names at a fixed 2,000 per second, each one resolved through a local stub upstream. Harness details: <a href="https://github.com/nbacheller/wrendns/blob/main/bench/README.md">bench/README.md</a>.</p>
+  <p class="muted">How to read this: <b>peak</b> is the most queries per second the server answered with no loss while <code>dnsperf</code> pushed as hard as it could on the same machine; latency at peak is mostly queueing in the load generator. The <b>at 25 / 50 / 75% load</b> rows replay a fixed rate below that peak: that's what devices on a home network experience. <code>cache-hot</code> asks 10,000 names repeatedly (answers from the cache), <code>blocked</code> asks names on the blocklists (answered by the filter, about 2.7 million names loaded), and <code>miss-heavy</code> sends unique names at a fixed 2,000 per second, each one resolved through a local stub upstream. Harness details: <a href="https://github.com/WrenDNS/wrendns/blob/main/bench/README.md">bench/README.md</a>.</p>
 </section>
 
 <section>
   <h2>Against the v1.0 targets</h2>
-  <p>The release gate for 1.0 sets targets for speed and footprint. These were measured on the shipped build, with the method for each one in <a href="https://github.com/nbacheller/wrendns/blob/main/docs/v1-gate.md">docs/v1-gate.md</a>.</p>
+  <p>The release gate for 1.0 sets targets for speed and footprint. These were measured on the shipped build, with the method for each one in <a href="https://github.com/WrenDNS/wrendns/blob/main/docs/v1-gate.md">docs/v1-gate.md</a>.</p>
   <div class="table-wrap"><table class="std wrap">
     <thead><tr><th>What</th><th>Target</th><th>Measured</th></tr></thead>
     <tbody>

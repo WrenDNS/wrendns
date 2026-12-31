@@ -232,7 +232,7 @@ impl Client {
             tls_h2: TlsConnector::from(Arc::new(h2)),
             resolver,
             user_agent: format!(
-                "WrenDNS/{} (+https://github.com/nbacheller/wrendns)",
+                "WrenDNS/{} (+https://github.com/WrenDNS/wrendns)",
                 env!("CARGO_PKG_VERSION")
             ),
             link_local: false,
