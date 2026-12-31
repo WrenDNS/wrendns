@@ -20,7 +20,7 @@ use wrendns_net::IfAddr;
 
 use super::*;
 use crate::companions_tests::{Fixture, admin_caller, sample_companion_json};
-use crate::secrets_api_tests::{GATE, pair_features};
+use crate::secrets_api_tests::{GATE, pair_both_features, pair_features};
 
 const ISSUER: &str = "wrendns:reg:test";
 const NOW: u64 = 1_800_000_000;
@@ -567,6 +567,7 @@ fn patch(setting: NodeFactsSetting) -> CompanionPatch {
 /// log; an entry that is there needs no migration.
 #[tokio::test]
 async fn api_920_turning_it_on_is_guarded_and_off_is_simple() {
+    let _turn = GATE.lock().await;
     let f = Fixture::new(|_, _| {});
     let _ = f.src.guarded.set(Arc::clone(&f.engine));
     let caller = admin_caller();
@@ -579,6 +580,17 @@ async fn api_920_turning_it_on_is_guarded_and_off_is_simple() {
         .unwrap();
     assert!(pv.effect.contains("node facts: yes"), "{}", pv.effect);
     assert!(pv.effect.contains("node facts: no"), "{}", pv.effect);
+    // The right that the default gives has a line of its own, for `xdr` only.
+    let lines: Vec<&String> = pv
+        .warnings
+        .iter()
+        .filter(|w| w.contains("which DNS servers it asks"))
+        .collect();
+    assert!(
+        lines.len() == 1 && lines[0].contains("`xdr`"),
+        "{:?}",
+        pv.warnings
+    );
     let allowed = |id: &str| entry(&f.src, id).unwrap().node_facts_allowed();
     assert!(allowed("xdr") && !allowed("hub"));
 
@@ -649,6 +661,76 @@ async fn api_920_an_explicit_value_waits_for_an_older_member() {
     assert_eq!(served.companion.len(), 1);
     let text = serde_json::to_string(&served.companion).unwrap();
     assert!(!text.contains("node_facts"), "{text}");
+}
+
+/// REQ: API-920, CLU-010 - while a member doesn't know the setting, the default gives nothing on a
+/// primary or a replica; a value that is set counts.
+#[tokio::test]
+async fn api_920_no_default_right_while_a_member_does_not_know_it() {
+    let _turn = GATE.lock().await;
+    let older: Vec<String> = own_features()
+        .into_iter()
+        .filter(|f| f != Feature::CompanionNodeFacts.name())
+        .collect();
+    let mixed = pair_features("1.2.0", "1.1.1", Some(older.clone())).await;
+    let old_primary = pair_both_features("1.1.1", "1.2.0", Some(older), None).await;
+    let same = pair_features("1.2.0", "1.2.0", None).await;
+    for (cluster, known) in [
+        (&mixed.primary, false),
+        (&old_primary.replica, false),
+        (&same.primary, true),
+        (&same.replica, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = crate::http::tests::sources_in(dir.path());
+        src.cluster = Some(Arc::clone(cluster));
+        let cfg = Config {
+            companion: entries(&[entry_json("xdr", None), entry_json("hub", Some("on"))]),
+            ..Config::default()
+        };
+        src.config = arc_swap::ArcSwap::from_pointee(cfg);
+        let right = |id: &str| allowed(&src, &entry(&src, id).unwrap());
+        assert_eq!(right("xdr"), known);
+        assert!(right("hub"));
+    }
+}
+
+/// REQ: API-920, CLU-010 - during a start-up hold, another edit keeps a stored `off`, and a change of
+/// the setting itself waits.
+#[tokio::test]
+async fn api_920_a_start_up_hold_keeps_a_stored_off() {
+    let _turn = GATE.lock().await;
+    let f = Fixture::new(|_, _| {});
+    let _ = f.src.guarded.set(Arc::clone(&f.engine));
+    f.put(&admin_caller(), vec![entry_json("xdr", Some("off"))])
+        .await
+        .unwrap();
+    let mut served = (**f.src.config.load()).clone();
+    f.src.unheld.store(Some(Arc::new(served.clone())));
+    let hold = &crate::upgrade_gate::HOLD;
+    assert!(hold.at_start_for(&mut served, true, &[Feature::Companions]));
+    f.src.config.store(Arc::new(served.clone()));
+
+    let change =
+        |patch| crate::companions::patch_companion(&f.src, "xdr".to_owned(), patch, "admin".into());
+    let simple = change(CompanionPatch {
+        header_timeout_s: Some(20),
+        ..CompanionPatch::default()
+    })
+    .await;
+    // The reload of the hold leaves the key out again.
+    f.src.config.store(Arc::new(served));
+    let auto = change(patch(NodeFactsSetting::Automatic)).await;
+    hold.clear();
+
+    let simple = simple.unwrap();
+    assert_eq!(simple.node_facts, Some(NodeFactsSetting::Off));
+    assert_eq!(simple.node_facts_allowed, Some(false));
+    assert_eq!(auto.unwrap_err().code, Code::UpgradeRequired);
+    let state = Arc::clone(f.src.auth.get().unwrap().state());
+    let stored = crate::managed::entries(&state).companions;
+    assert_eq!(stored[0].1.header_timeout_s, 20);
+    assert_eq!(stored[0].1.node_facts.as_str(), "off");
 }
 
 /// REQ: API-920 - the addresses of a cluster URL are taken as they are; a name is not looked up.

@@ -1895,7 +1895,7 @@ pub(crate) async fn build_self(
         time: rfc3339_utc(now_secs()),
         // REQ: API-920
         node_facts: crate::node_facts::entry(src, companion_id)
-            .is_some_and(|c| c.node_facts_allowed()),
+            .is_some_and(|c| crate::node_facts::allowed(src, &c)),
     })
 }
 

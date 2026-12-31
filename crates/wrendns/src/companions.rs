@@ -2228,7 +2228,7 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
                 && let Some(judged) = crate::node_facts::entry(src, c.id.as_str())
             {
                 entry.node_facts = Some(node_facts_setting(judged.node_facts));
-                entry.node_facts_allowed = Some(judged.node_facts_allowed());
+                entry.node_facts_allowed = Some(crate::node_facts::allowed(src, &judged));
             }
             if c.enabled
                 && let Some(product) = &c.product
@@ -3006,6 +3006,24 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     let before_cfg = src.config.load_full();
     let member_ips = member_ips_of(src);
 
+    // REQ: API-920, CLU-010 (ADR-1248) - a start-up hold has the key `node_facts` out of the list
+    // in force. What is stored stays: a write keeps it, and one that names it waits.
+    let facts_held = crate::upgrade_gate::HOLD
+        .held_features()
+        .contains(&wrendns_cluster::gate::Feature::CompanionNodeFacts);
+    if facts_held
+        && let Write::Edit(EditOp::Patch { patch, .. }) = &write
+        && patch.node_facts.is_some()
+    {
+        return Err(Problem::new(
+            Code::UpgradeRequired,
+            crate::upgrade_gate::HOLD
+                .reason(src.cluster.as_deref())
+                .unwrap_or_else(|| "an upgrade of the cluster is not complete".to_owned()),
+        )
+        .hint("Upgrade every member named, then repeat the write. DNS is unaffected."));
+    }
+
     // An edit is applied to the list in force now, under the lock, so it can never undo a
     // narrowing (a removal, a disable, a scope cut) that was written meanwhile.
     let (companions, adopt_records, keep_records) = match write {
@@ -3040,11 +3058,21 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
 
     let mut entries = crate::managed::entries(&state);
     // Filter out companions defined in files (files win).
-    let api_companions: Vec<(String, CompanionConfig)> = companions
+    let mut api_companions: Vec<(String, CompanionConfig)> = companions
         .into_iter()
         .filter(|c| !file_cfg.companion.iter().any(|f| f.id == c.id))
         .map(|c| (c.id.to_string(), c))
         .collect();
+
+    let stored_facts: BTreeMap<String, CompanionNodeFacts> = if facts_held {
+        entries
+            .companions
+            .iter()
+            .map(|(id, c)| (id.clone(), c.node_facts))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
 
     // P3: remove any adopted ordinary API records if they match the companion's addresses.
     let mut records_to_delete: Vec<String> = Vec::new();
@@ -3227,6 +3255,13 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
                 .hint("Upgrade every member named, then repeat the write. DNS is unaffected.")
         },
     )?;
+
+    // REQ: API-920 - only now: the value was stored before the hold, so the gate is not for it.
+    for (id, c) in &mut api_companions {
+        if let Some(stored) = stored_facts.get(id) {
+            c.node_facts = *stored;
+        }
+    }
 
     let now = u64::try_from(unix_now_i64()).unwrap_or(0);
 
@@ -3436,6 +3471,7 @@ pub(crate) async fn patch_companion(
         .into_iter()
         .find(|c| c.id.as_str() == id)
         .ok_or_else(|| Problem::new(Code::CompanionNotFound, format!("no companion `{id}`")))?;
+    let names_node_facts = patch.node_facts.is_some();
     // REQ: API-920, CLU-010 - judged here too: an older primary would drop the field from the patch.
     let mut after = (*src.config.load_full()).clone();
     if let Some(c) = after.companion.iter_mut().find(|c| c.id == updated.id) {
@@ -3462,6 +3498,17 @@ pub(crate) async fn patch_companion(
         .auth
         .get()
         .and_then(|a| a.companion_token_states().get(updated.id.as_str()).copied());
+    // REQ: API-920 - the right as this node judges it. A start-up hold has the key out of the
+    // list that the patch was applied to, so a value that it didn't name comes from there.
+    if entry.node_facts.is_some() {
+        let mut judged = updated.clone();
+        if !names_node_facts && let Some(held) = crate::node_facts::entry(src, updated.id.as_str())
+        {
+            judged.node_facts = held.node_facts;
+        }
+        entry.node_facts = Some(node_facts_setting(judged.node_facts));
+        entry.node_facts_allowed = Some(crate::node_facts::allowed(src, &judged));
+    }
     if !updated.link {
         apply_pairing_state(&mut entry, updated.enabled, tok_state, true);
     }

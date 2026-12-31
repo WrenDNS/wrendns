@@ -1322,7 +1322,7 @@ A companion that watches the network sees a node ask public resolvers and name s
 | `429` `rate_limited` | more than 60 calls a minute for one token on one node; wait as `Retry-After` says |
 | `401` | as for [`self`](#3-endpoints-on-the-node) |
 
-**The right.** A setting of the companion's entry. Not set, the companion with the id `xdr` has it and every other one doesn't. An administrator can turn it on for another one (a guarded change) and can turn it off. `Self.node_facts` says which it is.
+**The right.** A setting of the companion's entry. Not set, the companion with the id `xdr` has it and every other one doesn't. An administrator can turn it on for another one (a guarded change) and can turn it off. `Self.node_facts` says which it is. While a node doesn't know that every member of its cluster knows this setting, the default gives nothing on it: `Self.node_facts` is `false` and the call answers `403 companion_node_facts_off`. A right that is turned on counts. So a companion asks again later, and judges each node by its own answer.
 
 ### 18.1 The Fields
 

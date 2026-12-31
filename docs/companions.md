@@ -213,7 +213,11 @@ A node tells only about itself. It gives no path, query or user part of a DoH ad
 
 **What it sees** on the same line shows the real answer of the node whose web UI you use. A link has no such line. The audit log records each change (`companion.node_facts`).
 
-In a configuration file the setting is `node_facts = "on"` or `"off"` on a `[[companion]]` entry. Leave it out for the default. A member of an older version does not know the key. So a value other than the default waits until every node is upgraded. This includes turning `xdr` off during an upgrade of the cluster. An older node has no such call and answers `404`; the companion then goes on without the facts.
+In a configuration file the setting is `node_facts = "on"` or `"off"` on a `[[companion]]` entry. Leave it out for the default. A member of an older version does not know the key. So a value other than the default waits until every node is upgraded. An older node has no such call and answers `404`; the companion then goes on without the facts.
+
+**While the cluster has mixed versions**, the default gives nothing: a node answers `403` to `xdr` until it knows that every member is upgraded, so there is nothing to turn off in that time. The default starts when the upgrade is complete. A member that is off the whole time counts as not upgraded; remove it if it is gone for good. A node knows the other members that it has a connection to. In a cluster of three or more nodes with manual failover, a replica has a connection to the primary only, so the default stays off on that replica. Turn the setting **on** for the companion to give the right on every node.
+
+If a node starts while a member does not know the setting, a stored value stays as it was. You cannot change it until every member is upgraded.
 
 The answer is the node's statement, not a proof. See [Section 18 of the contract](companions/contract-v1.md#18-node-facts-optional) for how a companion uses it.
 

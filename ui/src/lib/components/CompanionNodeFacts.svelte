@@ -37,8 +37,10 @@
   // The companion `xdr` has the right without being set; any other has none.
   const automaticIsOn = $derived(c.id === 'xdr');
   const words = $derived(`${c.nodeFactsAllowed ? 'On' : 'Off'}${c.nodeFacts === 'automatic' ? ' (automatic)' : ''}`);
+  // `xdr` with nothing set and no right: the node doesn't know that every node is upgraded.
+  const waits = $derived(automaticIsOn && c.nodeFacts === 'automatic' && !c.nodeFactsAllowed);
   const value = $derived({
-    companion: items.map((i) => (i.id === c.id ? { ...i, node_facts: automaticIsOn ? 'automatic' : 'on' } : i)),
+    companion: items.map((i) => (i.id === c.id ? { ...i, node_facts: automaticIsOn && !waits ? 'automatic' : 'on' } : i)),
   });
 
   async function toggle(e: Event) {
@@ -87,6 +89,9 @@
   <HelpButton id="companion-node-facts" />
   <button class="link small" onclick={show} data-testid={`companion-node-facts-show-${c.id}`}>{seen ? 'Hide' : 'What it sees'}</button>
   <ErrorNote {error} />
+  {#if waits}
+    <div class="muted" data-testid={`companion-node-facts-waits-${c.id}`}>The default starts when this node knows that every node is upgraded. You can turn it on now.</div>
+  {/if}
   {#if asking && !c.nodeFactsAllowed}
     <GuardedChange
       id="companions"

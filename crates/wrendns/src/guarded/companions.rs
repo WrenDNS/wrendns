@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::Config;
 use wrendns_config::companion::{
-    CompanionConfig, CompanionRecord, companion_widened, parse_upstream,
+    CompanionConfig, CompanionNodeFacts, CompanionRecord, companion_widened, parse_upstream,
 };
 
 use super::engine::{Applier, CheckCx, Checked};
@@ -355,6 +355,18 @@ impl Applier for Companions {
                     c.min_role.as_str()
                 ));
                 continue;
+            }
+            // REQ: API-920 - a right that comes by the default gets a line of its own.
+            let had = cx
+                .cfg
+                .companion
+                .iter()
+                .any(|p| p.id == c.id && p.node_facts_allowed());
+            if c.node_facts == CompanionNodeFacts::Automatic && c.node_facts_allowed() && !had {
+                warnings.push(format!(
+                    "{}: Can read what this node is and which DNS servers it asks (on by default for the ID `{}`; the switch at its entry turns it off).",
+                    c.label, c.id
+                ));
             }
             summaries.push(format!(
                 "{} ({}) at {} [{}]; claims: {}; scopes: {}; node facts: {}; min role: {}",

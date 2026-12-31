@@ -21,7 +21,7 @@ use wrendns_api::node_facts::{
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_cluster::gate::Feature;
-use wrendns_config::companion::CompanionConfig;
+use wrendns_config::companion::{CompanionConfig, CompanionNodeFacts as Setting};
 use wrendns_config::{Config, DnsProviderKind, ListenProto};
 use wrendns_net::IfAddr;
 use wrendns_upstream::{Bootstrap, Endpoint, Host, Protocol, Router};
@@ -45,6 +45,16 @@ pub(crate) fn entry(src: &Sources, id: &str) -> Option<CompanionConfig> {
     cfg.companion.iter().find(|c| c.id.as_str() == id).cloned()
 }
 
+/// REQ: API-920, CLU-010 (ADR-1248) - whether `c` has the right on this node now. The default is
+/// given only while every member of the cluster is known to have `node_facts`: until then an `off`
+/// can't be written for all of them, and a node can't know of one that is written. A value that is
+/// set counts as it stands.
+pub(crate) fn allowed(src: &Sources, c: &CompanionConfig) -> bool {
+    c.node_facts_allowed()
+        && (c.node_facts != Setting::Automatic
+            || crate::upgrade_gate::known(src.cluster.as_deref(), Feature::CompanionNodeFacts))
+}
+
 /// REQ: API-920 - the answer of this node. With `as_companion` the companion `id` must have the right;
 /// an administrator sees it also without.
 pub(crate) async fn build(
@@ -64,7 +74,7 @@ pub(crate) async fn build(
             format!("no companion `{id}` that can read the node facts"),
         ));
     };
-    if as_companion && !found.node_facts_allowed() {
+    if as_companion && !allowed(src, &found) {
         return Err(Problem::new(
             Code::CompanionNodeFactsOff,
             "this companion may not read what this node is and which DNS servers it asks",

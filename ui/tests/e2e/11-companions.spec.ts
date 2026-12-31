@@ -1432,6 +1432,22 @@ test('api_920 node facts: on by default for xdr, what it sees, off and on again'
       await confirm('Review change');
       await expect(state).toHaveText('On (automatic)', { timeout: 15_000 });
       expect((await call()).status()).toBe(200);
+
+      // While a node doesn't know that every node is upgraded, the default gives nothing and says so.
+      const listUrl = /\/api\/v1\/companions$/;
+      await page.route(listUrl, async (route) => {
+        const response = await route.fetch();
+        const json = (await response.json()) as { companions: { id: string; nodeFactsAllowed?: boolean }[] };
+        for (const c of json.companions) if (c.id === id) c.nodeFactsAllowed = false;
+        await route.fulfill({ response, json });
+      });
+      try {
+        await page.reload();
+        await expect(card.getByTestId(`companion-node-facts-waits-${id}`)).toBeVisible({ timeout: 15_000 });
+        await expect(sw).not.toBeChecked();
+      } finally {
+        await page.unroute(listUrl);
+      }
     } finally {
       await apiCtx.dispose();
     }
