@@ -1026,6 +1026,8 @@ The very same `statement` as one that the node holds is no fault and changes not
 - It holds nothing and refused the statement: there is nothing to end. The product has no licence until a set brings a good statement.
 - It holds the sequence that the timestamp names: the proof is right. There is no renewal.
 
+"Fetch again" inside the paid period leaves the licence in the state `licensed`, as contract §14.3 says (the state `fetch_needed` starts after `not_after`), and the node starts to ask (below) as soon as it knows of a newer statement.
+
 So a refused statement never becomes "there is no renewal". This rests on the rules above that a sequence is used once and that a stream name never changes.
 
 **What it does not cover.** A timestamp that the node took earlier keeps its meaning. When it was issued after `not_after` and names the held sequence, the billing grace has begun, and rightly: there was no renewal then. A renewal that comes later ends that grace only when the node takes the new statement, or at least the new timestamp. A node that gets neither goes on to the end of the billing grace.
