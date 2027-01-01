@@ -907,6 +907,72 @@ async fn dns_911_the_upstreams_of_client_groups_are_asked_too() {
     }
 }
 
+/// REQ: DNS-911 - a location of the home's domain's name, and routes for the domain and above it to
+/// internal servers: the location answers before anything is forwarded, so the routes hold nothing back.
+/// The lookup for another server asks the server that the deepest route names, and no query of a client
+/// reaches either. Without the location the route wins again.
+#[tokio::test]
+async fn dns_911_a_route_behind_a_location_of_the_same_name() {
+    use wrendns_proto::{rcode, rtype};
+    let (a, public) = with_upstream(PUBLIC, "").await;
+    let (above, above_at) = Upstream::start(PRIVATE).await;
+    let (inner, inner_at) = Upstream::start(NO_NAME).await;
+    let mut tables =
+        "[[location]]\nslug = \"home\"\ndomain = \"example.net\"\nflat_names = false\nnetworks = [\"10.20.0.0/24\"]\n"
+            .to_owned();
+    for (group, at, suffix) in [
+        ("above", above_at, "example.net"),
+        ("inner", inner_at, APEX),
+    ] {
+        tables += &format!(
+            "[[upstream]]\nname = \"{group}\"\nurl = \"udp://{at}\"\n[[upstream_group]]\nname = \"{group}\"\nmembers = [\"{group}\"]\n[[route]]\nupstream_group = \"{group}\"\nmatch_suffix = [\"{suffix}\"]\n"
+        );
+    }
+    let more: wrendns_config::Config = toml::from_str(&tables).unwrap();
+    a.change(|c| {
+        c.location = more.location.clone();
+        c.upstream.extend(more.upstream.clone());
+        c.upstream_group.extend(more.upstream_group.clone());
+        c.route = more.route.clone();
+    })
+    .await;
+
+    a.answered().await;
+    assert!(a.answers());
+    assert_eq!(a.card(), ("answers", Vec::new()));
+    assert!(beacon::home_status(&a.h.src).located);
+    inner.was_asked().await;
+    assert_eq!(
+        (above.asked(), public.asked()),
+        (0, 0),
+        "the deepest route's"
+    );
+
+    // Nothing of a client's goes to either.
+    let asked = inner.asked();
+    let no_data = Some((rcode::NOERROR, vec![]));
+    assert_eq!(a.ask(APEX, rtype::AAAA, HERE), no_data);
+    assert_eq!(a.ask(APEX, rtype::A, AWAY), no_data);
+    assert_eq!((inner.asked(), above.asked()), (asked, 0));
+
+    inner.say(PRIVATE);
+    a.answered().await;
+    assert_eq!(a.card(), ("other_server", vec!["10.9.9.9".to_owned()]));
+    assert_eq!(a.ask(APEX, rtype::A, HERE), no_data);
+    a.change(|c| c.local.home_domain_answer = Some(true)).await;
+    assert!(a.answers());
+
+    a.change(|c| {
+        c.local.home_domain_answer = None;
+        c.location.clear();
+    })
+    .await;
+    assert_eq!(a.card().0, "own_route");
+    // The route's server again: forwarded, or out of the cache.
+    let routed = a.ask(APEX, rtype::A, HERE);
+    assert!(routed.is_none_or(|(_, d)| d == [vec![10, 9, 9, 9]]));
+}
+
 /// REQ: DNS-911 - a lookup without an answer changes nothing: not before the first, and neither an answer
 /// that is served nor the addresses that were found.
 #[tokio::test]
