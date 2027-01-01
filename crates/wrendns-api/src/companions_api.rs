@@ -23,6 +23,7 @@ use crate::auth::routes::{body, is_https, is_strict_loopback, principal, reason,
 use crate::auth::{
     Auth, CompanionEndedEntry, CompanionIntrospectOutcome, Role, Via, is_relayed, valid_nonce,
 };
+use crate::edge_facts::{CompanionEdgeFacts, EdgeFactsSetting, EdgeRouter};
 use crate::node_facts::{CompanionNodeFacts, NodeFactsSetting};
 use crate::problem::{Code, Problem};
 
@@ -124,6 +125,12 @@ pub struct CompanionEntry {
     /// REQ: API-920 — what the setting comes to: whether the companion may read the node facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_facts_allowed: Option<bool>,
+    /// REQ: API-921 — the setting `edge_facts` of the entry (administrators; not for a link).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_facts: Option<EdgeFactsSetting>,
+    /// REQ: API-921 — what the setting comes to: whether the companion may read the edge facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_facts_allowed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,6 +313,9 @@ pub struct CompanionPatch {
     /// right, is taken here; a change that gives it goes through the guarded row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_facts: Option<NodeFactsSetting>,
+    /// REQ: API-921 — the right to read the port forwards, taken and given as `node_facts` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_facts: Option<EdgeFactsSetting>,
     // Weakening fields: accepted during deserialisation only so we can answer 409
     // `weakening_needs_guarded` instead of silently ignoring them.
     #[serde(default)]
@@ -445,6 +455,7 @@ pub struct CompanionKeys {
 }
 
 /// Answer of `GET /api/v1/companions/self` (§7.14.2).
+#[allow(clippy::struct_excessive_bools)] // REQ: API-920, API-921 - each a field of its own in the contract
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CompanionSelf {
     pub schema: String,
@@ -470,6 +481,10 @@ pub struct CompanionSelf {
     /// the call leaves the field out.
     #[serde(default)]
     pub node_facts: bool,
+    /// REQ: API-921 — whether this companion may read `/self/edge-facts`. A node that doesn't know
+    /// the call leaves the field out.
+    #[serde(default)]
+    pub edge_facts: bool,
 }
 
 /// Pairing bundle returned once by `POST /api/v1/companions/{id}/token` (§7.14.5).
@@ -891,6 +906,18 @@ pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
         )
         .route("/api/v1/companions/self/blocks", get(companion_self_blocks))
         .route(
+            "/api/v1/companions/self/edge-facts",
+            get(companion_self_edge_facts),
+        )
+        .route(
+            "/api/v1/companions/{id}/edge-facts",
+            get(admin_companion_edge_facts),
+        )
+        .route(
+            "/api/v1/routers/{name}/port-forwards",
+            get(admin_router_port_forwards),
+        )
+        .route(
             "/api/v1/companions/self/node-facts",
             get(companion_self_node_facts),
         )
@@ -1017,6 +1044,8 @@ pub(crate) async fn list_companions(
             entry.enabled = None;
             entry.node_facts = None;
             entry.node_facts_allowed = None;
+            entry.edge_facts = None;
+            entry.edge_facts_allowed = None;
             entry.product = None;
             entry.cert = None;
             entry.skew_seconds = None;
@@ -1101,6 +1130,16 @@ pub(crate) async fn patch_companion(
             .and_then(|c| c.node_facts)
     });
     let facts_asked = patch.node_facts;
+    // REQ: API-921 — the audit says it when the right to read the edge facts is changed.
+    let edge_before = patch.edge_facts.and_then(|_| {
+        st.backend
+            .companions(true)
+            .companions
+            .into_iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.edge_facts)
+    });
+    let edge_asked = patch.edge_facts;
     let updated = st
         .backend
         .companion_patch(id.clone(), patch, q.list_version, p.username.clone())
@@ -1122,6 +1161,15 @@ pub(crate) async fn patch_companion(
             "allowed": updated.node_facts_allowed,
         });
         st.auth.record(&actor, "companion.node_facts", &id, &detail);
+    }
+    if edge_asked.is_some() && edge_asked != edge_before {
+        let detail = serde_json::json!({
+            "id": id,
+            "edgeFacts": updated.edge_facts,
+            "before": edge_before,
+            "allowed": updated.edge_facts_allowed,
+        });
+        st.auth.record(&actor, "companion.edge_facts", &id, &detail);
     }
     Ok(Json(updated))
 }
@@ -1954,6 +2002,76 @@ pub(crate) async fn admin_companion_node_facts(
     let _p = require_full_admin(&ext)?;
     let facts = st.backend.companion_node_facts(id, false).await?;
     Ok(no_store_json(facts))
+}
+
+// ---- Edge facts (REQ: API-921, ADR-1254)
+
+/// REQ: API-921 (issue #630) — which ports the network's gateways open to the internet.
+///
+/// Authenticated by a companion token. It is what the gateway's settings say, not a proof that a
+/// port can be reached: `UPnP`, IPv6 and other firewall rules are not in it. `403
+/// companion_edge_facts_off` without the right (on by default for the companion `xdr` only).
+#[utoipa::path(get, path = "/api/v1/companions/self/edge-facts", tag = "config",
+    responses(
+        (status = 200, body = CompanionEdgeFacts, description = "The port forwards of each router."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
+        (status = 403, body = Problem, description = "Companion token required, or the companion has no right to the edge facts (`companion_edge_facts_off`)."),
+        (status = 429, body = Problem, description = "Per-token rate limit exceeded (60/min).")
+    ))]
+pub(crate) async fn companion_self_edge_facts(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let p = principal(&ext)?;
+    let grant = require_companion_token(&ext)?;
+    st.auth
+        .check_companion_edge_facts_rate(companion_rate_key(&p, &grant.companion_id), now_secs())?;
+    let facts = st
+        .backend
+        .companion_edge_facts(grant.companion_id, true)
+        .await?;
+    Ok(no_store_json(facts))
+}
+
+/// REQ: API-921 (issue #630) — what a companion would read of the gateways, for its card.
+///
+/// Requires a full administrator session or token.
+#[utoipa::path(get, path = "/api/v1/companions/{id}/edge-facts", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    responses(
+        (status = 200, body = CompanionEdgeFacts, description = "The port forwards of each router."),
+        (status = 403, body = Problem, description = "Administrator required."),
+        (status = 404, body = Problem, description = "No companion with that ID that can read it.")
+    ))]
+pub(crate) async fn admin_companion_edge_facts(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let _p = require_full_admin(&ext)?;
+    let facts = st.backend.companion_edge_facts(id, false).await?;
+    Ok(no_store_json(facts))
+}
+
+/// REQ: API-921 (issue #630) — the port forwards of one router, as a companion would read them.
+///
+/// Requires a full administrator session or token. Asking also has the router's port forwards
+/// read for the next 15 minutes, so the first answer may say `not_read_yet`.
+#[utoipa::path(get, path = "/api/v1/routers/{name}/port-forwards", tag = "config",
+    params(("name" = String, Path, description = "Router name.")),
+    responses(
+        (status = 200, body = EdgeRouter, description = "The router's port forwards."),
+        (status = 403, body = Problem, description = "Administrator required."),
+        (status = 404, body = Problem, description = "No router with that name.")
+    ))]
+pub(crate) async fn admin_router_port_forwards(
+    State(st): State<CompanionsState>,
+    Path(name): Path<String>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let _p = require_full_admin(&ext)?;
+    let router = st.backend.router_port_forwards(name).await?;
+    Ok(no_store_json(router))
 }
 
 // ---- T55.2 companion block hook (REQ: API-912, ADR-1139 points 1-6, 12)

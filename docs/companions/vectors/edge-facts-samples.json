@@ -1,0 +1,219 @@
+{
+  "read": {
+    "schema": "wrendns.companion.edge-facts/1",
+    "issuer": "wrendns:reg:1f0c2a9e",
+    "node": "dns-a",
+    "time": "2026-12-31T12:00:00Z",
+    "valid_for_s": 300,
+    "kinds": [
+      "port_forwards"
+    ],
+    "routers": [
+      {
+        "name": "gateway",
+        "kind": "unifi",
+        "port_forwards": {
+          "readable": true,
+          "state": "ok",
+          "read_time": "2026-12-31T11:59:30Z",
+          "source": "this_node",
+          "entries": [
+            {
+              "name": "web",
+              "enabled": true,
+              "protocol": "tcp",
+              "outside_ports": [
+                {
+                  "from": 443,
+                  "to": 443
+                }
+              ],
+              "inside_address": "192.0.2.10",
+              "inside_ports": [
+                {
+                  "from": 8443,
+                  "to": 8443
+                }
+              ],
+              "sources": {
+                "limited": false,
+                "by": null,
+                "value": null
+              },
+              "interface": "wan",
+              "unclear": false
+            },
+            {
+              "name": "games",
+              "enabled": true,
+              "protocol": "tcp_udp",
+              "outside_ports": [
+                {
+                  "from": 80,
+                  "to": 80
+                },
+                {
+                  "from": 8000,
+                  "to": 8010
+                }
+              ],
+              "inside_address": "192.0.2.20",
+              "inside_ports": [
+                {
+                  "from": 80,
+                  "to": 80
+                },
+                {
+                  "from": 8000,
+                  "to": 8010
+                }
+              ],
+              "sources": {
+                "limited": true,
+                "by": "address",
+                "value": "198.51.100.0/24"
+              },
+              "interface": "wan",
+              "unclear": false
+            },
+            {
+              "name": "old",
+              "enabled": false,
+              "protocol": "udp",
+              "outside_ports": [
+                {
+                  "from": 1194,
+                  "to": 1194
+                }
+              ],
+              "inside_address": "192.0.2.30",
+              "inside_ports": [
+                {
+                  "from": 1194,
+                  "to": 1194
+                }
+              ],
+              "sources": {
+                "limited": true,
+                "by": "firewall_group",
+                "value": null
+              },
+              "interface": "wan",
+              "unclear": false
+            },
+            {
+              "name": "odd",
+              "enabled": true,
+              "protocol": null,
+              "outside_ports": null,
+              "inside_address": "192.0.2.40",
+              "inside_ports": [
+                {
+                  "from": 22,
+                  "to": 22
+                }
+              ],
+              "sources": {
+                "limited": null,
+                "by": null,
+                "value": null
+              },
+              "interface": "wan",
+              "unclear": true
+            }
+          ],
+          "truncated": false
+        }
+      }
+    ],
+    "truncated": false
+  },
+  "failed": {
+    "schema": "wrendns.companion.edge-facts/1",
+    "issuer": "wrendns:reg:1f0c2a9e",
+    "node": "dns-a",
+    "time": "2026-12-31T12:00:00Z",
+    "valid_for_s": 300,
+    "kinds": [
+      "port_forwards"
+    ],
+    "routers": [
+      {
+        "name": "gateway",
+        "kind": "unifi",
+        "port_forwards": {
+          "readable": true,
+          "state": "failed",
+          "read_time": "2026-12-31T09:00:00Z",
+          "source": "primary",
+          "entries": [
+            {
+              "name": "web",
+              "enabled": true,
+              "protocol": "tcp",
+              "outside_ports": [
+                {
+                  "from": 443,
+                  "to": 443
+                }
+              ],
+              "inside_address": "192.0.2.10",
+              "inside_ports": [
+                {
+                  "from": 8443,
+                  "to": 8443
+                }
+              ],
+              "sources": {
+                "limited": false,
+                "by": null,
+                "value": null
+              },
+              "interface": "wan",
+              "unclear": false
+            }
+          ],
+          "truncated": false
+        }
+      }
+    ],
+    "truncated": false
+  },
+  "none": {
+    "schema": "wrendns.companion.edge-facts/1",
+    "issuer": "wrendns:reg:1f0c2a9e",
+    "node": "dns-a",
+    "time": "2026-12-31T12:00:00Z",
+    "valid_for_s": 300,
+    "kinds": [
+      "port_forwards"
+    ],
+    "routers": [
+      {
+        "name": "gateway",
+        "kind": "unifi",
+        "port_forwards": {
+          "readable": true,
+          "state": "not_read_yet",
+          "read_time": null,
+          "source": "none",
+          "entries": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "house",
+        "kind": "home_assistant",
+        "port_forwards": {
+          "readable": false,
+          "state": "not_supported",
+          "read_time": null,
+          "source": "this_node",
+          "entries": null,
+          "truncated": false
+        }
+      }
+    ],
+    "truncated": false
+  }
+}

@@ -6230,6 +6230,27 @@ impl Backend for ApiBackend {
         crate::companion_keys::introspect_precheck(&self.src, id)
     }
 
+    fn companion_edge_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<wrendns_api::edge_facts::CompanionEdgeFacts, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::edge_facts::build(&src, &id, as_companion).await })
+    }
+
+    fn router_port_forwards(
+        &self,
+        name: String,
+    ) -> BoxFuture<Result<wrendns_api::edge_facts::EdgeRouter, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::edge_facts::router(&src, &name).await })
+    }
+
+    fn edge_routers_own(&self, page: bool) -> Vec<wrendns_api::edge_facts::EdgeRouter> {
+        crate::edge_facts::own(&self.src, page)
+    }
+
     fn companion_node_facts(
         &self,
         id: String,

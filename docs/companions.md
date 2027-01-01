@@ -221,6 +221,18 @@ If a node starts while a member does not know the setting, a stored value stays 
 
 The answer is the node's statement, not a proof. See [Section 18 of the contract](companions/contract-v1.md#18-node-facts-optional) for how a companion uses it.
 
+### Which ports the gateway opens to the internet
+
+A companion with this right reads the **port forwards** of your UniFi gateway: name, on or off, protocol, outside ports, the inside address and ports, whether they are limited to some sources, and the interface. Nothing else of the gateway goes with it: no credential and no settings backup.
+
+On the companion's entry the line is **Can read which ports the gateway opens to the internet**. It is **on by default for the security companion** (ID `xdr`) and off for every other one. Turning it on is a reviewed change; turning it off is immediate. **What it sees** shows the answer. The same list, read only, is on the router's own page with the time of the read. The audit log records each change (`companion.edge_facts`).
+
+In a configuration file the setting is `edge_facts = "on"` or `"off"` on a `[[companion]]` entry. While the cluster has mixed versions, the default gives nothing, and a value that is set waits until every member is upgraded.
+
+The node reads the list only while a companion has the right or an administrator looks at it. Only UniFi is supported: OPNsense and Home Assistant show "not supported".
+
+**This is what the gateway's settings say. It does not prove that a port can be reached.** UPnP, IPv6 and other firewall rules are not in it. See [Section 20 of the contract](companions/contract-v1.md#20-edge-facts-optional).
+
 ## 7C. A companion that sets its own DNS names
 
 An app with an address of its own, such as a container on a macvlan network, can set its own DNS names and set them again when its address changes. You approve it once with a short code. You make no API token, type no address, and nothing waits for the router.

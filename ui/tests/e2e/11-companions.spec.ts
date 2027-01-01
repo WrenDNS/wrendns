@@ -4,6 +4,8 @@
 // on Names on your network (`Managed by companion ...` with no Edit/Remove buttons and 409
 // `managed_by_companion` on direct API edit), non-weakening Disable via PATCH, and removal with
 // the P3 keep-record option (cleaning up afterwards).
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, request, test, type BrowserContext, type Page } from '@playwright/test';
@@ -1609,5 +1611,109 @@ test('api_906 after a refused change, the next save keeps what was changed elsew
     expect.soft(gone.status(), await gone.text()).toBeLessThan(300);
     const left = (await (await page.request.get('/api/v1/companions')).json()) as { companions: { id: string }[] };
     expect.soft(left.companions.map((c) => c.id)).toEqual([]);
+  }
+});
+
+// REQ: API-921, API-901 (issue #630, ADR-1254) — the port forwards: on by default on the entry of the
+// companion `xdr`, what it sees from a fake UniFi console on this host, the router's page, off and on
+// again, and the call with the companion's token.
+test('api_921 port forwards: on by default for xdr, what it sees, the router page, off and on again', async () => {
+  const id = 'xdr';
+  const router = 'e2e-gateway';
+  const row = { name: 'e2e web', enabled: true, proto: 'tcp', dst_port: '443', fwd: '192.0.2.10', fwd_port: '8443', src: 'any', pfwd_interface: 'wan' };
+  const unifi = createServer((req, res) => {
+    const data = req.url?.endsWith('/rest/portforward') ? [row] : [];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ meta: { rc: 'ok' }, data }));
+  });
+  await new Promise<void>((done) => unifi.listen(0, '127.0.0.1', done));
+  const url = `http://127.0.0.1:${(unifi.address() as AddressInfo).port}`;
+  try {
+    const secret = await page.request.put('/api/v1/secrets/e2e-gateway-key', { headers: h(), data: { value: 'e2e-planted-key', kind: 'text' } });
+    expect(secret.status(), await secret.text()).toBeLessThan(300);
+    const put = await page.request.put(`/api/v1/routers/${router}`, {
+      headers: h(),
+      data: { type: 'unifi', url, api_key_ref: 'e2e-gateway-key', interval_secs: 30, offline_days: 0 },
+    });
+    expect(put.status(), await put.text()).toBeLessThan(300);
+
+    await page.goto('/#/settings?tab=companions');
+    await page.reload();
+    const card = page.getByTestId('companions-card');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    const confirm = async (start: string) => {
+      await card.getByRole('button', { name: start }).click();
+      const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+      await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+      await card.getByLabel('Confirmation phrase').fill((await phraseEl.innerText()).trim());
+      await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+    };
+    await card.getByTestId('companion-add-btn').click();
+    await card.getByTestId('companion-upstream').fill('https://xdr.home.example.net');
+    await card.getByTestId('companion-address').fill('192.0.2.88');
+    await card.getByTestId('companion-id').fill(id);
+    await card.getByTestId('companion-label').fill('E2E Security');
+    await confirm('Review registration');
+
+    const line = card.getByTestId(`companion-edge-facts-${id}`);
+    const state = card.getByTestId(`companion-edge-facts-state-${id}`);
+    const sw = card.getByTestId(`companion-edge-facts-switch-${id}`);
+    await expect(line).toContainText('Can read which ports the gateway opens to the internet', { timeout: 15_000 });
+    await expect(state).toHaveText('On (automatic)');
+    await expect(sw).toBeChecked();
+
+    await card.getByTestId(`companion-token-${id}`).click();
+    const bundleBox = card.getByTestId('companion-pairing-bundle');
+    await expect(bundleBox).toBeVisible({ timeout: 15_000 });
+    const bundle = JSON.parse(await bundleBox.locator('pre').innerText()) as { token: string };
+    const apiCtx = await request.newContext({
+      baseURL: page.url().split('#')[0],
+      extraHTTPHeaders: { authorization: `Bearer ${bundle.token}` },
+    });
+    try {
+      const call = () => apiCtx.get('/api/v1/companions/self/edge-facts');
+      // The router is read on the next round of the poll.
+      await expect
+        .poll(async () => (await (await call()).json()).routers?.[0]?.port_forwards?.state, { timeout: 60_000 })
+        .toBe('ok');
+      const on = await call();
+      expect(on.headers()['cache-control']).toBe('no-store');
+      expect((await (await apiCtx.get('/api/v1/companions/self')).json()).edge_facts).toBe(true);
+      const { validateSchema } = await import('../../../tools/companion-conformance/validate.mjs');
+      const schema = JSON.parse(readFileSync(resolve(process.cwd(), '../docs/companions/schemas/edge-facts.schema.json'), 'utf8'));
+      const body = await on.json();
+      expect(validateSchema(schema, body), 'the real answer matches the contract schema').toEqual([]);
+      expect(JSON.stringify(body)).not.toContain('e2e-planted-key');
+
+      await card.getByTestId(`companion-edge-facts-show-${id}`).click();
+      const view = card.getByTestId(`companion-edge-facts-view-${id}`);
+      await expect(view).toContainText('e2e web', { timeout: 15_000 });
+      await expect(view).toContainText('192.0.2.10 port 8443');
+
+      await sw.click();
+      await expect(state).toHaveText('Off', { timeout: 15_000 });
+      const off = await call();
+      expect(off.status()).toBe(403);
+      expect((await off.json()).code).toBe('companion_edge_facts_off');
+
+      await sw.click();
+      await expect(sw).not.toBeChecked();
+      await confirm('Review change');
+      await expect(state).toHaveText('On (automatic)', { timeout: 15_000 });
+      expect((await call()).status()).toBe(200);
+    } finally {
+      await apiCtx.dispose();
+    }
+
+    await page.goto('/#/routers');
+    await page.getByTestId(`router-port-forwards-${router}`).click();
+    const list = page.getByTestId(`port-forwards-${router}`);
+    await expect(list).toContainText('e2e web', { timeout: 60_000 });
+    await expect(list).toContainText('Read ');
+  } finally {
+    await page.request.delete(`/api/v1/companions/${id}`, { headers: h() }).catch(() => {});
+    await page.request.delete(`/api/v1/routers/${router}`, { headers: h() }).catch(() => {});
+    await page.request.delete('/api/v1/secrets/e2e-gateway-key', { headers: h() }).catch(() => {});
+    unifi.close();
   }
 });

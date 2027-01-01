@@ -9642,3 +9642,26 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **Not covered.** A page from before this change that edits a companion which was removed in the meantime, and changes nothing else, registers it again: the request cannot be told from a new registration. Removals by a configuration file are not remembered. A primary from before this change checks nothing. While the versions of a cluster differ, a node can work out another version than the primary and refuse a change; it works on the primary.
 
 **Alternatives.** Refusing every registration of a removed ID without a version: breaks a script that removes and registers again. Remembering what each session was given: a second tab of the same session removes the companion and reads the list again, which is the case to be stopped. `If-Match` with the configuration version: any other change of the configuration would refuse, and it answers 412.
+
+## ADR-1254 — A paired companion reads the gateway's port forwards; on by default for the security companion (Accepted 2026-12-31, owner decision on building it and on the default; the points marked Proposed are the builder's; API-921, API-920, API-906, API-902, CLU-010; T31.44; issue #630; ADR-1250 to ADR-1253 are reserved by other work)
+
+**Context.** A security companion can't tell what the internet can reach at home. The port forwards of a UniFi gateway were only in the opt-in encrypted settings backup, and nothing read them as data.
+
+**Decision (owner, 2026-12-31).**
+
+1. A paired companion may read the gateway's port forwards. It is **on by default for the companion `xdr`**, with a switch on its entry, and off for every other one until an administrator turns it on.
+
+**Decision (builder).**
+
+2. (Proposed) `GET /api/v1/companions/self/edge-facts`, contract v1 section 20 (19 is reserved). The answer names the kinds of facts that the node gives, so that networks or the internet connection can be added.
+3. (Proposed) A right of its own (`edge_facts` on the entry), built as `node_facts` is, with its own cluster feature `companion_edge_facts` and refusal `companion_edge_facts_off`.
+4. (Proposed) `rest/portforward` is read with each router poll, as the other optional reads there are, and only while a companion that is switched on has the right, or an administrator asked for the list in the last 15 minutes. When neither is so, what was read is dropped.
+5. (Proposed) The list is kept in memory only. A failed read keeps the last good list; after 24 hours without a good read no list is given.
+6. (Proposed) A field that is missing or odd makes that one entry `unclear`. Two exceptions: a missing `pfwd_interface` is `null` without that (older consoles have none), and without `src_limiting_enabled` the field `src` alone says the limit. A source limit that is switched off while `src` still names an address is `unclear`.
+7. (Proposed) `destination_ip`, `destination_ips` and `log` are not given. A firewall group of a source limit is not read.
+8. (Proposed) A replica asks the primary over the cluster channel for what only the primary reads (a new read, `edge_forwards`). An older primary does not know it, and the replica then says that it has no read. A replica keeps the primary's last answer in memory and gives it as `failed` when a later read does not arrive (the cluster channel takes 1 MiB), for at most 24 hours. The answer says `truncated` when the node has more than 16 routers.
+9. (Proposed) The list on the router's page is for full administrators only.
+
+**Consequences.** With a paired `xdr`, the node makes one more GET per router poll. The answer is what the gateway's settings say: UPnP, IPv6 and other rules are not in it.
+
+**Rejected.** Reading the port forwards out of the settings backup: it is opt-in, holds secrets and is not meant to be parsed. Reading them always: a read that nobody sees is a read too many.

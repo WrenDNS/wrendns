@@ -11173,6 +11173,58 @@
         }
       }
     },
+    "/api/v1/companions/self/edge-facts": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-921 (issue #630) — which ports the network's gateways open to the internet.",
+        "description": "Authenticated by a companion token. It is what the gateway's settings say, not a proof that a\nport can be reached: `UPnP`, IPv6 and other firewall rules are not in it. `403\ncompanion_edge_facts_off` without the right (on by default for the companion `xdr` only).",
+        "operationId": "companion_self_edge_facts",
+        "responses": {
+          "200": {
+            "description": "The port forwards of each router.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEdgeFacts"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, disabled, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion token required, or the companion has no right to the edge facts (`companion_edge_facts_off`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Per-token rate limit exceeded (60/min).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/companions/self/ended-sessions": {
       "get": {
         "tags": [
@@ -11900,6 +11952,59 @@
           },
           "404": {
             "description": "No block entry with that identifier owned by this companion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/edge-facts": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-921 (issue #630) — what a companion would read of the gateways, for its card.",
+        "description": "Requires a full administrator session or token.",
+        "operationId": "admin_companion_edge_facts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The port forwards of each router.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEdgeFacts"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No companion with that ID that can read it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25826,6 +25931,59 @@
         }
       }
     },
+    "/api/v1/routers/{name}/port-forwards": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-921 (issue #630) — the port forwards of one router, as a companion would read them.",
+        "description": "Requires a full administrator session or token. Asking also has the router's port forwards\nread for the next 15 minutes, so the first answer may say `not_read_yet`.",
+        "operationId": "admin_router_port_forwards",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Router name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The router's port forwards.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EdgeRouter"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No router with that name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/rules": {
       "get": {
         "tags": [
@@ -39463,6 +39621,7 @@
           "step_up_too_soon",
           "companion_token_refused",
           "companion_node_facts_off",
+          "companion_edge_facts_off",
           "token_invalid",
           "token_rotated",
           "companion_removed",
@@ -40059,6 +40218,60 @@
           }
         }
       },
+      "CompanionEdgeFacts": {
+        "type": "object",
+        "description": "REQ: API-921 — the answer of `GET /api/v1/companions/self/edge-facts`.",
+        "required": [
+          "schema",
+          "issuer",
+          "node",
+          "time",
+          "valid_for_s",
+          "kinds",
+          "routers",
+          "truncated"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "description": "As `Self.issuer`."
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EdgeFactsKind"
+            },
+            "description": "The kinds of facts that this node gives."
+          },
+          "node": {
+            "type": "string",
+            "description": "As `Self.node`."
+          },
+          "routers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EdgeRouter"
+            }
+          },
+          "schema": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string",
+            "description": "When the node made the answer (RFC 3339)."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The node has more routers than the answer holds (16)."
+          },
+          "valid_for_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The answer counts this long after `time`.",
+            "minimum": 0
+          }
+        }
+      },
       "CompanionEndedEntry": {
         "type": "object",
         "description": "One ended-session entry rendered for `GET /api/v1/companions/self/ended-sessions` (§7.14.2).",
@@ -40318,6 +40531,24 @@
             "items": {
               "type": "string"
             }
+          },
+          "edgeFacts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EdgeFactsSetting",
+                "description": "REQ: API-921 — the setting `edge_facts` of the entry (administrators; not for a link)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "edgeFactsAllowed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "REQ: API-921 — what the setting comes to: whether the companion may read the edge facts."
           },
           "enabled": {
             "type": [
@@ -41059,6 +41290,17 @@
             "minimum": 0
           },
           "claims": {},
+          "edgeFacts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EdgeFactsSetting",
+                "description": "REQ: API-921 — the right to read the port forwards, taken and given as `node_facts` is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "enabled": {
             "type": [
               "boolean",
@@ -41169,6 +41411,10 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "edge_facts": {
+            "type": "boolean",
+            "description": "REQ: API-921 — whether this companion may read `/self/edge-facts`. A node that doesn't know\nthe call leaves the field out."
           },
           "enabled": {
             "type": "boolean"
@@ -46939,6 +47185,244 @@
             "type": "string",
             "description": "The registry's name (`Blocked`, `Censored`, `Filtered`, `Stale Answer`, ...).",
             "example": "Blocked"
+          }
+        }
+      },
+      "EdgeFactsKind": {
+        "type": "string",
+        "description": "A kind of edge fact that a node gives.",
+        "enum": [
+          "port_forwards"
+        ]
+      },
+      "EdgeFactsSetting": {
+        "type": "string",
+        "description": "The setting of a companion's entry: `automatic` (on for the companion `xdr`, off otherwise), `on`\nor `off`.",
+        "enum": [
+          "automatic",
+          "on",
+          "off"
+        ]
+      },
+      "EdgePortForward": {
+        "type": "object",
+        "description": "One port forward of a gateway. A `null` member is one that the node couldn't read.",
+        "required": [
+          "sources",
+          "unclear"
+        ],
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "inside_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inside_ports": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/EdgePortRange"
+            }
+          },
+          "interface": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The gateway's name of the outside interface, such as `wan`."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outside_ports": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/EdgePortRange"
+            }
+          },
+          "protocol": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EdgePortProtocol"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sources": {
+            "$ref": "#/components/schemas/EdgeSources"
+          },
+          "unclear": {
+            "type": "boolean",
+            "description": "A field was missing or not as expected: don't take the entry as complete."
+          }
+        }
+      },
+      "EdgePortForwards": {
+        "type": "object",
+        "description": "The port forwards of one router.",
+        "required": [
+          "readable",
+          "state",
+          "source",
+          "truncated"
+        ],
+        "properties": {
+          "entries": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/EdgePortForward"
+            },
+            "description": "`null` when there is no good read to give. An empty list means that a good read found none."
+          },
+          "read_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The time of the last good read (RFC 3339)."
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Whether the port forwards of this kind of router can be read."
+          },
+          "source": {
+            "$ref": "#/components/schemas/EdgeReadSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EdgeReadState"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The gateway has more entries than the list holds."
+          }
+        }
+      },
+      "EdgePortProtocol": {
+        "type": "string",
+        "description": "The protocol of a port forward.",
+        "enum": [
+          "tcp",
+          "udp",
+          "tcp_udp"
+        ]
+      },
+      "EdgePortRange": {
+        "type": "object",
+        "description": "Ports from `from` to `to`, both included; one port has `from` equal to `to`.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "to": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "EdgeReadSource": {
+        "type": "string",
+        "description": "Which node's read the answer carries.",
+        "enum": [
+          "this_node",
+          "primary",
+          "none"
+        ]
+      },
+      "EdgeReadState": {
+        "type": "string",
+        "description": "How the last read went.",
+        "enum": [
+          "ok",
+          "failed",
+          "not_supported",
+          "not_read_yet"
+        ]
+      },
+      "EdgeRouter": {
+        "type": "object",
+        "description": "One router of the configuration.",
+        "required": [
+          "name",
+          "kind",
+          "port_forwards"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`unifi`, `opnsense` or `home_assistant`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "port_forwards": {
+            "$ref": "#/components/schemas/EdgePortForwards"
+          }
+        }
+      },
+      "EdgeSourceKind": {
+        "type": "string",
+        "description": "How a port forward is limited to some sources.",
+        "enum": [
+          "address",
+          "firewall_group",
+          "other"
+        ]
+      },
+      "EdgeSources": {
+        "type": "object",
+        "description": "Whether a port forward is limited to some sources.",
+        "properties": {
+          "by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EdgeSourceKind",
+                "description": "`null` unless `limited` is `true`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limited": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`null` when the gateway's answer doesn't say it clearly."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address or range, when `by` is `address`."
           }
         }
       },

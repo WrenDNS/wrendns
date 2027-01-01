@@ -101,6 +101,8 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `DELETE /api/v1/companions/self/blocks/{entry}` | Companion token (`block:write`) | none | `204` | Same as `self`; 400 `invalid_parameter`, 403 `companion_token_refused`, 404 `not_found`, 429 `rate_limited` |
 | `GET /api/v1/companions/self/node-facts` | Companion token | none | `NodeFacts` (`Cache-Control: no-store`), [Section 18](#18-node-facts-optional) | Same as `self`; 403 `companion_node_facts_off`, 429 `rate_limited`; 404 from a node that doesn't know the call |
 | `GET /api/v1/companions/{id}/node-facts` | Admin session or admin token | none | `NodeFacts` | 403 `forbidden`, 404 `companion_not_found` |
+| `GET /api/v1/companions/self/edge-facts` | Companion token | none | `EdgeFacts` (`Cache-Control: no-store`), [Section 20](#20-edge-facts-optional) | Same as `self`; 403 `companion_edge_facts_off` |
+| `GET /api/v1/companions/{id}/edge-facts` | Admin session or admin token | none | `EdgeFacts` | 403 `forbidden`, 404 `companion_not_found` |
 | `GET /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksList` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
 | `DELETE /api/v1/companions/{id}/blocks/{entry}` | Admin session or admin token | none | `204` | 400 `invalid_parameter`, 403 `forbidden`, 404 `not_found` |
 | `DELETE /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksRemoved` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
@@ -217,6 +219,7 @@ Response (`TicketAnswer`, NumericDate integers):
   "product": null,
   "linked": false,
   "node_facts": true,
+  "edge_facts": true,
   "frame_origins": [
     "https://pi-01.home.example.net",
     "https://pi-02.home.example.net"
@@ -250,6 +253,7 @@ Response (`TicketAnswer`, NumericDate integers):
 - `shells`: per-member breakdown so a tab session originated in a pane knows which member's launch origin to use.
 - `product`: `null` for free companions (and until licensed companion entitlements land in T36.18 / T31.21).
 - `node_facts` (optional): whether this companion may read [node facts](#18-node-facts-optional). A node that doesn't know the call leaves it out.
+- `edge_facts` (optional): whether this companion may read [edge facts](#20-edge-facts-optional). A node that doesn't know the call leaves it out.
 
 #### `Ended` (`GET /api/v1/companions/self/ended-sessions?since=<cursor>`, [`ended-sessions.schema.json`](schemas/ended-sessions.schema.json))
 
@@ -1401,3 +1405,55 @@ The checks and updates at a DNS provider come only from the node that makes them
 6. With `resolves_from_root`, "what is stated" is every name server **on port 53**, and nothing else: no other port, and no other protocol than plain DNS over UDP and TCP.
 7. `planned` explains restarts and certificate traffic. It widens nothing.
 8. Ignore fields that you don't know. Treat a list entry with a `protocol` or `kind` that you don't know as not stated. Text from the node (names) is data: show it as text.
+
+## 20. Edge Facts (Optional)
+
+*(REQ: API-921, ADR-1254. Added to major version 1. A companion that doesn't know this section changes nothing. Section number 19 is reserved for a text in preparation.)*
+
+A companion that watches the network needs to know which ports the network's gateway opens to the internet. With this call it reads what the gateway's settings say.
+
+`GET /api/v1/companions/self/edge-facts` with the companion token.
+
+| Answer | Meaning |
+|---|---|
+| `200` | the facts ([`edge-facts.schema.json`](schemas/edge-facts.schema.json), samples in [`vectors/edge-facts-samples.json`](vectors/edge-facts-samples.json)), with `Cache-Control: no-store` |
+| `403` `companion_edge_facts_off` | this companion doesn't have the right. Go on without, and say so to the administrator |
+| `404` | the node doesn't know this call. Go on as before |
+| `429` `rate_limited` | more than 60 calls a minute for one token on one node; wait as `Retry-After` says |
+| `401` | as for [`self`](#3-endpoints-on-the-node) |
+
+**The right.** A setting of the companion's entry, apart from the one of section 18. Not set, the companion with the id `xdr` has it and every other one doesn't. An administrator can turn it on for another one (a guarded change) and can turn it off. `Self.edge_facts` says which it is. While a node doesn't know that every member of its cluster knows this setting, the default gives nothing on it. A link has no token and no right.
+
+**Which node.** Every node answers. Most routers are read by the primary only; a replica asks the primary and gives what it gets, with the same times and `source: "primary"`. When it can't get it (the primary can't be reached, or its answer is too large for the cluster channel), each such router says `state: "failed"`, with the last list that the replica got (at most 24 hours old), or with `source: "none"` when it has none. A node reads the port forwards only while a companion has the right or an administrator looks at them, so the first answer after that can say `not_read_yet`.
+
+### 20.1 The Fields
+
+| Field | Content |
+|---|---|
+| `schema` | `wrendns.companion.edge-facts/1` |
+| `issuer`, `node` | as in `Self`: the cluster and the node that answers |
+| `time`, `valid_for_s` | when the node made the answer, and for how many seconds it counts (300) |
+| `kinds` | the kinds of facts that this node gives: `port_forwards`. More kinds can be added |
+| `routers` | at most 16: `name`, `kind` (`unifi`, `opnsense`, `home_assistant`) and `port_forwards` |
+| `truncated` | the node has more than 16 routers, and the others are not in `routers` |
+
+| `port_forwards` | Content |
+|---|---|
+| `readable` | whether the port forwards of this kind of router can be read (today `unifi` only) |
+| `state` | `ok` (the last read was good), `failed` (it was not), `not_supported`, `not_read_yet` |
+| `read_time` | the time of the last good read, or `null` |
+| `source` | `this_node`, `primary` or `none` (this node has no read to give) |
+| `entries` | the list (at most 256), or `null`. **`null` means unknown. An empty list means that a good read found no port forward.** After a failed read the last good list stays, with its `read_time`, for at most 24 hours |
+| `truncated` | the gateway has more entries than the list holds |
+
+Each entry has `name`, `enabled`, `protocol` (`tcp`, `udp`, `tcp_udp`), `outside_ports` and `inside_ports` (ranges `{from, to}`), `inside_address`, `sources` (`limited`, `by`: `address`, `firewall_group` or `other`, `value`: the address or range), `interface` (the gateway's own name, such as `wan`) and `unclear`. A member that the node couldn't read is `null`, and then `unclear` is `true`. A firewall group is not read, so nothing says what is in it. Older gateways name no `interface`.
+
+### 20.2 How a Companion Uses It (MUST)
+
+1. **It is what the gateway's settings say. It is not a proof that a port can be reached, and not a list of all that can be reached.** UPnP and NAT-PMP mappings, IPv6, other firewall and NAT rules, a second router and the provider's own NAT are not in it. Don't say "closed" for a port that isn't listed.
+2. Treat an `unclear` entry as one that may open more than it says. Treat `sources.limited: null` as not limited.
+3. Show the age of the list (`read_time`) and say when a read failed.
+4. **Drop it** `valid_for_s` seconds after `time` unless you read it again, and at once after `401` `companion_removed` or `403` `companion_edge_facts_off`.
+5. Ignore fields that you don't know. Names are the administrator's text: show them as text.
+
+**What the answer never holds:** a credential, the gateway's address or settings backup, or an ID of the gateway's database.

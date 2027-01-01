@@ -84,6 +84,21 @@ where
 }
 /// How long a read waits for peers (CLU-002: a dead node costs at most this).
 const DEADLINE: Duration = Duration::from_secs(2);
+/// REQ: API-921 - what the primary read of the routers' port forwards, for a replica. `None` when it
+/// can't be asked or doesn't know the read.
+pub(crate) async fn primary_edge_routers(
+    cluster: &wrendns_cluster::net::Cluster,
+    page: bool,
+) -> Option<Vec<wrendns_api::edge_facts::EdgeRouter>> {
+    if cluster.is_primary() {
+        return None;
+    }
+    let primary = cluster.reachable_primary()?;
+    let body = serde_json::to_vec(&Read::EdgeForwards { page }).ok()?;
+    let reply = cluster.call(&primary, KIND, body, DEADLINE).await.ok()?;
+    serde_json::from_slice(&reply).ok()
+}
+
 /// REQ: OPS-905 (T51.3 stage 2, ADR-1132) - fetches the primary's router networks and router
 /// statuses asynchronously so a non-primary eligible DHCP node sees UniFi DHCP-on ranges and
 /// gateway read errors without blocking its current-thread runtime.
@@ -374,6 +389,11 @@ enum Read {
     /// that reads the routers holds, for a replica's Networks and Routers pages (older peers
     /// don't know it: the replica shows its own and names the primary as missing).
     RouterView,
+    /// REQ: API-921 - the port forwards that the primary read; `page`: an administrator looks.
+    EdgeForwards {
+        #[serde(default)]
+        page: bool,
+    },
     /// REQ: OBS-901 (ADR-958) — the peer's own part of the live map (older peers do not know it:
     /// they are missing from the map, and the map says so).
     MapPart,
@@ -649,6 +669,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::SecretRefs => serde_json::to_vec(&b.secret_refs()),
         Read::MapPart => serde_json::to_vec(&b.map_part()),
         Read::RouterView => serde_json::to_vec(&routers_view::own_view(b)),
+        Read::EdgeForwards { page } => serde_json::to_vec(&b.edge_routers_own(page)),
         // REQ: OPS-011 (ADR-172) — already compressed bytes, not a JSON value.
         Read::SupportCollect { req } => return b.support_part(&req).map_err(text),
         // REQ: DSC-918 (T31.9b, T38.11) - this node's own feed, or "not the producer".
@@ -5005,6 +5026,24 @@ impl Backend for Federated {
     }
     fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
         self.local.companion_introspect_precheck(id)
+    }
+    // REQ: API-921 - this node's own reads; this is what a peer asks for.
+    fn edge_routers_own(&self, page: bool) -> Vec<wrendns_api::edge_facts::EdgeRouter> {
+        self.local.edge_routers_own(page)
+    }
+    // REQ: API-921 - the local backend asks the primary itself for what only the primary reads.
+    fn companion_edge_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<wrendns_api::edge_facts::CompanionEdgeFacts, Problem>> {
+        self.local.companion_edge_facts(id, as_companion)
+    }
+    fn router_port_forwards(
+        &self,
+        name: String,
+    ) -> BoxFuture<Result<wrendns_api::edge_facts::EdgeRouter, Problem>> {
+        self.local.router_port_forwards(name)
     }
     // REQ: API-920 - each node speaks for itself only: never asked of another member.
     fn companion_node_facts(

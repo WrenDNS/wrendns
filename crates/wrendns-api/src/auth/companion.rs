@@ -41,6 +41,8 @@ pub const BLOCK_WRITE_RATE_PER_MINUTE: usize = 60;
 const BLOCK_WRITE_RATE_MAX_KEYS: usize = 1024;
 /// REQ: API-920 — maximum `GET /api/v1/companions/self/node-facts` calls per minute per token.
 pub const NODE_FACTS_RATE_PER_MINUTE: usize = 60;
+/// REQ: API-921 — maximum `GET /api/v1/companions/self/edge-facts` calls per minute per token.
+pub const EDGE_FACTS_RATE_PER_MINUTE: usize = 60;
 /// Maximum pass requests per minute per `(session, companion)` (§8.3).
 pub const PASS_RATE_PER_MINUTE: usize = 10;
 /// Window over which a session's client addresses remain valid for pass binding (§8.3).
@@ -298,6 +300,8 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
                 | "/api/v1/companions/self/entitlement"
                 // REQ: API-920 — the handler judges the right and has a code of its own for it.
                 | "/api/v1/companions/self/node-facts"
+                // REQ: API-921 — as the node facts.
+                | "/api/v1/companions/self/edge-facts"
         )
     {
         return true;
@@ -437,6 +441,7 @@ pub(crate) struct CompanionAuthStore {
     pass_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
     block_write_rates: Mutex<HashMap<String, Vec<u64>>>,
     node_facts_rates: Mutex<HashMap<String, Vec<u64>>>,
+    edge_facts_rates: Mutex<HashMap<String, Vec<u64>>>,
     step_up_last: Mutex<HashMap<(String, String), u64>>,
     /// Most recent step-up `(auth_time, amr)` per session hash so B4 assertions carry fresh
     /// step-up proof after the node's dialog succeeds (§7.6, §8.9).
@@ -1282,6 +1287,17 @@ impl CompanionAuthStore {
             &self.node_facts_rates,
             NODE_FACTS_RATE_PER_MINUTE,
             "node facts calls",
+            token_id,
+            now,
+        )
+    }
+
+    /// REQ: API-921 — at most [`EDGE_FACTS_RATE_PER_MINUTE`] edge facts calls a minute per token.
+    pub(crate) fn check_edge_facts_rate(&self, token_id: &str, now: u64) -> Result<(), Problem> {
+        check_token_rate(
+            &self.edge_facts_rates,
+            EDGE_FACTS_RATE_PER_MINUTE,
+            "edge facts calls",
             token_id,
             now,
         )

@@ -13,6 +13,7 @@
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
   import CompanionNodeFacts from './CompanionNodeFacts.svelte';
+  import CompanionEdgeFacts from './CompanionEdgeFacts.svelte';
 
   // REQ: API-917 (ADR-1237 point 5) — a menu entry for a companion that was just approved: the form of a new link,
   // filled in. The entry still takes the preview and the confirmation of every companion.
@@ -455,6 +456,8 @@
       ...(c.product ? { product: c.product } : {}),
       // REQ: API-920 — kept, so that no other change sets it back.
       ...(c.nodeFacts && c.nodeFacts !== 'automatic' ? { node_facts: c.nodeFacts } : {}),
+      // REQ: API-921 — the same.
+      ...(c.edgeFacts && c.edgeFacts !== 'automatic' ? { edge_facts: c.edgeFacts } : {}),
       enabled: c.enabled ?? true,
     };
   }
@@ -1107,6 +1110,9 @@
                 {/if}
                 {#if c.nodeFacts}
                   <CompanionNodeFacts {c} items={(list?.companions ?? []).map(toConfigItem)} version={list?.version} onRefused={listChanged} onDone={load} />
+                {/if}
+                {#if c.edgeFacts}
+                  <CompanionEdgeFacts {c} items={(list?.companions ?? []).map(toConfigItem)} version={list?.version} onRefused={listChanged} onDone={load} />
                 {/if}
               </td>
               <td class="small">

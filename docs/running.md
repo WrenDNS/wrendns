@@ -2240,6 +2240,10 @@ On the Routers page, choose **Home Assistant** and enter the address and the tok
 - WrenDNS reads the registry with one request to `/api/template` (Home Assistant renders a fixed, read-only template), so the token must belong to an **administrator**. Use a dedicated Home Assistant user for it, and keep the token in a file.
 - `GET /api/v1/dhcp/leases` shows which `[[router]]` named each device (`router`). Read every `interval_secs` like the routers.
 
+### Port forwards of a UniFi gateway
+
+The **Routers** page (under Devices) shows the gateway's port forwards, read only, with the time of the read (`GET /api/v1/routers/{name}/port-forwards`, administrators only). It is the list that a companion with the right reads; see [Companions](companions.md#which-ports-the-gateway-opens-to-the-internet). WrenDNS asks the console for `rest/portforward` with each poll of the router, and only while a companion has the right or an administrator looked in the last 15 minutes. So the first look can say that there is no read yet. The list is kept in memory only, for at most 24 hours after the last good read. It needs no settings backup. OPNsense and Home Assistant are not supported. It is what the gateway's settings say, not a proof that a port can be reached.
+
 ### Networks your routers report
 The **Networks** page in the web UI (Devices, beside Clients) shows this list: each row has the group that covers the network, how many devices are on it and how full it is, and a row opens its devices with their DNS names. An operator can use **Make a group from this network** on a network no group covers; it opens the Groups editor with the network filled in.
 

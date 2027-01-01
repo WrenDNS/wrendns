@@ -127,6 +127,8 @@ struct Polled {
     session: Option<UnifiSession>,
     /// REQ: DSC-009 — the raw client answers, kept only when asked for.
     raw: Option<RawClients>,
+    /// REQ: API-921 — this poll's read of the port forwards, when it was asked for.
+    forwards: Option<crate::edge_facts::Read>,
 }
 
 impl Polled {
@@ -658,6 +660,9 @@ pub(crate) struct Keep {
     pub(crate) share: bool,
     /// Also keep the raw `stat/sta` and `rest/user` answers (`unifi_reads.client_fields`).
     pub(crate) raw_clients: bool,
+    /// REQ: API-921 — also read the port forwards (a companion has the right, or an administrator
+    /// looks at them).
+    pub(crate) forwards: bool,
 }
 
 /// The active clients (required), then the reservations and the networks (each optional: a
@@ -743,6 +748,20 @@ async fn read_unifi(
             known.extend(unifi_known(v, not_before));
         }
     }
+    // REQ: API-921 (ADR-1254) — the port forwards, as often as the other optional reads here and
+    // only when somebody may see them. A failure is kept as a failure, never as an empty list.
+    let forwards = if keep.forwards {
+        let cap = crate::edge_facts::MAX_ANSWER_BYTES;
+        let req = auth.get(&format!("{api}/rest/portforward"))?;
+        let read = optional(
+            "port forwards (rest/portforward)",
+            call_capped(client, req, cap).await,
+        )
+        .and_then(|v| crate::edge_facts::parse(&v));
+        Some(read)
+    } else {
+        None
+    };
     let mut seen = unifi_merge(active, reserved);
     unifi_fill_names(&mut seen, &known);
     let offline = unifi_offline(&seen, known);
@@ -758,6 +777,7 @@ async fn read_unifi(
             auth: Arc::new(auth.clone()),
         }),
         raw,
+        forwards,
         ..Polled::routed(seen)
     })
 }
@@ -829,7 +849,7 @@ async fn poll_unifi(
     let session = unifi_connect(client, c, store).await?;
     let keep_with_backup = Keep {
         share: keep.share || c.config_backup,
-        raw_clients: keep.raw_clients,
+        ..keep
     };
     read_unifi(
         client,
@@ -1204,9 +1224,47 @@ pub(crate) struct Board {
     networks_unreadable: std::sync::Mutex<HashMap<String, bool>>,
     /// REQ: DSC-009 (ADR-912) — what the inventory thread reads on top of the polls.
     share: Arc<ArcSwap<Shared>>,
+    /// REQ: API-921 — what the polls here know of each router's port forwards.
+    forwards: std::sync::Mutex<HashMap<String, crate::edge_facts::Held>>,
+    /// REQ: API-921 — on a replica, the primary's last answer.
+    pub(crate) primary_forwards: std::sync::Mutex<crate::edge_facts::Kept>,
+    /// REQ: API-921 — when an administrator last asked to see port forwards.
+    forwards_asked: std::sync::Mutex<Option<Instant>>,
 }
 
 impl Board {
+    /// REQ: API-921 — what this node's reads know of the port forwards of the router `name`.
+    pub(crate) fn forwards(&self, name: &str) -> crate::edge_facts::Held {
+        self.forwards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn put_forwards(&self, name: &str, held: crate::edge_facts::Held) {
+        self.forwards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_owned(), held);
+    }
+
+    /// REQ: API-921 — an administrator looks at port forwards: they are read for a while.
+    pub(crate) fn ask_forwards(&self, now: Instant) {
+        *self
+            .forwards_asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+    }
+
+    pub(crate) fn forwards_asked(&self, now: Instant) -> bool {
+        self.forwards_asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|at| now.saturating_duration_since(at) < crate::edge_facts::ASKED_FOR)
+    }
+
     /// REQ: DSC-009 — the shared sessions and answers, for the inventory thread. Written by the
     /// poll loop only while `[discovery]` runs on this node.
     pub(crate) fn share(&self) -> Arc<ArcSwap<Shared>> {
@@ -1259,6 +1317,10 @@ impl Board {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|n, _| names.iter().any(|k| k == n));
+        self.forwards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|n, _| names.iter().any(|k| k == n));
     }
 }
 
@@ -1294,6 +1356,9 @@ struct Slot {
     /// REQ: DSC-915 (T36.10e) — dynamic DNS needs this router's session (it reads the WAN address on its
     /// own thread, never here: ADR-912).
     session_wanted: bool,
+    /// REQ: API-921 — the port forwards as the reads left them, and whether they are to be read.
+    forwards: crate::edge_facts::Held,
+    forwards_wanted: bool,
 }
 
 /// One finished read, back on the loop.
@@ -1336,7 +1401,7 @@ async fn read_one(
 
 /// Whether a router with a stored credential is read here: only on the primary (or a standalone
 /// node). A replica gets its names through the primary's leases (ADR-903 §1, ADR-125).
-fn read_here(r: &RouterConfig, primary: bool) -> bool {
+pub(crate) fn read_here(r: &RouterConfig, primary: bool) -> bool {
     let stored = r.api_key_ref.is_some() || r.api_secret_ref.is_some() || r.password_ref.is_some();
     !stored || primary
 }
@@ -1371,6 +1436,10 @@ fn reconcile(
                     s.ha = None;
                     s.ha_token = None;
                 }
+                // REQ: API-921 — another site of the same console has other port forwards.
+                if s.config.url != r.url || s.config.kind != r.kind || s.config.site != r.site {
+                    s.forwards = crate::edge_facts::Held::default();
+                }
                 s.config = r.clone();
                 s.generation = *generation;
                 s.due = debounced(s.last, now);
@@ -1402,6 +1471,8 @@ fn reconcile(
                         last_unix: None,
                         error: None,
                         session_wanted: false,
+                        forwards: crate::edge_facts::Held::default(),
+                        forwards_wanted: false,
                     },
                 );
             }
@@ -1442,6 +1513,7 @@ fn start_due(
             s.part = Polled::default();
             s.ha = None;
             s.ha_token = None;
+            s.forwards = crate::edge_facts::Held::default();
             s.due = now;
             continue;
         }
@@ -1453,6 +1525,7 @@ fn start_due(
         s.last = Some(now);
         let keep = Keep {
             share: keep.share || s.session_wanted,
+            forwards: s.forwards_wanted,
             ..keep
         };
         let (r, generation, name) = (s.config.clone(), s.generation, name.clone());
@@ -1482,7 +1555,10 @@ fn finish(slots: &mut HashMap<String, Slot>, d: Done, now: Instant) {
     let interval = Duration::from_secs(u64::from(s.config.interval_secs.max(30)));
     let name = d.name.as_str();
     match d.result {
-        Ok(Read::Routed(p)) => {
+        Ok(Read::Routed(mut p)) => {
+            if let Some(read) = p.forwards.take() {
+                s.forwards.apply(read, d.at_unix);
+            }
             if s.failing || !s.read_once {
                 info!(router = %name, devices = p.seen.len(), offline = p.offline.len(), networks = p.networks.len(), "router integration: devices read");
             }
@@ -1517,6 +1593,10 @@ fn finish(slots: &mut HashMap<String, Slot>, d: Done, now: Instant) {
             }
             s.error = Some(e);
             s.failing = true;
+            // REQ: API-921 — the whole read failed: the list that is held stays, as a failed one.
+            if s.forwards_wanted && s.config.kind == RouterKind::Unifi {
+                s.forwards.failed = true;
+            }
             s.due = now + interval.min(RETRY);
         }
     }
@@ -1613,6 +1693,7 @@ fn publish(slots: &HashMap<String, Slot>, board: &Board) {
             _ => (s.part.seen.len(), s.part.networks.len()),
         };
         board.set_networks_unreadable(name, s.skipped.is_none() && s.part.networks_unreadable);
+        board.put_forwards(name, s.forwards.clone());
         board.put(
             name,
             RouterStatus {
@@ -1626,6 +1707,22 @@ fn publish(slots: &HashMap<String, Slot>, board: &Board) {
                 read_by: None,
             },
         );
+    }
+}
+
+/// REQ: API-921 — the port forwards are read only while somebody may see them. When nobody may,
+/// what was read goes at once.
+fn want_forwards(src: &crate::http::Sources, slots: &mut HashMap<String, Slot>, now: Instant) {
+    let wanted = !slots.is_empty()
+        && (crate::edge_facts::any_allowed(src) || src.routers.forwards_asked(now));
+    for s in slots.values_mut() {
+        if wanted && !s.forwards_wanted {
+            s.due = s.due.min(debounced(s.last, now));
+        }
+        s.forwards_wanted = wanted;
+        if !wanted {
+            s.forwards = crate::edge_facts::Held::default();
+        }
     }
 }
 
@@ -1671,6 +1768,7 @@ pub(crate) async fn run(
         let keep = Keep {
             share,
             raw_clients: share && cfg.discovery.unifi_reads.client_fields,
+            forwards: false,
         };
         // A change of what to keep reads every router again (debounced), so the inventory has its
         // session and answers without waiting out a long `interval_secs`.
@@ -1689,6 +1787,7 @@ pub(crate) async fn run(
             }
             s.session_wanted = wanted;
         }
+        want_forwards(&src, &mut slots, now);
         start_due(
             &mut slots, now, ephemeral, primary, &resolver, &store, &done_tx, keep,
         );

@@ -324,6 +324,8 @@ pub enum Code {
     CompanionTokenRefused,
     /// REQ: API-920 (ADR-1248) — the companion has no right to read the node facts.
     CompanionNodeFactsOff,
+    /// REQ: API-921 (ADR-1254) — the companion has no right to read the edge facts.
+    CompanionEdgeFactsOff,
     /// REQ: API-906 (T31.21, §7.14.5) — the presented companion token is unknown or was rotated by
     /// an administrator.
     TokenInvalid,
@@ -534,6 +536,7 @@ impl Code {
             Self::StepUpTooSoon => "https://wrendns.com/problems/step_up_too_soon",
             Self::CompanionTokenRefused => "https://wrendns.com/problems/companion_token_refused",
             Self::CompanionNodeFactsOff => "https://wrendns.com/problems/companion_node_facts_off",
+            Self::CompanionEdgeFactsOff => "https://wrendns.com/problems/companion_edge_facts_off",
             Self::TokenInvalid => "https://wrendns.com/problems/token_invalid",
             Self::TokenRotated => "https://wrendns.com/problems/token_rotated",
             Self::CompanionRemoved => "https://wrendns.com/problems/companion_removed",
@@ -687,6 +690,7 @@ impl Code {
             Self::StepUpTooSoon => "Step-up requested too soon",
             Self::CompanionTokenRefused => "Companion token refused on this route",
             Self::CompanionNodeFactsOff => "Companion may not read the node facts",
+            Self::CompanionEdgeFactsOff => "Companion may not read the edge facts",
             Self::TokenInvalid => "Companion token is invalid",
             Self::TokenRotated => "Companion token was rotated",
             Self::CompanionRemoved => "Companion was removed",
@@ -783,6 +787,7 @@ impl Code {
             | Self::NoSecondFactor
             | Self::CompanionTokenRefused
             | Self::CompanionNodeFactsOff
+            | Self::CompanionEdgeFactsOff
             | Self::NameReadNotGranted
             | Self::NameCertificateNotGranted
             | Self::NotYourProposal
