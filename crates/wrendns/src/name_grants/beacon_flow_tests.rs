@@ -924,8 +924,11 @@ async fn dns_911_a_route_behind_a_location_of_the_same_name() {
         ("above", above_at, "example.net"),
         ("inner", inner_at, APEX),
     ] {
-        tables += &format!(
-            "[[upstream]]\nname = \"{group}\"\nurl = \"udp://{at}\"\n[[upstream_group]]\nname = \"{group}\"\nmembers = [\"{group}\"]\n[[route]]\nupstream_group = \"{group}\"\nmatch_suffix = [\"{suffix}\"]\n"
+        let _ = std::fmt::Write::write_fmt(
+            &mut tables,
+            format_args!(
+                "[[upstream]]\nname = \"{group}\"\nurl = \"udp://{at}\"\n[[upstream_group]]\nname = \"{group}\"\nmembers = [\"{group}\"]\n[[route]]\nupstream_group = \"{group}\"\nmatch_suffix = [\"{suffix}\"]\n"
+            ),
         );
     }
     let more: wrendns_config::Config = toml::from_str(&tables).unwrap();

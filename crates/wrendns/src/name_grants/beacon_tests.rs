@@ -1219,7 +1219,10 @@ fn dns_911_a_location_above_the_home_domain() {
 fn routed(mut c: Config, suffixes: &[&str]) -> Config {
     let mut text = "[[upstream_group]]\nname = \"corp\"\nmembers = []\n".to_owned();
     for suffix in suffixes {
-        text += &format!("[[route]]\nupstream_group = \"corp\"\nmatch_suffix = [\"{suffix}\"]\n");
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!("[[route]]\nupstream_group = \"corp\"\nmatch_suffix = [\"{suffix}\"]\n"),
+        );
     }
     let t: Config = toml::from_str(&text).unwrap();
     c.upstream_group = t.upstream_group;
