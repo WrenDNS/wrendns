@@ -1035,6 +1035,9 @@ pub(crate) fn render(src: &Sources) -> String {
     crate::dhcp6::render_metrics(&mut w);
     // REQ: API-906 (T31.20, §8.8) — per-companion health gauge, when configured.
     src.companions.render_metrics(&src.config.load(), &mut w);
+    // REQ: CLD-912, API-906 (T36.38) — the licences' days left and the metrics of the sets.
+    crate::companion_keys::render_entitlement_metrics(src, &mut w);
+    src.platform.render_metrics(src.cloud.is_linked(), &mut w);
     // REQ: DSC-926 (T31.15) — CMDB companion alerts counters by kind and outcome.
     src.companion_alerts.render_metrics(&mut w);
     crate::simulate::render(&mut w);

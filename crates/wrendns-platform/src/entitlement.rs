@@ -24,6 +24,10 @@ pub const MAX_OFFLINE_GRACE_DAYS: u32 = 30;
 /// How many earlier statements of a product are kept, for a revocation (ADR-1249 point 12).
 pub const MAX_EARLIER_STATEMENTS: usize = 4;
 
+/// A statement is deleted when its licence ended more than this many days ago (ADR-1249,
+/// `spec/14` §6.9 "What the node keeps").
+pub const KEPT_AFTER_END_DAYS: u32 = 90;
+
 /// Seconds per calendar day.
 pub const SECS_PER_DAY: u64 = 86_400;
 
@@ -192,11 +196,21 @@ pub struct RevocationLimits {
     pub dropped: Vec<DroppedStatements>,
 }
 
+/// What is kept of a product's statement after its licence ended long ago and it was deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetiredStatement {
+    pub stream: String,
+    pub sequence: u64,
+    pub key_id: String,
+}
+
 #[derive(Debug, Clone, Default)]
 struct ProductRecord {
     /// Oldest first; the last one counts.
     history: Vec<StoredEntitlement>,
     limits: RevocationLimits,
+    /// Set while `history` is empty because its statement was deleted.
+    retired: Option<RetiredStatement>,
 }
 
 impl ProductRecord {
@@ -276,6 +290,23 @@ impl ProductRecord {
             .find(|d| older_than_revoked(d.highest_sequence, d.compromised_after))
         {
             return Err(rollback(d.highest_sequence));
+        }
+        // REQ: CLD-912 — a deleted statement still holds its sequence and its stream.
+        if let Some(retired) = &self.retired {
+            if let Some(compromised_after) = manifest_store.revoked_after(&retired.key_id) {
+                if older_than_revoked(retired.sequence, compromised_after) {
+                    return Err(rollback(retired.sequence));
+                }
+            } else {
+                if statement.sequence <= retired.sequence {
+                    return Err(rollback(retired.sequence));
+                }
+                if signed.envelope.stream != retired.stream {
+                    return Err(PlatformError::EntitlementStatementMismatch(
+                        "stream differs from that of the deleted statement".to_owned(),
+                    ));
+                }
+            }
         }
         if let Some(good) = good {
             if statement.sequence <= good.statement.sequence {
@@ -447,6 +478,17 @@ impl EntitlementStore {
         }
     }
 
+    /// REQ: CLD-912 (ADR-1249 point 21) — for a damaged entry of local state that is not a
+    /// statement: none of the statements of `product` are kept, or of any product when the entry
+    /// does not say which, until a set brings one. What a revocation left stays.
+    pub fn forget_statements(&mut self, product: Option<&str>) {
+        for (name, record) in &mut self.products {
+            if product.is_none_or(|p| p == name) {
+                record.history.clear();
+            }
+        }
+    }
+
     /// Bounds the timestamps' streams: of those that no held statement has, only the latest stay,
     /// up to [`MAX_SET_STATEMENTS`] streams in all.
     pub(crate) fn trim_timestamps(&mut self) {
@@ -511,6 +553,74 @@ impl EntitlementStore {
         });
         trim(&mut record.history);
         record.limits = RevocationLimits::default();
+        record.retired = None;
+    }
+
+    /// REQ: CLD-912 (`spec/14` §6.9 "What the node keeps") — deletes every statement whose licence
+    /// ended more than [`KEPT_AFTER_END_DAYS`] days before `now`. The deletion is for good, so
+    /// `now` is a signed time, never the node's own clock. When the one that counts is deleted, the
+    /// earlier ones go with it, so that none of them counts in its place, and its stream, sequence
+    /// and key ID stay. Returns the products whose counting statement was deleted.
+    pub fn retire_ended(&mut self, now: u64) -> Vec<String> {
+        // The latest end that a statement can have: its `not_after` and the offline grace.
+        let long_ended = |entry: &StoredEntitlement| {
+            let end = grace_end(
+                entry.statement.not_after,
+                entry.statement.effective_offline_grace_days(),
+            );
+            now > grace_end(end, KEPT_AFTER_END_DAYS)
+        };
+        let mut retired = Vec::new();
+        for (product, record) in &mut self.products {
+            match record.history.last() {
+                Some(counting) if long_ended(counting) => {
+                    record.retired = Some(RetiredStatement {
+                        stream: counting.signed.envelope.stream.clone(),
+                        sequence: counting.statement.sequence,
+                        key_id: counting.signed.key_id.clone(),
+                    });
+                    record.history.clear();
+                    retired.push(product.clone());
+                }
+                _ => record.history.retain(|entry| !long_ended(entry)),
+            }
+        }
+        retired
+    }
+
+    /// What is kept of the deleted statement of `product`.
+    pub fn retired(&self, product: &str) -> Option<&RetiredStatement> {
+        self.products.get(product).and_then(|r| r.retired.as_ref())
+    }
+
+    /// Restores [`EntitlementStore::retired`] from local state.
+    pub fn restore_retired(&mut self, product: &str, retired: RetiredStatement) {
+        let record = self.products.entry(product.to_owned()).or_default();
+        if record.history.is_empty() {
+            record.retired = Some(retired);
+        }
+    }
+
+    /// REQ: CLD-912 (ADR-1249 point 20) — deletes all that is held for `product`: its statements,
+    /// their sequences and stream, and the timestamps of its stream, so that the next statement is
+    /// taken as by a new node. A timestamp of a stream that no other product holds proves nothing
+    /// and goes too. Returns `false` when nothing was held.
+    pub fn clear_product(&mut self, product: &str) -> bool {
+        if self.products.remove(product).is_none() {
+            return false;
+        }
+        let kept: BTreeSet<&str> = self
+            .products
+            .values()
+            .flat_map(|r| {
+                r.history
+                    .iter()
+                    .map(|e| e.signed.envelope.stream.as_str())
+                    .chain(r.retired.iter().map(|t| t.stream.as_str()))
+            })
+            .collect();
+        self.timestamps.retain(|stream| kept.contains(stream));
+        true
     }
 
     /// Takes a tenant's timestamp that arrived as strict I-JSON bytes (`ADR-1249` point 7).

@@ -2270,6 +2270,8 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     CompanionsList {
         companions,
         home_domain,
+        // REQ: API-906 (ADR-1253)
+        version: is_admin.then(|| crate::guarded::companions::list_version(&cfg.companion)),
     }
 }
 
@@ -2439,6 +2441,10 @@ pub(crate) struct ClusterWriteRequest {
     pub(crate) adopt_records: Vec<String>,
     #[serde(default)]
     pub(crate) keep_records: Vec<(String, Vec<IpAddr>)>,
+    /// REQ: API-906 (ADR-1253) - the state of the list that the write was made from; the primary
+    /// refuses the write when it holds another one. A primary of an older build doesn't read it.
+    #[serde(default)]
+    pub(crate) list_version: Option<String>,
     pub(crate) by: String,
 }
 
@@ -2459,6 +2465,7 @@ pub(crate) async fn write_cluster_companions(
     companions: Vec<CompanionConfig>,
     adopt_records: Vec<String>,
     keep_records: Vec<(String, Vec<IpAddr>)>,
+    list_version: Option<String>,
     by: String,
 ) -> Result<(), Problem> {
     if let Some(c) = src.cluster.as_deref()
@@ -2471,6 +2478,7 @@ pub(crate) async fn write_cluster_companions(
                 op: None,
                 adopt_records,
                 keep_records,
+                list_version,
                 by,
             },
         )
@@ -2481,13 +2489,14 @@ pub(crate) async fn write_cluster_companions(
         adopt_records,
         keep_records,
     };
-    apply_local_write(src, write, by).await
+    apply_local_write(src, write, list_version, by).await
 }
 
 /// Applies one edit on the primary, to the list it holds, under its lock.
 async fn edit_cluster_companions(
     src: &Arc<Sources>,
     op: EditOp,
+    list_version: Option<String>,
     by: String,
 ) -> Result<(), Problem> {
     if let Some(c) = src.cluster.as_deref()
@@ -2504,12 +2513,13 @@ async fn edit_cluster_companions(
                 op: Some(op),
                 adopt_records: Vec::new(),
                 keep_records,
+                list_version,
                 by,
             },
         )
         .await;
     }
-    apply_local_write(src, Write::Edit(op), by).await
+    apply_local_write(src, Write::Edit(op), list_version, by).await
 }
 
 async fn forward_write(
@@ -2550,6 +2560,7 @@ async fn forward_write(
 fn code_from_wire(code: Option<&str>) -> Code {
     match code {
         Some("CompanionNotFound") => Code::CompanionNotFound,
+        Some("CompanionListChanged") => Code::CompanionListChanged,
         Some("WeakeningNeedsGuarded") => Code::WeakeningNeedsGuarded,
         Some("SetByFile") => Code::SetByFile,
         Some("NameTaken") => Code::NameTaken,
@@ -2596,7 +2607,7 @@ async fn run_cluster_write(src: &Arc<Sources>, body: &[u8]) -> Result<Vec<u8>, S
             keep_records: req.keep_records,
         },
     };
-    let reply = match apply_local_write(src, write, req.by).await {
+    let reply = match apply_local_write(src, write, req.list_version, req.by).await {
         Ok(()) => ClusterWriteReply {
             ok: true,
             code: None,
@@ -2985,7 +2996,12 @@ pub(crate) fn code_from_wire_for_test(code: Option<&str>) -> Code {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Result<(), Problem> {
+async fn apply_local_write(
+    src: &Arc<Sources>,
+    write: Write,
+    list_version: Option<String>,
+    by: String,
+) -> Result<(), Problem> {
     // The name checks need the network, so they run before the write lock is taken (a lookup never
     // holds up other writers) and against the configuration read now. An edit never moves a name.
     let cfg_now = src.config.load_full();
@@ -3007,6 +3023,8 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     let file_cfg = src.file_config.load_full();
     let before_cfg = src.config.load_full();
     let member_ips = member_ips_of(src);
+    // REQ: API-906 (ADR-1253) - under the write lock, so nothing changes between this and the write.
+    crate::guarded::companions::check_list_version(&before_cfg.companion, list_version.as_deref())?;
 
     // REQ: API-920, CLU-010 (ADR-1248) - a start-up hold has the key `node_facts` out of the list
     // in force. What is stored stays: a write keeps it, and one that names it waits.
@@ -3448,6 +3466,7 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         }
         let _ = auth.sync_companion_tokens(crate::companion_keys::token_policies(&merged));
     }
+    note_removed(&state, &before_cfg.companion, &merged.companion, now);
 
     let member_ips = member_ips_of(src);
     let after_cfg = src.config.load_full();
@@ -3516,8 +3535,14 @@ pub(crate) async fn patch_companion(
     src: &Arc<Sources>,
     id: String,
     patch: CompanionPatch,
+    list_version: Option<String>,
     by: String,
 ) -> Result<CompanionEntry, Problem> {
+    // REQ: API-906 (ADR-1253)
+    crate::guarded::companions::check_list_version(
+        &src.config.load().companion,
+        list_version.as_deref(),
+    )?;
     // Refused before anything is sent; the primary checks again against the list it holds. The
     // entry answered is this one (what the patch makes of it), so a follower whose copy of the
     // configuration has not caught up does not answer with the old values.
@@ -3560,6 +3585,7 @@ pub(crate) async fn patch_companion(
             id: id.clone(),
             patch: Box::new(patch),
         },
+        list_version,
         by,
     )
     .await?;
@@ -3591,15 +3617,67 @@ pub(crate) async fn patch_companion(
     Ok(entry)
 }
 
+/// The node-local note of the companions that were removed: `[[id, unix seconds], ...]`.
+const REMOVED_KEY: &str = "companions.removed";
+/// How long a removal is remembered, as long as the token of a removed companion is.
+const REMOVED_KEEP_SECS: u64 = 30 * 24 * 60 * 60;
+const REMOVED_MAX: usize = 64;
+
+/// REQ: API-906 (ADR-1253) - the companions that were removed through this node as the primary and are
+/// not registered again, the oldest first.
+pub(crate) fn removed_lately(state: &wrendns_store::state::State, now: u64) -> Vec<(String, u64)> {
+    let stored = state.meta_get(REMOVED_KEY).ok().flatten();
+    let mut list: Vec<(String, u64)> = stored
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    list.retain(|(_, at)| at.saturating_add(REMOVED_KEEP_SECS) > now);
+    list
+}
+
+/// Keeps what a write removed, and forgets what it registers again. A note that can't be written
+/// fails nothing: the write has happened.
+fn note_removed(
+    state: &wrendns_store::state::State,
+    before: &[CompanionConfig],
+    after: &[CompanionConfig],
+    now: u64,
+) {
+    let has = |list: &[CompanionConfig], id: &str| list.iter().any(|c| c.id.as_str() == id);
+    let held = removed_lately(state, now);
+    let mut list = held.clone();
+    list.retain(|(id, _)| !has(after, id));
+    for c in before.iter().filter(|c| !has(after, c.id.as_str())) {
+        list.retain(|(id, _)| id != c.id.as_str());
+        list.push((c.id.to_string(), now));
+    }
+    list.drain(..list.len().saturating_sub(REMOVED_MAX));
+    if list == held {
+        return;
+    }
+    if let Ok(body) = serde_json::to_string(&list)
+        && let Err(e) = state.meta_set(REMOVED_KEY, Some(&body))
+    {
+        warn!("the removed companions can't be noted: {e}");
+    }
+}
+
 /// Applies `DELETE /api/v1/companions/{id}?keepRecord=<bool>` to the cluster configuration (P3).
 pub(crate) async fn delete_companion(
     src: &Arc<Sources>,
     id: String,
     keep_record: bool,
+    list_version: Option<String>,
     by: String,
 ) -> Result<(), Problem> {
+    // REQ: API-906 (ADR-1253) - said before "no companion", which an old list leads to as well; a
+    // replica judges the list that it gave.
+    crate::guarded::companions::check_list_version(
+        &src.config.load().companion,
+        list_version.as_deref(),
+    )?;
     let is_cmdb = id == "cmdb";
-    edit_cluster_companions(src, EditOp::Remove { id, keep_record }, by).await?;
+    let op = EditOp::Remove { id, keep_record };
+    edit_cluster_companions(src, op, list_version, by).await?;
     if is_cmdb {
         src.companion_alerts.on_companion_sync(false);
     }

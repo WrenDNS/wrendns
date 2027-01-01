@@ -1215,6 +1215,105 @@ fn dns_911_a_location_above_the_home_domain() {
     );
 }
 
+/// A `[[route]]` to `corp` for each suffix, and the configuration `c` with them.
+fn routed(mut c: Config, suffixes: &[&str]) -> Config {
+    let mut text = "[[upstream_group]]\nname = \"corp\"\nmembers = []\n".to_owned();
+    for suffix in suffixes {
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!("[[route]]\nupstream_group = \"corp\"\nmatch_suffix = [\"{suffix}\"]\n"),
+        );
+    }
+    let t: Config = toml::from_str(&text).unwrap();
+    c.upstream_group = t.upstream_group;
+    c.route = t.route;
+    c
+}
+
+/// A group's rewrite of `domain`, on the configuration `c`.
+fn rewritten(mut c: Config, domain: &str) -> Config {
+    let text = format!(
+        "[[group]]\nname = \"default\"\n[[group.rewrite]]\ndomain = \"{domain}\"\nanswer = \"10.20.0.99\"\n"
+    );
+    c.group = toml::from_str::<Config>(&text).unwrap().group;
+    c
+}
+
+/// REQ: DNS-911 - a location whose subtree has the domain is answered before anything is forwarded or
+/// rewritten, so a route or a rewrite for the domain is never used there and holds nothing back: with the
+/// location of the same name, and with one above it. Automatic still asks for another server first.
+#[test]
+fn dns_911_a_route_that_a_location_keeps_from_the_domain_holds_nothing_back() {
+    let public = Known::new(APEX, vec!["198.51.100.20".parse().unwrap()]);
+    for at in [location("home", "example.net"), location("example", "net")] {
+        type With = fn(Config) -> Config;
+        let cases: [(&str, With); 5] = [
+            ("route for the domain", |c| routed(c, &[APEX])),
+            ("route above it", |c| routed(c, &["example.net"])),
+            ("both", |c| routed(c, &["example.net", APEX])),
+            ("rewrite of it", |c| rewritten(c, APEX)),
+            ("rewrite above it", |c| rewritten(c, "*.example.net")),
+        ];
+        for (what, add) in cases {
+            let c = add(with("", &at));
+            let (_, status) = with_locations(&c, &Known::default());
+            assert_eq!(status.state, "looking", "{what} {at}");
+            assert!(status.located);
+
+            let (names, status) = with_locations(&c, &no_public(&c));
+            assert_eq!(status.state, "answers", "{what} {at}");
+            assert_eq!(
+                answer_of(&names, APEX, rtype::A),
+                Some((rcode::NOERROR, nodes_a())),
+                "{what} {at}"
+            );
+
+            // Another server has the name: left alone until "always".
+            let (_, status) = with_locations(&c, &public);
+            assert_eq!(status.state, "public_address", "{what} {at}");
+            let always = add(with("home_domain_answer = true", &at));
+            let (names, status) = with_locations(&always, &public);
+            assert_eq!(status.state, "answers", "{what} {at}");
+            assert_eq!(
+                answer_of(&names, APEX, rtype::A),
+                Some((rcode::NOERROR, nodes_a()))
+            );
+        }
+    }
+}
+
+/// REQ: DNS-911 - a route below the domain names nothing at it; a route or a rewrite for the domain or
+/// above it wins where no location covers the domain, also beside a location below it.
+#[test]
+fn dns_911_a_route_wins_where_no_location_covers_the_domain() {
+    let beside = [
+        String::new(),
+        location("lab", APEX),
+        location("lab", "example.net"),
+    ];
+    for at in beside {
+        for (suffixes, state) in [
+            (vec![APEX], "own_route"),
+            (vec!["example.net"], "own_route"),
+            (vec!["sub.home.example.net"], "answers"),
+        ] {
+            let c = routed(with("", &at), &suffixes);
+            let (_, status) = with_locations(&c, &no_public(&c));
+            assert_eq!(status.state, state, "{suffixes:?} {at}");
+            assert!(!status.located);
+        }
+        let c = rewritten(with("", &at), APEX);
+        let (_, status) = with_locations(&c, &no_public(&c));
+        assert_eq!(status.state, "own_rewrite", "{at}");
+    }
+    let c = routed(
+        with("", &location("home", "example.net")),
+        &["sub.home.example.net"],
+    );
+    let (_, status) = with_locations(&c, &no_public(&c));
+    assert_eq!(status.state, "answers");
+}
+
 /// REQ: DNS-911 - a location below the home's domain changes nothing at it.
 #[test]
 fn dns_911_a_location_below_the_home_domain() {

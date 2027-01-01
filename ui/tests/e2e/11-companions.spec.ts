@@ -1464,3 +1464,150 @@ test('api_920 node facts: on by default for xdr, what it sees, off and on again'
     expect.soft(left.companions.map((c) => c.id)).toEqual([]);
   }
 });
+
+test('api_906 a change from an old list is refused, the list is read again, and what was typed stays', async () => {
+  const ids = ['e2e-old-a', 'e2e-old-b'];
+  const other = await ctx.newPage();
+  try {
+    await page.goto('/#/settings?tab=companions');
+    await page.reload();
+    const card = page.getByTestId('companions-card');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    const confirm = async () => {
+      const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+      await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+      await card.getByLabel('Confirmation phrase').fill((await phraseEl.innerText()).trim());
+      await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+    };
+    const type = async (id: string, label: string, address: string) => {
+      await card.getByTestId('companion-add-btn').click();
+      await card.getByTestId('companion-upstream').fill(`https://${id}.home.example.net`);
+      await card.getByTestId('companion-address').fill(address);
+      await card.getByTestId('companion-id').fill(id);
+      await card.getByTestId('companion-label').fill(label);
+    };
+    const held = async () => {
+      const list = (await (await page.request.get('/api/v1/companions')).json()) as { companions: { id: string }[] };
+      return list.companions.map((c) => c.id).sort();
+    };
+
+    await type(ids[0], 'E2E Old A', '192.0.2.61');
+    await card.getByRole('button', { name: 'Review registration' }).click();
+    await confirm();
+    await expect(card.getByTestId(`companion-row-${ids[0]}`)).toBeVisible({ timeout: 15_000 });
+
+    // The form is filled from a list that has A; a second tab then removes it.
+    await type(ids[1], 'E2E Old B', '192.0.2.62');
+    await other.goto('/#/settings?tab=companions');
+    const theirs = other.getByTestId('companions-card');
+    await expect(theirs.getByTestId(`companion-row-${ids[0]}`)).toBeVisible({ timeout: 30_000 });
+    await theirs.getByTestId(`companion-remove-${ids[0]}`).click();
+    await theirs.getByTestId('companion-remove-go').click();
+    await expect(theirs.getByTestId(`companion-row-${ids[0]}`)).toHaveCount(0, { timeout: 15_000 });
+
+    await card.getByRole('button', { name: 'Review registration' }).click();
+    const note = card.getByTestId('companion-list-changed');
+    await expect(note).toContainText('Removed: E2E Old A', { timeout: 15_000 });
+    await expect(card.getByTestId('companion-label')).toHaveValue('E2E Old B');
+    await expect(card.getByTestId('companion-address')).toHaveValue('192.0.2.62');
+    await expect(card.getByTestId(`companion-row-${ids[0]}`)).toHaveCount(0);
+    expect(await held()).toEqual([]);
+
+    await card.getByRole('button', { name: 'Review registration' }).click();
+    await confirm();
+    await expect(card.getByTestId(`companion-row-${ids[1]}`)).toBeVisible({ timeout: 15_000 });
+    expect(await held()).toEqual([ids[1]]);
+
+    // A change of the entry while its form is open.
+    await card.getByTestId(`companion-edit-${ids[1]}`).click();
+    await card.getByTestId('companion-edit-label').fill('Typed here');
+    const patched = await page.request.patch(`/api/v1/companions/${ids[1]}`, { headers: h(), data: { label: 'Changed elsewhere' } });
+    expect(patched.status(), await patched.text()).toBe(200);
+    await card.getByTestId('companion-edit-save').click();
+    await expect(note).toContainText('Changed: Changed elsewhere', { timeout: 15_000 });
+    await expect(card.getByTestId('companion-edit-label')).toHaveValue('Typed here');
+    await expect(card.getByTestId(`companion-row-${ids[1]}`)).toContainText('Changed elsewhere');
+    await card.getByTestId('companion-edit-save').click();
+    await expect(card.getByTestId(`companion-row-${ids[1]}`)).toContainText('Typed here', { timeout: 15_000 });
+
+    // Its removal while its form is open: nothing registers it again.
+    await card.getByTestId(`companion-edit-${ids[1]}`).click();
+    await card.getByTestId('companion-edit-label').fill('Too late');
+    const removed = await page.request.delete(`/api/v1/companions/${ids[1]}`, { headers: h() });
+    expect(removed.status()).toBeLessThan(300);
+    await card.getByTestId('companion-edit-save').click();
+    await expect(card.getByTestId('companion-edit-gone')).toBeVisible({ timeout: 15_000 });
+    await expect(card.getByTestId('companion-edit-label')).toHaveValue('Too late');
+    await expect(card.getByTestId('companion-edit-save')).toHaveCount(0);
+    expect(await held()).toEqual([]);
+  } finally {
+    await other.close();
+    for (const id of ids) await page.request.delete(`/api/v1/companions/${id}`, { headers: h() }).catch(() => {});
+  }
+});
+
+// REQ: API-906 (ADR-1253) - after a refusal, the next save sets nothing back that was changed elsewhere: the
+// form takes the new value of each field that was not changed here, also of a field it has no control for.
+test('api_906 after a refused change, the next save keeps what was changed elsewhere', async () => {
+  const id = 'xdr';
+  try {
+    await page.goto('/#/settings?tab=companions');
+    await page.reload();
+    const card = page.getByTestId('companions-card');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    const confirm = async (start: string) => {
+      await card.getByRole('button', { name: start }).click();
+      const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+      await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+      await card.getByLabel('Confirmation phrase').fill((await phraseEl.innerText()).trim());
+      await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+    };
+    const entry = async () => {
+      const list = (await (await page.request.get('/api/v1/companions')).json()) as { companions: { id: string }[] };
+      return list.companions.find((c) => c.id === id);
+    };
+    const elsewhere = async (data: Record<string, unknown>) => {
+      const res = await page.request.patch(`/api/v1/companions/${id}`, { headers: h(), data });
+      expect(res.status(), await res.text()).toBe(200);
+    };
+
+    await card.getByTestId('companion-add-btn').click();
+    await card.getByTestId('companion-upstream').fill('https://xdr.home.example.net');
+    await card.getByTestId('companion-address').fill('192.0.2.63');
+    await card.getByTestId('companion-id').fill(id);
+    await card.getByTestId('companion-label').fill('E2E Security');
+    await confirm('Review registration');
+    const form = card.getByTestId('companion-edit-form');
+    const note = card.getByTestId('companion-list-changed');
+
+    // Save: the label is typed here; the label and the icon are changed elsewhere.
+    await card.getByTestId(`companion-edit-${id}`).click();
+    await card.getByTestId('companion-edit-label').fill('Typed here');
+    await elsewhere({ label: 'Changed elsewhere', section: 'System', icon: 'bell' });
+    await card.getByTestId('companion-edit-save').click();
+    await expect(note).toContainText('Changed both by you and elsewhere (the form keeps your value): Label.', { timeout: 15_000 });
+    await expect(card.getByTestId('companion-edit-label')).toHaveValue('Typed here');
+    await expect(card.getByTestId('companion-edit-icon')).toHaveValue('bell');
+    await card.getByTestId('companion-edit-save').click();
+    await expect(form).toHaveCount(0, { timeout: 15_000 });
+    expect(await entry()).toMatchObject({ label: 'Typed here', section: 'System', icon: 'bell' });
+
+    // The guarded change: the address is typed here; the right to read the node is turned off elsewhere.
+    await card.getByTestId(`companion-edit-${id}`).click();
+    await card.getByTestId('companion-edit-address').fill('192.0.2.64');
+    await elsewhere({ section: 'Monitor', nodeFacts: 'off' });
+    await card.getByRole('button', { name: 'Review change' }).click();
+    await expect(note).toContainText('Changed: Typed here', { timeout: 15_000 });
+    await expect(note).not.toContainText('Changed both');
+    await expect(card.getByTestId('companion-edit-address')).toHaveValue('192.0.2.64');
+    await expect(card.getByTestId('weak-mark')).toHaveCount(1);
+    await confirm('Review change');
+    await expect(form).toHaveCount(0, { timeout: 15_000 });
+    expect(await entry()).toMatchObject({ section: 'Monitor', address: ['192.0.2.64'], nodeFacts: 'off', nodeFactsAllowed: false });
+  } finally {
+    const gone = await page.request.delete(`/api/v1/companions/${id}`, { headers: h() });
+    expect.soft(gone.status(), await gone.text()).toBeLessThan(300);
+    const left = (await (await page.request.get('/api/v1/companions')).json()) as { companions: { id: string }[] };
+    expect.soft(left.companions.map((c) => c.id)).toEqual([]);
+  }
+});

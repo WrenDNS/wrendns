@@ -264,6 +264,9 @@ pub enum Code {
     WeakeningNeedsGuarded,
     /// REQ: API-906 (T31.20, ADR-1121) — no companion entry with that ID.
     CompanionNotFound,
+    /// REQ: API-906 (ADR-1253) - the companion list is not the one that the change was made from, or
+    /// the change registers again a removed companion along with other changes.
+    CompanionListChanged,
     /// REQ: API-906 (T31.20, ADR-1121 point 2) — the companion upstream URL is malformed or uses
     /// an IP literal where a name is required.
     BadUpstream,
@@ -503,6 +506,7 @@ impl Code {
             Self::ManagedByCompanion => "https://wrendns.com/problems/managed_by_companion",
             Self::WeakeningNeedsGuarded => "https://wrendns.com/problems/weakening_needs_guarded",
             Self::CompanionNotFound => "https://wrendns.com/problems/companion_not_found",
+            Self::CompanionListChanged => "https://wrendns.com/problems/companion_list_changed",
             Self::BadUpstream => "https://wrendns.com/problems/bad_upstream",
             Self::AddressRefused => "https://wrendns.com/problems/address_refused",
             Self::CompanionUnreachable => "https://wrendns.com/problems/companion_unreachable",
@@ -660,6 +664,7 @@ impl Code {
             Self::ManagedByCompanion => "Managed by a companion",
             Self::WeakeningNeedsGuarded => "Change needs guarded confirmation",
             Self::CompanionNotFound => "Companion not found",
+            Self::CompanionListChanged => "The companion list has changed",
             Self::BadUpstream => "Invalid companion upstream",
             Self::AddressRefused => "Companion address refused",
             Self::CompanionUnreachable => "Companion unreachable",
@@ -828,6 +833,7 @@ impl Code {
             | Self::NameGrantInUse
             | Self::NameGrantOnHold
             | Self::NameTaken
+            | Self::CompanionListChanged
             | Self::TokenAlreadyPulled
             | Self::ProposalChanged
             | Self::Stale

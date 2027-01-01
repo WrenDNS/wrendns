@@ -16,8 +16,8 @@ pub mod timestamp;
 
 pub use entitlement::{
     DroppedStatements, EndedReason, EntitlementStatement, EntitlementStatus, EntitlementStore,
-    MAX_BILLING_GRACE_DAYS, MAX_EARLIER_STATEMENTS, MAX_OFFLINE_GRACE_DAYS, RevocationLimits,
-    StoredEntitlement,
+    KEPT_AFTER_END_DAYS, MAX_BILLING_GRACE_DAYS, MAX_EARLIER_STATEMENTS, MAX_OFFLINE_GRACE_DAYS,
+    RetiredStatement, RevocationLimits, StoredEntitlement,
 };
 pub use entitlement_set::{
     MAX_ENVELOPE_BYTES, MAX_KEY_ID_BYTES, MAX_PAYLOAD_BYTES, MAX_SET_STATEMENTS,

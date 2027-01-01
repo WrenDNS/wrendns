@@ -1499,6 +1499,7 @@ impl Backend for Fake {
     }
     fn companions(&self, _admin: bool) -> crate::companions_api::CompanionsList {
         crate::companions_api::CompanionsList {
+            version: None,
             companions: self.companions.lock().unwrap().clone(),
             home_domain: Some("home.example.net".into()),
         }
@@ -1652,6 +1653,7 @@ impl Backend for Fake {
         &self,
         id: String,
         patch: companions_api::CompanionPatch,
+        _list_version: Option<String>,
         _by: String,
     ) -> BoxFuture<Result<companions_api::CompanionEntry, Problem>> {
         let mut list = self.companions.lock().unwrap();

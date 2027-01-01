@@ -12,7 +12,9 @@
 //!   are raised only once root keys are configured and either platform state has been loaded or
 //!   the cluster is linked to WrenDNS Cloud.
 
-use std::sync::{Arc, PoisonError, RwLock};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -25,14 +27,18 @@ use wrendns_filter::fetch::Client as FetchClient;
 use wrendns_platform::{
     ContentStore, EndedReason, EntitlementStatement, EntitlementStatus, EntitlementStore,
     FreshnessStatus, MAX_JSON_BYTES, ManifestHealth, ManifestStore, PersistedContentStream,
-    PlatformError, PlatformScope, RELEASE_ROOT_KEYS, RevocationLimits, RevocationOutcome, RootKeys,
-    RootSlot, SignedEnvelope, SignedManifest, SignedTime, SignedTimestamp, StaleReason,
-    StoredEntitlement, TenantExpectation, TimestampStore, canonical_json, parse_strict_ijson,
-    reject_change_assertion_value,
+    PlatformError, PlatformScope, RELEASE_ROOT_KEYS, RetiredStatement, RevocationLimits,
+    RevocationOutcome, RootKeys, RootSlot, SetOutcome, SetStatement, SetTimestamp, SignedEnvelope,
+    SignedManifest, SignedTime, SignedTimestamp, StaleReason, StatementOutcome, StoredEntitlement,
+    TenantExpectation, TimestampOutcome, TimestampStore, canonical_json, parse_strict_ijson,
+    reject_change_assertion_value, take_set,
 };
-use wrendns_store::state::State;
+use wrendns_store::state::{NewAudit, State};
+use wrendns_telemetry::prom::PromWriter;
+use wrendns_tunnel::entitlement::{EntitlementBudget, EntitlementSet};
 
 use super::binding::portal_base_ok;
+use super::entitlement_sync::{Asking, Facts, UNASKED_PER_HOUR, UNASKED_WINDOW};
 use crate::http::Sources;
 
 /// Production base URL for the ADR-1062 platform channel (`T36.18`, `ADR-1062` point 2).
@@ -54,6 +60,82 @@ const META_TIMESTAMP: &str = "platform.timestamp";
 const META_ENTITLEMENTS: &str = "platform.entitlements";
 const META_CONTENT: &str = "platform.content";
 const META_FETCH: &str = "platform.fetch";
+
+/// Sets cause at most this many manifest fetches in [`SET_FETCH_WINDOW_SECS`] (`spec/14` §6.9).
+const SET_FETCHES: usize = 6;
+const SET_FETCH_WINDOW_SECS: u64 = 3_600;
+
+/// How many refused objects are remembered, so that each is logged once.
+const REMEMBERED_REFUSALS: usize = 256;
+
+/// REQ: CLD-912 (T36.38) — a set as it came from the tunnel, with the link that it arrived on
+/// ([`PlatformService::link_generation`] when that tunnel was started).
+#[derive(Debug, Clone)]
+pub(crate) struct ArrivedSet {
+    pub(crate) set: EntitlementSet,
+    pub(crate) link_generation: u64,
+}
+
+/// What became of a set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // read by the asking of T36.39 and by tests
+pub(crate) enum SetReport {
+    /// The link that it arrived on is gone, or this node can check nothing: nothing changed.
+    Dropped,
+    /// Its status is not `ok`: nothing of it is looked at.
+    NotOk,
+    /// A newer set arrived while the manifest was fetched for this one, and takes its place.
+    Replaced,
+    /// The set was checked; the result of each object.
+    Taken(SetOutcome),
+}
+
+/// One change of a product's licence, for the audit log.
+struct LicenceChange {
+    product: String,
+    sequence: Option<u64>,
+    not_after: Option<u64>,
+    from: String,
+    to: String,
+}
+
+/// The licence state of a product as it was last audited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct NotedLicence {
+    state: String,
+    not_after: Option<u64>,
+}
+
+/// REQ: CLD-912 — the refused objects of sets: counted by reason, and each one logged once.
+#[derive(Debug, Default)]
+struct Refusals {
+    counts: BTreeMap<&'static str, u64>,
+    seen: BTreeSet<[u8; 32]>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl Refusals {
+    /// Counts one refusal. The log line names the reason and nothing of the object.
+    fn note(&mut self, kind: &'static str, reason: &'static str, parts: &[&[u8]]) {
+        *self.counts.entry(reason).or_default() += 1;
+        let mut all = Vec::new();
+        for part in parts {
+            all.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            all.extend_from_slice(part);
+        }
+        let digest = wrendns_platform::crypto::sha256(&all);
+        if !self.seen.insert(digest) {
+            return;
+        }
+        self.order.push_back(digest);
+        if self.order.len() > REMEMBERED_REFUSALS
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.seen.remove(&oldest);
+        }
+        warn!(reason, "platform: refused the {kind} of an entitlement set");
+    }
+}
 
 /// Outcome of verifying and applying a signed key manifest (`ADR-1062` point 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +183,14 @@ pub(crate) struct PlatformState {
     pub(crate) last_fetch_unix: Option<u64>,
     pub(crate) last_success_unix: Option<u64>,
     pub(crate) last_error: Option<String>,
+    /// Rises with every change of the link, so that a set of the link before is dropped.
+    link_generation: u64,
+    /// When the last set with `ok` was taken.
+    last_set_unix: Option<u64>,
+    /// The licence state of each product as it was last audited.
+    noted: BTreeMap<String, NotedLicence>,
+    /// REQ: CLD-912 (T36.39) — when this node asks for a set; deleted with the entitlements.
+    asking: Asking,
 }
 
 impl PlatformState {
@@ -113,7 +203,90 @@ impl PlatformState {
             last_fetch_unix: None,
             last_success_unix: None,
             last_error: None,
+            link_generation: 0,
+            last_set_unix: None,
+            noted: BTreeMap::new(),
+            asking: Asking::default(),
         }
+    }
+
+    /// What the asking for sets needs to know of the store.
+    fn facts(&self) -> Facts {
+        Facts {
+            fetch_again: (self.entitlements.products())
+                .any(|product| self.entitlements.fetch_again(product)),
+            manifest_seq: (self.manifest.as_ref())
+                .and_then(ManifestStore::current_seq)
+                .unwrap_or(0),
+        }
+    }
+
+    /// The held statements that no revocation reaches yet.
+    fn unreached(&self) -> Vec<(String, u64)> {
+        (self.entitlements.products())
+            .flat_map(|product| {
+                (self.entitlements.history(product).iter())
+                    .filter(|e| e.revoked_at.is_none())
+                    .map(|e| (product.to_owned(), e.statement.sequence))
+            })
+            .collect()
+    }
+
+    /// Deletes the statements that ended long ago and gives back each product whose licence
+    /// state changed since it was last audited.
+    fn settle(&mut self, now: u64) -> (bool, Vec<LicenceChange>) {
+        if !self.entitlements.is_linked() {
+            return (false, Vec::new());
+        }
+        let manifest = self.manifest.as_ref();
+        // REQ: CLD-912 — a deletion can't be taken back, so it is decided by signed times alone,
+        // never by the node's clock, which can be ahead.
+        let signed = self.entitlements.licence_now(0, manifest, &self.timestamps);
+        let retired = !self.entitlements.retire_ended(signed).is_empty();
+        let products: BTreeSet<String> = self
+            .entitlements
+            .products()
+            .map(str::to_owned)
+            .chain(self.noted.keys().cloned())
+            .collect();
+        let mut changes = Vec::new();
+        for product in products {
+            let status = match manifest {
+                Some(ms) => {
+                    self.entitlements
+                        .evaluate_with_manifest(&product, now, ms, &self.timestamps)
+                }
+                None => self.entitlements.evaluate(&product, now, &self.timestamps),
+            };
+            let held = self.entitlements.get(&product);
+            let current = NotedLicence {
+                state: entitlement_state_str(&status).to_owned(),
+                not_after: held.map(|e| e.statement.not_after),
+            };
+            let nothing = NotedLicence {
+                state: entitlement_state_str(&EntitlementStatus::NotLicensed).to_owned(),
+                not_after: None,
+            };
+            let before = self.noted.get(&product).unwrap_or(&nothing);
+            if *before == current {
+                continue;
+            }
+            changes.push(LicenceChange {
+                product: product.clone(),
+                sequence: held
+                    .map(|e| e.statement.sequence)
+                    .or_else(|| self.entitlements.retired(&product).map(|r| r.sequence)),
+                not_after: current.not_after,
+                from: before.state.clone(),
+                to: current.state.clone(),
+            });
+            if current == nothing {
+                self.noted.remove(&product);
+            } else {
+                self.noted.insert(product, current);
+            }
+        }
+        (retired, changes)
     }
 
     fn has_loaded_state(&self) -> bool {
@@ -155,17 +328,31 @@ struct PersistedEntitlementEntry {
     revoked_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// REQ: CLD-912 (ADR-1249 point 21) — each entry of a list is kept as a value of its own and read
+/// by itself, so that a damaged one does not take the rest with it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedEntitlements {
     tenant_id: Option<String>,
     cluster_id: Option<String>,
-    /// Every kept statement, those of one product oldest first.
-    entries: Vec<PersistedEntitlementEntry>,
+    /// Every kept statement, those of one product oldest first ([`PersistedEntitlementEntry`]).
+    #[serde(default)]
+    entries: Vec<Value>,
+    /// `(product, RevocationLimits)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    limits: Vec<(String, RevocationLimits)>,
+    limits: Vec<Value>,
     /// The tenant's timestamps that are in use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    timestamps: Vec<SignedTimestamp>,
+    timestamps: Vec<Value>,
+    /// `(product, RetiredStatement)` for the statements that were deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retired: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_set_unix: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    noted: BTreeMap<String, NotedLicence>,
+    /// [`Asking`], read by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asking: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -183,6 +370,9 @@ struct CompanionEntitlementBundle<'a> {
     /// Standard base64 of the exact verified `EntitlementStatement` bytes matching `signed.envelope.sha256`.
     payload: String,
     statement: &'a EntitlementStatement,
+    /// This cluster's ID at the cloud (ADR-1249 point 17); not signed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cluster: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     manifest: Option<&'a SignedManifest>,
     /// The freshest verified timestamp statement, with its signature (`ADR-1244`). The typed form
@@ -194,6 +384,8 @@ struct CompanionEntitlementBundle<'a> {
 /// Snapshot of serialized `state.db` `meta` entries captured under a short read lock so SQLite
 /// writes never execute while holding the state lock.
 struct PersistPayload {
+    /// The order of the captures: an older one is never written over a newer one.
+    order: u64,
     manifest: Option<String>,
     timestamp: Option<String>,
     entitlements: Option<String>,
@@ -210,6 +402,25 @@ pub(crate) struct PlatformService {
     refresh_interval: Duration,
     request_timeout: Duration,
     wake: Arc<Notify>,
+    /// The one set that waits for the service's task.
+    arrived: Mutex<Option<ArrivedSet>>,
+    set_wake: Arc<Notify>,
+    /// When a set last caused a manifest fetch, oldest first.
+    set_fetches: Mutex<VecDeque<u64>>,
+    /// REQ: CLD-912 (T36.39) — the node's count of its requests, for every tunnel that it starts.
+    budget: EntitlementBudget,
+    /// How many sends the stored asking state knows of.
+    sends_stored: AtomicU64,
+    /// The asking state changed since it was stored.
+    asking_dirty: AtomicBool,
+    /// When unasked sets were looked at, oldest first.
+    looks: Mutex<VecDeque<u64>>,
+    /// Wakes the task that asks: a set was checked or a revocation reaches a statement.
+    ask_wake: Arc<Notify>,
+    refusals: Mutex<Refusals>,
+    captures: AtomicU64,
+    /// The order of the newest capture that was written.
+    written: Arc<Mutex<u64>>,
 }
 
 impl std::fmt::Debug for PlatformService {
@@ -238,14 +449,29 @@ impl PlatformService {
     /// [`BUILTIN_PLATFORM_BASE`]. Performs zero I/O and spawns no tasks until started.
     #[must_use]
     pub(crate) fn new_production() -> Self {
+        Self::build(RELEASE_ROOT_KEYS, BUILTIN_PLATFORM_BASE.to_owned())
+    }
+
+    fn build(roots: Option<RootKeys>, base_url: String) -> Self {
         Self {
-            state: Arc::new(RwLock::new(PlatformState::new(RELEASE_ROOT_KEYS))),
+            state: Arc::new(RwLock::new(PlatformState::new(roots))),
             store: RwLock::new(None),
-            base_url: RwLock::new(BUILTIN_PLATFORM_BASE.to_owned()),
+            base_url: RwLock::new(base_url),
             http: RwLock::new(None),
             refresh_interval: DEFAULT_REFRESH_INTERVAL,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             wake: Arc::new(Notify::new()),
+            arrived: Mutex::new(None),
+            set_wake: Arc::new(Notify::new()),
+            budget: EntitlementBudget::default(),
+            sends_stored: AtomicU64::new(0),
+            asking_dirty: AtomicBool::new(false),
+            looks: Mutex::new(VecDeque::new()),
+            ask_wake: Arc::new(Notify::new()),
+            set_fetches: Mutex::new(VecDeque::new()),
+            refusals: Mutex::new(Refusals::default()),
+            captures: AtomicU64::new(1),
+            written: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -262,15 +488,7 @@ impl PlatformService {
                     .to_owned(),
             ));
         }
-        Ok(Self {
-            state: Arc::new(RwLock::new(PlatformState::new(roots))),
-            store: RwLock::new(None),
-            base_url: RwLock::new(url),
-            http: RwLock::new(None),
-            refresh_interval: DEFAULT_REFRESH_INTERVAL,
-            request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            wake: Arc::new(Notify::new()),
-        })
+        Ok(Self::build(roots, url))
     }
 
     /// Overrides the periodic refresh interval (production default: 1 hour).
@@ -313,6 +531,12 @@ impl PlatformService {
         *self.http.write().unwrap_or_else(PoisonError::into_inner) = Some(client);
     }
 
+    /// Tests: holds the state's write lock, as a set that is being taken does.
+    #[cfg(test)]
+    pub(crate) fn lock_state(&self) -> std::sync::RwLockWriteGuard<'_, PlatformState> {
+        self.state.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Returns `true` when offline root keys are configured in this service.
     #[must_use]
     pub(crate) fn has_root_keys(&self) -> bool {
@@ -321,6 +545,80 @@ impl PlatformService {
             .unwrap_or_else(PoisonError::into_inner)
             .manifest
             .is_some()
+    }
+
+    /// Whether the store holds a link: without one nothing of the tenant is asked for or kept.
+    pub(crate) fn is_linked(&self) -> bool {
+        self.state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entitlements
+            .is_linked()
+    }
+
+    /// REQ: CLD-912 (T36.39) — runs `f` on the node's asking state with what the store says.
+    pub(crate) fn with_asking<R>(&self, f: impl FnOnce(&mut Asking, Facts) -> R) -> R {
+        let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let facts = st.facts();
+        let before = st.asking.clone();
+        let out = f(&mut st.asking, facts);
+        if st.asking != before {
+            self.asking_dirty.store(true, Ordering::SeqCst);
+        }
+        out
+    }
+
+    /// The node's count of its requests for entitlements.
+    pub(crate) fn budget(&self) -> EntitlementBudget {
+        self.budget.clone()
+    }
+
+    /// Waits until there may be something new to ask for.
+    pub(crate) async fn asking_changed(&self) {
+        self.ask_wake.notified().await;
+    }
+
+    /// REQ: CLD-912 (§6.9 "An unasked set") — whether one more unasked set may be looked at: at
+    /// most 30 in any 60 minutes. A call that says yes is followed by [`Self::looked`] when
+    /// there was a set.
+    pub(crate) fn may_look(&self, now_unix: u64) -> bool {
+        let mut looks = self.looks.lock().unwrap_or_else(PoisonError::into_inner);
+        looks.retain(|&at| at.saturating_add(UNASKED_WINDOW) > now_unix);
+        looks.len() < UNASKED_PER_HOUR
+    }
+
+    pub(crate) fn looked(&self, now_unix: u64) {
+        (self.looks.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(now_unix);
+    }
+
+    /// Whether the asking state changed, or a request has gone out (a re-send of the tunnel too),
+    /// since the state was stored.
+    pub(crate) fn asking_unstored(&self) -> bool {
+        self.asking_dirty.load(Ordering::SeqCst)
+            || self.budget.total() != self.sends_stored.load(Ordering::SeqCst)
+    }
+
+    /// Stores the asking state, with the times of the node's requests.
+    pub(crate) async fn persist_asking(&self, now_unix: u64) {
+        self.sends_stored
+            .store(self.budget.total(), Ordering::SeqCst);
+        let ages = self.budget.ages(std::time::Instant::now());
+        self.with_asking(|a, _| {
+            a.sent = (ages.iter())
+                .map(|age| now_unix.saturating_sub(age.as_secs()))
+                .collect();
+        });
+        self.asking_dirty.store(false, Ordering::SeqCst);
+        self.persist_async().await;
+    }
+
+    /// Tests: gives the production service roots of their own, as a release with keys has them.
+    #[cfg(test)]
+    pub(crate) fn configure_test_roots(&self, roots: RootKeys) {
+        let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        st.manifest = Some(ManifestStore::new(roots));
     }
 
     /// Wakes the background hourly refresh loop immediately (e.g. after linking to WrenDNS Cloud).
@@ -436,7 +734,22 @@ impl PlatformService {
                         // The entries after which nothing of their product could be restored:
                         // the stream, and the product when the payload can still be read.
                         let mut unread: Vec<(String, Option<String>)> = Vec::new();
-                        for entry in persisted.entries {
+                        // REQ: CLD-912 — anything here that can't be read or is refused.
+                        let mut damaged = false;
+                        for value in persisted.entries {
+                            let entry: PersistedEntitlementEntry = match serde_json::from_value(
+                                value,
+                            ) {
+                                Ok(entry) => entry,
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored an unreadable persisted entitlement: {err}"
+                                    );
+                                    unread.push((String::new(), None));
+                                    damaged = true;
+                                    continue;
+                                }
+                            };
                             let stream = entry.signed.envelope.stream.clone();
                             let signed = EntitlementStore::envelope_is_signed(
                                 &entry.signed,
@@ -476,6 +789,7 @@ impl PlatformService {
                                                 "platform: refused persisted entitlement on startup: {err}"
                                             );
                                             unread.push(placed(product));
+                                            damaged = true;
                                         }
                                     }
                                 }
@@ -484,24 +798,88 @@ impl PlatformService {
                                         "platform: ignored persisted entitlement with invalid base64: {err}"
                                     );
                                     unread.push(placed(None));
+                                    damaged = true;
                                 }
                             }
                         }
                         // REQ: CLD-912 — the one before never counts in its place.
                         st.entitlements.forget_unread(&unread);
-                        for (product, limits) in persisted.limits {
-                            st.entitlements.restore_limits(&product, limits);
-                        }
-                        for timestamp in &persisted.timestamps {
-                            if let Err(err) = st
-                                .entitlements
-                                .restore_timestamp(timestamp, &manifest_snapshot)
-                            {
-                                warn!(
-                                    reason = err.reason_code(),
-                                    "platform: refused persisted tenant timestamp on startup: {err}"
-                                );
+                        // REQ: CLD-912 (ADR-1249 point 21) — these two are damaged entries too.
+                        for value in persisted.limits {
+                            let product = first_name(&value);
+                            match serde_json::from_value::<(String, RevocationLimits)>(value) {
+                                Ok((product, limits)) => {
+                                    st.entitlements.restore_limits(&product, limits);
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored unreadable persisted revocation limits: {err}"
+                                    );
+                                    st.entitlements.forget_statements(product.as_deref());
+                                    damaged = true;
+                                }
                             }
+                        }
+                        for value in persisted.retired {
+                            let product = first_name(&value);
+                            match serde_json::from_value::<(String, RetiredStatement)>(value) {
+                                Ok((product, retired)) => {
+                                    st.entitlements.restore_retired(&product, retired);
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored an unreadable deleted entitlement: {err}"
+                                    );
+                                    st.entitlements.forget_statements(product.as_deref());
+                                    damaged = true;
+                                }
+                            }
+                        }
+                        for value in persisted.timestamps {
+                            match serde_json::from_value::<SignedTimestamp>(value) {
+                                Ok(timestamp) => {
+                                    if let Err(err) = st
+                                        .entitlements
+                                        .restore_timestamp(&timestamp, &manifest_snapshot)
+                                    {
+                                        warn!(
+                                            reason = err.reason_code(),
+                                            "platform: refused persisted tenant timestamp on startup: {err}"
+                                        );
+                                        damaged = true;
+                                    }
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored an unreadable persisted tenant timestamp: {err}"
+                                    );
+                                    damaged = true;
+                                }
+                            }
+                        }
+                        st.last_set_unix = persisted.last_set_unix;
+                        st.noted = persisted.noted;
+                        if let Some(asking) = persisted.asking {
+                            match serde_json::from_value::<Asking>(asking) {
+                                Ok(asking) => {
+                                    self.budget.restore(
+                                        std::time::Instant::now(),
+                                        asking.sent.iter().map(|&at| {
+                                            Duration::from_secs(now_unix.saturating_sub(at))
+                                        }),
+                                    );
+                                    st.asking = asking;
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored the unreadable state of the asking: {err}"
+                                    );
+                                    damaged = true;
+                                }
+                            }
+                        }
+                        if damaged {
+                            st.asking.damaged();
                         }
                     }
                 }
@@ -530,7 +908,7 @@ impl PlatformService {
                     }
                 }
                 None => {
-                    if st.entitlements.is_linked() || !st.entitlements.is_empty() {
+                    if st.entitlements.is_linked() || st.entitlements.products().next().is_some() {
                         st.entitlements.clear_link();
                         true
                     } else {
@@ -540,7 +918,306 @@ impl PlatformService {
             }
         };
         if changed {
+            {
+                let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+                st.link_generation += 1;
+                st.last_set_unix = None;
+                st.noted.clear();
+                st.asking = Asking::default();
+            }
+            *self.arrived.lock().unwrap_or_else(PoisonError::into_inner) = None;
             self.persist_sync();
+        }
+    }
+
+    /// The link that a tunnel started now belongs to; a set carries it ([`ArrivedSet`]).
+    pub(crate) fn link_generation(&self) -> u64 {
+        self.state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .link_generation
+    }
+
+    /// REQ: CLD-912, CLU-004 (T36.38) — hands a set to the service's task. It takes no lock that
+    /// a set, a fetch or a write holds, so the tunnel never waits. A newer set takes the place of a
+    /// waiting one, except that a set with a status other than `ok` never takes that of an `ok`
+    /// one.
+    pub(crate) fn submit_set(&self, arrived: ArrivedSet) {
+        {
+            let mut waiting = self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
+            let keep = arrived.set.status != "ok"
+                && waiting.as_ref().is_some_and(|w| w.set.status == "ok");
+            if !keep {
+                *waiting = Some(arrived);
+            }
+        }
+        self.set_wake.notify_one();
+    }
+
+    fn take_arrived(&self) -> Option<ArrivedSet> {
+        self.arrived
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// REQ: CLD-912 (T36.38, `spec/14` §6.9) — takes a set in one step, so that a reader never
+    /// sees a new timestamp beside an old statement. For a set that needs a newer key manifest
+    /// nothing is kept yet: the manifest is fetched once and the whole set is checked again.
+    pub(crate) async fn take_set(&self, arrived: ArrivedSet, now_unix: u64) -> SetReport {
+        if arrived.set.status != "ok" {
+            return SetReport::NotOk;
+        }
+        let outcome = match self.set_pass(&arrived, now_unix, false) {
+            SetPass::Dropped => return SetReport::Dropped,
+            SetPass::Done(outcome) => outcome,
+            SetPass::NeedsManifest => {
+                if self.may_fetch_for_a_set(now_unix) {
+                    self.fetch_manifest(now_unix).await;
+                }
+                let replaced = self
+                    .arrived
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|w| w.set.status == "ok");
+                if replaced {
+                    return SetReport::Replaced;
+                }
+                match self.set_pass(&arrived, now_unix, true) {
+                    SetPass::Done(outcome) => outcome,
+                    SetPass::Dropped | SetPass::NeedsManifest => return SetReport::Dropped,
+                }
+            }
+        };
+        self.note_refusals(&arrived.set, &outcome);
+        self.settle_and_persist(now_unix, true).await;
+        SetReport::Taken(outcome)
+    }
+
+    /// One check of the whole set, under one lock. Unless `last`, a set that needs a manifest
+    /// changes nothing.
+    fn set_pass(&self, arrived: &ArrivedSet, now_unix: u64, last: bool) -> SetPass {
+        let statements: Vec<SetStatement<'_>> = arrived
+            .set
+            .statements
+            .iter()
+            .map(|o| SetStatement {
+                envelope: &o.envelope,
+                key_id: &o.key_id,
+                signature: &o.signature,
+                payload: &o.payload,
+            })
+            .collect();
+        let timestamp = arrived.set.timestamp.as_ref().map(|t| SetTimestamp {
+            statement: &t.statement,
+            key_id: &t.key_id,
+            signature: &t.signature,
+        });
+        let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        if st.link_generation != arrived.link_generation || !st.entitlements.is_linked() {
+            return SetPass::Dropped;
+        }
+        let Some(manifest) = st.manifest.as_ref() else {
+            return SetPass::Dropped;
+        };
+        let mut next = st.entitlements.clone();
+        let now = next.licence_now(now_unix, Some(manifest), &st.timestamps);
+        let outcome = take_set(&mut next, &statements, timestamp, manifest, now);
+        if outcome.manifest_needed && !last {
+            return SetPass::NeedsManifest;
+        }
+        st.entitlements = next;
+        st.last_set_unix = Some(now_unix);
+        // REQ: CLD-912 (T36.39) — "fetch again" and an unknown key decide when to ask next.
+        let facts = st.facts();
+        st.asking.taken(now_unix, facts, outcome.manifest_needed);
+        self.ask_wake.notify_one();
+        SetPass::Done(outcome)
+    }
+
+    fn may_fetch_for_a_set(&self, now_unix: u64) -> bool {
+        let mut fetches = self
+            .set_fetches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        fetches.retain(|&at| at.saturating_add(SET_FETCH_WINDOW_SECS) > now_unix);
+        if fetches.len() >= SET_FETCHES {
+            return false;
+        }
+        fetches.push_back(now_unix);
+        true
+    }
+
+    /// The key manifest from its usual place (ADR-1062 point 2), for a set.
+    async fn fetch_manifest(&self, now_unix: u64) {
+        let url = format!(
+            "{}key-manifest.json",
+            self.base_url.read().unwrap_or_else(PoisonError::into_inner)
+        );
+        let fetched = match self.http_client() {
+            Ok(client) => fetch_json(&client, &url, self.request_timeout).await,
+            Err(err) => Err(err),
+        };
+        match fetched {
+            Ok(bytes) => match self.apply_manifest_in_memory(&bytes, now_unix) {
+                Ok(ManifestIngestOutcome::Updated { seq, .. }) => {
+                    info!(seq, "platform: adopted verified key manifest");
+                    self.persist_async().await;
+                }
+                Ok(ManifestIngestOutcome::Unchanged { .. }) => {}
+                Err(err) => warn!(
+                    reason = err.reason_code(),
+                    "platform: refused key manifest fetched for an entitlement set: {err}"
+                ),
+            },
+            Err(err) => debug!("platform: key manifest fetch for a set failed: {err}"),
+        }
+    }
+
+    fn note_refusals(&self, set: &EntitlementSet, outcome: &SetOutcome) {
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        for (object, result) in set.statements.iter().zip(&outcome.statements) {
+            if let StatementOutcome::Refused { reason } = result {
+                refusals.note(
+                    "statement",
+                    reason,
+                    &[
+                        &object.envelope,
+                        object.key_id.as_bytes(),
+                        &object.signature,
+                        &object.payload,
+                    ],
+                );
+            }
+        }
+        if let (Some(object), Some(TimestampOutcome::Refused { reason })) =
+            (&set.timestamp, outcome.timestamp)
+        {
+            refusals.note(
+                "timestamp",
+                reason,
+                &[
+                    &object.statement,
+                    object.key_id.as_bytes(),
+                    &object.signature,
+                ],
+            );
+        }
+    }
+
+    /// Deletes what ended long ago, audits each change of a licence and writes the state: always,
+    /// or only when one of the two changed it.
+    async fn settle_and_persist(&self, now_unix: u64, always: bool) {
+        let (retired, changes) = self
+            .state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle(now_unix);
+        if always || retired || !changes.is_empty() {
+            self.persist_async().await;
+        }
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(store) = store
+            && !changes.is_empty()
+        {
+            let _ = tokio::task::spawn_blocking(move || audit_changes(&store, now_unix, &changes))
+                .await;
+        }
+    }
+
+    /// REQ: CLD-912 (ADR-1249 point 20) — "Clear this licence": deletes what this node holds for
+    /// one product, so that the next set is taken as by a new node. The key manifest, the
+    /// revocations and the other products stay. Returns `false` when nothing was held.
+    #[allow(dead_code)] // called by the page's API (T36.40) and by tests
+    pub(crate) fn clear_entitlement(
+        &self,
+        product: &str,
+        actor: &str,
+        actor_kind: &str,
+        remote: Option<&str>,
+        now_unix: u64,
+    ) -> bool {
+        let cleared = {
+            let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            let cleared = st.entitlements.clear_product(product);
+            if cleared {
+                st.noted.remove(product);
+            }
+            cleared
+        };
+        if !cleared {
+            return false;
+        }
+        self.persist_sync();
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(store) = store {
+            let detail = serde_json::json!({ "product": product }).to_string();
+            if let Err(err) = store.audit_append(&NewAudit {
+                ts: now_unix,
+                actor,
+                actor_kind,
+                remote,
+                action: "companion.entitlement_cleared",
+                target: product,
+                detail: &detail,
+                reason: None,
+            }) {
+                warn!("platform: failed to audit a cleared entitlement: {err}");
+            }
+        }
+        true
+    }
+
+    /// REQ: CLD-912 (`spec/14` §13) — the metrics of the tenant's sets, while linked.
+    pub(crate) fn render_metrics(&self, linked: bool, w: &mut PromWriter) {
+        if !linked || !self.has_root_keys() {
+            return;
+        }
+        let counts = self
+            .refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .counts
+            .clone();
+        if !counts.is_empty() {
+            w.family(
+                "wrendns_cloud_entitlement_refused_total",
+                "counter",
+                "Objects of the tenant's entitlement sets that the node refused, by reason.",
+            );
+            for (reason, count) in counts {
+                w.sample(
+                    "wrendns_cloud_entitlement_refused_total",
+                    &[("reason", reason)],
+                    count,
+                );
+            }
+        }
+        let last = self
+            .state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_set_unix;
+        if let Some(last) = last {
+            w.family(
+                "wrendns_cloud_entitlement_last_set_timestamp_seconds",
+                "gauge",
+                "When the node last took a complete entitlement set.",
+            )
+            .sample(
+                "wrendns_cloud_entitlement_last_set_timestamp_seconds",
+                &[],
+                last,
+            );
         }
     }
 
@@ -554,7 +1231,7 @@ impl PlatformService {
     ) -> Result<ManifestIngestOutcome, PlatformError> {
         let outcome = self.apply_manifest_in_memory(raw_json, now_unix)?;
         if matches!(outcome, ManifestIngestOutcome::Updated { .. }) {
-            self.persist_sync();
+            self.settle_and_persist_sync(now_unix);
         }
         Ok(outcome)
     }
@@ -565,6 +1242,7 @@ impl PlatformService {
         now_unix: u64,
     ) -> Result<ManifestIngestOutcome, PlatformError> {
         let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let unreached = st.unreached();
         let PlatformState {
             manifest,
             timestamps,
@@ -595,6 +1273,15 @@ impl PlatformService {
                 let revoked_entitlements = st
                     .entitlements
                     .apply_manifest_revocations(&manifest_snapshot, seen);
+
+                // REQ: CLD-912 (§6.9) — a revocation that reaches a held statement: ask at
+                // once. One that was applied before is no news. A newer manifest can also end
+                // or start a wait, so the task that asks looks again in any case.
+                let left = st.unreached();
+                if unreached.iter().any(|held| !left.contains(held)) {
+                    st.asking.revoked(now_unix);
+                }
+                self.ask_wake.notify_one();
 
                 if timestamp_dropped {
                     warn!(
@@ -809,7 +1496,7 @@ impl PlatformService {
                 .apply_json(raw_signed_json, payload, None, &manifest_snapshot, eval_now)?
                 .clone()
         };
-        self.persist_sync();
+        self.settle_and_persist_sync(now_unix);
         Ok(stored)
     }
 
@@ -844,6 +1531,7 @@ impl PlatformService {
                 signed: &entry.signed,
                 payload: payload_b64,
                 statement: &entry.statement,
+                cluster: st.entitlements.link_ids().map(|(_, cluster)| cluster),
                 manifest: st.manifest.as_ref().and_then(ManifestStore::current_signed),
                 timestamp: st
                     .entitlements
@@ -1154,7 +1842,7 @@ impl PlatformService {
             Some(errors.join("; "))
         };
         self.record_fetch_outcome(now_unix, error.clone());
-        self.persist_async().await;
+        self.settle_and_persist(now_unix, true).await;
 
         RefreshResult {
             unconfigured: false,
@@ -1164,7 +1852,8 @@ impl PlatformService {
         }
     }
 
-    /// Spawns the hourly background refresh task (`CLU-004`, completely off the DNS hot path).
+    /// Spawns the service's background task (`CLU-004`, completely off the DNS hot path): the
+    /// hourly refresh, and each set that arrives from the tunnel.
     ///
     /// Does not send any network traffic until offline root keys are configured and either the
     /// cluster is linked to WrenDNS Cloud or `[updates] check` is enabled.
@@ -1181,22 +1870,73 @@ impl PlatformService {
                 }
                 let linked = sources.cloud.is_linked();
                 let updates_check = sources.config.load().updates.check;
+                self.follow_binding(&sources);
                 if self.has_root_keys() && (linked || updates_check) {
                     let now = sources.cloud.now_unix();
                     let _ = self.refresh_once(now).await;
+                } else if self.has_root_keys() {
+                    // Graces run and ended statements go also while nothing is fetched.
+                    self.settle_and_persist(sources.cloud.now_unix(), false)
+                        .await;
                 }
-                tokio::select! {
-                    biased;
-                    res = stop.changed() => {
-                        if res.is_err() || *stop.borrow() {
-                            break;
+                let next_round = tokio::time::sleep(interval);
+                tokio::pin!(next_round);
+                loop {
+                    tokio::select! {
+                        biased;
+                        res = stop.changed() => {
+                            if res.is_err() || *stop.borrow() {
+                                return;
+                            }
                         }
+                        () = self.wake.notified() => break,
+                        () = self.set_wake.notified() => {
+                            self.follow_binding(&sources);
+                            if let Some(arrived) = self.take_arrived() {
+                                let _ = self.take_set(arrived, sources.cloud.now_unix()).await;
+                            }
+                        }
+                        () = &mut next_round => break,
                     }
-                    () = self.wake.notified() => {}
-                    () = tokio::time::sleep(interval) => {}
                 }
             }
         })
+    }
+
+    /// REQ: CLD-912 (`spec/14` §6.9 "Unlinking, and another tenant") — deletes what is held for
+    /// the tenant when the stored binding says that the cluster is unlinked, also when that was
+    /// done while the node was off or on another member. A binding that can't be read changes
+    /// nothing.
+    fn follow_binding(&self, sources: &Sources) {
+        let holds = self
+            .state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entitlements
+            .is_linked();
+        if !holds {
+            return;
+        }
+        let cfg = sources.config.load();
+        let kind = super::identity::NodeKind {
+            witness: sources
+                .cluster
+                .as_deref()
+                .is_some_and(|c| c.identity.meta.witness),
+            ephemeral: cfg.cluster.ephemeral,
+        };
+        let data_dir = std::path::Path::new(cfg.node.data_dir.as_str());
+        let Ok(identity) = super::identity::Identity::open(data_dir, kind) else {
+            return;
+        };
+        let unlinked = match identity.load_binding() {
+            Ok(Some(file)) => file.state.unlink.is_some(),
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        if unlinked {
+            self.sync_cluster_link(None);
+        }
     }
 
     fn http_client(&self) -> Result<FetchClient, String> {
@@ -1231,6 +1971,8 @@ impl PlatformService {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()?;
         let st = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        // Taken under the state's lock: a later state gets a higher number.
+        let order = self.captures.fetch_add(1, Ordering::SeqCst);
 
         let manifest = st
             .manifest
@@ -1245,20 +1987,23 @@ impl PlatformService {
             serde_json::to_string(&doc).ok()
         });
 
-        let entitlements = if st.entitlements.is_linked() || !st.entitlements.is_empty() {
+        let entitlements = if st.entitlements.is_linked() {
             let (tenant_id, cluster_id) =
                 st.entitlements.link_ids().map_or((None, None), |(t, c)| {
                     (Some(t.to_owned()), Some(c.to_owned()))
                 });
-            let entries: Vec<PersistedEntitlementEntry> = st
+            let entries: Vec<Value> = st
                 .entitlements
                 .products()
                 .flat_map(|product| st.entitlements.history(product))
-                .map(|e| PersistedEntitlementEntry {
-                    signed: e.signed.clone(),
-                    raw_payload_b64: base64::engine::general_purpose::STANDARD
-                        .encode(&e.raw_payload),
-                    revoked_at: e.revoked_at,
+                .filter_map(|e| {
+                    serde_json::to_value(PersistedEntitlementEntry {
+                        signed: e.signed.clone(),
+                        raw_payload_b64: base64::engine::general_purpose::STANDARD
+                            .encode(&e.raw_payload),
+                        revoked_at: e.revoked_at,
+                    })
+                    .ok()
                 })
                 .collect();
             serde_json::to_string(&PersistedEntitlements {
@@ -1271,7 +2016,8 @@ impl PlatformService {
                     .filter_map(|product| {
                         let limits = st.entitlements.limits(product)?;
                         (*limits != RevocationLimits::default())
-                            .then(|| (product.to_owned(), limits.clone()))
+                            .then(|| serde_json::to_value((product, limits)).ok())
+                            .flatten()
                     })
                     .collect(),
                 timestamps: st
@@ -1279,8 +2025,18 @@ impl PlatformService {
                     .timestamps()
                     .held()
                     .into_iter()
-                    .cloned()
+                    .filter_map(|t| serde_json::to_value(t).ok())
                     .collect(),
+                retired: st
+                    .entitlements
+                    .products()
+                    .filter_map(|product| {
+                        serde_json::to_value((product, st.entitlements.retired(product)?)).ok()
+                    })
+                    .collect(),
+                last_set_unix: st.last_set_unix,
+                noted: st.noted.clone(),
+                asking: serde_json::to_value(&st.asking).ok(),
             })
             .ok()
         } else {
@@ -1310,6 +2066,7 @@ impl PlatformService {
         Some((
             store,
             PersistPayload {
+                order,
                 manifest,
                 timestamp,
                 entitlements,
@@ -1323,21 +2080,78 @@ impl PlatformService {
         let Some((store, payload)) = self.capture_persist_payload() else {
             return;
         };
-        write_persist_payload(&store, &payload);
+        write_persist_payload(&store, &self.written, &payload);
+    }
+
+    fn settle_and_persist_sync(&self, now_unix: u64) {
+        let (_, changes) = self
+            .state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle(now_unix);
+        self.persist_sync();
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(store) = store {
+            audit_changes(&store, now_unix, &changes);
+        }
     }
 
     async fn persist_async(&self) {
         let Some((store, payload)) = self.capture_persist_payload() else {
             return;
         };
+        let written = Arc::clone(&self.written);
         let _ = tokio::task::spawn_blocking(move || {
-            write_persist_payload(&store, &payload);
+            write_persist_payload(&store, &written, &payload);
         })
         .await;
     }
 }
 
-fn write_persist_payload(store: &State, payload: &PersistPayload) {
+/// What one check of a set did.
+enum SetPass {
+    Dropped,
+    NeedsManifest,
+    Done(SetOutcome),
+}
+
+/// REQ: CLD-912 (`spec/14` §6.9 "What is logged") — one audit entry for each change of a
+/// product's licence.
+fn audit_changes(store: &State, now_unix: u64, changes: &[LicenceChange]) {
+    for change in changes {
+        let detail = serde_json::json!({
+            "product": change.product,
+            "sequence": change.sequence,
+            "not_after": change.not_after,
+            "from": change.from,
+            "to": change.to,
+        })
+        .to_string();
+        if let Err(err) = store.audit_append(&NewAudit {
+            ts: now_unix,
+            actor: "system",
+            actor_kind: "system",
+            remote: None,
+            action: "companion.entitlement_changed",
+            target: &change.product,
+            detail: &detail,
+            reason: None,
+        }) {
+            warn!("platform: failed to audit an entitlement change: {err}");
+        }
+    }
+}
+
+fn write_persist_payload(store: &State, written: &Mutex<u64>, payload: &PersistPayload) {
+    let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
+    if payload.order < *written {
+        return;
+    }
+    *written = payload.order;
     for (key, value) in [
         (META_MANIFEST, payload.manifest.as_deref()),
         (META_TIMESTAMP, payload.timestamp.as_deref()),
@@ -1372,6 +2186,11 @@ async fn fetch_json(client: &FetchClient, url: &str, timeout: Duration) -> Resul
         return Err(format!("HTTP {}", status.as_u16()));
     }
     Ok(resp.into_body())
+}
+
+/// The product that a stored `(product, …)` pair names, when that much of it can be read.
+fn first_name(pair: &Value) -> Option<String> {
+    pair.get(0)?.as_str().map(str::to_owned)
 }
 
 /// The product that an unverified payload names, to place a stored entry that was refused.
@@ -1461,7 +2280,7 @@ const fn stale_reason_code(reason: &StaleReason) -> &'static str {
     }
 }
 
-const fn entitlement_state_str(status: &EntitlementStatus) -> &'static str {
+pub(crate) const fn entitlement_state_str(status: &EntitlementStatus) -> &'static str {
     match status {
         EntitlementStatus::NeedsCloudLink => "needs_cloud_link",
         EntitlementStatus::NotLicensed => "not_licensed",
