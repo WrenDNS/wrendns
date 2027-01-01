@@ -641,3 +641,65 @@ async fn api_921_the_poll_reads_keeps_and_drops_the_list() {
         assert!(!text.contains(secret), "{secret} in the log: {text}");
     }
 }
+
+// REQ: API-921 - text of the gateway loses bidirectional and invisible characters.
+#[test]
+fn api_921_invisible_format_characters_go() {
+    let v = serde_json::json!({ "name": "we\u{202E}b\u{200B}\u{2066}\u{FEFF}", "src": "192.0.2.7\u{200F}" });
+    let e = super::entry_of(&v);
+    assert_eq!(e.name.as_deref(), Some("web"));
+    assert_eq!(e.sources.value.as_deref(), Some("192.0.2.7"));
+}
+
+// REQ: API-921 - a read of the primary that does not arrive keeps the last list and says `failed`.
+#[test]
+fn api_921_a_replica_keeps_the_list_when_the_primarys_answer_does_not_arrive() {
+    use wrendns_api::edge_facts::{EdgeReadSource as Source, EdgeReadState as State};
+    let now = 1_800_000_000;
+    let mut held = super::Held::default();
+    held.apply(Some((Vec::new(), false)), now);
+    let kind = wrendns_config::RouterKind::Unifi;
+    let primary = vec![super::view("gw", kind, &held, true, now)];
+    let own = || vec![super::view("gw", kind, &super::Held::default(), false, now)];
+    let mut kept = None;
+
+    let mut got = own();
+    super::from_primary(&mut got, None, &mut kept, now);
+    let r = &got[0].port_forwards;
+    assert_eq!((r.source, r.state), (Source::None, State::Failed));
+
+    let mut got = own();
+    super::from_primary(&mut got, Some(primary.clone()), &mut kept, now);
+    assert_eq!(got[0].port_forwards.state, State::Ok);
+
+    let mut got = own();
+    super::from_primary(&mut got, None, &mut kept, now + 60);
+    let r = &got[0].port_forwards;
+    assert_eq!((r.source, r.state), (Source::Primary, State::Failed));
+    assert_eq!(r.entries, primary[0].port_forwards.entries);
+
+    let mut got = own();
+    super::from_primary(&mut got, None, &mut kept, now + super::MAX_AGE_SECS + 1);
+    assert_eq!(got[0].port_forwards.entries, None);
+    assert_eq!(kept, None);
+}
+
+// REQ: API-921 - routers after the sixteenth are said to be left out.
+#[tokio::test]
+async fn api_921_more_routers_than_an_answer_holds_is_said() {
+    let toml = (0..17).fold(String::new(), |mut t, n| {
+        use std::fmt::Write as _;
+        let _ = write!(
+            t,
+            "[[router]]\nname = \"gw{n}\"\ntype = \"unifi\"\nurl = \"http://192.0.2.1\"\napi_key_ref = \"k\"\n"
+        );
+        t
+    });
+    let h = harness(&toml);
+    h.src.config.store(Arc::new(Config {
+        companion: entries(&[entry_json("xdr", None)]),
+        ..(**h.src.config.load()).clone()
+    }));
+    let got = super::build(&h.src, "xdr", true).await.unwrap();
+    assert_eq!((got.routers.len(), got.truncated), (16, true));
+}

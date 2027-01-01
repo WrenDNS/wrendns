@@ -161,4 +161,6 @@ pub struct CompanionEdgeFacts {
     /// The kinds of facts that this node gives.
     pub kinds: Vec<EdgeFactsKind>,
     pub routers: Vec<EdgeRouter>,
+    /// The node has more routers than the answer holds (16).
+    pub truncated: bool,
 }

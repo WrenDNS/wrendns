@@ -113,6 +113,9 @@
       {:else}
         <p>No router is set up, so there is nothing to read.</p>
       {/each}
+      {#if seen.truncated}
+        <p data-testid={`companion-edge-facts-truncated-${c.id}`}>There are more routers than this answer holds (16). The others are not shown.</p>
+      {/if}
     </div>
   {/if}
 </div>

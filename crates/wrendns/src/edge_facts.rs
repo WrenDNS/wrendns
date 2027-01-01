@@ -22,6 +22,7 @@ use wrendns_cluster::gate::Feature;
 use wrendns_config::RouterKind;
 use wrendns_config::companion::{CompanionConfig, CompanionEdgeFacts as Setting};
 
+use crate::assistant::safe_name::{is_bidi_control, is_hidden_or_control};
 use crate::http::Sources;
 
 /// The most of the gateway's answer that is read.
@@ -61,12 +62,13 @@ impl Held {
     }
 }
 
-/// A text of the gateway, cut to `max` characters and without control characters.
+/// A text of the gateway, cut to `max` characters, without control characters and without the
+/// bidirectional and invisible ones, as other outside text.
 fn text(v: Option<&Value>, max: usize) -> Option<String> {
     let s: String = v?
         .as_str()?
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !is_bidi_control(*c) && !is_hidden_or_control(*c))
         .take(max)
         .collect();
     let s = s.trim();
@@ -332,6 +334,46 @@ pub(crate) fn merge(own: &mut [EdgeRouter], theirs: &[EdgeRouter]) {
     }
 }
 
+/// What a replica last got from the primary, with the time (Unix seconds).
+pub(crate) type Kept = Option<(u64, Vec<EdgeRouter>)>;
+
+/// REQ: API-921 - completes `own` with the primary's answer and keeps it. Without an answer (it
+/// can't be asked, doesn't know the read or answers with more than the cluster channel takes) the
+/// last one is given for at most 24 hours, and each router that is not read here says `failed`.
+pub(crate) fn from_primary(
+    own: &mut [EdgeRouter],
+    reply: Option<Vec<EdgeRouter>>,
+    kept: &mut Kept,
+    now: u64,
+) {
+    if let Some(theirs) = reply {
+        merge(own, &theirs);
+        *kept = Some((now, theirs));
+        return;
+    }
+    let cutoff = now.saturating_sub(MAX_AGE_SECS);
+    if kept.as_ref().is_some_and(|(at, _)| *at < cutoff) {
+        *kept = None;
+    }
+    let not_here: Vec<bool> = own
+        .iter()
+        .map(|r| r.port_forwards.readable && r.port_forwards.source == EdgeReadSource::None)
+        .collect();
+    if let Some((_, theirs)) = kept {
+        merge(own, theirs);
+    }
+    // The times are all of one form, so their order as text is their order in time.
+    let oldest = crate::companion_keys::rfc3339_utc(cutoff);
+    for (r, _) in own.iter_mut().zip(not_here).filter(|(_, n)| *n) {
+        let p = &mut r.port_forwards;
+        p.state = EdgeReadState::Failed;
+        if p.read_time.as_ref().is_some_and(|t| *t < oldest) {
+            p.entries = None;
+            p.truncated = false;
+        }
+    }
+}
+
 /// [`own`], with what only the primary reads asked of the primary.
 async fn routers(src: &Sources, page: bool) -> Vec<EdgeRouter> {
     let mut out = own(src, page);
@@ -340,9 +382,20 @@ async fn routers(src: &Sources, page: bool) -> Vec<EdgeRouter> {
         .any(|r| r.port_forwards.readable && r.port_forwards.source == EdgeReadSource::None);
     if missing
         && let Some(cluster) = src.cluster.as_deref()
-        && let Some(theirs) = crate::federated::primary_edge_routers(cluster, page).await
+        && !cluster.is_primary()
     {
-        merge(&mut out, &theirs);
+        let reply = crate::federated::primary_edge_routers(cluster, page).await;
+        let mut kept = src
+            .routers
+            .primary_forwards
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        from_primary(
+            &mut out,
+            reply,
+            &mut kept,
+            crate::companion_keys::now_secs(),
+        );
     }
     out
 }
@@ -381,6 +434,7 @@ pub(crate) async fn build(
         valid_for_s: VALID_FOR_SECS,
         kinds: vec![EdgeFactsKind::PortForwards],
         routers: routers(src, !as_companion).await,
+        truncated: src.config.load().router.len() > MAX_ROUTERS,
     })
 }
 

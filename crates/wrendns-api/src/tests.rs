@@ -1677,6 +1677,7 @@ impl Backend for Fake {
                 valid_for_s: crate::edge_facts::VALID_FOR_SECS,
                 kinds: vec![crate::edge_facts::EdgeFactsKind::PortForwards],
                 routers: Vec::new(),
+                truncated: false,
             }),
         }))
     }

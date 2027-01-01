@@ -1226,6 +1226,8 @@ pub(crate) struct Board {
     share: Arc<ArcSwap<Shared>>,
     /// REQ: API-921 — what the polls here know of each router's port forwards.
     forwards: std::sync::Mutex<HashMap<String, crate::edge_facts::Held>>,
+    /// REQ: API-921 — on a replica, the primary's last answer.
+    pub(crate) primary_forwards: std::sync::Mutex<crate::edge_facts::Kept>,
     /// REQ: API-921 — when an administrator last asked to see port forwards.
     forwards_asked: std::sync::Mutex<Option<Instant>>,
 }

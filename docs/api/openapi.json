@@ -40228,7 +40228,8 @@
           "time",
           "valid_for_s",
           "kinds",
-          "routers"
+          "routers",
+          "truncated"
         ],
         "properties": {
           "issuer": {
@@ -40258,6 +40259,10 @@
           "time": {
             "type": "string",
             "description": "When the node made the answer (RFC 3339)."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The node has more routers than the answer holds (16)."
           },
           "valid_for_s": {
             "type": "integer",

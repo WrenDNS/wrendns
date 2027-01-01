@@ -9659,7 +9659,7 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 5. (Proposed) The list is kept in memory only. A failed read keeps the last good list; after 24 hours without a good read no list is given.
 6. (Proposed) A field that is missing or odd makes that one entry `unclear`. Two exceptions: a missing `pfwd_interface` is `null` without that (older consoles have none), and without `src_limiting_enabled` the field `src` alone says the limit. A source limit that is switched off while `src` still names an address is `unclear`.
 7. (Proposed) `destination_ip`, `destination_ips` and `log` are not given. A firewall group of a source limit is not read.
-8. (Proposed) A replica asks the primary over the cluster channel for what only the primary reads (a new read, `edge_forwards`). An older primary does not know it, and the replica then says that it has no read.
+8. (Proposed) A replica asks the primary over the cluster channel for what only the primary reads (a new read, `edge_forwards`). An older primary does not know it, and the replica then says that it has no read. A replica keeps the primary's last answer in memory and gives it as `failed` when a later read does not arrive (the cluster channel takes 1 MiB), for at most 24 hours. The answer says `truncated` when the node has more than 16 routers.
 9. (Proposed) The list on the router's page is for full administrators only.
 
 **Consequences.** With a paired `xdr`, the node makes one more GET per router poll. The answer is what the gateway's settings say: UPnP, IPv6 and other rules are not in it.

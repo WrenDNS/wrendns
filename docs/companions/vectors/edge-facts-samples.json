@@ -125,7 +125,8 @@
           "truncated": false
         }
       }
-    ]
+    ],
+    "truncated": false
   },
   "failed": {
     "schema": "wrendns.companion.edge-facts/1",
@@ -175,7 +176,8 @@
           "truncated": false
         }
       }
-    ]
+    ],
+    "truncated": false
   },
   "none": {
     "schema": "wrendns.companion.edge-facts/1",
@@ -211,6 +213,7 @@
           "truncated": false
         }
       }
-    ]
+    ],
+    "truncated": false
   }
 }

@@ -13193,6 +13193,8 @@ export interface components {
             schema: string;
             /** @description When the node made the answer (RFC 3339). */
             time: string;
+            /** @description The node has more routers than the answer holds (16). */
+            truncated: boolean;
             /**
              * Format: int32
              * @description The answer counts this long after `time`.

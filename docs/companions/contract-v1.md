@@ -1424,7 +1424,7 @@ A companion that watches the network needs to know which ports the network's gat
 
 **The right.** A setting of the companion's entry, apart from the one of section 18. Not set, the companion with the id `xdr` has it and every other one doesn't. An administrator can turn it on for another one (a guarded change) and can turn it off. `Self.edge_facts` says which it is. While a node doesn't know that every member of its cluster knows this setting, the default gives nothing on it. A link has no token and no right.
 
-**Which node.** Every node answers. Most routers are read by the primary only; a replica asks the primary and gives what it gets, with the same times and `source: "primary"`. When it can't, it says `source: "none"`. A node reads the port forwards only while a companion has the right or an administrator looks at them, so the first answer after that can say `not_read_yet`.
+**Which node.** Every node answers. Most routers are read by the primary only; a replica asks the primary and gives what it gets, with the same times and `source: "primary"`. When it can't get it (the primary can't be reached, or its answer is too large for the cluster channel), each such router says `state: "failed"`, with the last list that the replica got (at most 24 hours old), or with `source: "none"` when it has none. A node reads the port forwards only while a companion has the right or an administrator looks at them, so the first answer after that can say `not_read_yet`.
 
 ### 20.1 The Fields
 
@@ -1435,6 +1435,7 @@ A companion that watches the network needs to know which ports the network's gat
 | `time`, `valid_for_s` | when the node made the answer, and for how many seconds it counts (300) |
 | `kinds` | the kinds of facts that this node gives: `port_forwards`. More kinds can be added |
 | `routers` | at most 16: `name`, `kind` (`unifi`, `opnsense`, `home_assistant`) and `port_forwards` |
+| `truncated` | the node has more than 16 routers, and the others are not in `routers` |
 
 | `port_forwards` | Content |
 |---|---|

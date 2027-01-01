@@ -216,7 +216,8 @@
     "time",
     "valid_for_s",
     "kinds",
-    "routers"
+    "routers",
+    "truncated"
   ],
   "properties": {
     "schema": {
@@ -251,6 +252,9 @@
       "items": {
         "$ref": "#/$defs/router"
       }
+    },
+    "truncated": {
+      "type": "boolean"
     }
   }
 }
