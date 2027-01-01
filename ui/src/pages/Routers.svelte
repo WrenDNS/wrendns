@@ -12,6 +12,7 @@
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
   import RouterBackupsCard from '../lib/components/RouterBackupsCard.svelte';
+  import RouterPortForwards from '../lib/components/RouterPortForwards.svelte';
   import SecretField from '../lib/components/SecretField.svelte';
   import { href } from '../lib/router.svelte';
 
@@ -442,6 +443,8 @@
       {/if}
       {#if e.kind === 'unifi' && isAdmin}
         <RouterBackupsCard router={e.name} />
+        <!-- REQ: API-921 — below the actions, closed at first. -->
+        <RouterPortForwards router={e.name} />
       {/if}
     </section>
   {/each}

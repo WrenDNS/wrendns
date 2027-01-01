@@ -39,6 +39,7 @@ pub mod discovery_api;
 pub mod dns_providers_api;
 pub mod drill_api;
 pub mod dynamic_dns_api;
+pub mod edge_facts;
 pub mod federation;
 pub mod flow;
 pub mod guarded;
@@ -1831,6 +1832,34 @@ pub trait Backend: Send + Sync + 'static {
             "node facts aren't available on this node",
         ))))
     }
+    /// REQ: API-921 (issue #630) — `GET /api/v1/companions/self/edge-facts`. With `as_companion` the
+    /// companion `id` must have the right; without it the caller is an administrator.
+    fn companion_edge_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<edge_facts::CompanionEdgeFacts, Problem>> {
+        let _ = (id, as_companion);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "edge facts aren't available on this node",
+        ))))
+    }
+    /// REQ: API-921 — the port forwards of one router, for its page.
+    fn router_port_forwards(
+        &self,
+        name: String,
+    ) -> BoxFuture<Result<edge_facts::EdgeRouter, Problem>> {
+        let _ = name;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "port forwards aren't available on this node",
+        ))))
+    }
+    /// REQ: API-921 — what this node's own reads found, for a member that asks. With `page` an
+    /// administrator looks at it, so the routers are read.
+    fn edge_routers_own(&self, page: bool) -> Vec<edge_facts::EdgeRouter> {
+        let _ = page;
+        Vec::new()
+    }
     /// REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §8.18) — verifies live platform
     /// entitlement for a licensed companion before introspecting an API-client token.
     fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
@@ -3402,6 +3431,9 @@ async fn fallback(
         companions_api::companion_self_entitlement,
         companions_api::companion_self_node_facts,
         companions_api::admin_companion_node_facts,
+        companions_api::companion_self_edge_facts,
+        companions_api::admin_companion_edge_facts,
+        companions_api::admin_router_port_forwards,
         companions_api::companion_self_blocks,
         companions_api::put_companion_self_block,
         companions_api::delete_companion_self_block,
@@ -3482,6 +3514,10 @@ async fn fallback(
         companions_api::CompanionPassStepUpAnswer, companions_api::CompanionBlockInput,
         companions_api::CompanionBlockEntry, companions_api::CompanionBlocksList,
         companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry,
+        edge_facts::CompanionEdgeFacts, edge_facts::EdgeFactsSetting, edge_facts::EdgeFactsKind,
+        edge_facts::EdgeReadState, edge_facts::EdgeReadSource, edge_facts::EdgePortProtocol,
+        edge_facts::EdgePortRange, edge_facts::EdgeSourceKind, edge_facts::EdgeSources,
+        edge_facts::EdgePortForward, edge_facts::EdgePortForwards, edge_facts::EdgeRouter,
         node_facts::CompanionNodeFacts, node_facts::NodeFactsSetting,
         node_facts::NodeFactsListenerProtocol, node_facts::NodeFactsListener,
         node_facts::NodeFactsShared, node_facts::NodeFactsUpstreamProtocol,

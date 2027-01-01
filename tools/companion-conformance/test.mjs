@@ -2012,6 +2012,49 @@ await test('Section 17.8: the certificate request of the vectors has the one for
 });
 
 // ============================================================================================
+// Edge facts (contract section 20, REQ: API-921)
+// ============================================================================================
+
+const EDGE_FACTS = JSON.parse(readFileSync(join(ROOT, 'docs', 'companions', 'vectors', 'edge-facts-samples.json'), 'utf8'));
+
+await test('Section 20: the samples match edge-facts.schema.json, and what the contract forbids does not', () => {
+  const schema = SCHEMAS['edge-facts'];
+  for (const [name, sample] of Object.entries(EDGE_FACTS)) assertValid(schema, sample, name);
+  const broken = (change) => {
+    const facts = structuredClone(EDGE_FACTS.read);
+    change(facts.routers[0].port_forwards);
+    return validateSchema(schema, facts).length > 0;
+  };
+  assert.ok(broken((p) => (p.state = 'open')), 'a state of its own');
+  assert.ok(broken((p) => delete p.read_time), 'a list says when it was read');
+  assert.ok(broken((p) => (p.entries = Array(257).fill(p.entries[0]))), 'more than 256 entries');
+  assert.ok(broken((p) => (p.entries[0].outside_ports = [{ from: 0, to: 1 }])), 'port 0');
+  assert.ok(broken((p) => delete p.entries[0].unclear), 'an entry says whether it is clear');
+  assert.equal(EDGE_FACTS.failed.routers[0].port_forwards.state, 'failed');
+  assert.ok(EDGE_FACTS.failed.routers[0].port_forwards.entries.length, 'a failed read keeps the list');
+  assert.equal(EDGE_FACTS.none.routers[0].port_forwards.entries, null, 'unknown is not an empty list');
+});
+
+await test('Section 20: the call answers 200 with no-store, 403 without the right, and 404 on an older node', async () => {
+  const path = '/api/v1/companions/self/edge-facts';
+  const node = await createNodeStub({ facts: EDGE_FACTS.read, token: 'wdt_a_b', path, offCode: 'companion_edge_facts_off' });
+  const call = (token) => reqRaw(`${node.url}${path}`, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    const ok = await call('wdt_a_b');
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers['cache-control'], 'no-store');
+    assertValid(SCHEMAS['edge-facts'], ok.json, 'answer');
+    assert.equal((await call('wdt_c_d')).status, 401);
+    node.state.mode = 'off';
+    assert.equal((await call('wdt_a_b')).json.code, 'companion_edge_facts_off');
+    node.state.mode = 'old';
+    assert.equal((await call('wdt_a_b')).status, 404);
+  } finally {
+    await node.close();
+  }
+});
+
+// ============================================================================================
 // Node facts (contract section 18, REQ: API-920)
 // ============================================================================================
 

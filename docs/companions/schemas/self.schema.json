@@ -54,6 +54,10 @@
       "type": "boolean",
       "description": "Whether this companion may call GET /api/v1/companions/self/node-facts (section 18). Left out by a node that does not know the call."
     },
+    "edge_facts": {
+      "type": "boolean",
+      "description": "Whether this companion may call GET /api/v1/companions/self/edge-facts (section 20). Left out by a node that does not know the call."
+    },
     "frame_origins": {
       "type": "array",
       "maxItems": 64,

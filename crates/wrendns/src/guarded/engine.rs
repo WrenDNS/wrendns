@@ -1452,6 +1452,29 @@ impl Engine {
         }
     }
 
+    /// REQ: API-921 - each change of the right to read the edge facts is in the audit log.
+    fn audit_edge_facts(
+        &self,
+        c: &GuardedCaller,
+        before: &[wrendns_config::CompanionConfig],
+        after: &[wrendns_config::CompanionConfig],
+    ) {
+        for (comp_id, prev, now) in super::companions::edge_facts_changes(before, after) {
+            self.audit_best_effort(
+                &c.actor,
+                "companion.edge_facts",
+                &comp_id,
+                &json!({
+                    "id": comp_id,
+                    "node": self.node,
+                    "edgeFacts": now.edge_facts.as_str(),
+                    "before": prev.map(|b| b.edge_facts.as_str()),
+                    "allowed": now.edge_facts_allowed(),
+                }),
+            );
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // one branch for each kind of row
     async fn apply_immediate(
         self: &Arc<Self>,
@@ -1473,6 +1496,7 @@ impl Engine {
             self.finish_audit(c, row, req, &before, "applied", pre.weakening);
             let reason = req.reason.clone().or_else(|| c.actor.reason.clone());
             self.audit_node_facts(c, &before_list, &companions);
+            self.audit_edge_facts(c, &before_list, &companions);
             for (action, comp_id) in super::companions::audit_deltas(&before_list, &companions) {
                 self.audit_best_effort(
                     &c.actor,

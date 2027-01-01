@@ -1904,6 +1904,9 @@ pub(crate) async fn build_self(
         // REQ: API-920
         node_facts: crate::node_facts::entry(src, companion_id)
             .is_some_and(|c| crate::node_facts::allowed(src, &c)),
+        // REQ: API-921
+        edge_facts: crate::edge_facts::entry(src, companion_id)
+            .is_some_and(|c| crate::edge_facts::allowed(src, &c)),
     })
 }
 

@@ -3829,6 +3829,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions/self/edge-facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-921 (issue #630) — which ports the network's gateways open to the internet.
+         * @description Authenticated by a companion token. It is what the gateway's settings say, not a proof that a
+         *     port can be reached: `UPnP`, IPv6 and other firewall rules are not in it. `403
+         *     companion_edge_facts_off` without the right (on by default for the companion `xdr` only).
+         */
+        get: operations["companion_self_edge_facts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/companions/self/ended-sessions": {
         parameters: {
             query?: never;
@@ -4060,6 +4082,26 @@ export interface paths {
          *     (forwarding from a replica) and records `companion.block.remove` in the audit log.
          */
         delete: operations["admin_delete_companion_block"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/edge-facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-921 (issue #630) — what a companion would read of the gateways, for its card.
+         * @description Requires a full administrator session or token.
+         */
+        get: operations["admin_companion_edge_facts"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7814,6 +7856,27 @@ export interface paths {
          *     Audited as `router.config_backup.snapshot`.
          */
         post: operations["snapshot_router_config_backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routers/{name}/port-forwards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-921 (issue #630) — the port forwards of one router, as a companion would read them.
+         * @description Requires a full administrator session or token. Asking also has the router's port forwards
+         *     read for the next 15 minutes, so the first answer may say `not_read_yet`.
+         */
+        get: operations["admin_router_port_forwards"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -12931,7 +12994,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_certificate_not_granted" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "companion_node_facts_off" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "outcome_unknown" | "password_required" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "companion_is_link" | "name_grant_removed" | "name_counter_old" | "name_grant_in_use" | "name_grant_on_hold" | "name_certificate_not_granted" | "name_read_not_granted" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "companion_node_facts_off" | "companion_edge_facts_off" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "too_large" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
         /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
         CompanionAlertReply: {
             accepted: boolean;
@@ -13117,6 +13180,24 @@ export interface components {
             status: number;
             tls?: components["schemas"]["CompanionDiscoverTls"] | null;
         };
+        /** @description REQ: API-921 — the answer of `GET /api/v1/companions/self/edge-facts`. */
+        CompanionEdgeFacts: {
+            /** @description As `Self.issuer`. */
+            issuer: string;
+            /** @description The kinds of facts that this node gives. */
+            kinds: components["schemas"]["EdgeFactsKind"][];
+            /** @description As `Self.node`. */
+            node: string;
+            routers: components["schemas"]["EdgeRouter"][];
+            schema: string;
+            /** @description When the node made the answer (RFC 3339). */
+            time: string;
+            /**
+             * Format: int32
+             * @description The answer counts this long after `time`.
+             */
+            valid_for_s: number;
+        };
         /** @description One ended-session entry rendered for `GET /api/v1/companions/self/ended-sessions` (§7.14.2). */
         CompanionEndedEntry: {
             /** Format: int64 */
@@ -13209,6 +13290,9 @@ export interface components {
             certWarnDays?: number | null;
             checkedAt?: string | null;
             claims?: string[] | null;
+            edgeFacts?: components["schemas"]["EdgeFactsSetting"] | null;
+            /** @description REQ: API-921 — what the setting comes to: whether the companion may read the edge facts. */
+            edgeFactsAllowed?: boolean | null;
             enabled?: boolean | null;
             /** Format: int32 */
             headerTimeoutS?: number | null;
@@ -13423,6 +13507,7 @@ export interface components {
              */
             certWarnDays?: number | null;
             claims?: unknown;
+            edgeFacts?: components["schemas"]["EdgeFactsSetting"] | null;
             enabled?: boolean | null;
             /** Format: int32 */
             headerTimeoutS?: number | null;
@@ -13450,6 +13535,11 @@ export interface components {
             companion_id: string;
             /** Format: int32 */
             contract: number;
+            /**
+             * @description REQ: API-921 — whether this companion may read `/self/edge-facts`. A node that doesn't know
+             *     the call leaves the field out.
+             */
+            edge_facts?: boolean;
             enabled: boolean;
             frame_origins: string[];
             issuer: string;
@@ -15903,6 +15993,86 @@ export interface components {
              * @example Blocked
              */
             name: string;
+        };
+        /**
+         * @description A kind of edge fact that a node gives.
+         * @enum {string}
+         */
+        EdgeFactsKind: "port_forwards";
+        /**
+         * @description The setting of a companion's entry: `automatic` (on for the companion `xdr`, off otherwise), `on`
+         *     or `off`.
+         * @enum {string}
+         */
+        EdgeFactsSetting: "automatic" | "on" | "off";
+        /** @description One port forward of a gateway. A `null` member is one that the node couldn't read. */
+        EdgePortForward: {
+            enabled?: boolean | null;
+            inside_address?: string | null;
+            inside_ports?: components["schemas"]["EdgePortRange"][] | null;
+            /** @description The gateway's name of the outside interface, such as `wan`. */
+            interface?: string | null;
+            name?: string | null;
+            outside_ports?: components["schemas"]["EdgePortRange"][] | null;
+            protocol?: components["schemas"]["EdgePortProtocol"] | null;
+            sources: components["schemas"]["EdgeSources"];
+            /** @description A field was missing or not as expected: don't take the entry as complete. */
+            unclear: boolean;
+        };
+        /** @description The port forwards of one router. */
+        EdgePortForwards: {
+            /** @description `null` when there is no good read to give. An empty list means that a good read found none. */
+            entries?: components["schemas"]["EdgePortForward"][] | null;
+            /** @description The time of the last good read (RFC 3339). */
+            read_time?: string | null;
+            /** @description Whether the port forwards of this kind of router can be read. */
+            readable: boolean;
+            source: components["schemas"]["EdgeReadSource"];
+            state: components["schemas"]["EdgeReadState"];
+            /** @description The gateway has more entries than the list holds. */
+            truncated: boolean;
+        };
+        /**
+         * @description The protocol of a port forward.
+         * @enum {string}
+         */
+        EdgePortProtocol: "tcp" | "udp" | "tcp_udp";
+        /** @description Ports from `from` to `to`, both included; one port has `from` equal to `to`. */
+        EdgePortRange: {
+            /** Format: int32 */
+            from: number;
+            /** Format: int32 */
+            to: number;
+        };
+        /**
+         * @description Which node's read the answer carries.
+         * @enum {string}
+         */
+        EdgeReadSource: "this_node" | "primary" | "none";
+        /**
+         * @description How the last read went.
+         * @enum {string}
+         */
+        EdgeReadState: "ok" | "failed" | "not_supported" | "not_read_yet";
+        /** @description One router of the configuration. */
+        EdgeRouter: {
+            /** @description `unifi`, `opnsense` or `home_assistant`. */
+            kind: string;
+            name: string;
+            port_forwards: components["schemas"]["EdgePortForwards"];
+        };
+        /**
+         * @description How a port forward is limited to some sources.
+         * @enum {string}
+         */
+        EdgeSourceKind: "address" | "firewall_group" | "other";
+        /** @description Whether a port forward is limited to some sources. */
+        EdgeSources: {
+            by?: components["schemas"]["EdgeSourceKind"] | null;
+            /** @description `null` when the gateway's answer doesn't say it clearly. */
+            limited?: boolean | null;
+            /** @description The address or range, when `by` is `address`. */
+            value?: string | null;
         };
         ExplainBlock: {
             /**
@@ -33145,6 +33315,53 @@ export interface operations {
             };
         };
     };
+    companion_self_edge_facts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The port forwards of each router. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEdgeFacts"];
+                };
+            };
+            /** @description Invalid, rotated, disabled, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required, or the companion has no right to the edge facts (`companion_edge_facts_off`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Per-token rate limit exceeded (60/min). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     companion_self_ended_sessions: {
         parameters: {
             query?: {
@@ -33724,6 +33941,47 @@ export interface operations {
                 };
             };
             /** @description No block entry with that identifier owned by this companion. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_companion_edge_facts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The port forwards of each router. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEdgeFacts"];
+                };
+            };
+            /** @description Administrator required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No companion with that ID that can read it. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -44154,6 +44412,47 @@ export interface operations {
             };
             /** @description Secrets store locked or UniFi controller unreachable. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_router_port_forwards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The router's port forwards. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EdgeRouter"];
+                };
+            };
+            /** @description Administrator required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No router with that name. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

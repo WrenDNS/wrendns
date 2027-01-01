@@ -244,6 +244,34 @@ pub enum CompanionNodeFacts {
     Off,
 }
 
+/// REQ: API-921 (issue #630, ADR-1254) — whether a companion may read what the gateways' settings say
+/// (`GET /api/v1/companions/self/edge-facts`: the port forwards).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionEdgeFacts {
+    /// Not set: on for the companion with the id `xdr`, off for every other one.
+    #[default]
+    Automatic,
+    On,
+    Off,
+}
+
+impl CompanionEdgeFacts {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+    fn is_automatic(v: &Self) -> bool {
+        *v == Self::Automatic
+    }
+}
+
 impl CompanionNodeFacts {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -377,6 +405,10 @@ pub struct CompanionConfig {
     /// `on` or `off`; API-920). Left out means `automatic`: on for the id `xdr`, off otherwise.
     #[serde(default, skip_serializing_if = "CompanionNodeFacts::is_automatic")]
     pub node_facts: CompanionNodeFacts,
+    /// Whether the companion may read the port forwards of the network's gateways (`automatic`,
+    /// `on` or `off`; API-921). Left out means `automatic`: on for the id `xdr`, off otherwise.
+    #[serde(default, skip_serializing_if = "CompanionEdgeFacts::is_automatic")]
+    pub edge_facts: CompanionEdgeFacts,
     /// Extra request headers forwarded in stage 2 (`^x-[a-z0-9-]{1,40}$`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_headers: Vec<SafeString>,
@@ -510,6 +542,18 @@ impl CompanionConfig {
                 CompanionNodeFacts::Automatic => self.id.as_str() == NODE_FACTS_DEFAULT_ID,
                 CompanionNodeFacts::On => true,
                 CompanionNodeFacts::Off => false,
+            }
+    }
+
+    /// REQ: API-921 (ADR-1254) — the right to read the edge facts as it stands: the setting, or for
+    /// `automatic` whether this is the security companion. A link has no token and no right.
+    #[must_use]
+    pub fn edge_facts_allowed(&self) -> bool {
+        !self.link
+            && match self.edge_facts {
+                CompanionEdgeFacts::Automatic => self.id.as_str() == NODE_FACTS_DEFAULT_ID,
+                CompanionEdgeFacts::On => true,
+                CompanionEdgeFacts::Off => false,
             }
     }
 
@@ -705,6 +749,7 @@ fn link_problems(p: &str, c: &CompanionConfig, errs: &mut Vec<(String, String)>)
     let set = [
         ("scopes", !c.scopes.is_empty()),
         ("node_facts", c.node_facts != CompanionNodeFacts::Automatic),
+        ("edge_facts", c.edge_facts != CompanionEdgeFacts::Automatic),
         ("claims", !c.claims.is_empty()),
         ("pages", !c.pages.is_empty()),
         ("request_headers", !c.request_headers.is_empty()),
@@ -1058,6 +1103,10 @@ pub fn companion_widened(old: &Value, new: &Value) -> bool {
         if cur.node_facts_allowed() && !prev.node_facts_allowed() {
             return true;
         }
+        // REQ: API-921 (ADR-1254) — so is turning the edge facts on.
+        if cur.edge_facts_allowed() && !prev.edge_facts_allowed() {
+            return true;
+        }
         // Lowering min_role (`Admin > Operator > Viewer`) opens the companion to more users.
         if cur.min_role < prev.min_role {
             return true;
@@ -1099,6 +1148,7 @@ mod tests {
             cert_warn_days: Some(14),
             enabled: true,
             node_facts: CompanionNodeFacts::Automatic,
+            edge_facts: CompanionEdgeFacts::Automatic,
         }
     }
 

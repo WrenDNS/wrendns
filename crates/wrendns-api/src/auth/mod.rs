@@ -2064,6 +2064,11 @@ impl Auth {
         self.companions.check_node_facts_rate(token_id, now)
     }
 
+    /// REQ: API-921 — per-token rate limit for the edge facts (60/min).
+    pub fn check_companion_edge_facts_rate(&self, token_id: &str, now: u64) -> Result<(), Problem> {
+        self.companions.check_edge_facts_rate(token_id, now)
+    }
+
     /// REQ: API-906 (T31.27, §8.3) — records `ip` (normalized: IPv6 `/64`) as seen for
     /// `session_hash` within the last hour (at most 4 distinct addresses).
     pub fn record_session_ip(&self, session_hash: &[u8], ip: IpAddr, now: u64) {

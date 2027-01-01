@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/edge-facts.schema.json",
+  "title": "WrenDNS Companion Edge Facts v1",
+  "description": "Response body for GET /api/v1/companions/self/edge-facts (wrendns.companion.edge-facts/1). Contract v1 section 20 (API-921, ADR-1254). Fields may be added within version 1; a companion ignores those that it does not know, and treats a value that it does not know as not stated.",
+  "$defs": {
+    "time": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "ports": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "object",
+      "required": [
+        "limited",
+        "by",
+        "value"
+      ],
+      "properties": {
+        "limited": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "by": {
+          "enum": [
+            "address",
+            "firewall_group",
+            "other",
+            null
+          ]
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 253
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "name",
+        "enabled",
+        "protocol",
+        "outside_ports",
+        "inside_address",
+        "inside_ports",
+        "sources",
+        "interface",
+        "unclear"
+      ],
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "protocol": {
+          "enum": [
+            "tcp",
+            "udp",
+            "tcp_udp",
+            null
+          ]
+        },
+        "outside_ports": {
+          "$ref": "#/$defs/ports"
+        },
+        "inside_address": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F:.]{2,45}$"
+        },
+        "inside_ports": {
+          "$ref": "#/$defs/ports"
+        },
+        "sources": {
+          "$ref": "#/$defs/sources"
+        },
+        "interface": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "unclear": {
+          "type": "boolean"
+        }
+      }
+    },
+    "port_forwards": {
+      "type": "object",
+      "required": [
+        "readable",
+        "state",
+        "read_time",
+        "source",
+        "entries",
+        "truncated"
+      ],
+      "properties": {
+        "readable": {
+          "type": "boolean"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "failed",
+            "not_supported",
+            "not_read_yet"
+          ]
+        },
+        "read_time": {
+          "$ref": "#/$defs/time"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "this_node",
+            "primary",
+            "none"
+          ]
+        },
+        "entries": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "router": {
+      "type": "object",
+      "required": [
+        "name",
+        "kind",
+        "port_forwards"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "port_forwards": {
+          "$ref": "#/$defs/port_forwards"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "issuer",
+    "node",
+    "time",
+    "valid_for_s",
+    "kinds",
+    "routers"
+  ],
+  "properties": {
+    "schema": {
+      "const": "wrendns.companion.edge-facts/1"
+    },
+    "issuer": {
+      "type": "string",
+      "pattern": "^wrendns:reg:.+$"
+    },
+    "node": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "valid_for_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600
+    },
+    "kinds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "routers": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/router"
+      }
+    }
+  }
+}

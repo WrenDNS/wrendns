@@ -103,6 +103,7 @@ mod dnstap_plan;
 mod dnstap_settings_tests;
 mod drill;
 mod dynamic_dns;
+mod edge_facts;
 mod edns_answers;
 #[cfg(test)]
 mod edns_gate_tests;

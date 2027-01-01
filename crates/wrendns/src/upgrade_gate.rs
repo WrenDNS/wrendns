@@ -495,6 +495,14 @@ pub(crate) fn uses_companion_node_facts(cfg: &wrendns_config::Config) -> bool {
         .any(|c| c.node_facts != wrendns_config::companion::CompanionNodeFacts::Automatic)
 }
 
+/// REQ: API-921, CLU-010 (ADR-1254) - whether any companion has `edge_facts` set to `on` or `off`, a key
+/// that an older member refuses.
+pub(crate) fn uses_companion_edge_facts(cfg: &wrendns_config::Config) -> bool {
+    cfg.companion
+        .iter()
+        .any(|c| c.edge_facts != wrendns_config::companion::CompanionEdgeFacts::Automatic)
+}
+
 /// REQ: API-917, CLU-010 (ADR-1237) - whether any companion holds `names:own`, which an older member rejects
 /// as an unknown scope.
 fn uses_own_names(cfg: &wrendns_config::Config) -> bool {
@@ -525,6 +533,9 @@ pub(crate) fn enforce_companions(
     }
     if uses_companion_node_facts(after) && !uses_companion_node_facts(before) {
         enforce(cluster, Feature::CompanionNodeFacts)?;
+    }
+    if uses_companion_edge_facts(after) && !uses_companion_edge_facts(before) {
+        enforce(cluster, Feature::CompanionEdgeFacts)?;
     }
     Ok(())
 }
@@ -736,7 +747,7 @@ pub(crate) fn files_set_local_feature(files: &wrendns_config::Config) -> Option<
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 13] = [
+pub(crate) const HOLDABLE: [Feature; 14] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
@@ -750,6 +761,7 @@ pub(crate) const HOLDABLE: [Feature; 13] = [
     Feature::Certificates,
     Feature::CompanionCertificates,
     Feature::CompanionNodeFacts,
+    Feature::CompanionEdgeFacts,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -768,6 +780,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::Certificates => uses_certificates(cfg),
         Feature::CompanionCertificates => uses_companion_certificates(cfg),
         Feature::CompanionNodeFacts => uses_companion_node_facts(cfg),
+        Feature::CompanionEdgeFacts => uses_companion_edge_facts(cfg),
         _ => false,
     }
 }
@@ -812,6 +825,12 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
                 c.node_facts = wrendns_config::companion::CompanionNodeFacts::Automatic;
             }
         }
+        // REQ: API-921 - the same for the edge facts.
+        Feature::CompanionEdgeFacts => {
+            for c in &mut cfg.companion {
+                c.edge_facts = wrendns_config::companion::CompanionEdgeFacts::Automatic;
+            }
+        }
         _ => {}
     }
 }
@@ -819,7 +838,8 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
 /// companions 16, dynamic DNS 32, the home address 64, published names 128, the policy sync
 /// 256, companions that are only a link 512, certificates 1024, certificates for companions 2048,
-/// who may read node facts 4096).
+/// who may read node facts 4096, who may read
+/// edge facts 8192).
 /// The set is this process's own and is never stored or sent.
 const fn bit(f: Feature) -> u16 {
     match f {
@@ -836,6 +856,7 @@ const fn bit(f: Feature) -> u16 {
         Feature::Certificates => 1024,
         Feature::CompanionCertificates => 2048,
         Feature::CompanionNodeFacts => 4096,
+        Feature::CompanionEdgeFacts => 8192,
         _ => 0,
     }
 }

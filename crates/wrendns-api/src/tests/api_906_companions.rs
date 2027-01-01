@@ -47,6 +47,8 @@ fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
         paired: None,
         node_facts: None,
         node_facts_allowed: None,
+        edge_facts: None,
+        edge_facts_allowed: None,
         product: None,
         cert: None,
         skew_seconds: None,

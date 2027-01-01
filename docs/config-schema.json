@@ -2194,6 +2194,10 @@
             "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
           }
         },
+        "edge_facts": {
+          "description": "Whether the companion may read the port forwards of the network's gateways (`automatic`,\n`on` or `off`; API-921). Left out means `automatic`: on for the id `xdr`, off otherwise.",
+          "$ref": "#/$defs/CompanionEdgeFacts"
+        },
         "enabled": {
           "description": "Whether this companion is active (disabled keeps the entry and its managed DNS record).",
           "type": "boolean"
@@ -2296,6 +2300,23 @@
         "id",
         "upstream",
         "label"
+      ]
+    },
+    "CompanionEdgeFacts": {
+      "description": "REQ: API-921 (issue #630, ADR-1254) — whether a companion may read what the gateways' settings say\n(`GET /api/v1/companions/self/edge-facts`: the port forwards).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        {
+          "description": "Not set: on for the companion with the id `xdr`, off for every other one.",
+          "type": "string",
+          "const": "automatic"
+        }
       ]
     },
     "CompanionNodeFacts": {

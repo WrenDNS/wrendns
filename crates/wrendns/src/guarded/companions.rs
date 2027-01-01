@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::Config;
 use wrendns_config::companion::{
-    CompanionConfig, CompanionNodeFacts, CompanionRecord, companion_widened, parse_upstream,
+    CompanionConfig, CompanionEdgeFacts, CompanionNodeFacts, CompanionRecord, companion_widened,
+    parse_upstream,
 };
 
 use super::engine::{Applier, CheckCx, Checked};
@@ -103,6 +104,22 @@ pub(crate) fn node_facts_changes<'a>(
             let prev = before.iter().find(|p| p.id == c.id);
             let was = prev.map_or_else(Default::default, |p| p.node_facts);
             (was != c.node_facts).then(|| (c.id.to_string(), prev, c))
+        })
+        .collect()
+}
+
+/// REQ: API-921 — the entries whose right to read the edge facts is changed, with the entry before (none
+/// for a new one that sets it) and after.
+pub(crate) fn edge_facts_changes<'a>(
+    before: &'a [CompanionConfig],
+    after: &'a [CompanionConfig],
+) -> Vec<(String, Option<&'a CompanionConfig>, &'a CompanionConfig)> {
+    after
+        .iter()
+        .filter_map(|c| {
+            let prev = before.iter().find(|p| p.id == c.id);
+            let was = prev.map_or_else(Default::default, |p| p.edge_facts);
+            (was != c.edge_facts).then(|| (c.id.to_string(), prev, c))
         })
         .collect()
 }
@@ -368,8 +385,20 @@ impl Applier for Companions {
                     c.label, c.id
                 ));
             }
+            // REQ: API-921 - a right that comes by the default gets a line of its own.
+            let had = cx
+                .cfg
+                .companion
+                .iter()
+                .any(|p| p.id == c.id && p.edge_facts_allowed());
+            if c.edge_facts == CompanionEdgeFacts::Automatic && c.edge_facts_allowed() && !had {
+                warnings.push(format!(
+                    "{}: Can read which ports the gateway opens to the internet (on by default for the ID `{}`; the switch at its entry turns it off).",
+                    c.label, c.id
+                ));
+            }
             summaries.push(format!(
-                "{} ({}) at {} [{}]; claims: {}; scopes: {}; node facts: {}; min role: {}",
+                "{} ({}) at {} [{}]; claims: {}; scopes: {}; node facts: {}; port forwards: {}; min role: {}",
                 c.label,
                 c.id,
                 c.upstream,
@@ -377,6 +406,7 @@ impl Applier for Companions {
                 claims_text,
                 scopes_text,
                 if c.node_facts_allowed() { "yes" } else { "no" },
+                if c.edge_facts_allowed() { "yes" } else { "no" },
                 c.min_role.as_str()
             ));
         }

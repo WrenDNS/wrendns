@@ -1604,6 +1604,7 @@ impl Backend for Fake {
                 }],
                 time: "2026-12-05T00:00:00Z".into(),
                 node_facts: c.node_facts_allowed.unwrap_or(false),
+                edge_facts: c.edge_facts_allowed.unwrap_or(false),
             }),
             None => Err(Problem::new(
                 problem::Code::CompanionRemoved,

@@ -3543,6 +3543,16 @@
       "docs": "companions.md#what-a-companion-can-read-of-a-node"
     },
     {
+      "id": "companion-edge-facts",
+      "title": "Which ports the gateway opens to the internet",
+      "term": "Port forwards",
+      "summary": "A companion with this right reads the port forwards of your UniFi gateway: which outside ports go to which inside address, whether each is on, and whether it is limited to some sources. It gets no credential and no settings backup.",
+      "when": "A security companion, such as WrenXDR, should know what the internet can reach at home. It is on for the companion with the id xdr and off for every other one.",
+      "example": "The entry xdr shows On (automatic). Choose What it sees: gateway, TCP 443 to 192.0.2.10 port 8443, from anywhere, with the time of the read.",
+      "caution": "This is what the gateway's settings say, not a proof that a port can be reached: UPnP, IPv6 and other firewall rules are not in it. OPNsense and Home Assistant are not supported. Turning it off is saved at once; turning it on is a guarded change.",
+      "docs": "companions.md#which-ports-the-gateway-opens-to-the-internet"
+    },
+    {
       "id": "companion-blocks",
       "title": "Blocks added by a companion",
       "term": "Companion blocks",

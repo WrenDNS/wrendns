@@ -9624,3 +9624,26 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **Consequences.** A paying customer's node learns of a renewal at once and of a missing one within about a day, on every member. The cloud learns only that a node is there, which it knows from the tunnel. A held statement can be dropped without a grace now, so point 14 matters: a node that did not get the new statement before it sees the revocation can lose a licence until its next set. That is the usual case after a renewal, whoever signed the statement before it: the last good one is then the paid period before, which gives what is left of its grace, and nothing when it ended more than 30 days ago. The 26 hours of point 14 cover every member that reaches the cloud in that time. One that reaches wrendns.com and not the cloud, or an emergency without the wait, is not covered, and the licence comes back with the next set. A held statement whose key was revoked is in the billing grace even while a newer one waits at the cloud. The format of the signed objects does not change; the entitlement answer gets the two additions of point 17. Of the samples of today only the node's own result in the two "fetch again" ones changes (point 8); new ones come with the build, also with P-256 keys.
 
 **Rejected.** Only the primary asks and shares the answer over the cluster channel: a new shared state for something that every member can get and check itself. A request that names the products: the cloud would learn what is installed. Refusing the whole set for one bad statement: one fault would hold up every licence of the tenant. Taking the timestamp only when every statement beside it was taken: the node would then not learn that something newer exists. One statement for each cluster: two live statements of one product would share a stream, and the comparison of sequences would not hold. A check for `platform_stale` that skips the entitlement streams: each check should take its own kind only. A scope or a domain of its own for the tenant's timestamp: cleaner, but contract section 14 fixes both, and the streams that it names tell it apart as well. The cluster's ID as a claim in the ticket: the node signs the ticket too, so it proves no more than a field in the answer that carries the statement.
+
+## ADR-1254 — A paired companion reads the gateway's port forwards; on by default for the security companion (Accepted 2026-12-31, owner decision on building it and on the default; the points marked Proposed are the builder's; API-921, API-920, API-906, API-902, CLU-010; T31.44; issue #630; ADR-1250 to ADR-1253 are reserved by other work)
+
+**Context.** A security companion can't tell what the internet can reach at home. The port forwards of a UniFi gateway were only in the opt-in encrypted settings backup, and nothing read them as data.
+
+**Decision (owner, 2026-12-31).**
+
+1. A paired companion may read the gateway's port forwards. It is **on by default for the companion `xdr`**, with a switch on its entry, and off for every other one until an administrator turns it on.
+
+**Decision (builder).**
+
+2. (Proposed) `GET /api/v1/companions/self/edge-facts`, contract v1 section 20 (19 is reserved). The answer names the kinds of facts that the node gives, so that networks or the internet connection can be added.
+3. (Proposed) A right of its own (`edge_facts` on the entry), built as `node_facts` is, with its own cluster feature `companion_edge_facts` and refusal `companion_edge_facts_off`.
+4. (Proposed) `rest/portforward` is read with each router poll, as the other optional reads there are, and only while a companion that is switched on has the right, or an administrator asked for the list in the last 15 minutes. When neither is so, what was read is dropped.
+5. (Proposed) The list is kept in memory only. A failed read keeps the last good list; after 24 hours without a good read no list is given.
+6. (Proposed) A field that is missing or odd makes that one entry `unclear`. Two exceptions: a missing `pfwd_interface` is `null` without that (older consoles have none), and without `src_limiting_enabled` the field `src` alone says the limit. A source limit that is switched off while `src` still names an address is `unclear`.
+7. (Proposed) `destination_ip`, `destination_ips` and `log` are not given. A firewall group of a source limit is not read.
+8. (Proposed) A replica asks the primary over the cluster channel for what only the primary reads (a new read, `edge_forwards`). An older primary does not know it, and the replica then says that it has no read.
+9. (Proposed) The list on the router's page is for full administrators only.
+
+**Consequences.** With a paired `xdr`, the node makes one more GET per router poll. The answer is what the gateway's settings say: UPnP, IPv6 and other rules are not in it.
+
+**Rejected.** Reading the port forwards out of the settings backup: it is opt-in, holds secrets and is not meant to be parsed. Reading them always: a read that nobody sees is a read too many.
