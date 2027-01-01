@@ -279,6 +279,14 @@ impl Tunnel {
         .map(|_| ())
     }
 
+    /// REQ: CLD-912 — whether this request for entitlements is still queued. The queue drops one,
+    /// without an event, on a tunnel that does not offer them.
+    #[must_use]
+    pub fn holds_entitlement_request(&self, request_id: &[u8; 16]) -> bool {
+        // A queue that can't be read says nothing.
+        !(self.shared.up_queue.lock()).is_ok_and(|q| !q.holds_entitlement(request_id))
+    }
+
     /// REQ: CLD-912 (§6.9) — gives the outstanding entitlement request up: it is not sent again.
     pub fn withdraw_entitlement_request(&self) {
         if let Ok(mut q) = self.shared.up_queue.lock()

@@ -201,6 +201,9 @@ impl Asking {
     /// node: no time is taken as further from `now` than the node itself could have set it.
     fn bound(&mut self, now: u64) {
         self.last_complete = self.last_complete.filter(|&at| at <= now);
+        // REQ: CLD-912 — something is always planned, also when the send of the last request was
+        // never noted.
+        (self.daily_at).get_or_insert_with(|| now + moved(DAILY, DAILY_JITTER));
         let cap = |t: &mut Option<u64>, by: u64| *t = t.map(|t| t.min(now + by));
         cap(&mut self.daily_at, DAILY + DAILY_JITTER);
         cap(&mut self.wait_until, LONGEST_WAIT + LONGEST_WAIT / 10);
@@ -392,6 +395,21 @@ impl Asking {
     pub(crate) fn not_queued(&mut self) {
         self.outstanding = None;
         self.want = true;
+    }
+
+    /// REQ: CLD-912 — the up queue can drop a request before it goes, and says nothing: such a one
+    /// is still due. `kept`: the request is in the queue, or has gone out.
+    pub(crate) fn check_queued(&mut self, kept: impl Fn(&[u8; 16]) -> bool) {
+        if (self.outstanding.as_ref()).is_some_and(|o| o.sent_at.is_none() && !kept(&o.request_id))
+        {
+            self.not_queued();
+        }
+    }
+
+    /// REQ: CLD-912 — a part of the stored state was damaged: the next tunnel asks. A wait that
+    /// was read still runs.
+    pub(crate) fn damaged(&mut self) {
+        self.last_complete = None;
     }
 
     /// A new tunnel object: its numbers start again.

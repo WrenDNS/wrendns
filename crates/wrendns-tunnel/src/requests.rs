@@ -279,6 +279,13 @@ impl UpQueue {
         found.and_then(|i| self.entries.remove(i)).is_some()
     }
 
+    /// REQ: CLD-912 — whether the entitlement request with this ID is still in the queue.
+    pub(crate) fn holds_entitlement(&self, request_id: &[u8; 16]) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.kind == UpKind::Entitlement && e.request_id == *request_id)
+    }
+
     /// REQ: CLD-912 (§6.9) — gives the outstanding entitlement request up, so that it is not sent
     /// again on the next tunnel.
     pub(crate) fn give_up_entitlement(&mut self) -> Option<[u8; 16]> {

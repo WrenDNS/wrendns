@@ -1033,6 +1033,14 @@ impl CloudRuntime {
         active.changed.notify_one();
     }
 
+    /// REQ: CLD-912 — takes a queued request for entitlements out of the tunnel's queue.
+    pub(crate) fn withdraw_entitlement_request(&self) {
+        if let Some(active) = self.active() {
+            active.tunnel.withdraw_entitlement_request();
+            active.changed.notify_one();
+        }
+    }
+
     /// REQ: CLD-912 (T36.39) — "Check licence" on the node that shows the page: a request goes
     /// now, within the limits of §6.9, also while a growing wait runs.
     #[allow(dead_code)] // called by the page's API (T36.40) and by tests
@@ -2180,6 +2188,8 @@ async fn handle_identity_event(
         IdentityEvent::EntitlementTunnelClosed { .. } => {
             let now = active.clock.now_unix();
             sources.platform.with_asking(|a, _| a.tunnel_closed(now));
+            // One that was queued again in between waits too.
+            active.tunnel.withdraw_entitlement_request();
             drive_entitlements(active, sources).await;
         }
         IdentityEvent::CloudViewStatus(res) => {
@@ -3302,11 +3312,15 @@ async fn drive_entitlements(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
     let platform = &sources.platform;
     // REQ: CLD-912 — this runtime goes on until the broker confirms an unlink: it asks for nothing
     // and takes nothing from then on.
-    if !platform.has_root_keys() || !platform.is_linked() || marked_unlinked(active).await {
+    if !platform.has_root_keys() {
+        return;
+    }
+    if !platform.is_linked() || marked_unlinked(active).await {
+        // REQ: CLD-912 — what was queued before the link went is not sent on a later tunnel.
+        active.tunnel.withdraw_entitlement_request();
         return;
     }
     let now = active.clock.now_unix();
-    let before = platform.with_asking(|a, _| a.clone());
 
     // At most 30 unasked sets an hour: the tunnel keeps the newest one until then.
     if platform.may_look(now)
@@ -3328,6 +3342,7 @@ async fn drive_entitlements(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
     let offered = up && snap.broker_features.iter().any(|f| f == ENTITLEMENT_V1);
     let budget = platform.budget();
     let action = platform.with_asking(|a, facts| {
+        a.check_queued(|id| active.tunnel.holds_entitlement_request(id) || budget.was_sent(id));
         if up && !offered {
             a.forget_outstanding();
         }
@@ -3351,7 +3366,7 @@ async fn drive_entitlements(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
         Some(entitlement_sync::Action::GiveUp) => active.tunnel.withdraw_entitlement_request(),
         None => {}
     }
-    if platform.sends_unstored() || platform.with_asking(|a, _| *a != before) {
+    if platform.asking_unstored() {
         platform.persist_asking(now).await;
     }
 }

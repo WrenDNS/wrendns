@@ -13,7 +13,7 @@
 //!   the cluster is linked to WrenDNS Cloud.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -411,6 +411,8 @@ pub(crate) struct PlatformService {
     budget: EntitlementBudget,
     /// How many sends the stored asking state knows of.
     sends_stored: AtomicU64,
+    /// The asking state changed since it was stored.
+    asking_dirty: AtomicBool,
     /// When unasked sets were looked at, oldest first.
     looks: Mutex<VecDeque<u64>>,
     /// Wakes the task that asks: a set was checked or a revocation reaches a statement.
@@ -463,6 +465,7 @@ impl PlatformService {
             set_wake: Arc::new(Notify::new()),
             budget: EntitlementBudget::default(),
             sends_stored: AtomicU64::new(0),
+            asking_dirty: AtomicBool::new(false),
             looks: Mutex::new(VecDeque::new()),
             ask_wake: Arc::new(Notify::new()),
             set_fetches: Mutex::new(VecDeque::new()),
@@ -557,7 +560,12 @@ impl PlatformService {
     pub(crate) fn with_asking<R>(&self, f: impl FnOnce(&mut Asking, Facts) -> R) -> R {
         let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let facts = st.facts();
-        f(&mut st.asking, facts)
+        let before = st.asking.clone();
+        let out = f(&mut st.asking, facts);
+        if st.asking != before {
+            self.asking_dirty.store(true, Ordering::SeqCst);
+        }
+        out
     }
 
     /// The node's count of its requests for entitlements.
@@ -585,9 +593,11 @@ impl PlatformService {
             .push_back(now_unix);
     }
 
-    /// Whether a request has gone out, a re-send of the tunnel too, since the state was stored.
-    pub(crate) fn sends_unstored(&self) -> bool {
-        self.budget.total() != self.sends_stored.load(Ordering::SeqCst)
+    /// Whether the asking state changed, or a request has gone out (a re-send of the tunnel too),
+    /// since the state was stored.
+    pub(crate) fn asking_unstored(&self) -> bool {
+        self.asking_dirty.load(Ordering::SeqCst)
+            || self.budget.total() != self.sends_stored.load(Ordering::SeqCst)
     }
 
     /// Stores the asking state, with the times of the node's requests.
@@ -600,6 +610,7 @@ impl PlatformService {
                 .map(|age| now_unix.saturating_sub(age.as_secs()))
                 .collect();
         });
+        self.asking_dirty.store(false, Ordering::SeqCst);
         self.persist_async().await;
     }
 
@@ -723,6 +734,8 @@ impl PlatformService {
                         // The entries after which nothing of their product could be restored:
                         // the stream, and the product when the payload can still be read.
                         let mut unread: Vec<(String, Option<String>)> = Vec::new();
+                        // REQ: CLD-912 — anything here that can't be read or is refused.
+                        let mut damaged = false;
                         for value in persisted.entries {
                             let entry: PersistedEntitlementEntry = match serde_json::from_value(
                                 value,
@@ -733,6 +746,7 @@ impl PlatformService {
                                         "platform: ignored an unreadable persisted entitlement: {err}"
                                     );
                                     unread.push((String::new(), None));
+                                    damaged = true;
                                     continue;
                                 }
                             };
@@ -775,6 +789,7 @@ impl PlatformService {
                                                 "platform: refused persisted entitlement on startup: {err}"
                                             );
                                             unread.push(placed(product));
+                                            damaged = true;
                                         }
                                     }
                                 }
@@ -783,6 +798,7 @@ impl PlatformService {
                                         "platform: ignored persisted entitlement with invalid base64: {err}"
                                     );
                                     unread.push(placed(None));
+                                    damaged = true;
                                 }
                             }
                         }
@@ -800,6 +816,7 @@ impl PlatformService {
                                         "platform: ignored unreadable persisted revocation limits: {err}"
                                     );
                                     st.entitlements.forget_statements(product.as_deref());
+                                    damaged = true;
                                 }
                             }
                         }
@@ -814,6 +831,7 @@ impl PlatformService {
                                         "platform: ignored an unreadable deleted entitlement: {err}"
                                     );
                                     st.entitlements.forget_statements(product.as_deref());
+                                    damaged = true;
                                 }
                             }
                         }
@@ -828,11 +846,15 @@ impl PlatformService {
                                             reason = err.reason_code(),
                                             "platform: refused persisted tenant timestamp on startup: {err}"
                                         );
+                                        damaged = true;
                                     }
                                 }
-                                Err(err) => warn!(
-                                    "platform: ignored an unreadable persisted tenant timestamp: {err}"
-                                ),
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored an unreadable persisted tenant timestamp: {err}"
+                                    );
+                                    damaged = true;
+                                }
                             }
                         }
                         st.last_set_unix = persisted.last_set_unix;
@@ -848,10 +870,16 @@ impl PlatformService {
                                     );
                                     st.asking = asking;
                                 }
-                                Err(err) => warn!(
-                                    "platform: ignored the unreadable state of the asking: {err}"
-                                ),
+                                Err(err) => {
+                                    warn!(
+                                        "platform: ignored the unreadable state of the asking: {err}"
+                                    );
+                                    damaged = true;
+                                }
                             }
+                        }
+                        if damaged {
+                            st.asking.damaged();
                         }
                     }
                 }

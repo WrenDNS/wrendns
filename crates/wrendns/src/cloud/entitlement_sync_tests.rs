@@ -1002,21 +1002,7 @@ async fn cld_912_t36_39_after_an_unlink_nothing_is_asked() {
         let id = t.request().await;
         t.answer(id, ok()).await;
         if on_disk {
-            let kind = NodeKind {
-                witness: false,
-                ephemeral: false,
-            };
-            let identity = Identity::open(n.dir.path(), kind).unwrap();
-            let mut binding = identity.load_binding().unwrap().unwrap();
-            // A newer state, as the primary sends it.
-            binding.seq += 1;
-            binding.state.unlink = Some(UnlinkMarker {
-                reason: UnlinkReason::Unlink,
-            });
-            assert_eq!(
-                identity.save_binding(&binding).unwrap(),
-                BindingStore::Stored
-            );
+            mark_unlinked(&n);
         } else {
             n.src.platform.sync_cluster_link(None);
             // The button offers nothing either.
@@ -1030,4 +1016,137 @@ async fn cld_912_t36_39_after_an_unlink_nothing_is_asked() {
         assert!(asked.is_none(), "on_disk={on_disk}");
         n.src.cloud.stop().await;
     }
+}
+
+// REQ: CLD-912 — something is always planned: an answer closed the tunnel before the send was
+// noted, and then an unasked set ended the wait.
+#[test]
+fn cld_912_t36_39_something_is_planned_when_a_send_was_never_noted() {
+    let mut a = Asking::default();
+    let first = a.poll(TAKEN, Some(1), Facts::default(), |_| false);
+    assert!(matches!(first, Some(Action::Send { .. })));
+    a.tunnel_closed(TAKEN);
+    assert!(!a.unasked(TAKEN + 1, "ok", 0));
+    a.taken(TAKEN + 1, Facts::default(), false);
+    assert!(asked(&mut a, TAKEN + 2).is_none(), "nothing is due yet");
+    assert!(asked(&mut a, TAKEN + 2 + DAILY + DAILY_JITTER).is_some());
+}
+
+/// A started node whose next request waits in the queue: five have just gone.
+async fn held_back() -> (Node, Tunnel) {
+    let mut n = Node::new().await;
+    (n.src.platform.budget()).restore(std::time::Instant::now(), vec![Duration::ZERO; 5]);
+    n.start();
+    let mut t = n.tunnel().await;
+    t.no_request().await;
+    (n, t)
+}
+
+// REQ: CLD-912 — a request that left the queue without being sent is asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_912_t36_39_a_request_that_the_queue_dropped_is_asked_again() {
+    let (n, mut t) = held_back().await;
+    n.src.cloud.withdraw_entitlement_request();
+    t.settle().await;
+    n.advance(HOUR + 1);
+    t.request().await;
+    n.src.cloud.stop().await;
+}
+
+// REQ: CLD-912 — a request that was queued before an unlink is not sent on a later tunnel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_912_t36_39_a_request_queued_before_an_unlink_is_not_sent() {
+    for on_disk in [false, true] {
+        let (mut n, mut t) = held_back().await;
+        if on_disk {
+            mark_unlinked(&n);
+        } else {
+            n.src.platform.sync_cluster_link(None);
+        }
+        t.settle().await;
+        n.advance(HOUR + 1);
+        t.no_request().await;
+        t.end();
+        let mut t = n.tunnel().await;
+        t.no_request().await;
+        n.src.cloud.stop().await;
+    }
+}
+
+// REQ: CLD-912 — a wait that an answer starts is stored, also when the send was stored already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_912_t36_39_a_wait_that_an_answer_starts_is_kept_over_a_restart() {
+    let mut n = Node::started().await;
+    let mut t = n.tunnel().await;
+    let id = t.request().await;
+    t.answer(id, status("rate_limited", 7_200)).await;
+    let again = PlatformService::with_roots(Some(n.keys.roots()), &n.cloud.base_url).unwrap();
+    let store = State::open(&n.dir.path().join("state.db")).unwrap();
+    again.attach_store(Arc::new(store), TAKEN).unwrap();
+    assert_eq!(
+        again.with_asking(|a, _| a.ask_now(TAKEN + 1)),
+        Err(TAKEN + 7_200)
+    );
+    n.src.cloud.stop().await;
+}
+
+// REQ: CLD-912 — after damaged stored state the node asks at the next tunnel, also when its last
+// complete set is recent.
+#[tokio::test]
+async fn cld_912_t36_39_after_damaged_stored_state_the_next_tunnel_asks() {
+    let keys = TestKeys::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(State::open(&dir.path().join("state.db")).unwrap());
+    let node = || {
+        let svc = PlatformService::with_roots(
+            Some(keys.roots()),
+            "https://platform.wrendns.test/platform/v1/",
+        )
+        .unwrap();
+        svc.attach_store(Arc::clone(&store), TAKEN).unwrap();
+        svc
+    };
+    let first = node();
+    first
+        .ingest_manifest_json(&keys.manifest_without(1, &[], &[]), TAKEN)
+        .unwrap();
+    first.sync_cluster_link(Some((TENANT_A, CLUSTER_A)));
+    first.with_asking(|a, facts| a.taken(TAKEN, facts, false));
+    first.persist_asking(TAKEN).await;
+    let asks = |svc: PlatformService| {
+        svc.with_asking(|a, facts| a.poll(TAKEN + 60, Some(1), facts, |_| false))
+    };
+    assert_eq!(asks(node()), None, "the set is recent");
+
+    let intact = store.meta_get("platform.entitlements").unwrap().unwrap();
+    for part in ["entries", "limits", "retired", "timestamps"] {
+        let mut doc: serde_json::Value = serde_json::from_str(&intact).unwrap();
+        doc[part] = serde_json::json!([7]);
+        store
+            .meta_set("platform.entitlements", Some(&doc.to_string()))
+            .unwrap();
+        assert!(
+            matches!(asks(node()), Some(Action::Send { .. })),
+            "a damaged entry of {part}"
+        );
+    }
+}
+
+/// The stored binding says that the cluster is unlinked, as the primary sends it.
+fn mark_unlinked(n: &Node) {
+    let kind = NodeKind {
+        witness: false,
+        ephemeral: false,
+    };
+    let identity = Identity::open(n.dir.path(), kind).unwrap();
+    let mut binding = identity.load_binding().unwrap().unwrap();
+    // A newer state, as the primary sends it.
+    binding.seq += 1;
+    binding.state.unlink = Some(UnlinkMarker {
+        reason: UnlinkReason::Unlink,
+    });
+    assert_eq!(
+        identity.save_binding(&binding).unwrap(),
+        BindingStore::Stored
+    );
 }
