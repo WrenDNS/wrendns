@@ -101,6 +101,7 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `DELETE /api/v1/companions/self/blocks/{entry}` | Companion token (`block:write`) | none | `204` | Same as `self`; 400 `invalid_parameter`, 403 `companion_token_refused`, 404 `not_found`, 429 `rate_limited` |
 | `GET /api/v1/companions/self/node-facts` | Companion token | none | `NodeFacts` (`Cache-Control: no-store`), [Section 18](#18-node-facts-optional) | Same as `self`; 403 `companion_node_facts_off`, 429 `rate_limited`; 404 from a node that doesn't know the call |
 | `GET /api/v1/companions/{id}/node-facts` | Admin session or admin token | none | `NodeFacts` | 403 `forbidden`, 404 `companion_not_found` |
+| `GET /api/v1/companions/{id}/insight?client=…` or `?domain=…` | Session (viewer+), `Sec-Fetch-Site: same-origin`; no token of any kind | exactly one of the two | What the page shows of the companion's answer ([Section 21](#21-what-a-companion-knows-about-a-device-or-a-domain-optional); Proposed) | 400 `invalid_parameter`, 403 `forbidden`, `companion_insight_off`, `privacy_level`, 404 `companion_not_found`, 429 `rate_limited` |
 | `GET /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksList` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
 | `DELETE /api/v1/companions/{id}/blocks/{entry}` | Admin session or admin token | none | `204` | 400 `invalid_parameter`, 403 `forbidden`, 404 `not_found` |
 | `DELETE /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksRemoved` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
@@ -313,6 +314,7 @@ All companion contract paths live under `/.well-known/wrendns-companion/v1/`. Th
 | `POST handoff` | Companion pages | `{"ticket"}` or `{"confirm", "pending"}` | `HandoffAnswer` + sets session cookie; `409 LocalChoice`; `204` for `keep_local` | Section 9.4 table; 400 `bad_request`; 403 `not_registered` |
 | `POST callback` | Node launch view (`application/x-www-form-urlencoded`) | `ticket=<jws>` | Generated HTML page holding escaped `data-ticket` | 400 `bad_request`, 403 `origin_refused`, 403 `not_registered` (small HTML page) |
 | `POST end` | Companion pages | `{"sid": string}` | `204` always (clears matching `wrendns` session cookie) | 400 `bad_request`, 403 `origin_refused` |
+| `POST insight` (optional, Proposed) | Node, signed | `{"request": string}` | `Insight` (max 8 KiB, within 1 s), [Section 21](#21-what-a-companion-knows-about-a-device-or-a-domain-optional) | 21.3 table; 404 from a companion that doesn't offer it |
 
 ### 4.1 Manifest (`GET manifest`, [`manifest.schema.json`](schemas/manifest.schema.json))
 
@@ -1401,3 +1403,155 @@ The checks and updates at a DNS provider come only from the node that makes them
 6. With `resolves_from_root`, "what is stated" is every name server **on port 53**, and nothing else: no other port, and no other protocol than plain DNS over UDP and TCP.
 7. `planned` explains restarts and certificate traffic. It widens nothing.
 8. Ignore fields that you don't know. Treat a list entry with a `protocol` or `kind` that you don't know as not stated. Text from the node (names) is data: show it as text.
+
+---
+
+## 21. What a Companion Knows about a Device or a Domain (Optional)
+
+*(REQ: API-922, ADR-1255. **Proposed: no node asks yet, and the text can still change.** It will be an addition to major version 1. A companion that doesn't know this section changes nothing: it answers `404`. Section numbers 19 and 20 are kept for other texts.)*
+
+When somebody opens the page of a device, or the details of a domain, WrenDNS shows a few lines of what a companion knows about it. For this the **node asks the companion's server**, at that moment and for that one subject. The companion sends nothing by itself, and there is no call for a list.
+
+Nothing in the manifest or the pairing is needed. An administrator gives WrenDNS the right to ask, for each companion ([21.5](#215-the-right-and-when-a-node-asks)).
+
+### 21.1 The Question
+
+`POST /.well-known/wrendns-companion/v1/insight`, over HTTPS to the registered `upstream`, with the entry's TLS pin. `Content-Type: application/json`, at most 4 KiB:
+
+```json
+{"request": "<compact JWS>"}
+```
+
+There is no cookie, no `Authorization` and no `Origin`. The JWS is at most 2,048 bytes and is signed with the key that the node signs tickets with ([6.1](#61-keys-keysschemajson)). Its header is exact:
+
+```json
+{"alg": "EdDSA", "typ": "wrendns-companion-insight+jwt", "kid": "<kid>"}
+```
+
+The payload, for a device:
+
+```json
+{
+  "iss": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "aud": "wrendns-companion:xdr",
+  "node": "pi-01",
+  "role": "viewer",
+  "subject": {"kind": "device", "address": "192.0.2.40", "mac": "02:00:5e:10:00:28"},
+  "iat": 1798727520,
+  "exp": 1798727550,
+  "jti": "AAECAwQFBgcICQoLDA0ODw"
+}
+```
+
+and for a domain `"subject": {"kind": "domain", "name": "cdn.example.com"}`.
+
+| Claim | Rule |
+|---|---|
+| `iss`, `aud`, `node` | as in a ticket ([5.2](#52-claims-ticket-claimsschemajson)) |
+| `role` | `viewer`, `operator` or `admin`: the role of the person who looks. A custom role is sent as the highest of these that it contains |
+| `subject.kind` | `device` or `domain` |
+| `subject.address` | `device` only, required: one IPv4 or IPv6 address of the home, in its shortest form |
+| `subject.mac` | `device` only, optional: lower case with colons, when the node knows it. An address can belong to another device later; with a MAC, both have to fit |
+| `subject.name` | `domain` only, required: lower case, ASCII (A-labels), no last dot, 1 to 253 characters, at least two labels |
+| `iat`, `exp` | NumericDate, `exp - iat` at most 30 |
+| `jti` | 22 characters (16 random bytes), used once. The answer repeats it |
+
+The question never says who the person is: there is no `sub`, `name`, `email`, `sid` or address of the browser. A companion MUST NOT ask for them.
+
+### 21.2 The Checks (MUST)
+
+In this order; the first one that fails decides. Leeway for the time is 10 s on both sides, and the key set is refreshed as in [5.3](#53-normative-11-step-verification-order), check 2.
+
+1. The raw path is the literal one, the connection is HTTPS, and there is no `Origin` header: no browser makes this call. No CORS header is sent.
+2. Envelope and header as in check 1 of 5.3, with this `typ` only and the limit of 2,048 bytes → `400 insight_invalid`. A ticket or an assertion is refused here, and this JWS MUST be refused at `handoff` and as a `WrenDNS-Assertion`.
+3. `kid` is known, its key belongs to `node`, and `node` is on the current member list → `401 insight_key`.
+4. The signature → `400 insight_invalid`.
+5. `iss`, `aud`, `role`, `subject` and the types → `400 insight_invalid`.
+6. `iat <= now + 10` → else `401 insight_time`. `exp >= now - 10` and `exp - iat <= 30` → else `401 insight_expired`.
+7. `jti` wasn't seen before → else `401 insight_replayed`. Keep it until `exp + 10`, shared by all instances of the companion.
+8. The companion is registered and enabled → else `403 not_registered`. It isn't in `pairing_needed` and the node doesn't refuse its token → else `503 poll_failing`.
+9. Then the companion's own role table: what this role may see there. What it may not see is left out of the answer; for nothing at all the answer is `found: false`.
+
+### 21.3 The Answer
+
+`200`, `Content-Type: application/json`, `Cache-Control: no-store`, at most **8 KiB**, within **1 second**. The companion answers from what it has. It MUST NOT start a scan, or ask a third party, because of this call. When it can't answer in time it says `503 unavailable`.
+
+```json
+{
+  "schema": "wrendns.companion.insight/1",
+  "jti": "AAECAwQFBgcICQoLDA0ODw",
+  "found": true,
+  "as_of": "2026-12-31T14:32:00Z",
+  "device": {"id": "dev-0042", "last_seen": "2026-12-31T14:31:40Z", "agent": "online", "isolated": false},
+  "alerts": {
+    "open": {"high": 1, "low": 3},
+    "newest_at": "2026-12-31T13:58:10Z",
+    "newest": [
+      {"title": "Unusual outbound connection", "class": "high", "time": "2026-12-31T13:58:10Z"}
+    ]
+  },
+  "vulnerabilities": {"confirmed": 2, "possible": 5},
+  "link": "/devices/dev-0042"
+}
+```
+
+| Field | For | Rule |
+|---|---|---|
+| `schema` | both | required, exactly this text |
+| `jti` | both | required, the one of the question |
+| `found` | both | required. `false` when the companion doesn't know the address or the domain, doesn't know this kind of subject, or the role may see nothing. With `false` only `schema`, `jti` and `as_of` count |
+| `as_of` | both | required: when what it says was true, by the companion's clock. Mostly now; earlier when it comes from a store that isn't up to date |
+| `device.id` | device | optional, the companion's own ID of the device, `^[A-Za-z0-9._:-]{1,64}$` |
+| `device.last_seen` | device | optional, or `null` when never |
+| `device.agent` | device | optional, `none`, `online` or `offline` |
+| `device.isolated` | device | optional, `true` or `false` |
+| `affected_devices` | domain | optional, how many devices have an open alert that names the domain |
+| `alerts.open` | device | optional, a number for each class. A class that isn't there is 0. Without `alerts` nothing is said about alerts |
+| `alerts.newest_at` | device | optional, the time of the newest open alert |
+| `alerts.newest` | both | optional, at most **3**, the newest first: `title`, `class`, `time`, all required |
+| `vulnerabilities.confirmed`, `.possible` | device | optional |
+| `link` | both | optional, where to read more in the companion, [21.4](#214-what-the-node-refuses) |
+
+- **Classes** are a closed list: `critical`, `high`, `medium`, `low`, `info`. **Agent states** are the three above. A later text can add values: the node counts and shows a class that it doesn't know as "other", and an agent state that it doesn't know as "unknown".
+- **Numbers** are whole, 0 to 99,999. A companion that has more sends 99,999.
+- **`title`** is plain text of 1 to 120 characters, without control, bidirectional or invisible characters. It can hold text from the network, so the companion shortens and cleans it. The node does so again and shows it as text.
+- **All times** are RFC 3339 in UTC.
+- **Never in the answer,** for any role: command lines, user names, file paths, raw events, notes, AI reports, settings. The node can't check this in a title, so the companion MUST.
+
+| Refusal | Code | The node |
+|---|---|---|
+| 400 | `insight_invalid` | says "not available" |
+| 401 | `insight_key`, `insight_time`, `insight_expired`, `insight_replayed` | the same |
+| 403 | `not_registered` | the same |
+| 429 | `rate_limited`, with `Retry-After` | waits that long, at most 5 minutes |
+| 503 | `unavailable`, `poll_failing` | says "not available" |
+| 404 | (any body) | takes it that the companion doesn't offer the call, and asks again after 10 minutes |
+
+### 21.4 What the Node Refuses
+
+The node takes only a `200` with a JSON object of this form. It follows no redirect and reads no more than 8 KiB. **The whole answer counts as "not available"** when `schema` or `jti` isn't the expected one, a required field is missing, a type or a bound is wrong, or `as_of` is more than 10 seconds ahead of the node's clock or more than 1 hour behind it. Between 5 minutes and 1 hour the page shows it as old. Unknown fields are ignored and not passed on.
+
+**The `link`** is a path in the companion, which WrenDNS opens under the companion's registered origin, as a menu entry ([8.1](#81-embed-entry-url--route-validation)). It starts with exactly one `/` and has at most 1,024 bytes of printable ASCII, with a query or a fragment if needed. It has no scheme, no host, no `//` and no `\`, and is not under `/.well-known/`. The node drops a link that breaks this, and shows the rest. It never fetches a link.
+
+### 21.5 The Right, and When a Node Asks
+
+- **The right** is a setting of the companion's entry, `insight`, apart from those of other sections, because the question tells the companion which device or domain somebody looks at. *(Proposed: not set, the companion with the id `xdr` has it and every other one doesn't.)* Giving it is a guarded change, taking it away is simple. A link has no right.
+- A node asks only for a signed-in person who opens a page, never for a token, an agent or a display, and never in the background.
+- It asks for the same subject and role at most once in 30 seconds (10 after a failure), at most 120 times a minute, and has at most 4 questions open. A companion MUST allow that much for each node, and MAY answer `429` above it.
+- **Each node asks for itself,** with its own key. Two nodes can ask the same question.
+- The query log's privacy level decides what may be asked: at level 0 devices and domains, at level 1 devices only, at levels 2 and 3 nothing.
+
+### 21.6 Duties of the Companion (MUST)
+
+1. Use the question for the answer only. Don't store or log the subject, don't make an event, an alert or a profile of it, and don't pass it on. The `jti` is kept for check 7.
+2. Answer for the one subject that was asked for. No other device and no list.
+3. Change nothing because of the call.
+4. Decide by `role`. Don't take the question as a sign-in: it makes no session, and nothing but this answer may depend on it.
+
+### 21.7 Schema, Samples and Conformance (to Come with T31.45)
+
+- `schemas/insight-request.schema.json`: the payload of 21.1, with `subject` as one of the two forms.
+- `schemas/insight-answer.schema.json`: the answer, with every bound of 21.3, and `alerts.open` with the five classes and room for more.
+- `vectors/insight-samples.json`: answers that are valid (a full device, a device without an agent, nothing known, a domain, an old one, a class that isn't known yet) and ones to refuse (another `jti`, four alerts, a number out of bounds, a time ahead, more than 1 hour old, more than 8 KiB), and links with the expected result (kept or dropped).
+- `vectors/insight-vectors.json`: signed questions with fixed test keys and a fixed time, one for each check of 21.2, each with the expected status and code.
+- The stub answers the call, or `404` like an older companion, and the test runner has the samples and the vectors.

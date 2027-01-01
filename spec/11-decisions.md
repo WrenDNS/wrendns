@@ -9642,3 +9642,29 @@ REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC
 **Not covered.** A page from before this change that edits a companion which was removed in the meantime, and changes nothing else, registers it again: the request cannot be told from a new registration. Removals by a configuration file are not remembered. A primary from before this change checks nothing. While the versions of a cluster differ, a node can work out another version than the primary and refuse a change; it works on the primary.
 
 **Alternatives.** Refusing every registration of a removed ID without a version: breaks a script that removes and registers again. Remembering what each session was given: a second tab of the same session removes the companion and reads the list again, which is the case to be stopped. `If-Match` with the configuration version: any other change of the configuration would refuse, and it answers 412.
+
+## ADR-1255 — WrenDNS asks a companion what it knows about a device or a domain when somebody opens its page (Accepted 2026-12-31, owner decisions: building it, and that a viewer may see all of the answer; every point marked Proposed is open; API-922, API-906, API-901, API-902, CLU-010, OBS-003; T31.45 to T31.50; issue #614; design `docs/design/companion-insight.md`; adds to ADR-1121, follows ADR-1248; ADR-1250 to 1252 and 1254 belong to other work)
+
+**Context.** A companion such as WrenXDR knows of a device's alerts, its agent and whether it is isolated. WrenDNS shows the DNS side of the same device. Today a person has to open both. Contract v1 has calls from the companion to the node, and from the node only the health check, the discovery, `revoke` and the pass-through. None carries such an answer.
+
+**Decision (owner, 2026-12-31).**
+
+1. Build it, first on the device page, then in the details of a query-log row and a domain's details.
+2. **A viewer sees all of the answer,** as WrenXDR proposed: a viewer can read all of it there already.
+
+**How (Proposed).**
+
+3. **The node asks when a page is opened** (contract section 21): `POST /.well-known/wrendns-companion/v1/insight` with a JWS signed by the node's present companion key, `typ` `wrendns-companion-insight+jwt`, 30 seconds, single use. It goes over the entry's pinned TLS with the checks of the health check. The subject is in the signed body and not in the URL. The question has the viewer's role and nothing else of the person.
+4. **The answer is a closed set of fields** with bounds, at most 8 KiB, with `as_of`. The node checks it and passes on only what it knows. A wrong form is "not available". Only a bad link (dropped), a title (cleaned and cut) and an unknown class ("other") don't spoil the rest. The classes are `critical`, `high`, `medium`, `low`, `info`.
+5. **The right is a field of the entry,** `[[companion]] insight`, not set, `on` or `off`, built as `node_facts` is (ADR-1248 points 2 and 3): guarded to give, a plain `PATCH` to take, audited as `companion.insight`, the cluster feature `companion_insight`, never for a link. It is needed because the question tells the companion what somebody looks at. **Not set means on for the id `xdr` and off for every other one: a question for the owner.** The other choices: off for every one (nothing happens until an administrator turns it on), or on for every paired companion (others learn it too, without a decision).
+6. **Limits:** 2 seconds, one question for a subject at a time, 30 seconds of cache for each companion, role and subject (10 after a failure, 10 minutes after `404`), 256 entries in memory, 30 a minute for a person, 120 a minute and 4 at a time for a companion, 8 at a time for the node. The call runs on the companion thread and must not wait for a round of health checks.
+7. **Sessions only.** Tokens, agents, displays and MCP are refused, and the assistant doesn't read it. So there is no MCP tool, which a new read has otherwise where it fits (`AGENTS.md`), because the right is about what a person looks at. A later decision can add a read for the assistant.
+8. **Privacy level:** 0 both, 1 devices only, 2 and 3 nothing. No subject in a log, a metric, the audit or a support package. The contract forbids the companion to keep it.
+9. **Cluster:** the node that serves the page asks for itself. Nothing is replicated.
+10. **Remote connection:** only for an entry with `allow_relay = true`; otherwise the card says "Available at home.".
+11. **Old:** to 5 minutes it counts as now, to 1 hour it is shown as old, and beyond that it is not available.
+12. **Out:** actions, lists of devices, frames, and the "risk" that the issue named and WrenXDR's proposal doesn't have.
+
+**Alternatives.** *The companion pushes what it knows:* it would send everything about every device, all the time, and it would be out of date. *A frame of the companion on the device page:* heavy for a few lines, and it needs a sign-in for each page. *The browser asks the companion:* it needs CORS and a session there, and doesn't work from an address or from away. *The companion's token as the proof:* it proves the companion to the node, not the node to the companion, and it would travel to one more place. *A `GET` with the subject in the URL:* it would stand in access logs.
+
+**Consequences.** A companion with the right learns which device or domain is looked at, and when, but not by whom. The node can't check what it does with that. Each opened page is one more connection at home, at most one in 30 seconds for the same subject. The web UI grows by an estimated 2.5 to 3.8 KiB gzipped, which leaves next to nothing of the 620 KiB (ADR-1238) beside the work that is under way; loading the card later doesn't help, because the budget counts every file.
