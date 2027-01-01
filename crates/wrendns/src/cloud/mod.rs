@@ -21,6 +21,9 @@ pub(crate) mod ct_watch;
 pub(crate) mod device_key_sync;
 #[cfg(test)]
 mod device_key_sync_tests;
+pub(crate) mod entitlement_sync;
+#[cfg(test)]
+mod entitlement_sync_tests;
 pub(crate) mod hosted_cert;
 pub(crate) mod hosted_loop;
 pub(crate) mod hosted_names;

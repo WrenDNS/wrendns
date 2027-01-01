@@ -612,7 +612,7 @@ async fn api_912_explain_audit_remove_all_and_companion_removal() {
     );
 
     // Removing companion `other` cascades deletion of its rule and audits `via: "companion.removed"`.
-    crate::companions::delete_companion(&fx.src, "other".into(), false, "admin".into())
+    crate::companions::delete_companion(&fx.src, "other".into(), false, None, "admin".into())
         .await
         .unwrap();
     assert!(

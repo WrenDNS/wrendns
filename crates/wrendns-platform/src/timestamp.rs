@@ -452,6 +452,34 @@ impl TenantTimestamps {
         self.by_stream.clear();
     }
 
+    /// Keeps the streams that `kept` names.
+    pub(crate) fn retain(&mut self, kept: impl Fn(&str) -> bool) {
+        self.by_stream.retain(|stream, _| kept(stream));
+    }
+
+    /// Gives the held copy of `statement` to each of its streams that has no timestamp, as after
+    /// one product was cleared. A stream that has one stays as it is.
+    pub(crate) fn fill(&mut self, statement: &TimestampStatement) {
+        let Some(held) = self
+            .by_stream
+            .values()
+            .find(|ts| ts.statement == *statement)
+            .map(Arc::clone)
+        else {
+            return;
+        };
+        for stream in statement.streams.keys() {
+            self.by_stream
+                .entry(stream.clone())
+                .or_insert_with(|| Arc::clone(&held));
+        }
+    }
+
+    /// The number of streams that have a timestamp.
+    pub(crate) fn streams_len(&self) -> usize {
+        self.by_stream.len()
+    }
+
     /// Takes a timestamp that arrived as strict I-JSON bytes.
     pub fn apply_json(
         &mut self,

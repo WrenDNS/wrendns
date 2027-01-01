@@ -12,8 +12,8 @@ use tokio::time::Instant;
 
 use crate::conn::IdentityEvent;
 use crate::entitlement::{
-    ENTITLEMENT_V1, EntitlementObject, EntitlementRequest, EntitlementSet, KEPT_STATEMENTS, Lead,
-    MAX_SET_FRAME, TimestampObject, lead,
+    ENTITLEMENT_V1, EntitlementBudget, EntitlementObject, EntitlementRequest, EntitlementSet,
+    KEPT_STATEMENTS, Lead, MAX_SET_FRAME, TimestampObject, lead,
 };
 use crate::fake_broker::fixture::{Fixture, Opts};
 use crate::fake_broker::server::{BrokerConn, Control};
@@ -393,13 +393,100 @@ fn cld_912_the_request_needs_the_group_and_counts_in_the_twenty() {
     assert_eq!(q.len(), 0);
 
     let mut q = queue(true);
-    for n in 1..=20u8 {
-        q.push(request(n)).expect("queued");
+    for n in 1..=19u8 {
+        q.push(other(n)).expect("queued");
         assert_eq!(q.take_due(t, RESEND).len(), 1, "{n}");
     }
+    q.push(request(20)).expect("queued");
+    assert_eq!(ids(&q.take_due(t, RESEND)), [20]);
     q.push(request(21)).expect("queued");
     assert!(q.take_due(t, RESEND).is_empty(), "the 21st waits");
     assert_eq!(ids(&q.take_due(t + Duration::from_secs(60), RESEND)), [21]);
+}
+
+/// A request of `identity-v1`, which stays in the queue unanswered.
+fn other(id: u8) -> TunnelFrame {
+    frame(Body::MemberRemoved(crate::proto::MemberRemoved {
+        request_id: vec![id; 16],
+        node_id: vec![1; 8],
+    }))
+}
+
+const HOUR: Duration = Duration::from_secs(3_600);
+
+// REQ: CLD-912 (§6.9) — at most 6 requests in any 60 minutes, re-sends included, and one of them
+// only for a request after a revocation.
+#[test]
+fn cld_912_at_most_six_requests_an_hour_with_one_kept_for_a_revocation() {
+    let t = std::time::Instant::now();
+    let budget = EntitlementBudget::default();
+    let mut q = queue(true);
+    q.set_entitlement_budget(budget.clone());
+    q.push(request(1)).expect("queued");
+    // The first send, the re-send on this tunnel, and one on each of three new tunnels.
+    assert_eq!(ids(&q.take_due(t, RESEND)), [1]);
+    assert_eq!(ids(&q.take_due(t + RESEND, RESEND)), [1]);
+    for n in 2..5 {
+        q.on_new_full_tunnel(&features(true));
+        assert_eq!(ids(&q.take_due(t + n * RESEND, RESEND)), [1], "{n}");
+    }
+    // The sixth waits until the first one is an hour old, and the queue says so.
+    q.on_new_full_tunnel(&features(true));
+    let now = t + 5 * RESEND;
+    assert!(q.take_due(now, RESEND).is_empty(), "a sixth");
+    assert_eq!(q.next_due(now, RESEND), Some(t + HOUR));
+    assert_eq!(budget.free_at(now, false), Some(t + HOUR));
+    assert_eq!(budget.free_at(now, true), None);
+    // A request after a revocation takes the kept place at once.
+    q.push_after_revocation(request(2)).expect("queued");
+    assert_eq!(ids(&q.take_due(now, RESEND)), [2]);
+    assert!(budget.was_sent(&[2; 16]));
+    // And then there are six: not even such a request goes.
+    q.push_after_revocation(request(3)).expect("queued");
+    assert!(q.take_due(now, RESEND).is_empty(), "a seventh");
+    assert_eq!(ids(&q.take_due(t + HOUR, RESEND)), [3]);
+}
+
+// REQ: CLD-912 (§6.9) — the count is the node's: a new tunnel and a restart go on with it.
+#[test]
+fn cld_912_the_count_of_requests_outlives_a_queue() {
+    let t = std::time::Instant::now();
+    let budget = EntitlementBudget::default();
+    for n in 1..=5u8 {
+        let mut q = queue(true);
+        q.set_entitlement_budget(budget.clone());
+        q.push(request(n)).expect("queued");
+        assert_eq!(ids(&q.take_due(t, RESEND)), [n]);
+    }
+    let mut q = queue(true);
+    q.set_entitlement_budget(budget.clone());
+    q.push(request(6)).expect("queued");
+    assert!(q.take_due(t, RESEND).is_empty());
+    assert_eq!(budget.total(), 5);
+
+    let restored = EntitlementBudget::default();
+    let ages = budget.ages(t + 10 * RESEND);
+    assert_eq!(ages, vec![10 * RESEND; 5]);
+    restored.restore(t, ages);
+    assert_eq!(
+        restored.free_at(t, false),
+        Some(t + (HOUR.saturating_sub(10 * RESEND)))
+    );
+}
+
+// REQ: CLD-912 — a request of the owner goes up with its ID, and a withdrawn one is not sent
+// again on the next tunnel.
+#[tokio::test]
+async fn cld_912_a_withdrawn_request_is_not_sent_again() {
+    let mut r = rig(true, true).await;
+    r.f.tunnel
+        .send_entitlement_request(ID, false)
+        .expect("queued");
+    r.request_arrives().await;
+    r.f.tunnel.withdraw_entitlement_request();
+    r.ctl.end();
+    r.redial().await;
+    r.no_request().await;
 }
 
 // REQ: CLD-912 (Appendix A) — the largest set that the field tables allow fits in 256 KiB.

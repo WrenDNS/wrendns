@@ -8,6 +8,9 @@
 //! the two signed objects, their signatures, their tenant and their numbers are passed on as they
 //! arrived and are judged for each object alone by the node's store (§6.9 "What the node checks").
 
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
 use bytes::{Buf, BufMut};
 use prost::Message as _;
 use prost::encoding::{self, DecodeContext, WireType};
@@ -26,12 +29,119 @@ pub const KEPT_STATEMENTS: usize = 33;
 /// The tag of `EntitlementSet` in `TunnelFrame`.
 const SET_TAG: u32 = 81;
 
+/// REQ: CLD-912 (§6.9) — at most this many requests in any [`BUDGET_WINDOW`], re-sends included.
+pub const MAX_REQUESTS_PER_WINDOW: usize = 6;
+/// How many of them are kept for the requests after a revocation.
+pub const KEPT_FOR_REVOCATION: usize = 1;
+/// The window of [`MAX_REQUESTS_PER_WINDOW`].
+pub const BUDGET_WINDOW: Duration = Duration::from_secs(3_600);
+
 /// The status of a set that is complete for the tenant (§6.9).
 pub const STATUS_OK: &str = "ok";
 /// The node asked too often (§6.9).
 pub const STATUS_RATE_LIMITED: &str = "rate_limited";
 /// The cloud could not read its records (§6.9).
 pub const STATUS_STORE_UNAVAILABLE: &str = "store_unavailable";
+
+/// REQ: CLD-912 (§6.9) — the node's own count of its requests for entitlements. It is the node's,
+/// not one tunnel's: its owner keeps it and gives it to each tunnel that it starts
+/// ([`crate::client::Tunnel::set_entitlement_budget`]). The up queue spends a place for each frame
+/// that it sends, a re-send too, and holds a request back while no place is free.
+#[derive(Debug, Clone, Default)]
+pub struct EntitlementBudget(Arc<Mutex<Spent>>);
+
+#[derive(Debug, Default)]
+struct Spent {
+    /// For each send of the last window: when its place is free again, and the request. Kept in
+    /// the order of the first.
+    places: Vec<(Instant, [u8; 16])>,
+    /// Every send and every seeded one, so that the owner sees a change.
+    total: u64,
+}
+
+impl Spent {
+    fn prune(&mut self, now: Instant) {
+        self.places.retain(|&(free_at, _)| free_at > now);
+    }
+
+    fn add(&mut self, free_at: Instant, request_id: [u8; 16]) {
+        let at = self.places.partition_point(|&(f, _)| f <= free_at);
+        self.places.insert(at, (free_at, request_id));
+        self.total += 1;
+    }
+}
+
+impl EntitlementBudget {
+    fn lock(&self) -> MutexGuard<'_, Spent> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `None` when a request may go at `now`, and else when it may. `after_revocation` says
+    /// whether it may take the kept place.
+    #[must_use]
+    pub fn free_at(&self, now: Instant, after_revocation: bool) -> Option<Instant> {
+        let mut s = self.lock();
+        s.prune(now);
+        let limit = if after_revocation {
+            MAX_REQUESTS_PER_WINDOW
+        } else {
+            MAX_REQUESTS_PER_WINDOW - KEPT_FOR_REVOCATION
+        };
+        let over = s.places.len().checked_sub(limit)?;
+        s.places.get(over).map(|&(free_at, _)| free_at)
+    }
+
+    pub(crate) fn spend(&self, now: Instant, request_id: [u8; 16]) {
+        let mut s = self.lock();
+        s.prune(now);
+        s.add(now + BUDGET_WINDOW, request_id);
+    }
+
+    /// Whether the request with this ID has gone out in the last window.
+    #[must_use]
+    pub fn was_sent(&self, request_id: &[u8; 16]) -> bool {
+        self.lock().places.iter().any(|(_, id)| id == request_id)
+    }
+
+    /// Rises with every send.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.lock().total
+    }
+
+    /// How long ago each send of the last window was, to be kept over a restart.
+    #[must_use]
+    pub fn ages(&self, now: Instant) -> Vec<Duration> {
+        let mut s = self.lock();
+        s.prune(now);
+        s.places
+            .iter()
+            .map(|&(free_at, _)| {
+                BUDGET_WINDOW.saturating_sub(free_at.saturating_duration_since(now))
+            })
+            .collect()
+    }
+
+    /// The sends of before a restart, each as long ago as [`Self::ages`] said.
+    pub fn restore(&self, now: Instant, ages: impl IntoIterator<Item = Duration>) {
+        let mut s = self.lock();
+        for age in ages {
+            if let Some(left) = BUDGET_WINDOW.checked_sub(age) {
+                s.add(now + left, [0; 16]);
+            }
+        }
+    }
+
+    /// Tests: the sends so far are `by` longer ago.
+    #[cfg(any(test, feature = "fake-broker"))]
+    pub fn age(&self, by: Duration) {
+        let now = Instant::now();
+        for (free_at, _) in &mut self.lock().places {
+            // One that is older than the window becomes free now.
+            *free_at = free_at.checked_sub(by).map_or(now, |t| t.max(now));
+        }
+    }
+}
 
 /// `EntitlementRequest` (tag 80, up).
 #[derive(Clone, PartialEq, Eq, ::prost::Message)]

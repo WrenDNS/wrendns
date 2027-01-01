@@ -1767,9 +1767,10 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         id: String,
         patch: companions_api::CompanionPatch,
+        list_version: Option<String>,
         by: String,
     ) -> BoxFuture<Result<companions_api::CompanionEntry, Problem>> {
-        let _ = (id, patch, by);
+        let _ = (id, patch, list_version, by);
         Box::pin(std::future::ready(Err(Problem::unavailable(
             "companion editing isn't available on this node",
         ))))
@@ -1780,9 +1781,10 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         id: String,
         keep_record: bool,
+        list_version: Option<String>,
         by: String,
     ) -> BoxFuture<Result<(), Problem>> {
-        let _ = (id, keep_record, by);
+        let _ = (id, keep_record, list_version, by);
         Box::pin(std::future::ready(Err(Problem::unavailable(
             "companion removal isn't available on this node",
         ))))

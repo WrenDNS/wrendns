@@ -12,11 +12,17 @@
   let {
     c,
     items,
+    version = undefined,
+    onRefused,
     onDone,
   }: {
     c: S['CompanionEntry'];
     /** The registry as the guarded change takes it. */
     items: { id: string; edge_facts?: string }[];
+    /** REQ: API-906 (ADR-1253) - the `version` of the list that `items` are from. */
+    version?: string | null;
+    /** `true`: the card has dealt with the refusal. */
+    onRefused: (e: unknown) => boolean;
     onDone: () => void;
   } = $props();
 
@@ -44,11 +50,11 @@
     }
     busy = true;
     try {
-      await api.patchCompanion(c.id, { edgeFacts: automaticIsOn ? 'off' : 'automatic' });
+      await api.patchCompanion(c.id, { edgeFacts: automaticIsOn ? 'off' : 'automatic' }, version);
       seen = null;
       onDone();
     } catch (x) {
-      error = x;
+      if (!onRefused(x)) error = x;
     } finally {
       busy = false;
     }
@@ -86,6 +92,8 @@
       label={`Let ${c.label} read the gateway's port forwards`}
       startLabel="Review change"
       {value}
+      options={version ? { listVersion: version } : null}
+      {onRefused}
       onDone={() => {
         asking = false;
         onDone();

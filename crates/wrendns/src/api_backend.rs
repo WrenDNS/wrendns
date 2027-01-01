@@ -6180,22 +6180,26 @@ impl Backend for ApiBackend {
         &self,
         id: String,
         patch: wrendns_api::companions_api::CompanionPatch,
+        list_version: Option<String>,
         by: String,
     ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntry, Problem>> {
         let src = Arc::clone(&self.src);
-        Box::pin(async move { crate::companions::patch_companion(&src, id, patch, by).await })
+        Box::pin(async move {
+            crate::companions::patch_companion(&src, id, patch, list_version, by).await
+        })
     }
 
     fn companion_delete(
         &self,
         id: String,
         keep_record: bool,
+        list_version: Option<String>,
         by: String,
     ) -> BoxFuture<Result<(), Problem>> {
         let src = Arc::clone(&self.src);
-        Box::pin(
-            async move { crate::companions::delete_companion(&src, id, keep_record, by).await },
-        )
+        Box::pin(async move {
+            crate::companions::delete_companion(&src, id, keep_record, list_version, by).await
+        })
     }
 
     fn companion_ticket_precheck(

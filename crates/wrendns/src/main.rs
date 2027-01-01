@@ -56,6 +56,8 @@ mod companion_keys;
 #[cfg(test)]
 mod companion_links_tests;
 #[cfg(test)]
+mod companion_list_tests;
+#[cfg(test)]
 mod companion_origins_tests;
 #[cfg(test)]
 mod companion_pairing_tests;

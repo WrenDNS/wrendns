@@ -163,7 +163,7 @@ link = true
   - WrenDNS never sends companion data to the cloud; it only checks tenant entitlements at registration, daily, and on demand.
   - Once verified, companions keep operating through internet outages under the node's bounded billing (7 days) and offline (30 days) grace periods.
   - The Companions card shows a **licence line** under each licensed companion: the cluster's state for its product (for example `licensed (12 d left)`), or that the cluster must be linked, or that it holds no entitlement for the product. Its **?** opens the `companion-licences` help topic.
-  - `GET /api/v1/companions/self/entitlement` answers `200` with the signed entitlement for a licensed companion with a current or in-grace entitlement, `403 companion_needs_cloud_link` or `403 companion_not_licensed` otherwise, and `404 not_in_version_1` for a companion with no product. An unlinked cluster cannot enable a licensed companion.
+  - `GET /api/v1/companions/self/entitlement` answers `200` with the signed entitlement and the cluster's cloud ID (`cluster`) whenever the node holds a statement for the companion's product, also one that gives no licence (status `other_clusters` or `ended_…`; no tickets are given then). It answers `403 companion_needs_cloud_link` or `403 companion_not_licensed` when there is no statement, and `404 not_in_version_1` for a companion with no product. An unlinked cluster cannot enable a licensed companion.
 - **The CMDB preset.** Settings → Companions → **Add companion** → **Use the CMDB preset** fills the registry entry `cmdb` (section Devices, icon `cmdb`) with its four CMDB scopes (observe, write-back, export, alerts). The node refuses those scopes on any other ID. Its pairing bundle is issued from the same card (**Pairing bundle** on its row).
 
 ---
@@ -336,6 +336,8 @@ Companions are then sent to that name. Without one they are told of each node th
 
 
 ## 8. Disabling, removing, and troubleshooting
+- **When the list has changed.** A change is made from the list that you see. If a companion was added, changed or removed in the meantime (another tab, another node or the API), WrenDNS refuses the change, reads the list again and says what differs. What you typed stays. In an open edit form, each field that you did not change takes the new value, so the next save does not set it back. WrenDNS names the fields that you and the other change both changed; there your value stays. So an old tab does not bring back a companion that you removed. Through the API, send the `version` of `GET /api/v1/companions` as `listVersion` (`PATCH`, `DELETE`) or `options.listVersion` (guarded preview and apply); the answer is `409 companion_list_changed`. Without it, a change is refused only if it registers a removed companion again and also changes something else.
+- **A companion that you register again needs a new pairing.** Its old token stays refused.
 
 - **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately, refuses companion token calls with `401 companion_disabled`, and keeps its configuration, pairing token, and managed DNS record so re-enabling restores access without re-pairing.
 - **Remove:** Permanently removes the companion from the cluster registry, revokes its companion token (`401 companion_removed`), removes every block entry it owns, clears any pending sessions, and removes its managed DNS record unless you choose to keep the record.

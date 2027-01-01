@@ -677,18 +677,38 @@ pub(crate) fn evaluate_product_entitlement(
     (status, bundle)
 }
 
-/// Maps an evaluated [`EntitlementStatus`] that permits access to its API wire label.
-const fn entitlement_status_str(status: &EntitlementStatus) -> &'static str {
-    match status {
-        EntitlementStatus::Licensed { .. } => "licensed",
-        EntitlementStatus::FetchNeeded { .. } => "fetch_needed",
-        EntitlementStatus::BillingGrace { .. } => "billing_grace",
-        EntitlementStatus::OfflineGrace { .. } => "offline_grace",
-        EntitlementStatus::RevokedBillingGrace { .. } => "revoked_billing_grace",
-        EntitlementStatus::NeedsCloudLink => "needs_cloud_link",
-        EntitlementStatus::NotLicensed => "not_licensed",
-        EntitlementStatus::OtherClusters => "other_clusters",
-        EntitlementStatus::Ended { .. } => "ended",
+/// REQ: API-906 (T31.20, §8.8) — `wrendns_companion_entitlement_days_left{companion}` for each
+/// licensed companion that has a number of days.
+pub(crate) fn render_entitlement_metrics(
+    src: &Sources,
+    w: &mut wrendns_telemetry::prom::PromWriter,
+) {
+    let cfg = src.config.load();
+    let now = src.cloud.now_unix();
+    let samples: Vec<(&str, u64)> = cfg
+        .companion
+        .iter()
+        .filter(|c| c.enabled && !c.link)
+        .filter_map(|c| {
+            let product = c.product.as_ref()?;
+            let (status, _) = evaluate_product_entitlement(src, product.as_str(), now);
+            Some((c.id.as_str(), status.days_left()?))
+        })
+        .collect();
+    if samples.is_empty() {
+        return;
+    }
+    w.family(
+        "wrendns_companion_entitlement_days_left",
+        "gauge",
+        "Days left of a licensed companion's entitlement, in its paid period or a grace; 0 when it ended.",
+    );
+    for (companion, days) in samples {
+        w.sample(
+            "wrendns_companion_entitlement_days_left",
+            &[("companion", companion)],
+            days,
+        );
     }
 }
 
@@ -1950,7 +1970,12 @@ pub(crate) fn build_self_entitlement_at(
         .hint("Unlicensed companions work without a WrenDNS Cloud entitlement."));
     };
     let (status, bundle_bytes) = evaluate_product_entitlement(src, product.as_str(), now);
-    if !status.permits_access() {
+    // REQ: CLD-912 (ADR-1249 point 17) — a held statement is handed over also when it gives no
+    // licence, so that the companion does not go on with an older one. Tickets stay refused.
+    if matches!(
+        status,
+        EntitlementStatus::NeedsCloudLink | EntitlementStatus::NotLicensed
+    ) {
         return Err(entitlement_refusal_problem(
             companion_id,
             product.as_str(),
@@ -1982,6 +2007,10 @@ pub(crate) fn build_self_entitlement_at(
         .ok_or_else(|| Problem::internal("entitlement bundle missing statement"))?;
     let statement: CompanionEntitlementStatement = serde_json::from_value(statement_val)
         .map_err(|e| Problem::internal(format!("decode companion entitlement statement: {e}")))?;
+    let cluster = bundle_val
+        .get("cluster")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     let manifest = bundle_val
         .get_mut("manifest")
         .map(serde_json::Value::take)
@@ -1989,11 +2018,12 @@ pub(crate) fn build_self_entitlement_at(
     let timestamp = bundle_val.get_mut("timestamp").map(serde_json::Value::take);
     Ok(CompanionEntitlementAnswer {
         schema: "wrendns.companion.entitlement/1".to_owned(),
-        status: entitlement_status_str(&status).to_owned(),
+        status: crate::cloud::platform::entitlement_state_str(&status).to_owned(),
         days_left: status.days_left(),
         signed,
         payload,
         statement,
+        cluster,
         manifest,
         timestamp,
     })

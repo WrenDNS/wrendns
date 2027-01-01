@@ -6,7 +6,7 @@
   // via non-weakening PATCH; removes via DELETE with P3 `keepRecord` choice. Zero `<style>` to
   // stay inside the ADR-1020 bundle budget.
   import { tick } from 'svelte';
-  import { api, type S } from '../api';
+  import { api, ApiError, type S } from '../api';
   import { nameCheckOf, type LinkDraft } from '../companion-names';
   import { uiData } from '../ui-data.svelte';
   import ErrorNote from './ErrorNote.svelte';
@@ -36,6 +36,8 @@
   let error = $state<unknown>(null);
   let adding = $state(false);
   let removing = $state<S['CompanionEntry'] | null>(null);
+  // The state of the list that the removal was chosen from (ADR-1253).
+  let removeVersion = $state<string | null>(null);
   let reissuing = $state<S['CompanionEntry'] | null>(null);
   let keepRecord = $state(false);
   let busy = $state(false);
@@ -114,6 +116,10 @@
   // guarded change, and a red mark shows where it widens (the node decides at the preview).
   type Item = ReturnType<typeof toConfigItem>;
   let editing = $state<S['CompanionEntry'] | null>(null);
+  // REQ: API-906 (ADR-1253) - the state of the list that the open form was made from, and what is said
+  // when the node refused a change because the list had changed.
+  let editVersion = $state<string | null>(null);
+  let staleNote = $state('');
   let ed = $state({ addr: '', pin: '', pg: '', dns: false, blockWrite: false, days: '', up: '' } as Record<string, any>);
   const ROLES = ['viewer', 'operator', 'admin'];
   const SECTIONS = ['Companions', 'Monitor', 'Devices', 'Filtering & DNS', 'System'];
@@ -139,10 +145,10 @@
       error = e;
     }
   }
-  function openEdit(c: S['CompanionEntry'], enable = false) {
+  // The values that the edit form holds for an entry.
+  function formOf(c: S['CompanionEntry']): Record<string, any> {
     const o = toConfigItem(c);
-    editing = c;
-    ed = {
+    return {
       ...o,
       addr: o.address.join(', '),
       pin: o.tls_pin.join(', '),
@@ -150,8 +156,51 @@
       dns: o.scopes.includes('dns:queries:read'),
       blockWrite: o.scopes.includes('block:write'),
       days: o.cert_warn_days ?? '',
-      enabled: enable || o.enabled,
     };
+  }
+  function openEdit(c: S['CompanionEntry'], enable = false) {
+    editing = c;
+    editVersion = list?.version ?? null;
+    staleNote = '';
+    ed = formOf(c);
+    if (enable) ed.enabled = true;
+  }
+  // The fields that a person can change, as the form names them.
+  const FIELDS: Record<string, string> = {
+    label: 'Label',
+    section: 'Section',
+    icon: 'Icon',
+    days: 'Cert warn (days)',
+    link: 'Only a link',
+    pg: 'Pages',
+    upstream: 'Upstream',
+    addr: 'Address(es)',
+    pin: 'TLS pin',
+    record: 'DNS record',
+    min_role: 'Min role',
+    claims: 'Claims',
+    dns: 'Token reads the query log',
+    blockWrite: 'Allow adding DNS block rules',
+    allow_relay: 'Allow through WrenDNS Cloud relay',
+    enabled: 'Enabled',
+  };
+  // REQ: API-906 (ADR-1253) - moves the open form from the entry it was made from to the entry as it is
+  // now. A value that was not changed here takes the new one, also one that has no control, so that the
+  // next save sets nothing back. Gives the fields that were changed both here and elsewhere.
+  function rebase(was: S['CompanionEntry'], now: S['CompanionEntry']): string[] {
+    const before = formOf(was);
+    const after = formOf(now);
+    const text = (k: string, v: any) =>
+      JSON.stringify(k === 'link' ? !!v : k === 'days' ? String(v).trim() : k === 'claims' ? [...v].sort() : v);
+    const both: string[] = [];
+    for (const k of new Set([...Object.keys(ed), ...Object.keys(after)])) {
+      const [mine, old, theirs] = [text(k, ed[k]), text(k, before[k]), text(k, after[k])];
+      if (mine === old) {
+        if (k in after) ed[k] = after[k];
+        else delete ed[k];
+      } else if (theirs !== old && theirs !== mine) both.push(FIELDS[k] ?? k);
+    }
+    return both;
   }
   // A link that becomes a full companion starts with the defaults of a new one.
   function setEditLink(on: boolean) {
@@ -239,17 +288,21 @@
     if (!editing || !draft) return;
     busy = true;
     try {
-      await api.patchCompanion(editing.id, {
-        label: draft.label,
-        section: draft.section,
-        icon: draft.icon,
-        pages: draft.pages,
-        certWarnDays: draft.cert_warn_days ?? null,
-      });
+      await api.patchCompanion(
+        editing.id,
+        {
+          label: draft.label,
+          section: draft.section,
+          icon: draft.icon,
+          pages: draft.pages,
+          certWarnDays: draft.cert_warn_days ?? null,
+        },
+        editVersion,
+      );
       editing = null;
       load();
     } catch (e) {
-      error = e;
+      if (!listChanged(e)) error = e;
     } finally {
       busy = false;
     }
@@ -270,6 +323,54 @@
       error = e;
     }
   }
+
+  const same_entry = (a: S['CompanionEntry'], b: S['CompanionEntry']) => JSON.stringify(toConfigItem(a)) === JSON.stringify(toConfigItem(b));
+  // The edited entry was removed while its form was open: saving would register it again.
+  const editGone = $derived(!!editing && !!list && !list.companions.some((c) => c.id === editing?.id));
+
+  // REQ: API-906 (ADR-1253) - the node refused a change because the list had changed: it is read again,
+  // what differs is said, what was typed stays, and the rest of the open form takes the new values.
+  function listChanged(e: unknown): boolean {
+    if (!(e instanceof ApiError) || e.code !== 'companion_list_changed') return false;
+    void loadAgain();
+    return true;
+  }
+
+  async function loadAgain() {
+    const before = list?.companions ?? [];
+    await refreshList();
+    const now = list?.companions ?? [];
+    const names = (what: string, l: S['CompanionEntry'][]) => (l.length ? ` ${what}: ${l.map((c) => c.label).join(', ')}.` : '');
+    const found = (c: S['CompanionEntry'], l: S['CompanionEntry'][]) => l.find((x) => x.id === c.id);
+    // The open form is compared with the entry as it is now, so its marks show what differs.
+    let both: string[] = [];
+    const current = editing && now.find((c) => c.id === editing?.id);
+    if (editing && current) {
+      both = rebase(editing, current);
+      editing = current;
+      editVersion = list?.version ?? null;
+    }
+    removeVersion = list?.version ?? null;
+    staleNote =
+      'The list has changed. It was loaded again, and nothing was saved.' +
+      names('Removed', before.filter((c) => !found(c, now))) +
+      names('Added', now.filter((c) => !found(c, before))) +
+      names(
+        'Changed',
+        now.filter((c) => {
+          const was = found(c, before);
+          return !!was && !same_entry(was, c);
+        }),
+      ) +
+      (both.length ? ` Changed both by you and elsewhere (the form keeps your value): ${both.join(', ')}.` : '') +
+      ' What you typed is still there: check it and try again.';
+  }
+
+  // A list that was read again for another reason leaves the open form good while its entry is the same.
+  $effect(() => {
+    const current = editing && list?.companions.find((c) => c.id === editing?.id);
+    if (editing && current && same_entry(current, editing)) editVersion = list?.version ?? null;
+  });
 
   function load() {
     void refreshList();
@@ -403,9 +504,13 @@
     return { companion: [...existing, draft] };
   });
 
-  const guardedOptions = $derived(
-    adoptExisting && discovery?.proposedName ? { adoptRecords: [discovery.proposedName] } : null,
-  );
+  const guardedOptions = $derived.by(() => {
+    const options = {
+      ...(adoptExisting && discovery?.proposedName ? { adoptRecords: [discovery.proposedName] } : {}),
+      ...(list?.version ? { listVersion: list.version } : {}),
+    };
+    return Object.keys(options).length ? options : null;
+  });
 
   async function discover() {
     discoverBusy = true;
@@ -445,10 +550,10 @@
     busy = true;
     error = null;
     try {
-      await api.patchCompanion(c.id, { enabled: false });
+      await api.patchCompanion(c.id, { enabled: false }, list?.version);
       load();
     } catch (e) {
-      error = e;
+      if (!listChanged(e)) error = e;
     } finally {
       busy = false;
     }
@@ -459,7 +564,7 @@
     busy = true;
     error = null;
     try {
-      await api.deleteCompanion(removing.id, keepRecord);
+      await api.deleteCompanion(removing.id, keepRecord, removeVersion);
       if (blocksFor === removing.id) {
         blocksFor = null;
         blocksList = null;
@@ -468,7 +573,7 @@
       keepRecord = false;
       load();
     } catch (e) {
-      error = e;
+      if (!listChanged(e)) error = e;
     } finally {
       busy = false;
     }
@@ -617,6 +722,12 @@
   </div>
   <p class="muted small">{uiData.companionNames.registered}</p>
   <ErrorNote {error} />
+  {#if staleNote}
+    <p class="notice small" role="alert" data-testid="companion-list-changed">
+      {staleNote}
+      <button class="link small" onclick={() => (staleNote = '')}>Dismiss</button>
+    </p>
+  {/if}
   {#if nameCheck && checked}
     <div class="notice" tabindex="-1" bind:this={checkBox} data-testid="companion-name-check">
       <strong>Check {checked.label} by its name, <code>{nameCheck.host}</code></strong>
@@ -627,6 +738,8 @@
           label="Change companion"
           startLabel="Review change"
           value={byNameValue}
+          options={list?.version ? { listVersion: list.version } : null}
+          onRefused={listChanged}
           onDone={() => {
             onNameCheckDone?.();
             load();
@@ -800,14 +913,23 @@
         <label><input type="checkbox" bind:checked={ed.enabled} /> Enabled</label>
         {@render mark('enabled')}
       </div>
+      {#if editGone}
+        <p class="small" role="alert" data-testid="companion-edit-gone">
+          {editing.label} was removed in the meantime. This form keeps what you typed, but it can't save it. To register it again, use <strong>Add companion</strong>.
+        </p>
+      {/if}
       <div class="row">
-        {#if guardedEdit}
+        {#if editGone}
+          <span></span>
+        {:else if guardedEdit}
           <GuardedChange
             id="companions"
             label="Change companion"
             startLabel="Review change"
             disabled={daysBad || !draft.label.trim()}
             value={{ companion: [...(list?.companions ?? []).filter((x) => x.id !== editing?.id).map(toConfigItem), draft] }}
+            options={editVersion ? { listVersion: editVersion } : null}
+            onRefused={listChanged}
             onDone={() => {
               editing = null;
               load();
@@ -942,7 +1064,8 @@
         startLabel="Review registration"
         value={guardedValue}
         options={guardedOptions}
-        disabled={!id.trim() || !upstream.trim() || !label.trim()}
+        onRefused={listChanged}
+        disabled={!list || !id.trim() || !upstream.trim() || !label.trim()}
         onDone={() => {
           resetAdd();
           load();
@@ -986,10 +1109,10 @@
                   </div>
                 {/if}
                 {#if c.nodeFacts}
-                  <CompanionNodeFacts {c} items={(list?.companions ?? []).map(toConfigItem)} onDone={load} />
+                  <CompanionNodeFacts {c} items={(list?.companions ?? []).map(toConfigItem)} version={list?.version} onRefused={listChanged} onDone={load} />
                 {/if}
                 {#if c.edgeFacts}
-                  <CompanionEdgeFacts {c} items={(list?.companions ?? []).map(toConfigItem)} onDone={load} />
+                  <CompanionEdgeFacts {c} items={(list?.companions ?? []).map(toConfigItem)} version={list?.version} onRefused={listChanged} onDone={load} />
                 {/if}
               </td>
               <td class="small">
@@ -1057,7 +1180,7 @@
                 <button
                   class="link small"
                   disabled={busy}
-                  onclick={() => ((removing = c), (keepRecord = false))}
+                  onclick={() => ((removing = c), (removeVersion = list?.version ?? null), (keepRecord = false))}
                   data-testid={`companion-remove-${c.id}`}
                 >
                   Remove

@@ -1012,9 +1012,11 @@ export const api = {
     call<S['CertificateRevocation']>('POST', '/certificates/_companions/revoke', { body: { name }, keep }),
   companionOrigins: () => get<S['CompanionOriginsStatus']>('/companions/origins'),
   discoverCompanion: (body: S['CompanionDiscoverRequest']) => post<S['CompanionDiscovery']>('/companions/discover', body),
-  patchCompanion: (id: string, body: S['CompanionPatch']) => call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body }),
-  deleteCompanion: (id: string, keepRecord = false) =>
-    call<void>('DELETE', `/companions/${enc(id)}`, { query: keepRecord ? { keepRecord: true } : undefined }),
+  // REQ: API-906 (ADR-1253) - `listVersion`: the `version` of the list that the change was made from.
+  patchCompanion: (id: string, body: S['CompanionPatch'], listVersion?: string | null) =>
+    call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body, query: { listVersion: listVersion || undefined } }),
+  deleteCompanion: (id: string, keepRecord = false, listVersion?: string | null) =>
+    call<void>('DELETE', `/companions/${enc(id)}`, { query: { keepRecord: keepRecord || undefined, listVersion: listVersion || undefined } }),
   // REQ: API-912 (T55.2, ADR-1139) — admin routes for viewing/removing companion block entries.
   companionNodeFacts: (id: string) => get<S['CompanionNodeFacts']>(`/companions/${enc(id)}/node-facts`),
   companionEdgeFacts: (id: string) => get<S['CompanionEdgeFacts']>(`/companions/${enc(id)}/edge-facts`),

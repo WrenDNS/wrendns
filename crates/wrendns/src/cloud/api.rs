@@ -954,6 +954,10 @@ pub(crate) async fn unlink(
     })
     .await
     .map_err(|why| Problem::new(Code::Conflict, why))?;
+    // REQ: CLD-912 — an unlinked cluster keeps nothing of the tenant's entitlements.
+    sources.platform.sync_cluster_link(None);
+    // Nor does a request that still waits go out later.
+    sources.cloud.withdraw_entitlement_request();
 
     // Persist PendingDisconnect in `requests.json`; key stays until the broker confirms denial.
     let cfg = sources.config.load_full();

@@ -361,7 +361,15 @@ fn take_timestamp(
         return Err(PlatformError::ClusterNotLinked);
     }
     if store.timestamps().holds(&statement) {
-        return Ok(TimestampOutcome::Unchanged);
+        // A stream that was cleared gets it again; of what is held nothing is replaced.
+        let before = store.timestamps().streams_len();
+        store.timestamps_mut().fill(&statement);
+        store.trim_timestamps();
+        return Ok(if store.timestamps().streams_len() > before {
+            TimestampOutcome::Taken
+        } else {
+            TimestampOutcome::Unchanged
+        });
     }
     check_key(
         manifest_store,

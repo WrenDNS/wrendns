@@ -586,8 +586,15 @@ async fn give_up_managed(src: &Arc<Sources>, id: &str, by: &str) -> Result<(), P
     for c in list.iter_mut().filter(|c| c.id.as_str() == id) {
         c.record = CompanionRecord::Own;
     }
-    crate::companions::write_cluster_companions(src, list, Vec::new(), Vec::new(), by.to_owned())
-        .await
+    crate::companions::write_cluster_companions(
+        src,
+        list,
+        Vec::new(),
+        Vec::new(),
+        None,
+        by.to_owned(),
+    )
+    .await
 }
 
 pub(super) async fn shown(src: &Arc<Sources>, id: &str) -> Result<AdminReply, Problem> {

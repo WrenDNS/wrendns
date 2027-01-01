@@ -26,6 +26,7 @@
     disabled = false,
     hideIdle = false,
     onDone = undefined,
+    onRefused = undefined,
   }: {
     id: string;
     label: string;
@@ -37,6 +38,8 @@
     /** Show nothing until a change is under way (the card keeps Restart now mounted to show its outcome). */
     hideIdle?: boolean;
     onDone?: () => void;
+    /** A preview or an apply was refused. `true`: the form has dealt with it, and the review closes. */
+    onRefused?: (e: unknown) => boolean;
   } = $props();
 
   // The node the change is for: the one named, else this node (the first in the listing); never just the
@@ -127,7 +130,8 @@
       acks = [];
       step = 'review';
     } catch (e) {
-      error = e;
+      if (onRefused?.(e)) reset();
+      else error = e;
     } finally {
       busy = false;
     }
@@ -155,6 +159,8 @@
         // The preview stays valid (it is bound to the admin, not the session): sign in again, then retry.
         reauth = true;
         error = null;
+      } else if (onRefused?.(e)) {
+        reset();
       } else {
         error = e;
       }

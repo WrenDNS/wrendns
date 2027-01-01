@@ -153,6 +153,22 @@ pub struct CompanionsList {
     /// proposed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_domain: Option<String>,
+    /// REQ: API-906 (ADR-1253) - which state of the registry this is; for an administrator only.
+    /// A change that sends it back is refused (409 `companion_list_changed`) when the registry has
+    /// changed since: `listVersion` in `PATCH` and `DELETE`, `options.listVersion` in the guarded
+    /// preview and apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// Query of `PATCH /api/v1/companions/{id}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionPatchQuery {
+    /// The `version` of the list that the change was made from. Left out: not checked.
+    #[serde(default)]
+    pub list_version: Option<String>,
 }
 
 /// One candidate console/shell origin and whether its host resolves locally or via DNS (#395).
@@ -384,6 +400,9 @@ pub struct CompanionDeleteQuery {
     /// `false`).
     #[serde(default)]
     pub keep_record: bool,
+    /// The `version` of the list that the removal was chosen from. Left out: not checked.
+    #[serde(default)]
+    pub list_version: Option<String>,
 }
 
 // ---- T31.21 contract v1 shapes (§7.14.2, §7.14.5 — exact snake_case wire format)
@@ -619,7 +638,9 @@ pub struct CompanionEntitlementStatement {
 pub struct CompanionEntitlementAnswer {
     pub schema: String,
     /// Evaluated licence state: `"licensed"`, `"fetch_needed"`, `"billing_grace"`,
-    /// `"offline_grace"`, or `"revoked_billing_grace"`.
+    /// `"offline_grace"` or `"revoked_billing_grace"`, and for a statement that gives no licence
+    /// `"other_clusters"`, `"ended_billing_grace"`, `"ended_offline_grace"` or
+    /// `"ended_key_revoked"`.
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub days_left: Option<u64>,
@@ -630,6 +651,10 @@ pub struct CompanionEntitlementAnswer {
     pub payload: String,
     /// Parsed verified entitlement statement (frozen `snake_case` field names).
     pub statement: CompanionEntitlementStatement,
+    /// This cluster's ID at the cloud, 16 lowercase hexadecimal characters, for the statement's
+    /// `clusters` (ADR-1249 point 17). It is not signed: only the node knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<String>,
     /// Currently held root-signed platform key manifest for offline verification by the companion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<serde_json::Value>,
@@ -1032,6 +1057,7 @@ pub(crate) async fn list_companions(
     list.companions = out;
     if !is_admin {
         list.home_domain = None;
+        list.version = None;
     }
     Ok(Json(list))
 }
@@ -1070,16 +1096,17 @@ pub(crate) async fn discover_companion(
 /// trust, reachability, roles, or re-enables a companion is refused with `409`
 /// `weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.
 #[utoipa::path(patch, path = "/api/v1/companions/{id}", tag = "config",
-    params(("id" = String, Path, description = "Companion identifier.")),
+    params(("id" = String, Path, description = "Companion identifier."), CompanionPatchQuery),
     request_body = CompanionPatch,
     responses(
         (status = 200, body = CompanionEntry, description = "Updated companion entry."),
         (status = 404, body = Problem, description = "No companion with that ID."),
-        (status = 409, body = Problem, description = "Weakening change must go through /api/v1/guarded/companions.")
+        (status = 409, body = Problem, description = "Weakening change must go through /api/v1/guarded/companions, or the list has changed since `listVersion` (`companion_list_changed`).")
     ))]
 pub(crate) async fn patch_companion(
     State(st): State<CompanionsState>,
     Path(id): Path<String>,
+    Query(q): Query<CompanionPatchQuery>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
     raw: Result<Json<CompanionPatch>, axum::extract::rejection::JsonRejection>,
@@ -1115,7 +1142,7 @@ pub(crate) async fn patch_companion(
     let edge_asked = patch.edge_facts;
     let updated = st
         .backend
-        .companion_patch(id.clone(), patch, p.username.clone())
+        .companion_patch(id.clone(), patch, q.list_version, p.username.clone())
         .await?;
     let actor = crate::auth::Actor {
         name: p.username,
@@ -1160,7 +1187,8 @@ pub(crate) async fn patch_companion(
     ),
     responses(
         (status = 204, description = "Companion removed."),
-        (status = 404, body = Problem, description = "No companion with that ID.")
+        (status = 404, body = Problem, description = "No companion with that ID."),
+        (status = 409, body = Problem, description = "The list has changed since `listVersion` (`companion_list_changed`).")
     ))]
 pub(crate) async fn delete_companion(
     State(st): State<CompanionsState>,
@@ -1171,7 +1199,12 @@ pub(crate) async fn delete_companion(
 ) -> Result<Response, Problem> {
     let p = require_admin_session(&ext)?;
     st.backend
-        .companion_delete(id.clone(), q.keep_record, p.username.clone())
+        .companion_delete(
+            id.clone(),
+            q.keep_record,
+            q.list_version,
+            p.username.clone(),
+        )
         .await?;
     let actor = crate::auth::Actor {
         name: p.username,
@@ -1890,16 +1923,17 @@ pub(crate) async fn companion_self_rotated_token(
 /// cloud-signed entitlement.
 ///
 /// Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)
-/// with an active or in-grace platform entitlement, returns `200 OK` with the signed platform
-/// envelope, base64 payload, parsed statement, evaluated status, and current root-signed key
-/// manifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the
-/// cluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed
-/// companions (`product` unset).
+/// whose product the node holds a statement for, returns `200 OK` with the signed platform
+/// envelope, base64 payload, parsed statement, evaluated status, the cluster's cloud ID and the
+/// current root-signed key manifest, also when the statement gives no licence
+/// (`other_clusters`, `ended_…`). Returns `403 companion_needs_cloud_link` or
+/// `403 companion_not_licensed` when the cluster is unlinked or holds no statement, and
+/// `404 not_in_version_1` for unlicensed companions (`product` unset).
 #[utoipa::path(get, path = "/api/v1/companions/self/entitlement", tag = "config",
     responses(
         (status = 200, body = CompanionEntitlementAnswer, description = "Verified cloud-signed entitlement bundle and key manifest for this licensed companion."),
         (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
-        (status = 403, body = Problem, description = "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`)."),
+        (status = 403, body = Problem, description = "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no statement held for the product (`companion_not_licensed`)."),
         (status = 404, body = Problem, description = "Unlicensed companion (no `product` declared).")
     ))]
 pub(crate) async fn companion_self_entitlement(

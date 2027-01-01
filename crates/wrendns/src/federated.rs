@@ -4990,17 +4990,20 @@ impl Backend for Federated {
         &self,
         id: String,
         patch: wrendns_api::companions_api::CompanionPatch,
+        list_version: Option<String>,
         by: String,
     ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntry, Problem>> {
-        self.local.companion_patch(id, patch, by)
+        self.local.companion_patch(id, patch, list_version, by)
     }
     fn companion_delete(
         &self,
         id: String,
         keep_record: bool,
+        list_version: Option<String>,
         by: String,
     ) -> BoxFuture<Result<(), Problem>> {
-        self.local.companion_delete(id, keep_record, by)
+        self.local
+            .companion_delete(id, keep_record, list_version, by)
     }
     fn companion_ticket_precheck(
         &self,
