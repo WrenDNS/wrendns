@@ -144,12 +144,10 @@
       error = e;
     }
   }
-  function openEdit(c: S['CompanionEntry'], enable = false) {
+  // The values that the edit form holds for an entry.
+  function formOf(c: S['CompanionEntry']): Record<string, any> {
     const o = toConfigItem(c);
-    editing = c;
-    editVersion = list?.version ?? null;
-    staleNote = '';
-    ed = {
+    return {
       ...o,
       addr: o.address.join(', '),
       pin: o.tls_pin.join(', '),
@@ -157,8 +155,51 @@
       dns: o.scopes.includes('dns:queries:read'),
       blockWrite: o.scopes.includes('block:write'),
       days: o.cert_warn_days ?? '',
-      enabled: enable || o.enabled,
     };
+  }
+  function openEdit(c: S['CompanionEntry'], enable = false) {
+    editing = c;
+    editVersion = list?.version ?? null;
+    staleNote = '';
+    ed = formOf(c);
+    if (enable) ed.enabled = true;
+  }
+  // The fields that a person can change, as the form names them.
+  const FIELDS: Record<string, string> = {
+    label: 'Label',
+    section: 'Section',
+    icon: 'Icon',
+    days: 'Cert warn (days)',
+    link: 'Only a link',
+    pg: 'Pages',
+    upstream: 'Upstream',
+    addr: 'Address(es)',
+    pin: 'TLS pin',
+    record: 'DNS record',
+    min_role: 'Min role',
+    claims: 'Claims',
+    dns: 'Token reads the query log',
+    blockWrite: 'Allow adding DNS block rules',
+    allow_relay: 'Allow through WrenDNS Cloud relay',
+    enabled: 'Enabled',
+  };
+  // REQ: API-906 (ADR-1253) - moves the open form from the entry it was made from to the entry as it is
+  // now. A value that was not changed here takes the new one, also one that has no control, so that the
+  // next save sets nothing back. Gives the fields that were changed both here and elsewhere.
+  function rebase(was: S['CompanionEntry'], now: S['CompanionEntry']): string[] {
+    const before = formOf(was);
+    const after = formOf(now);
+    const text = (k: string, v: any) =>
+      JSON.stringify(k === 'link' ? !!v : k === 'days' ? String(v).trim() : k === 'claims' ? [...v].sort() : v);
+    const both: string[] = [];
+    for (const k of new Set([...Object.keys(ed), ...Object.keys(after)])) {
+      const [mine, old, theirs] = [text(k, ed[k]), text(k, before[k]), text(k, after[k])];
+      if (mine === old) {
+        if (k in after) ed[k] = after[k];
+        else delete ed[k];
+      } else if (theirs !== old && theirs !== mine) both.push(FIELDS[k] ?? k);
+    }
+    return both;
   }
   // A link that becomes a full companion starts with the defaults of a new one.
   function setEditLink(on: boolean) {
@@ -287,7 +328,7 @@
   const editGone = $derived(!!editing && !!list && !list.companions.some((c) => c.id === editing?.id));
 
   // REQ: API-906 (ADR-1253) - the node refused a change because the list had changed: it is read again,
-  // what differs is said, and what was typed stays.
+  // what differs is said, what was typed stays, and the rest of the open form takes the new values.
   function listChanged(e: unknown): boolean {
     if (!(e instanceof ApiError) || e.code !== 'companion_list_changed') return false;
     void loadAgain();
@@ -300,6 +341,15 @@
     const now = list?.companions ?? [];
     const names = (what: string, l: S['CompanionEntry'][]) => (l.length ? ` ${what}: ${l.map((c) => c.label).join(', ')}.` : '');
     const found = (c: S['CompanionEntry'], l: S['CompanionEntry'][]) => l.find((x) => x.id === c.id);
+    // The open form is compared with the entry as it is now, so its marks show what differs.
+    let both: string[] = [];
+    const current = editing && now.find((c) => c.id === editing?.id);
+    if (editing && current) {
+      both = rebase(editing, current);
+      editing = current;
+      editVersion = list?.version ?? null;
+    }
+    removeVersion = list?.version ?? null;
     staleNote =
       'The list has changed. It was loaded again, and nothing was saved.' +
       names('Removed', before.filter((c) => !found(c, now))) +
@@ -311,14 +361,8 @@
           return !!was && !same_entry(was, c);
         }),
       ) +
+      (both.length ? ` Changed both by you and elsewhere (the form keeps your value): ${both.join(', ')}.` : '') +
       ' What you typed is still there: check it and try again.';
-    // The open form is compared with the entry as it is now, so its marks show what differs.
-    const current = editing && now.find((c) => c.id === editing?.id);
-    if (current) {
-      editing = current;
-      editVersion = list?.version ?? null;
-    }
-    removeVersion = list?.version ?? null;
   }
 
   // A list that was read again for another reason leaves the open form good while its entry is the same.
