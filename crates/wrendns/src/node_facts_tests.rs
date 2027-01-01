@@ -595,7 +595,13 @@ async fn api_920_turning_it_on_is_guarded_and_off_is_simple() {
     assert!(allowed("xdr") && !allowed("hub"));
 
     let change = |id: &'static str, setting| {
-        crate::companions::patch_companion(&f.src, id.to_owned(), patch(setting), "admin".into())
+        crate::companions::patch_companion(
+            &f.src,
+            id.to_owned(),
+            patch(setting),
+            None,
+            "admin".into(),
+        )
     };
     let off = change("xdr", NodeFactsSetting::Off).await.unwrap();
     assert_eq!(off.node_facts, Some(NodeFactsSetting::Off));
@@ -711,8 +717,9 @@ async fn api_920_a_start_up_hold_keeps_a_stored_off() {
     assert!(hold.at_start_for(&mut served, true, &[Feature::Companions]));
     f.src.config.store(Arc::new(served.clone()));
 
-    let change =
-        |patch| crate::companions::patch_companion(&f.src, "xdr".to_owned(), patch, "admin".into());
+    let change = |patch| {
+        crate::companions::patch_companion(&f.src, "xdr".to_owned(), patch, None, "admin".into())
+    };
     let simple = change(CompanionPatch {
         header_timeout_s: Some(20),
         ..CompanionPatch::default()

@@ -198,9 +198,10 @@ async fn api_906_a_link_ends_the_pairing_for_good() {
     let err = fx.put(&caller, vec![asking]).await.unwrap_err();
     assert_eq!(err.code, Code::InvalidConfig, "{}", err.detail);
     let patch: CompanionPatch = serde_json::from_value(json!({ "link": false })).unwrap();
-    let err = crate::companions::patch_companion(&fx.src, "films".into(), patch, "admin".into())
-        .await
-        .unwrap_err();
+    let err =
+        crate::companions::patch_companion(&fx.src, "films".into(), patch, None, "admin".into())
+            .await
+            .unwrap_err();
     assert_eq!(err.code, Code::WeakeningNeedsGuarded);
 
     // The write ends a token by itself: here one that came back to the store while the entry was a link,

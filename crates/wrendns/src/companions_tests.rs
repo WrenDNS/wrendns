@@ -300,6 +300,7 @@ async fn api_906_guarded_companions_preview_apply_patch_delete_and_p3_adopt() {
                 enabled: Some(false),
                 ..CompanionPatch::default()
             },
+            None,
             "admin".into(),
         )
         .await
@@ -314,6 +315,7 @@ async fn api_906_guarded_companions_preview_apply_patch_delete_and_p3_adopt() {
                 enabled: Some(true),
                 ..CompanionPatch::default()
             },
+            None,
             "admin".into(),
         )
         .await
@@ -342,7 +344,7 @@ async fn api_906_guarded_companions_preview_apply_patch_delete_and_p3_adopt() {
 
     // DELETE ?keep_record=true removes companion and preserves ordinary A record (P3).
     backend
-        .companion_delete("xdr".into(), true, "admin".into())
+        .companion_delete("xdr".into(), true, None, "admin".into())
         .await
         .expect("delete keep_record=true succeeds");
     let entries_end = crate::managed::entries(&state);
@@ -614,6 +616,7 @@ async fn api_906_managed_record() {
                 enabled: Some(false),
                 ..CompanionPatch::default()
             },
+            None,
             "admin".into(),
         )
         .await
@@ -633,7 +636,7 @@ async fn api_906_managed_record() {
 
     // Removal takes the record with it (the keep-as-ordinary option is tested with P3).
     backend
-        .companion_delete("xdr".into(), false, "admin".into())
+        .companion_delete("xdr".into(), false, None, "admin".into())
         .await
         .expect("removed");
     assert_eq!(a(&fx.local_data(), "xdr.home.example.net"), None);
@@ -1005,6 +1008,7 @@ async fn api_906_edit_never_undoes_a_concurrent_removal() {
                         label: Some("Alpha Renamed".into()),
                         ..CompanionPatch::default()
                     },
+                    None,
                     "admin".into(),
                 )
                 .await
@@ -1036,6 +1040,7 @@ async fn api_906_edit_never_undoes_a_concurrent_removal() {
                 cert_warn_days: Some(Some(9)),
                 ..CompanionPatch::default()
             },
+            None,
             "admin".into(),
         )
         .await

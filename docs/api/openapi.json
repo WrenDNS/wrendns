@@ -11614,6 +11614,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "listVersion",
+            "in": "query",
+            "description": "The `version` of the list that the removal was chosen from. Left out: not checked.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11622,6 +11631,16 @@
           },
           "404": {
             "description": "No companion with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The list has changed since `listVersion` (`companion_list_changed`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11645,6 +11664,15 @@
             "in": "path",
             "description": "Companion identifier.",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "listVersion",
+            "in": "query",
+            "description": "The `version` of the list that the change was made from. Left out: not checked.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -11682,7 +11710,7 @@
             }
           },
           "409": {
-            "description": "Weakening change must go through /api/v1/guarded/companions.",
+            "description": "Weakening change must go through /api/v1/guarded/companions, or the list has changed since `listVersion` (`companion_list_changed`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -39411,6 +39439,7 @@
           "managed_by_companion",
           "weakening_needs_guarded",
           "companion_not_found",
+          "companion_list_changed",
           "bad_upstream",
           "address_refused",
           "companion_unreachable",
@@ -41342,6 +41371,13 @@
               "null"
             ],
             "description": "The cluster's home domain (when configured) so the UI knows whether managed names can be\nproposed."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-906 (ADR-1253) - which state of the registry this is; for an administrator only.\nA change that sends it back is refused (409 `companion_list_changed`) when the registry has\nchanged since: `listVersion` in `PATCH` and `DELETE`, `options.listVersion` in the guarded\npreview and apply."
           }
         }
       },

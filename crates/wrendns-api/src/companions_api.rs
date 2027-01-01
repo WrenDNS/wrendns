@@ -146,6 +146,22 @@ pub struct CompanionsList {
     /// proposed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_domain: Option<String>,
+    /// REQ: API-906 (ADR-1253) - which state of the registry this is; for an administrator only.
+    /// A change that sends it back is refused (409 `companion_list_changed`) when the registry has
+    /// changed since: `listVersion` in `PATCH` and `DELETE`, `options.listVersion` in the guarded
+    /// preview and apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// Query of `PATCH /api/v1/companions/{id}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionPatchQuery {
+    /// The `version` of the list that the change was made from. Left out: not checked.
+    #[serde(default)]
+    pub list_version: Option<String>,
 }
 
 /// One candidate console/shell origin and whether its host resolves locally or via DNS (#395).
@@ -374,6 +390,9 @@ pub struct CompanionDeleteQuery {
     /// `false`).
     #[serde(default)]
     pub keep_record: bool,
+    /// The `version` of the list that the removal was chosen from. Left out: not checked.
+    #[serde(default)]
+    pub list_version: Option<String>,
 }
 
 // ---- T31.21 contract v1 shapes (§7.14.2, §7.14.5 — exact snake_case wire format)
@@ -1003,6 +1022,7 @@ pub(crate) async fn list_companions(
     list.companions = out;
     if !is_admin {
         list.home_domain = None;
+        list.version = None;
     }
     Ok(Json(list))
 }
@@ -1041,16 +1061,17 @@ pub(crate) async fn discover_companion(
 /// trust, reachability, roles, or re-enables a companion is refused with `409`
 /// `weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.
 #[utoipa::path(patch, path = "/api/v1/companions/{id}", tag = "config",
-    params(("id" = String, Path, description = "Companion identifier.")),
+    params(("id" = String, Path, description = "Companion identifier."), CompanionPatchQuery),
     request_body = CompanionPatch,
     responses(
         (status = 200, body = CompanionEntry, description = "Updated companion entry."),
         (status = 404, body = Problem, description = "No companion with that ID."),
-        (status = 409, body = Problem, description = "Weakening change must go through /api/v1/guarded/companions.")
+        (status = 409, body = Problem, description = "Weakening change must go through /api/v1/guarded/companions, or the list has changed since `listVersion` (`companion_list_changed`).")
     ))]
 pub(crate) async fn patch_companion(
     State(st): State<CompanionsState>,
     Path(id): Path<String>,
+    Query(q): Query<CompanionPatchQuery>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
     raw: Result<Json<CompanionPatch>, axum::extract::rejection::JsonRejection>,
@@ -1076,7 +1097,7 @@ pub(crate) async fn patch_companion(
     let facts_asked = patch.node_facts;
     let updated = st
         .backend
-        .companion_patch(id.clone(), patch, p.username.clone())
+        .companion_patch(id.clone(), patch, q.list_version, p.username.clone())
         .await?;
     let actor = crate::auth::Actor {
         name: p.username,
@@ -1112,7 +1133,8 @@ pub(crate) async fn patch_companion(
     ),
     responses(
         (status = 204, description = "Companion removed."),
-        (status = 404, body = Problem, description = "No companion with that ID.")
+        (status = 404, body = Problem, description = "No companion with that ID."),
+        (status = 409, body = Problem, description = "The list has changed since `listVersion` (`companion_list_changed`).")
     ))]
 pub(crate) async fn delete_companion(
     State(st): State<CompanionsState>,
@@ -1123,7 +1145,12 @@ pub(crate) async fn delete_companion(
 ) -> Result<Response, Problem> {
     let p = require_admin_session(&ext)?;
     st.backend
-        .companion_delete(id.clone(), q.keep_record, p.username.clone())
+        .companion_delete(
+            id.clone(),
+            q.keep_record,
+            q.list_version,
+            p.username.clone(),
+        )
         .await?;
     let actor = crate::auth::Actor {
         name: p.username,

@@ -3,6 +3,7 @@
 //! applier for the cluster-wide `companions` row (`POST /api/v1/guarded/companions{/preview}`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use wrendns_api::problem::{Code, Problem};
@@ -46,6 +47,68 @@ pub(crate) fn parse_apply(
         })
         .unwrap_or_default();
     Ok((out, adopt_records))
+}
+
+/// REQ: API-906 (ADR-1253) - which state of the registry `list` is. The order of the entries doesn't
+/// count: a replica may hold them in another one.
+pub(crate) fn list_version(list: &[CompanionConfig]) -> String {
+    let mut sorted: Vec<&CompanionConfig> = list.iter().collect();
+    sorted.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    let bytes = serde_json::to_vec(&sorted).unwrap_or_default();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    let mut hex = String::with_capacity(32);
+    for b in &hash.as_ref()[..16] {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+/// REQ: API-906 (ADR-1253) - refuses a change made from another state of the registry than `list`.
+pub(crate) fn check_list_version(
+    list: &[CompanionConfig],
+    stated: Option<&str>,
+) -> Result<(), Problem> {
+    match stated {
+        Some(v) if v != list_version(list) => Err(list_changed(
+            "the companion list has changed since this change was made from it",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// REQ: API-906 (ADR-1253) - the refusal that both rules give.
+pub(crate) fn list_changed(why: impl Into<String>) -> Problem {
+    Problem::new(Code::CompanionListChanged, why)
+        .hint("The list has changed. Load it again (`GET /api/v1/companions`) and repeat the change, with its `version` as `listVersion`.")
+}
+
+/// The state that the options of a guarded change name.
+pub(crate) fn stated_version(options: &Value) -> Result<Option<&str>, Problem> {
+    match options.get("listVersion") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| Problem::invalid("`options.listVersion` must be a string")),
+    }
+}
+
+/// REQ: API-906 (ADR-1253) - for a change that names no state: it is taken to be made from an old list
+/// when it registers a companion that was `removed` and changes something else too. A change that only
+/// registers it again is meant.
+fn brings_back(
+    current: &[CompanionConfig],
+    next: &[CompanionConfig],
+    removed: &[String],
+) -> Option<String> {
+    let has = |list: &[CompanionConfig], id: &str| list.iter().any(|c| c.id.as_str() == id);
+    let back = next
+        .iter()
+        .find(|c| removed.iter().any(|r| r == c.id.as_str()) && !has(current, c.id.as_str()))?;
+    let others = next.iter().filter(|c| c.id != back.id);
+    let same =
+        others.clone().count() == current.len() && others.clone().all(|c| current.contains(c));
+    (!same).then(|| back.id.to_string())
 }
 
 /// Returns true when `value` would modify or remove a companion entry defined in `file_cfg`.
@@ -138,6 +201,18 @@ impl Applier for Companions {
                 Code::SetByFile,
                 "cannot modify or remove a companion defined in a configuration file",
             ));
+        }
+
+        // REQ: API-906 (ADR-1253) - a change made from an old list is refused before anything else
+        // is judged.
+        let stated = stated_version(cx.options)?;
+        check_list_version(&cx.cfg.companion, stated)?;
+        if stated.is_none()
+            && let Some(id) = brings_back(&cx.cfg.companion, &next, &cx.host.removed_companions())
+        {
+            return Err(list_changed(format!(
+                "`{id}` was removed, and this change would register it again along with other changes"
+            )));
         }
 
         let mut candidate = cx.cfg.clone();

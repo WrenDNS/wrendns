@@ -1111,6 +1111,16 @@ impl Engine {
     ) -> Result<GuardedApplied, Problem> {
         let def = self.row_def(id)?.clone();
         self.rate_limit(c)?;
+        // REQ: API-906 (ADR-1253) - said before "the preview is out of date", which a removal causes
+        // too: the caller has to load the list again, not only preview again.
+        if id == wrendns_config::guarded::COMPANIONS {
+            super::companions::stated_version(&req.options)
+                .and_then(|stated| {
+                    let cfg = self.host.running_config();
+                    super::companions::check_list_version(&cfg.companion, stated)
+                })
+                .map_err(|e| self.refuse(c, id, e))?;
+        }
         let key = Self::failure_key(c, &req.preview_id);
         self.blocked(&key)?;
         self.not_restarting()?;
@@ -1467,8 +1477,11 @@ impl Engine {
             let (companions, adopt_records) =
                 super::companions::parse_apply(&req.value, &req.options)?;
             let before_list = self.host.running_config().companion.clone();
+            // REQ: API-906 (ADR-1253) - the write is refused if the list changes before it has the
+            // lock.
+            let judged = super::companions::list_version(&before_list);
             self.host
-                .apply_companions(companions.clone(), adopt_records, &c.username)
+                .apply_companions(companions.clone(), adopt_records, judged, &c.username)
                 .await?;
             self.finish_audit(c, row, req, &before, "applied", pre.weakening);
             let reason = req.reason.clone().or_else(|| c.actor.reason.clone());
