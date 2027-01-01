@@ -1649,6 +1649,53 @@ impl Backend for Fake {
             }),
         }))
     }
+    fn companion_edge_facts(
+        &self,
+        id: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<crate::edge_facts::CompanionEdgeFacts, Problem>> {
+        let list = self.companions.lock().unwrap();
+        let allowed = list
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.edge_facts_allowed);
+        Box::pin(std::future::ready(match allowed {
+            None => Err(Problem::new(
+                problem::Code::CompanionNotFound,
+                "no companion",
+            )),
+            Some(false) if as_companion => Err(Problem::new(
+                problem::Code::CompanionEdgeFactsOff,
+                "not allowed",
+            )),
+            Some(_) => Ok(crate::edge_facts::CompanionEdgeFacts {
+                schema: crate::edge_facts::SCHEMA.into(),
+                issuer: "wrendns:reg:test-registry-00000001".into(),
+                node: "pi-01".into(),
+                time: "2026-12-05T00:00:00Z".into(),
+                valid_for_s: crate::edge_facts::VALID_FOR_SECS,
+                kinds: vec![crate::edge_facts::EdgeFactsKind::PortForwards],
+                routers: Vec::new(),
+            }),
+        }))
+    }
+    fn router_port_forwards(
+        &self,
+        name: String,
+    ) -> BoxFuture<Result<crate::edge_facts::EdgeRouter, Problem>> {
+        Box::pin(std::future::ready(Ok(crate::edge_facts::EdgeRouter {
+            name,
+            kind: "unifi".into(),
+            port_forwards: crate::edge_facts::EdgePortForwards {
+                readable: true,
+                state: crate::edge_facts::EdgeReadState::NotReadYet,
+                read_time: None,
+                source: crate::edge_facts::EdgeReadSource::None,
+                entries: None,
+                truncated: false,
+            },
+        })))
+    }
     fn companion_patch(
         &self,
         id: String,
@@ -1660,6 +1707,10 @@ impl Backend for Fake {
             if let Some(setting) = patch.node_facts {
                 c.node_facts = Some(setting);
                 c.node_facts_allowed = Some(setting == crate::node_facts::NodeFactsSetting::On);
+            }
+            if let Some(setting) = patch.edge_facts {
+                c.edge_facts = Some(setting);
+                c.edge_facts_allowed = Some(setting == crate::edge_facts::EdgeFactsSetting::On);
             }
             c.clone()
         });

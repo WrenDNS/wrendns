@@ -11,6 +11,7 @@ use super::*;
 use crate::auth::ThroughTunnel;
 use crate::auth::routes::{COOKIE, HOST_COOKIE, TlsConnection};
 use crate::companions_api::{CompanionEntry, CompanionPageInfo};
+use crate::edge_facts::EdgeFactsSetting;
 use crate::node_facts::NodeFactsSetting;
 
 fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
@@ -1768,6 +1769,164 @@ async fn api_920_node_facts_call_rights_rate_limit_and_audit() {
         app.auth.state().audit_page(None, 100, None, None).unwrap()
     );
     assert!(log.contains("companion.node_facts"), "{log}");
+}
+
+// REQ: API-921, API-906 (issue #630, ADR-1254) - the three calls for the port forwards: the
+// companion's own (a companion token only, `403 companion_edge_facts_off` without the right, 60
+// calls a minute per token) and the two reads of a full administrator, all with
+// `Cache-Control: no-store`; and the audit entry when the switch is changed.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_921_edge_facts_calls_rights_rate_limit_and_audit() {
+    const CALL: &str = "/api/v1/companions/self/edge-facts";
+    const ADMIN_CALLS: [&str; 2] = [
+        "/api/v1/companions/xdr/edge-facts",
+        "/api/v1/routers/gw/port-forwards",
+    ];
+    let (app, fake) = app();
+    let mut xdr = sample_entry("xdr", "viewer", true);
+    xdr.edge_facts = Some(EdgeFactsSetting::Automatic);
+    xdr.edge_facts_allowed = Some(true);
+    let mut hub = sample_entry("hub", "viewer", true);
+    hub.edge_facts = Some(EdgeFactsSetting::Automatic);
+    hub.edge_facts_allowed = Some(false);
+    *fake.companions.lock().unwrap() = vec![xdr, hub];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = |id: &str| {
+        app.auth
+            .issue_companion_token(id, &["companion:self".into()], now)
+            .unwrap()
+    };
+    let (xdr, hub) = (token("xdr"), token("hub"));
+    let get = |path: &str, bearer: Option<&str>| {
+        let mut r = Request::get(path);
+        if let Some(t) = bearer {
+            r = r.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        r.body(Body::empty()).unwrap()
+    };
+
+    // People and agents who are not a full administrator.
+    let viewer = super::obs_901_map::bearer_for(&app, "vic", auth::Role::Viewer, "read");
+    let operator = super::obs_901_map::bearer_for(&app, "olga", auth::Role::Operator, "write");
+    let role_body = serde_json::json!({
+        "name": "edge-reader",
+        "permissions": ["routers:read", "companions:read"]
+    });
+    let (status, _, v) = send(&app, app.signed_in("POST", "/api/v1/roles", role_body)).await;
+    assert!(status.is_success(), "create custom role: {status} {v}");
+    let custom_user = app
+        .auth
+        .create_user_with_role("cus", "a very long test pass", "edge-reader", false, now)
+        .unwrap();
+    let admin = app.auth.state().user_by_name("root").unwrap().unwrap();
+    let token_of = |user_id, name: &str| {
+        let (tid, secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+        app.auth
+            .state()
+            .create_token(
+                &tid,
+                user_id,
+                name,
+                &auth::crypto::secret_hash(&secret),
+                "read",
+                None,
+                now,
+            )
+            .unwrap();
+        (format!("tt_{tid}_{secret}"), tid)
+    };
+    let (custom, _) = token_of(custom_user.id, "custom-edge");
+    let (agent, agent_id) = token_of(admin.id, "agent-edge");
+    app.auth
+        .state()
+        .set_token_agent(&agent_id, "config:read", None, None)
+        .unwrap();
+
+    // The companion's own call.
+    let (status, headers, v) = send(&app, get(CALL, Some(&xdr))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(v["schema"], "wrendns.companion.edge-facts/1");
+    let (status, _, v) = send(&app, get(CALL, Some(&hub))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "companion_edge_facts_off");
+    let (status, _, _) = send(&app, get(CALL, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Neither an administrator nor a user is a companion.
+    let (status, _, v) = send(&app, app.signed_in("GET", CALL, serde_json::Value::Null)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(v["code"], "companion_token_refused");
+    for (who, bearer) in [
+        ("administrator", &app.bearer),
+        ("viewer", &viewer),
+        ("operator", &operator),
+        ("custom role", &custom),
+        ("agent", &agent),
+    ] {
+        let (status, _, v) = send(&app, get(CALL, Some(bearer))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {v}");
+    }
+
+    // The administrator's two reads: a full administrator's session or token, and nobody else.
+    for path in ADMIN_CALLS {
+        let session = app.signed_in("GET", path, serde_json::Value::Null);
+        for req in [session, get(path, Some(&app.bearer))] {
+            let (status, headers, v) = send(&app, req).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {v}");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{path}");
+        }
+        let (status, _, _) = send(&app, get(path, None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        let (status, _, v) = send(&app, get(path, Some(&xdr))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "companion, {path}: {v}");
+        assert_eq!(v["code"], "companion_token_refused");
+        for (who, bearer) in [
+            ("viewer", &viewer),
+            ("operator", &operator),
+            ("custom role", &custom),
+            ("agent", &agent),
+        ] {
+            let (status, _, v) = send(&app, get(path, Some(bearer))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{who}, {path}: {v}");
+        }
+    }
+
+    // 60 a minute for each token: the first call above was one.
+    for i in 1..60 {
+        let (status, _, v) = send(&app, get(CALL, Some(&xdr))).await;
+        assert_eq!(status, StatusCode::OK, "call {i}: {v}");
+    }
+    let (status, headers, v) = send(&app, get(CALL, Some(&xdr))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "rate_limited");
+    assert!(headers.get(header::RETRY_AFTER).is_some());
+
+    // Taking the right writes one audit entry. A change of something else, or to the value that
+    // the entry already has, writes none.
+    for body in [
+        serde_json::json!({ "nodeFacts": "off" }),
+        serde_json::json!({ "edgeFacts": "off" }),
+        serde_json::json!({ "edgeFacts": "off" }),
+    ] {
+        let req = app.signed_in("PATCH", "/api/v1/companions/xdr", body);
+        let (status, _, v) = send(&app, req).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+    }
+    let log = app
+        .auth
+        .state()
+        .audit_page(None, 100, Some("companion.edge_facts"), None)
+        .unwrap();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0].target, "xdr");
+    let detail: serde_json::Value = serde_json::from_str(&log[0].detail).unwrap();
+    assert_eq!(detail["edgeFacts"], "off", "{detail}");
+    assert_eq!(detail["before"], "automatic", "{detail}");
+    assert_eq!(detail["allowed"], false, "{detail}");
 }
 
 // REQ: DSC-907 (T31.16; ADR-1187) - only companion `cmdb` holding `cmdb:observe` may GET
