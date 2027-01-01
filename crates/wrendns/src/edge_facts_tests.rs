@@ -637,7 +637,14 @@ async fn api_921_the_poll_reads_keeps_and_drops_the_list() {
 
     let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
     assert!(text.contains("rest/portforward"), "the failure is logged");
-    for secret in ["PRIVATE-NAME", "192.0.2.10", "8443", "tok-planted"] {
+    // The port as a number of its own: its digits can stand in a timestamp.
+    assert!(
+        !text
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|d| d == "8443"),
+        "{text}"
+    );
+    for secret in ["PRIVATE-NAME", "192.0.2.10", "tok-planted"] {
         assert!(!text.contains(secret), "{secret} in the log: {text}");
     }
 }
