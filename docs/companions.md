@@ -324,6 +324,8 @@ Companions are then sent to that name. Without one they are told of each node th
 
 
 ## 8. Disabling, removing, and troubleshooting
+- **When the list has changed.** A change is made from the list that you see. If a companion was added, changed or removed in the meantime (another tab, another node or the API), WrenDNS refuses the change, reads the list again and says what differs. What you typed stays. In an open edit form, each field that you did not change takes the new value, so the next save does not set it back. WrenDNS names the fields that you and the other change both changed; there your value stays. So an old tab does not bring back a companion that you removed. Through the API, send the `version` of `GET /api/v1/companions` as `listVersion` (`PATCH`, `DELETE`) or `options.listVersion` (guarded preview and apply); the answer is `409 companion_list_changed`. Without it, a change is refused only if it registers a removed companion again and also changes something else.
+- **A companion that you register again needs a new pairing.** Its old token stays refused.
 
 - **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately, refuses companion token calls with `401 companion_disabled`, and keeps its configuration, pairing token, and managed DNS record so re-enabling restores access without re-pairing.
 - **Remove:** Permanently removes the companion from the cluster registry, revokes its companion token (`401 companion_removed`), removes every block entry it owns, clears any pending sessions, and removes its managed DNS record unless you choose to keep the record.

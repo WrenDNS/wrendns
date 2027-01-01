@@ -792,10 +792,20 @@ impl Host for ProdHost {
         .map(|_| ())
     }
 
+    fn removed_companions(&self) -> Vec<String> {
+        self.src.auth.get().map_or_else(Vec::new, |a| {
+            crate::companions::removed_lately(a.state(), crate::companion_keys::now_secs())
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        })
+    }
+
     fn apply_companions(
         &self,
         companions: Vec<wrendns_config::CompanionConfig>,
         adopt_records: Vec<String>,
+        list_version: String,
         by: &str,
     ) -> BoxFuture<Result<(), Problem>> {
         let src = Arc::clone(&self.src);
@@ -806,6 +816,7 @@ impl Host for ProdHost {
                 companions,
                 adopt_records,
                 Vec::new(),
+                Some(list_version),
                 by,
             )
             .await

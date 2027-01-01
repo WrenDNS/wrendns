@@ -306,6 +306,12 @@ pub(crate) trait Host: Send + Sync + 'static {
         )
         .hint("Link this cluster to WrenDNS Cloud in Settings -> WrenDNS Cloud, or register the companion disabled."))
     }
+    /// REQ: API-906 (ADR-1253) - the IDs of the companions that were removed lately and are not
+    /// registered again.
+    fn removed_companions(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// REQ: API-906, API-902 (T31.20; ADR-1121 point 3) — writes the cluster-wide `[[companion]]`
     /// registry (via primary on a replica), atomically adopting any P3 ordinary records, and
     /// reloads.
@@ -313,6 +319,7 @@ pub(crate) trait Host: Send + Sync + 'static {
         &self,
         _companions: Vec<wrendns_config::CompanionConfig>,
         _adopt_records: Vec<String>,
+        _list_version: String,
         _by: &str,
     ) -> BoxFuture<Result<(), Problem>> {
         Box::pin(std::future::ready(Ok(())))

@@ -11,7 +11,9 @@
 //! (`name_grants::beacon`), which gives it to clients at home only. What the owner set comes first: a
 //! record at the name (the query path asks for it before), and a route or a rewrite for the domain. A
 //! `[[location]]` whose subtree has the domain is not such a setting: it keeps the zone (its SOA and name
-//! servers, and every type that has no address here), and only the addresses come from here.
+//! servers, and every type that has no address here), and only the addresses come from here. Its subtree
+//! is answered before anything is forwarded or rewritten, so with such a location a route or a rewrite
+//! for the domain is never used, and holds nothing back.
 
 use std::net::IpAddr;
 
@@ -100,12 +102,14 @@ impl Apex {
         let has_zone = zones().next().is_some();
         // A zone for some groups leaves the other clients to a route.
         let for_all = zones().any(|z| z.groups.is_empty());
-        let owners = taken.or_else(|| elsewhere(cfg, &name, for_all));
-        let left = owners.is_some();
         let located = cfg.location.iter().any(|l| {
             l.parent_domain(cfg)
                 .is_some_and(|p| covers(&format!("{}.{p}", l.slug), &name))
         });
+        // REQ: DNS-911 - a location's subtree is answered here, before a route or a rewrite is looked at:
+        // neither can be reached for the domain.
+        let owners = taken.or_else(|| elsewhere(cfg, &name, for_all).filter(|_| !located));
+        let left = owners.is_some();
         let soa = (!left && !has_zone && !located && never_public(domain))
             .then(|| made_up_soa(servers.first()?, domain))
             .flatten();
